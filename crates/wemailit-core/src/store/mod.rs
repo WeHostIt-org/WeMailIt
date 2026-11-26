@@ -17,12 +17,16 @@
 
 mod actions;
 mod calendar;
+mod calendar_write;
 mod contacts;
 mod dav;
 mod migrations;
 
 pub(crate) use actions::{ActionTarget, Moved};
-pub(crate) use calendar::RangeRows;
+pub(crate) use calendar::{RangeRow, RangeRows};
+pub(crate) use calendar_write::{
+    DeletedEventFacts, ReminderState, WritableCalendar, WritableEvent,
+};
 pub(crate) use contacts::{DeletedCopy, ExportText, KeptCopy, Visible, WritableContact};
 #[cfg(test)]
 pub(crate) use dav::ItemsStored;

@@ -435,10 +435,10 @@ describe("Calendar window: details", () => {
     expect(links[0]).toHaveAttribute("href", "https://example.test/budget-agenda");
     expect(links[0]).toHaveAttribute("target", "_blank");
     expect(links[0]).toHaveAttribute("rel", "noopener noreferrer nofollow");
-    // Round one changes nothing.
-    expect(
-      within(pane).queryByRole("button", { name: /Edit|Delete|Accept|Decline|Remove|Copy/ }),
-    ).toBeNull();
+    // Round two: Edit and Delete; answering an invitation is not here yet.
+    expect(within(pane).getByRole("button", { name: "Edit" })).toBeTruthy();
+    expect(within(pane).getByRole("button", { name: "Delete" })).toBeTruthy();
+    expect(within(pane).queryByRole("button", { name: /Accept|Decline|Tentative/ })).toBeNull();
     // Escape closes and gives focus back to the event.
     fireEvent.keyDown(document.activeElement ?? pane, { key: "Escape" });
     expect(screen.queryByRole("complementary")).toBeNull();
@@ -765,8 +765,8 @@ describe("Calendar window: phone", () => {
       "true",
     );
     expect(await screen.findByRole("heading", { name: /^Today/ })).toBeTruthy();
-    // No New Event in round one.
-    expect(screen.queryByRole("button", { name: /New Event/ })).toBeNull();
+    // New Event is the round button on a phone.
+    expect(screen.getByRole("button", { name: "New Event" })).toHaveClass("fab");
     fireEvent.click(within(chips).getByRole("button", { name: "Day" }));
     expect(localStorage.getItem(PHONE_VIEW_KEY)).toBe("day");
     const strip = screen.getByRole("group", { name: "Days Of The Week" });

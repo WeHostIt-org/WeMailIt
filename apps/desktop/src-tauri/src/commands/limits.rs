@@ -105,6 +105,11 @@ pub struct Policy {
     /// Calendar syncs started (`mail_calendar_sync`). Server: 20 in 5
     /// minutes (`mail_calendar_sync`).
     pub calendar_sync: WindowLimit,
+    /// Calendar changes (`mail_calendar_event_create`, `_update`, `_delete`,
+    /// `mail_calendar_restore`, `mail_calendar_set_settings`,
+    /// `mail_calendar_reminder_state`), counted before anything is looked
+    /// at. Server: 60 per minute (`mail_calendar_write`).
+    pub calendar_write: WindowLimit,
 }
 
 impl Policy {
@@ -184,6 +189,10 @@ impl Policy {
             calendar_sync: WindowLimit {
                 max: 20,
                 window: Duration::from_mins(5),
+            },
+            calendar_write: WindowLimit {
+                max: 60,
+                window: Duration::from_secs(60),
             },
         }
     }

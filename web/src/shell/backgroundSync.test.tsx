@@ -640,10 +640,15 @@ describe("reads made by itself", () => {
   it("the reloads after a sync by itself carry X-Passive-Request; a pressed Sync's and a click's do not", async () => {
     const fake = await serverMail();
     // The first load is ordinary (the sender check of the list is always a read the
-    // window makes by itself).
-    expect(fake.exchanges.filter((e) => e.byItself && e.path !== "/mail/contacts/senders")).toEqual(
-      [],
-    );
+    // window makes by itself, and so is the calendar reminders' check).
+    expect(
+      fake.exchanges.filter(
+        (e) =>
+          e.byItself &&
+          e.path !== "/mail/contacts/senders" &&
+          !e.path.startsWith("/mail/calendars/reminders?"),
+      ),
+    ).toEqual([]);
     const opened = fake.exchanges.length;
     fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
     await screen.findByRole("heading", { level: 1, name: "Quarterly Numbers" });

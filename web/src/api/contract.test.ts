@@ -36,6 +36,7 @@ import {
   FakeServer,
   type Exchange,
 } from "./fake.ts";
+import { mondayOf } from "./fakeCalendar.ts";
 import type { FilterRuleWire, MailServerInput } from "./types.ts";
 
 type Schema = Record<string, unknown>;
@@ -249,6 +250,14 @@ describe("contract with api/openapi.json", () => {
       "/mail/calendars/{calendarId}/shown",
       "/mail/calendars/events",
       "/mail/calendars/events/{eventId}",
+      "/mail/calendars/events/{eventId}/editor",
+      "/mail/calendars/events/{eventId}/delete",
+      "/mail/calendars/{calendarId}/events",
+      "/mail/calendars/deleted",
+      "/mail/calendars/deleted/restore",
+      "/mail/calendars/reminders",
+      "/mail/calendars/reminders/state",
+      "/mail/calendar-settings",
       "/auth/password",
       "/auth/two-step",
       "/auth/two-step/code",
@@ -299,7 +308,9 @@ describe("contract with api/openapi.json", () => {
     // create, change, delete (with a copy kept first), copy and restore; export is a POST
     // only so its ids travel in the body.
     // Calendar (round one): the calendar sync changes only WeMailIt's own copy, and
-    // show/hide is WeMailIt's own choice; no calendar or event is ever written.
+    // show/hide is WeMailIt's own choice. Calendar round two writes events: create,
+    // change, delete (with a copy kept first) and restore; the settings and a reminder's
+    // Snooze or Dismiss are WeMailIt's own.
     expect(mail.sort()).toEqual([
       "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
@@ -307,6 +318,10 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
       "POST /mail/address-books/{bookId}/contacts",
+      "POST /mail/calendars/deleted/restore",
+      "POST /mail/calendars/events/{eventId}/delete",
+      "POST /mail/calendars/reminders/state",
+      "POST /mail/calendars/{calendarId}/events",
       "POST /mail/calendars/{calendarId}/shown",
       "POST /mail/contacts/complete",
       "POST /mail/contacts/delete",
@@ -322,6 +337,8 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/messages/{messageId}/images",
       "POST /mail/search",
       "PUT /mail/accounts/{accountId}/filters",
+      "PUT /mail/calendar-settings",
+      "PUT /mail/calendars/events/{eventId}",
       "PUT /mail/contacts/{contactId}",
       "PUT /mail/sync-settings",
     ]);
@@ -1450,6 +1467,153 @@ describe("contract with api/openapi.json", () => {
     const theirs = await mail.calendars?.();
     expect(theirs?.found).toBe(false);
     expect(theirs?.accounts.flatMap((a) => a.calendars) ?? []).toEqual([]);
+  });
+
+  it("calendar round two: editing, saving, deleting, restoring, settings and reminders match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    // A plain event: editable, its fields; then a change saved onto its revision.
+    const dentist = await mail.eventEditor?.("e7");
+    expect(dentist).toMatchObject({ scope: "single", editable: true, calendarId: "k1" });
+    const fields = dentist?.fields;
+    if (!dentist || !fields) throw new Error("the editor");
+    const saved = await mail.updateEvent?.("e7", {
+      revision: dentist.revision ?? "",
+      base: fields,
+      fields: { ...fields, location: "14 Example Street" },
+    });
+    expect(saved).toMatchObject({ outcome: "saved", eventId: "e7", kept: true });
+    // The old revision again: changed elsewhere, nothing written, the version there now.
+    const stale = await mail.updateEvent?.("e7", {
+      revision: dentist.revision ?? "",
+      base: fields,
+      fields: { ...fields, summary: "Dentist Again" },
+    });
+    expect(stale).toMatchObject({ outcome: "changed", current: { eventId: "e7" } });
+    expect(fake.calendar.eventOf(FAKE_MAILBOX.email, "e7")?.summary).toBe("Dentist");
+    // The server's checks: codes per field.
+    await expect(mail.createEvent?.("k1", { ...fields, summary: "" })).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(
+      mail.createEvent?.("k1", { ...fields, summary: "Bad\u0007Bell" }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.createEvent?.("k1", { ...fields, endTime: fields.startTime }),
+    ).rejects.toMatchObject({ status: 422 });
+    // Read-only calendars and meetings are not written; a foreign id is a 404.
+    await expect(mail.createEvent?.("k4", { ...fields, summary: "X" })).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(mail.createEvent?.("not-mine", fields)).rejects.toMatchObject({ status: 404 });
+    // (The shared calendar starts hidden; its events are read once it is shown.)
+    await mail.setCalendarShown?.("k4", true);
+    expect(await mail.eventEditor?.("e12")).toMatchObject({
+      editable: false,
+      notEditable: "read_only_calendar",
+    });
+    expect(await mail.eventEditor?.("e5")).toMatchObject({ editable: false });
+    await expect(mail.eventEditor?.("not-mine")).rejects.toMatchObject({ status: 404 });
+    // A new event, then Delete (a copy kept first), Recently Deleted and Put Back.
+    const made = await mail.createEvent?.("k1", { ...fields, summary: "Planning Lunch" });
+    expect(made).toMatchObject({ outcome: "saved", kept: true });
+    const madeId = made?.eventId ?? "";
+    const made2 = await mail.eventEditor?.(madeId);
+    const gone = await mail.deleteEvent?.(madeId, {
+      series: true,
+      revision: made2?.revision ?? "",
+    });
+    expect(gone).toMatchObject({ outcome: "deleted" });
+    const deleted = await mail.deletedEvents?.();
+    expect(deleted?.[0]).toMatchObject({ summary: "Planning Lunch", calendarId: "k1" });
+    const back = await mail.restoreEvents?.([deleted?.[0]?.id ?? ""]);
+    expect(back?.[0]).toMatchObject({ outcome: "restored" });
+    await expect(mail.restoreEvents?.(["not-mine"])).rejects.toMatchObject({ status: 404 });
+    // No copy kept: nothing deleted.
+    fake.calendar.noDeletedCopy = true;
+    const dentistNow = await mail.eventEditor?.("e7");
+    expect(
+      await mail.deleteEvent?.("e7", { series: true, revision: dentistNow?.revision ?? "" }),
+    ).toMatchObject({ outcome: "copy_not_kept" });
+    expect(fake.calendar.eventOf(FAKE_MAILBOX.email, "e7")).toBeDefined();
+    fake.calendar.noDeletedCopy = false;
+    // A repeating event: one day changed on its own, one day deleted (an EXDATE).
+    const from = mondayOf(fake.now) - 7 * 86_400;
+    const range = await mail.events?.({ from, to: from + 21 * 86_400, timeZone: "UTC" });
+    const swims = range?.occurrences.filter((o) => o.eventId === "e11") ?? [];
+    expect(swims.length).toBeGreaterThan(1);
+    const n = Number(swims[0]?.key.split("@")[1]);
+    const one = await mail.eventEditor?.("e11", n);
+    expect(one).toMatchObject({ scope: "occurrence", occurrence: n });
+    expect(one?.locked).toContain("repeat");
+    if (!one?.fields) throw new Error("the occurrence");
+    const moved = await mail.updateEvent?.("e11", {
+      occurrence: n,
+      revision: one.revision ?? "",
+      base: one.fields,
+      fields: { ...one.fields, location: "Other Pool" },
+    });
+    expect(moved?.outcome).toBe("saved");
+    const n2 = Number(swims[1]?.key.split("@")[1]);
+    const series = await mail.eventEditor?.("e11");
+    expect(
+      await mail.deleteEvent?.("e11", {
+        occurrence: n2,
+        series: false,
+        revision: series?.revision ?? "",
+      }),
+    ).toMatchObject({ outcome: "deleted", deletedId: null });
+    // Settings → Calendar and the reminders.
+    const settings = await mail.calendarSettings?.();
+    expect(settings).toMatchObject({ timedReminder: 15, allDayReminder: "none" });
+    if (!settings) throw new Error("the settings");
+    expect(
+      await mail.setCalendarSettings?.({ ...settings, timedReminder: 30, sound: true }),
+    ).toMatchObject({ timedReminder: 30, sound: true });
+    await expect(
+      mail.setCalendarSettings?.({ ...settings, workStart: "25:00" }),
+    ).rejects.toMatchObject({ status: 422 });
+    const due = await mail.reminders?.(
+      { from: fake.now - 86_400, to: fake.now + 6 * 86_400, timeZone: "UTC" },
+      { byItself: true },
+    );
+    expect(Array.isArray(due)).toBe(true);
+    await expect(
+      mail.reminders?.({ from: fake.now, to: fake.now + 9 * 86_400, timeZone: "UTC" }),
+    ).rejects.toMatchObject({ status: 422 });
+    const first = due?.[0];
+    if (first) {
+      await mail.setReminderState?.(first.eventId, first.occurrence, "dismiss");
+      await mail.setReminderState?.(first.eventId, first.occurrence, "snooze", fake.now + 300);
+    }
+    await expect(mail.setReminderState?.("not-mine", 0, "dismiss")).rejects.toMatchObject({
+      status: 404,
+    });
+    expectContract(fake);
+  });
+
+  it("calendar round two: another person's ids are a 404, the same as a missing one", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    const fields = (await mail.eventEditor?.("e7"))?.fields;
+    if (!fields) throw new Error("the editor");
+    await auth.logout();
+    await auth.login("local", FAKE_ADMIN.email, FAKE_ADMIN.password);
+    const notFound = { status: 404 };
+    await expect(mail.eventEditor?.("e7")).rejects.toMatchObject(notFound);
+    await expect(mail.createEvent?.("k1", fields)).rejects.toMatchObject(notFound);
+    await expect(
+      mail.updateEvent?.("e7", { revision: "x", base: fields, fields }),
+    ).rejects.toMatchObject(notFound);
+    await expect(mail.deleteEvent?.("e7", { series: true, revision: "x" })).rejects.toMatchObject(
+      notFound,
+    );
+    await expect(mail.setReminderState?.("e7", 0, "dismiss")).rejects.toMatchObject(notFound);
+    expect(await mail.deletedEvents?.()).toEqual([]);
   });
 
   it("contacts: one person never sees another's contacts or recents", async () => {

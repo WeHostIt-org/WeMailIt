@@ -14,7 +14,11 @@
 //!   `mail_contacts_*`, `mail_contact`) in [`contacts`], their changes
 //!   (`mail_contact_create`, `_update`, `_copy`, `mail_contacts_delete`,
 //!   `_deleted`, `_restore`, `_export`) in [`contacts_write`]; the Calendar
-//!   commands (`mail_calendars`, `mail_calendar_*`) in [`calendar`].
+//!   commands (`mail_calendars`, `mail_calendar_*`) in [`calendar`], their
+//!   changes, Settings → Calendar and reminders (`mail_calendar_event_editor`,
+//!   `_create`, `_update`, `_delete`, `mail_calendar_deleted`, `_restore`,
+//!   `_settings`, `_set_settings`, `_reminders`, `_reminder_state`) in
+//!   [`calendar_write`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -24,11 +28,14 @@
 //!   error rules; it takes no path or file name.
 //! - The window commands ([`window::WINDOW_COMMANDS`]): `window_close_guard`
 //!   and `window_close`, so closing the main window asks "Discard Your
-//!   Changes?" while a contact has changes not saved, see [`window`].
+//!   Changes?" while a contact has changes not saved; and
+//!   `window_request_attention`, which flashes the taskbar button when a
+//!   reminder is due while the window is not in front; see [`window`].
 
 pub mod accounts;
 pub mod attachments;
 pub mod calendar;
+pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_write;
 pub mod error;
@@ -96,6 +103,16 @@ pub const COMMANDS: &[&str] = &[
     "mail_calendar_set_shown",
     "mail_calendar_events",
     "mail_calendar_event",
+    "mail_calendar_event_editor",
+    "mail_calendar_event_create",
+    "mail_calendar_event_update",
+    "mail_calendar_event_delete",
+    "mail_calendar_deleted",
+    "mail_calendar_restore",
+    "mail_calendar_settings",
+    "mail_calendar_set_settings",
+    "mail_calendar_reminders",
+    "mail_calendar_reminder_state",
     "account_list",
     "account_detect",
     "account_add",
@@ -107,6 +124,7 @@ pub const COMMANDS: &[&str] = &[
     "mail_save_attachment",
     "window_close_guard",
     "window_close",
+    "window_request_attention",
 ];
 
 /// Returns the engine name and version. Works also when the engine did not start.
@@ -213,6 +231,16 @@ mail_commands!(
     mail_calendar_set_shown,
     mail_calendar_events,
     mail_calendar_event,
+    mail_calendar_event_editor,
+    mail_calendar_event_create,
+    mail_calendar_event_update,
+    mail_calendar_event_delete,
+    mail_calendar_deleted,
+    mail_calendar_restore,
+    mail_calendar_settings,
+    mail_calendar_set_settings,
+    mail_calendar_reminders,
+    mail_calendar_reminder_state,
 );
 
 /// One Tauri command per account command, each a thin wrapper over
@@ -293,6 +321,26 @@ pub fn window_close(window: tauri::Window, guard: State<'_, window::CloseGuard>)
         tracing::warn!(
             code = "window_close_failed",
             "the window could not be closed"
+        );
+    }
+}
+
+/// The `window_request_attention` command (see [`window`]): a reminder is
+/// due; the main window's taskbar button flashes when it is not in front.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects the window by value.
+pub fn window_request_attention(window: tauri::Window) {
+    if window.label() != crate::MAIN_WINDOW {
+        return;
+    }
+    let focused = window.is_focused().unwrap_or(false);
+    let Some(kind) = window::attention(focused) else {
+        return;
+    };
+    if window.request_user_attention(Some(kind)).is_err() {
+        tracing::debug!(
+            code = "window_attention_failed",
+            "the taskbar button could not flash"
         );
     }
 }

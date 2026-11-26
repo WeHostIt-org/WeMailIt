@@ -740,7 +740,7 @@ pub fn check_range(
     }
 }
 
-fn range_query(query: Option<&str>) -> ApiResult<EventQuery> {
+pub(super) fn range_query(query: Option<&str>) -> ApiResult<EventQuery> {
     let (mut from, mut to, mut zone) = (None, None, None);
     let mut bad: Vec<&'static str> = Vec::new();
     for (k, v) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {

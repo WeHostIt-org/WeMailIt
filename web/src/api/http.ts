@@ -68,6 +68,16 @@ import {
   type EventRangeRequest,
   type EventRangeWire,
   type EventWire,
+  type CalendarSettingsWire,
+  type DeletedEventWire,
+  type EventChangeWire,
+  type EventDeleteRequestWire,
+  type EventDeleteWire,
+  type EventEditorWire,
+  type EventFieldsWire,
+  type EventRestoreWire,
+  type EventSaveWire,
+  type ReminderWire,
   type CompletionWire,
   type ContactCardWire,
   type ContactDeleteResultWire,
@@ -1478,6 +1488,24 @@ export interface MailExchange {
   setCalendarShown(calendarId: string, request: { shown: boolean }): Promise<Reply>;
   events(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
   event(eventId: string, options?: ReadOptions): Promise<Reply>;
+  eventEditor(eventId: string, occurrence: number | null): Promise<Reply>;
+  createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply>;
+  updateEvent(eventId: string, request: EventChangeWire): Promise<Reply>;
+  deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<Reply>;
+  deletedEvents(): Promise<Reply>;
+  restoreEvents(request: { ids: string[] }): Promise<Reply>;
+  calendarSettings(): Promise<Reply>;
+  setCalendarSettings(request: CalendarSettingsWire): Promise<Reply>;
+  reminders(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
+  setReminderState(request: ReminderStateRequestWire): Promise<Reply>;
+}
+
+/** The body of a reminder dismissed or snoozed. */
+export interface ReminderStateRequestWire {
+  eventId: string;
+  occurrence: number;
+  action: "dismiss" | "snooze";
+  until?: number | null;
 }
 
 class HttpMailExchange implements MailExchange {
@@ -1771,6 +1799,77 @@ class HttpMailExchange implements MailExchange {
       undefined,
       options,
     );
+  }
+
+  eventEditor(eventId: string, occurrence: number | null): Promise<Reply> {
+    const query = occurrence === null ? "" : `?occurrence=${String(occurrence)}`;
+    return this.http.request(
+      "GET",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}/editor${query}`,
+      "none",
+    );
+  }
+
+  createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/events`,
+      "session",
+      request,
+    );
+  }
+
+  updateEvent(eventId: string, request: EventChangeWire): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}`,
+      "session",
+      request,
+    );
+  }
+
+  deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}/delete`,
+      "session",
+      request,
+    );
+  }
+
+  deletedEvents(): Promise<Reply> {
+    return this.http.request("GET", "/mail/calendars/deleted", "none");
+  }
+
+  restoreEvents(request: { ids: string[] }): Promise<Reply> {
+    return this.http.request("POST", "/mail/calendars/deleted/restore", "session", request);
+  }
+
+  calendarSettings(): Promise<Reply> {
+    return this.http.request("GET", "/mail/calendar-settings", "none");
+  }
+
+  setCalendarSettings(request: CalendarSettingsWire): Promise<Reply> {
+    return this.http.request("PUT", "/mail/calendar-settings", "session", request);
+  }
+
+  reminders(range: EventRangeRequest, options?: ReadOptions): Promise<Reply> {
+    const query = new URLSearchParams({
+      from: String(range.from),
+      to: String(range.to),
+      timeZone: range.timeZone,
+    });
+    return this.http.request(
+      "GET",
+      `/mail/calendars/reminders?${query.toString()}`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  setReminderState(request: ReminderStateRequestWire): Promise<Reply> {
+    return this.http.request("POST", "/mail/calendars/reminders/state", "session", request);
   }
 }
 
@@ -2617,6 +2716,291 @@ export class ReplyMailClient implements MailClient {
       throw new ApiError("Unexpected event from the server", 200);
     return body as unknown as EventWire;
   }
+
+  /** GET /mail/calendars/events/{id}/editor?occurrence → 200 `EventEditorView`. */
+  async eventEditor(eventId: string, occurrence?: number | null): Promise<EventEditorWire> {
+    const reply = await this.exchange.eventEditor(eventId, occurrence ?? null);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Opening the event", this.texts, "event");
+    return editorOf(reply.body);
+  }
+
+  /** POST /mail/calendars/{id}/events `{ fields }` → 200 `EventSaveView`. */
+  async createEvent(calendarId: string, fields: EventFieldsWire): Promise<EventSaveWire> {
+    const reply = await this.exchange.createEvent(calendarId, { fields });
+    if (reply.status === 200) return eventSaveOf(reply.body);
+    throw eventWriteFailure(reply, "Saving the event", this.texts, "calendar");
+  }
+
+  /** PUT /mail/calendars/events/{id} `{ occurrence, revision, base, fields }` → 200. */
+  async updateEvent(eventId: string, change: EventChangeWire): Promise<EventSaveWire> {
+    const reply = await this.exchange.updateEvent(eventId, change);
+    if (reply.status === 200) return eventSaveOf(reply.body);
+    throw eventWriteFailure(reply, "Saving the event", this.texts, "event");
+  }
+
+  /** POST /mail/calendars/events/{id}/delete `{ occurrence, series, revision }` → 200. */
+  async deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<EventDeleteWire> {
+    const reply = await this.exchange.deleteEvent(eventId, request);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Deleting the event", this.texts, "event");
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !EVENT_DELETE_OUTCOMES.includes(body.outcome as string) ||
+      !isOptionalString(body.deletedId)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return {
+      outcome: body.outcome as EventDeleteWire["outcome"],
+      deletedId: typeof body.deletedId === "string" ? body.deletedId : null,
+      current: isObject(body.current) ? editorOf(body.current) : null,
+    };
+  }
+
+  /** GET /mail/calendars/deleted → 200 `{ items }`. */
+  async deletedEvents(): Promise<DeletedEventWire[]> {
+    const reply = await this.exchange.deletedEvents();
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading Recently Deleted", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.items : null);
+    if (
+      !list?.every(
+        (d) =>
+          typeof d.id === "string" &&
+          typeof d.summary === "string" &&
+          typeof d.start === "number" &&
+          typeof d.allDay === "boolean" &&
+          typeof d.calendarId === "string" &&
+          typeof d.calendarName === "string" &&
+          typeof d.deletedAt === "number" &&
+          isOptionalString(d.startDate),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list as unknown as DeletedEventWire[];
+  }
+
+  /** POST /mail/calendars/deleted/restore `{ ids }` → 200 `{ results }`. */
+  async restoreEvents(ids: string[]): Promise<EventRestoreWire[]> {
+    const reply = await this.exchange.restoreEvents({ ids });
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Restoring events", this.texts, "deleted");
+    const list = objects(isObject(reply.body) ? reply.body.results : null);
+    if (
+      !list?.every(
+        (r) =>
+          typeof r.id === "string" &&
+          EVENT_RESTORE_OUTCOMES.includes(r.outcome as string) &&
+          isOptionalString(r.eventId),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((r) => ({
+      id: r.id as string,
+      outcome: r.outcome as EventRestoreWire["outcome"],
+      eventId: typeof r.eventId === "string" ? r.eventId : null,
+    }));
+  }
+
+  /** GET /mail/calendar-settings → 200 `CalendarSettingsView`. */
+  async calendarSettings(): Promise<CalendarSettingsWire> {
+    const reply = await this.exchange.calendarSettings();
+    if (reply.status !== 200)
+      throw calendarFailure(reply, "Loading Settings → Calendar", this.texts);
+    return calendarSettingsOf(reply.body);
+  }
+
+  /** PUT /mail/calendar-settings → 200 `CalendarSettingsView`. */
+  async setCalendarSettings(settings: CalendarSettingsWire): Promise<CalendarSettingsWire> {
+    const reply = await this.exchange.setCalendarSettings(settings);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Saving Settings → Calendar", this.texts, "settings");
+    return calendarSettingsOf(reply.body);
+  }
+
+  /** GET /mail/calendars/reminders?from&to&timeZone → 200 `{ items }`. */
+  async reminders(range: EventRangeRequest, options?: ReadOptions): Promise<ReminderWire[]> {
+    const reply = await this.exchange.reminders(range, options);
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading reminders", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.items : null);
+    if (
+      !list?.every(
+        (r) =>
+          typeof r.key === "string" &&
+          typeof r.eventId === "string" &&
+          typeof r.occurrence === "number" &&
+          typeof r.summary === "string" &&
+          typeof r.location === "string" &&
+          typeof r.calendarName === "string" &&
+          typeof r.start === "number" &&
+          typeof r.end === "number" &&
+          typeof r.alarmAt === "number" &&
+          typeof r.allDay === "boolean" &&
+          typeof r.snoozed === "boolean",
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list as unknown as ReminderWire[];
+  }
+
+  /** POST /mail/calendars/reminders/state → 204. */
+  async setReminderState(
+    eventId: string,
+    occurrence: number,
+    action: "dismiss" | "snooze",
+    until?: number | null,
+  ): Promise<void> {
+    const reply = await this.exchange.setReminderState({
+      eventId,
+      occurrence,
+      action,
+      ...(action === "snooze" ? { until: until ?? null } : {}),
+    });
+    if (reply.status !== 204 && reply.status !== 200)
+      throw eventWriteFailure(reply, "Saving the reminder", this.texts, "event");
+  }
+}
+
+const EVENT_DELETE_OUTCOMES = ["deleted", "changed", "gone", "unavailable", "copy_not_kept"];
+const EVENT_RESTORE_OUTCOMES = ["restored", "exists", "calendar_gone", "unavailable", "not_tried"];
+const EDITOR_SCOPES = ["single", "series", "occurrence"];
+
+function isOptionalString(v: unknown): boolean {
+  return v === undefined || v === null || typeof v === "string";
+}
+
+function isEventFields(f: unknown): boolean {
+  return (
+    isObject(f) &&
+    typeof f.summary === "string" &&
+    typeof f.location === "string" &&
+    typeof f.description === "string" &&
+    typeof f.allDay === "boolean" &&
+    typeof f.startDate === "string" &&
+    typeof f.startTime === "string" &&
+    typeof f.endDate === "string" &&
+    typeof f.endTime === "string" &&
+    isOptionalString(f.startZone) &&
+    isOptionalString(f.endZone) &&
+    isObject(f.repeat) &&
+    ["none", "kept", "rule"].includes(f.repeat.kind as string) &&
+    (f.reminder === null || f.reminder === undefined || typeof f.reminder === "number") &&
+    typeof f.free === "boolean"
+  );
+}
+
+/** An `EventEditorView`, checked on its shape (fields filled to the full shape). */
+function editorOf(body: unknown): EventEditorWire {
+  if (
+    !isObject(body) ||
+    typeof body.eventId !== "string" ||
+    typeof body.calendarId !== "string" ||
+    typeof body.calendarName !== "string" ||
+    !EDITOR_SCOPES.includes(body.scope as string) ||
+    typeof body.editable !== "boolean" ||
+    !Array.isArray(body.locked) ||
+    !(body.fields === undefined || body.fields === null || isEventFields(body.fields))
+  )
+    throw new ApiError("Unexpected event from the server", 200);
+  const e = body as unknown as EventEditorWire;
+  return {
+    ...e,
+    fields: e.fields
+      ? {
+          ...e.fields,
+          startZone: e.fields.startZone ?? null,
+          endZone: e.fields.endZone ?? null,
+          reminder: e.fields.reminder ?? null,
+        }
+      : null,
+    occurrence: typeof e.occurrence === "number" ? e.occurrence : null,
+    revision: typeof e.revision === "string" ? e.revision : null,
+    changedDays: Array.isArray(e.changedDays) ? e.changedDays : [],
+    removedDays: typeof e.removedDays === "number" ? e.removedDays : 0,
+  };
+}
+
+function eventSaveOf(body: unknown): EventSaveWire {
+  if (
+    !isObject(body) ||
+    !["saved", "changed", "gone"].includes(body.outcome as string) ||
+    typeof body.kept !== "boolean" ||
+    !isOptionalString(body.eventId)
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return {
+    outcome: body.outcome as EventSaveWire["outcome"],
+    eventId: typeof body.eventId === "string" ? body.eventId : null,
+    kept: body.kept,
+    current: isObject(body.current) ? editorOf(body.current) : null,
+  };
+}
+
+function calendarSettingsOf(body: unknown): CalendarSettingsWire {
+  if (
+    !isObject(body) ||
+    !["none", "day_before", "on_the_day"].includes(body.allDayReminder as string) ||
+    !["auto", "monday", "sunday", "saturday"].includes(body.weekStart as string) ||
+    !["last", "day", "work_week", "week", "month", "agenda"].includes(body.openIn as string) ||
+    typeof body.systemNotifications !== "boolean" ||
+    typeof body.sound !== "boolean" ||
+    !Array.isArray(body.workDays) ||
+    typeof body.workStart !== "string" ||
+    typeof body.workEnd !== "string"
+  )
+    throw new ApiError("Unexpected settings from the server", 200);
+  const s = body as unknown as CalendarSettingsWire;
+  return {
+    ...s,
+    timedReminder: typeof s.timedReminder === "number" ? s.timedReminder : null,
+    timeZone: typeof s.timeZone === "string" ? s.timeZone : null,
+  };
+}
+
+/** A failed calendar change as an `ApiError` whose message can be shown as it is. */
+function eventWriteFailure(
+  reply: Reply,
+  action: string,
+  texts: MailTexts,
+  what: "calendar" | "event" | "deleted" | "settings",
+): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "validation_failed")
+    return new FieldsError(
+      "Some fields need attention. Nothing was saved.",
+      422,
+      code,
+      errorFields(reply.body),
+    );
+  if (reply.status === 422 && code === "mail_action_refused") {
+    // WeMailIt's own fixed text (never the mail server's).
+    const message =
+      isObject(reply.body) && typeof reply.body.message === "string"
+        ? reply.body.message
+        : "WeMailIt cannot change this event safely. Nothing was changed.";
+    return new ApiError(message, 422, code);
+  }
+  if (reply.status === 404)
+    return new ApiError(
+      what === "calendar"
+        ? "This calendar is no longer available. Sync calendars to bring the list up to date."
+        : what === "deleted"
+          ? "This copy is no longer under Recently Deleted."
+          : "This event is no longer in the calendar. It may have been changed or removed on the server.",
+      404,
+      code,
+    );
+  if (reply.status === 413)
+    return new ApiError("This event is larger than WeMailIt saves.", 413, code);
+  if (reply.status === 429 && code === "rate_limited")
+    return new ApiError(
+      "Many events were changed in a short while. Wait a moment and try again.",
+      429,
+      code,
+    );
+  if (reply.status === 429)
+    return new ApiError("The calendar is being synced. Wait a moment and try again.", 429, code);
+  return calendarFailure(reply, action, texts);
 }
 
 /** `403 forbidden` on the calendars: a recovery or single sign-on session cannot open mail. */

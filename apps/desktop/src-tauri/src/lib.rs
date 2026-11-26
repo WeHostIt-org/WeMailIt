@@ -254,6 +254,16 @@ pub fn run() -> ExitCode {
             commands::mail_calendar_set_shown,
             commands::mail_calendar_events,
             commands::mail_calendar_event,
+            commands::mail_calendar_event_editor,
+            commands::mail_calendar_event_create,
+            commands::mail_calendar_event_update,
+            commands::mail_calendar_event_delete,
+            commands::mail_calendar_deleted,
+            commands::mail_calendar_restore,
+            commands::mail_calendar_settings,
+            commands::mail_calendar_set_settings,
+            commands::mail_calendar_reminders,
+            commands::mail_calendar_reminder_state,
             commands::account_list,
             commands::account_detect,
             commands::account_add,
@@ -265,6 +275,7 @@ pub fn run() -> ExitCode {
             commands::mail_save_attachment,
             commands::window_close_guard,
             commands::window_close,
+            commands::window_request_attention,
         ])
         // Closing the main window while the page has a contact with changes
         // not saved: held, and the page asks "Discard Your Changes?"

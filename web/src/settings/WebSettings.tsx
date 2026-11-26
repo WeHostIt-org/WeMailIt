@@ -11,6 +11,7 @@ import type { SessionMethod } from "../api/types.ts";
 import { AccountMenu } from "../shell/AccountMenu.tsx";
 import type { AccountProps } from "../shell/TopBar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
+import { CalendarSettingsPage, type CalendarSettingsPageProps } from "./CalendarSettingsPage.tsx";
 import { FiltersPage } from "./FiltersPage.tsx";
 import type { FiltersClient } from "./filtersModel.ts";
 import { useLeaveGuard } from "./leaveGuard.tsx";
@@ -18,11 +19,12 @@ import { MailSettingsPage } from "./MailSettingsPage.tsx";
 import { VacationLaterPage } from "./VacationLaterPage.tsx";
 import type { SyncSettingsClient } from "./syncSettings.ts";
 
-type Page = "mail" | "filters" | "vacation";
+type Page = "mail" | "filters" | "calendar" | "vacation";
 
 const NAV: { page: Page; icon: IconName; label: string; later?: boolean }[] = [
   { page: "mail", icon: "refresh", label: "Mail" },
   { page: "filters", icon: "filter", label: "Filters" },
+  { page: "calendar", icon: "calendar", label: "Calendar" },
   // Not part of this round: a page that says so (design/mockups/filters.html, view 7).
   { page: "vacation", icon: "away", label: "Vacation Reply", later: true },
 ];
@@ -39,6 +41,10 @@ export interface WebSettingsProps {
   account?: AccountProps | undefined;
   /** After the sync choice was saved. */
   onSaved?: (() => void) | undefined;
+  /** Settings → Calendar; without it there is no Calendar page. */
+  calendar?: CalendarSettingsPageProps["client"] | null | undefined;
+  /** After Settings → Calendar was saved. */
+  onCalendarSaved?: (() => void) | undefined;
 }
 
 export function WebSettings({
@@ -48,10 +54,18 @@ export function WebSettings({
   onBack,
   account,
   onSaved,
+  calendar,
+  onCalendarSaved,
 }: WebSettingsProps) {
   const [page, setPage] = useState<Page>("mail");
   const shown =
-    page === "filters" && filters ? "filters" : page === "vacation" ? "vacation" : "mail";
+    page === "filters" && filters
+      ? "filters"
+      : page === "calendar" && calendar
+        ? "calendar"
+        : page === "vacation"
+          ? "vacation"
+          : "mail";
   // Unsaved changes in the rule editor: every way out of the page asks first.
   const leave = useLeaveGuard();
   const menu: AccountProps | undefined = account && {
@@ -89,7 +103,9 @@ export function WebSettings({
           <nav className="desktop-settings__nav admin-nav" aria-label="Settings">
             <p className="sub-head">Settings</p>
             <ul>
-              {NAV.filter((n) => n.page !== "filters" || filters).map((n) => (
+              {NAV.filter(
+                (n) => (n.page !== "filters" || filters) && (n.page !== "calendar" || calendar),
+              ).map((n) => (
                 <li key={n.page}>
                   <button
                     type="button"
@@ -118,6 +134,8 @@ export function WebSettings({
                 onDirtyChange={leave.onDirtyChange}
                 guardUnload
               />
+            ) : shown === "calendar" && calendar ? (
+              <CalendarSettingsPage client={calendar} app="web" onSaved={onCalendarSaved} />
             ) : shown === "vacation" ? (
               <VacationLaterPage />
             ) : (

@@ -14,12 +14,26 @@ import { createPortal } from "react-dom";
 
 import {
   ApiError,
+  type CalendarSettingsWire,
   type CalendarSyncWire,
   type CalendarWire,
+  type EventEditorWire,
+  type EventFieldsWire,
   type EventRangeWire,
   type EventWire,
   type OccurrenceWire,
 } from "../api/types.ts";
+import {
+  DeleteEventDialog,
+  EventEditor,
+  NoticeDialog,
+  RecentlyDeletedDialog,
+  RepeatQuestion,
+  type WritableCalendar,
+} from "./CalendarWrite.tsx";
+import { writeErrorText } from "./writeHelpers.ts";
+import { defaultStart, knownZone, newEventFields, occurrenceNumber } from "./eventEdit.ts";
+import { realOf, shownDate, shownOccurrences } from "./shownZone.ts";
 import { isTauri } from "../engine.ts";
 import type { CalendarStatusInfo } from "../shell/StatusBar.tsx";
 import type { DrawerButton } from "../shell/TopBar.tsx";
@@ -53,6 +67,7 @@ import {
   viewerZone,
   VIEWS,
   weekStartOf,
+  workHoursOf,
   type CalView,
   type PhoneView,
   type Range,
@@ -109,6 +124,14 @@ export interface CalendarViewProps {
   recentlyUsed?: () => boolean;
   /** What the status bar says while Calendar is shown. */
   onStatus?: ((status: CalendarStatusInfo | null) => void) | undefined;
+  /** An event being edited has changes not saved (its title), or none (null). */
+  onDraft?: ((draft: { name: string } | null) => void) | undefined;
+  /** Counted up by "Discard Changes" outside the window: the editor closes. */
+  discard?: number;
+  /** Open this occurrence (a reminder's Open), counted by `n`. */
+  show?: { eventId: string; occurrence: number; start: number; n: number } | null;
+  /** Counted up when Settings → Calendar was saved: the settings are read again. */
+  settingsRev?: number;
   /** Tests: the clock, the week's first day (0 = Sunday), 12-hour times, the zone. */
   now?: () => Date;
   weekStart?: number;
@@ -120,6 +143,24 @@ export interface CalendarViewProps {
   giveUpMs?: number;
   syncAfterMs?: number;
 }
+
+/** Settings → Calendar's Week Starts On (null: as the locale has it). */
+const WEEK_STARTS: Record<CalendarSettingsWire["weekStart"], number | null> = {
+  auto: null,
+  monday: 1,
+  sunday: 0,
+  saturday: 6,
+};
+
+/** Settings → Calendar's Open Calendar In, as a view (null: the last one used). */
+const OPEN_IN: Record<CalendarSettingsWire["openIn"], CalView | null> = {
+  last: null,
+  day: "day",
+  work_week: "workweek",
+  week: "week",
+  month: "month",
+  agenda: "agenda",
+};
 
 /** How a list of accounts is synced: every one, the ones due, or only follow running ones. */
 type SyncMode = "force" | "due" | "follow";
@@ -140,6 +181,23 @@ interface Open {
   occ: OccurrenceWire;
   focusId: string;
 }
+
+/** Round two: where making, changing or deleting an event stands. */
+type WriteStep =
+  /** "Change (or Delete) A Repeating Event": this day or the series. */
+  | { kind: "ask"; action: "change" | "delete"; occ: OccurrenceWire }
+  /** The editor: an event read for editing, or a new one (`editor` null). */
+  | {
+      kind: "edit";
+      editor: EventEditorWire | null;
+      initial?: EventFieldsWire;
+      calendarId?: string;
+      n: number;
+    }
+  /** "Delete X?" for an event that does not repeat. */
+  | { kind: "delete"; occ: OccurrenceWire; editor: EventEditorWire }
+  | { kind: "notice"; title: string; text: string }
+  | { kind: "deleted" };
 
 /** What survives the window being closed and opened again (Settings and back). */
 interface Remembered {
@@ -206,13 +264,15 @@ function useEvents(
   range: { from: Date; to: Date } | null,
   zone: string,
   rev: { n: number; byItself: boolean },
+  /** The zone shown when it is not this device's: the range's days are its days. */
+  shown: string | null = null,
 ): Events & { loading: boolean } {
-  const rangeKey = range ? `${String(unix(range.from))}-${String(unix(range.to))}-${zone}` : "";
+  const from = range ? realOf(range.from, shown) : 0;
+  const to = range ? realOf(range.to, shown) : 0;
+  const rangeKey = range ? `${String(from)}-${String(to)}-${zone}` : "";
   const [state, setState] = useState<Events>({ rangeKey: "", data: null, error: null });
   const [answered, setAnswered] = useState("");
   const wanted = useRef("");
-  const from = range ? unix(range.from) : 0;
-  const to = range ? unix(range.to) : 0;
   const reqKey = `${rangeKey}#${String(rev.n)}`;
   const byItself = rev.byItself;
   useEffect(() => {
@@ -261,6 +321,10 @@ export function CalendarView({
   visible = true,
   recentlyUsed,
   onStatus,
+  onDraft,
+  discard = 0,
+  show,
+  settingsRev = 0,
   now: nowOf = () => new Date(),
   weekStart: weekStartProp,
   hour12: hour12Prop,
@@ -272,10 +336,50 @@ export function CalendarView({
   syncAfterMs = SYNC_AFTER_MS,
 }: CalendarViewProps) {
   const memory = rememberedOf(client);
-  const weekStart = useMemo(() => weekStartProp ?? weekStartOf(), [weekStartProp]);
+  const writer = client.write;
+  // Settings → Calendar (round two): read when the window is shown, and after a save.
+  const [settings, setSettings] = useState<CalendarSettingsWire | null>(null);
+  useEffect(() => {
+    if (!writer || !visible) return;
+    let live = true;
+    writer.calendarSettings().then(
+      (s) => {
+        if (live) setSettings(s);
+      },
+      // The window works with its own defaults when the settings cannot be read.
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [writer, visible, settingsRev]);
+  const settingsWeekStart = settings ? WEEK_STARTS[settings.weekStart] : null;
+  const weekStart = useMemo(
+    () => weekStartProp ?? settingsWeekStart ?? weekStartOf(),
+    [weekStartProp, settingsWeekStart],
+  );
+  const workDaysKey = (settings?.workDays ?? []).join(",");
+  const workDays = useMemo(
+    () =>
+      workDaysKey === ""
+        ? [1, 2, 3, 4, 5]
+        : workDaysKey.split(",").map((d) => ["SU", "MO", "TU", "WE", "TH", "FR", "SA"].indexOf(d)),
+    [workDaysKey],
+  );
+  // Settings → Calendar → Work Hours: the hours outside them are shaded in the time grids.
+  const workHours = useMemo(
+    () => workHoursOf(settings?.workStart, settings?.workEnd),
+    [settings?.workStart, settings?.workEnd],
+  );
   const hour12 = useMemo(() => hour12Prop ?? hour12Of(), [hour12Prop]);
-  const zone = useMemo(() => zoneProp ?? viewerZone(), [zoneProp]);
-  const [now, setNow] = useState(nowOf);
+  const deviceZone = useMemo(() => zoneProp ?? viewerZone(), [zoneProp]);
+  // Settings → Calendar → Time Zone: the days and hours shown are that zone's (and new
+  // events are made in it); without one, this device's.
+  const shown = settings?.timeZone && knownZone(settings.timeZone) ? settings.timeZone : null;
+  const zone = shown ?? deviceZone;
+  const [realNow, setNow] = useState(nowOf);
+  const now = useMemo(() => shownDate(unix(realNow), shown), [realNow, shown]);
+  const shownNow = () => shownDate(unix(nowOf()), shown);
   const today = startOfDay(now);
 
   const [load, setLoad] = useState<Load>({ kind: "loading" });
@@ -296,6 +400,17 @@ export function CalendarView({
       "agenda",
     ),
   );
+  // Open Calendar In: applied once, when the settings are first read.
+  const [openInDone, setOpenInDone] = useState(false);
+  if (settings && !openInDone) {
+    setOpenInDone(true);
+    const v = OPEN_IN[settings.openIn];
+    if (v) {
+      setViewState(v);
+      const p = PHONE_VIEWS.find((x) => x.id === v);
+      if (p) setPhoneViewState(p.id);
+    }
+  }
   const [anchor, setAnchorState] = useState<Date>(() => fromDayKey(memory.anchor) ?? today);
   const [miniMonth, setMiniMonth] = useState<Date>(anchor);
   const [rev, setRev] = useState({ n: 0, byItself: false });
@@ -713,11 +828,11 @@ export function CalendarView({
 
   const current: CalView = phone ? (phoneView === "month" ? "month" : phoneView) : view;
   const range: Range = useMemo(
-    () => rangeOf(current, anchor, weekStart),
-    [current, anchor, weekStart],
+    () => rangeOf(current, anchor, weekStart, workDays),
+    [current, anchor, weekStart, workDays],
   );
   const anyCalendars = calendars.length > 0;
-  const events = useEvents(client, anyCalendars ? range : null, zone, rev);
+  const events = useEvents(client, anyCalendars ? range : null, zone, rev, shown);
   // The server is busy with other range questions (429): what is shown stays, and the
   // days are asked for again a little later (by itself).
   const rangeError = events.error;
@@ -734,8 +849,11 @@ export function CalendarView({
   // A calendar unticked leaves at once, before the days are read again.
   const occs = useMemo(
     () =>
-      (events.data?.occurrences ?? []).filter((o) => cals.get(o.calendarId)?.cal.shown !== false),
-    [events.data, cals],
+      shownOccurrences(
+        (events.data?.occurrences ?? []).filter((o) => cals.get(o.calendarId)?.cal.shown !== false),
+        shown,
+      ),
+    [events.data, cals, shown],
   );
 
   // The month picker's dots: from the range shown when it covers the picker's month,
@@ -747,15 +865,19 @@ export function CalendarView({
     anyCalendars && !miniCovered ? { from: miniRange.from, to: miniRange.to } : null,
     zone,
     rev,
+    shown,
   );
   const busyDays = useMemo(() => {
     const data = miniCovered ? events.data : miniEvents.data;
     if (!data) return null;
     const set = new Set<string>();
-    const list = data.occurrences.filter((o) => cals.get(o.calendarId)?.cal.shown !== false);
+    const list = shownOccurrences(
+      data.occurrences.filter((o) => cals.get(o.calendarId)?.cal.shown !== false),
+      shown,
+    );
     for (const d of miniRange.days) if (eventsOn(list, d).length > 0) set.add(dayKey(d));
     return set;
-  }, [miniCovered, events.data, miniEvents.data, miniRange, cals]);
+  }, [miniCovered, events.data, miniEvents.data, miniRange, cals, shown]);
 
   const setView = (v: CalView) => {
     setViewState(v);
@@ -772,7 +894,7 @@ export function CalendarView({
     setFocusId(null);
   };
   const goToday = () => {
-    setAnchor(nowOf());
+    setAnchor(shownNow());
     setFocusId(null);
   };
   const openDay = (d: Date) => {
@@ -869,7 +991,8 @@ export function CalendarView({
     if (back) setFocusAsk((a) => ({ id: back, n: (a?.n ?? 0) + 1 }));
   };
   useEffect(() => {
-    if (!open || !focusHeading.current) return;
+    // A reminder's Open ("#show") moves to the details too.
+    if (!open || (!focusHeading.current && !open.focusId.endsWith("#show"))) return;
     focusHeading.current = false;
     headingRef.current?.focus();
   }, [open]);
@@ -882,6 +1005,299 @@ export function CalendarView({
     );
     el?.focus();
   }, [focusAsk]);
+
+  // ---------------------------------------------------------------- round two: writing
+
+  const [writeStep, setStep] = useState<WriteStep | null>(null);
+  const [stepBusy, setStepBusy] = useState(false);
+  const [toast, setToast] = useState<{ text: string; deleted: boolean } | null>(null);
+  const [draft, setDraftState] = useState<string | null>(null);
+  const setDraft = useCallback((name: string | null) => {
+    setDraftState(name);
+  }, []);
+  useEffect(() => {
+    onDraft?.(draft === null ? null : { name: draft });
+  }, [draft, onDraft]);
+  // Closing the browser tab with a changed event: the browser's own question.
+  useEffect(() => {
+    if (draft === null) return;
+    const ask = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", ask);
+    return () => {
+      window.removeEventListener("beforeunload", ask);
+    };
+  }, [draft]);
+  // "Discard Changes" outside the window (Settings, signing out…): the editor closes.
+  const [discardSeen, setDiscardSeen] = useState(discard);
+  if (discardSeen !== discard) {
+    setDiscardSeen(discard);
+    if (writeStep?.kind === "edit") setStep(null);
+    setDraftState(null);
+  }
+  const writable: WritableCalendar[] = useMemo(
+    () =>
+      accounts.flatMap((a) =>
+        a.calendars
+          .filter((c) => !c.readOnly && c.shown)
+          .map((c) => ({ id: c.id, name: c.name, email: a.email, colorIndex: c.colorIndex })),
+      ),
+    [accounts],
+  );
+  const reload = () => {
+    setRev((r) => ({ n: r.n + 1, byItself: false }));
+  };
+  const say = (text: string, deleted = false) => {
+    setLive(text);
+    setToast({ text, deleted });
+  };
+
+  /** The editor of `occ`: the series (`series`) or this day only. */
+  const editorFor = async (occ: OccurrenceWire, series: boolean): Promise<EventEditorWire> => {
+    if (!writer) throw new Error("Calendar changes are not available here.");
+    if (occ.changed) {
+      const own = await writer.eventEditor(occ.eventId);
+      if (series && own.seriesEventId) return writer.eventEditor(own.seriesEventId);
+      return own;
+    }
+    const n = occurrenceNumber(occ);
+    if (occ.repeats && !series && n !== null) return writer.eventEditor(occ.eventId, n);
+    return writer.eventEditor(occ.eventId);
+  };
+  const failed = (title: string, e: unknown) => {
+    if (e instanceof ApiError && e.status === 404) {
+      reload();
+      setStep({
+        kind: "notice",
+        title: "This Event Is No Longer Here",
+        text: "It was removed on the mail server, or its calendar was hidden. Nothing was changed.",
+      });
+      return;
+    }
+    setStep({ kind: "notice", title, text: writeErrorText(e) });
+  };
+  const openEditor = async (occ: OccurrenceWire, series: boolean) => {
+    setStepBusy(true);
+    try {
+      const editor = await editorFor(occ, series);
+      if (!editor.editable || !editor.fields)
+        setStep({
+          kind: "notice",
+          title: "This Event Cannot Be Changed Here",
+          text: editor.reason ?? "WeMailIt cannot change this event.",
+        });
+      else setStep({ kind: "edit", editor, n: Date.now() });
+    } catch (e) {
+      failed("The Event Cannot Be Opened", e);
+    } finally {
+      setStepBusy(false);
+    }
+  };
+  const repeating = (o: OccurrenceWire) => o.repeats || o.changed;
+  /**
+   * A changed day whose series is not stored with it (an invitation to one day of someone
+   * else's series): its own editor, as a single event; null for any other occurrence.
+   * There is no series to ask about, so no "This Event Only" question.
+   */
+  const loneChangedDay = async (occ: OccurrenceWire): Promise<EventEditorWire | null> => {
+    if (!occ.changed || !writer) return null;
+    const own = await writer.eventEditor(occ.eventId);
+    return own.seriesEventId ? null : own;
+  };
+  const startEdit = async (occ: OccurrenceWire) => {
+    if (!repeating(occ)) {
+      void openEditor(occ, false);
+      return;
+    }
+    if (occ.changed) {
+      setStepBusy(true);
+      try {
+        const own = await loneChangedDay(occ);
+        if (own) {
+          if (!own.editable || !own.fields)
+            setStep({
+              kind: "notice",
+              title: "This Event Cannot Be Changed Here",
+              text: own.reason ?? "WeMailIt cannot change this event.",
+            });
+          else setStep({ kind: "edit", editor: own, n: Date.now() });
+          return;
+        }
+      } catch (e) {
+        failed("The Event Cannot Be Opened", e);
+        return;
+      } finally {
+        setStepBusy(false);
+      }
+    }
+    setStep({ kind: "ask", action: "change", occ });
+  };
+  const startDelete = async (occ: OccurrenceWire) => {
+    let lone: EventEditorWire | null = null;
+    if (occ.changed) {
+      setStepBusy(true);
+      try {
+        lone = await loneChangedDay(occ);
+      } catch (e) {
+        failed("The Event Cannot Be Deleted", e);
+        return;
+      } finally {
+        setStepBusy(false);
+      }
+    }
+    if (repeating(occ) && !lone) {
+      setStep({ kind: "ask", action: "delete", occ });
+      return;
+    }
+    setStepBusy(true);
+    try {
+      const editor = lone ?? (await editorFor(occ, false));
+      if (!editor.editable)
+        setStep({
+          kind: "notice",
+          title: "This Event Cannot Be Deleted Here",
+          text: editor.reason ?? "WeMailIt cannot delete this event.",
+        });
+      else setStep({ kind: "delete", occ, editor });
+    } catch (e) {
+      failed("The Event Cannot Be Deleted", e);
+    } finally {
+      setStepBusy(false);
+    }
+  };
+  const doDelete = async (
+    occ: OccurrenceWire,
+    series: boolean,
+    known: EventEditorWire | null,
+  ): Promise<void> => {
+    if (!writer) return;
+    setStepBusy(true);
+    const name = clean(occ.summary) || "No Title";
+    try {
+      const editor = known ?? (await editorFor(occ, series));
+      if (!editor.editable) {
+        setStep({
+          kind: "notice",
+          title: "This Event Cannot Be Deleted Here",
+          text: editor.reason ?? "WeMailIt cannot delete this event.",
+        });
+        return;
+      }
+      const oneDay = repeating(occ) && !series;
+      const n = occurrenceNumber(occ);
+      const result = await writer.deleteEvent(editor.eventId, {
+        occurrence: oneDay && !occ.changed ? n : null,
+        series: !oneDay,
+        revision: editor.revision ?? "",
+      });
+      reload();
+      if (result.outcome === "deleted") {
+        setStep(null);
+        if (open?.occ.eventId === occ.eventId || (series && open?.occ.key === occ.key))
+          setOpen(null);
+        say(
+          oneDay
+            ? `Deleted “${name}” on ${longDate(new Date(occ.start * 1000))} from its series.`
+            : `Deleted “${name}”. WeMailIt keeps a copy for 30 days under Recently Deleted.`,
+          !oneDay,
+        );
+      } else if (result.outcome === "changed")
+        setStep({
+          kind: "notice",
+          title: `${name} Was Changed Elsewhere`,
+          text: "It was changed on the mail server after you opened it, so it was not deleted. Look at it again, then delete it if you still want to.",
+        });
+      else if (result.outcome === "gone") {
+        setOpen(null);
+        setStep({
+          kind: "notice",
+          title: `${name} Is Already Gone`,
+          text: "It had already been removed on the mail server.",
+        });
+      } else if (result.outcome === "unavailable")
+        setStep({
+          kind: "notice",
+          title: "The Mail Server Did Not Answer",
+          text: `WeMailIt cannot tell whether “${name}” was deleted. A copy is kept under Recently Deleted; the next sync shows whether it is still in the calendar.`,
+        });
+      else
+        setStep({
+          kind: "notice",
+          title: "Nothing Was Deleted",
+          text: `WeMailIt could not keep a copy of “${name}” under Recently Deleted (it is full), so the event was not deleted.`,
+        });
+    } catch (e) {
+      failed("The Event Was Not Deleted", e);
+    } finally {
+      setStepBusy(false);
+    }
+  };
+  const newEvent = (day?: Date) => {
+    if (!writer || writable.length === 0) return;
+    const newZone = settings?.timeZone ?? zone;
+    const base = day ?? (anchor >= range.from && anchor < range.to ? anchor : today);
+    const at = defaultStart(dayKey(base), Math.floor(nowOf().getTime() / 1000), newZone);
+    setStep({
+      kind: "edit",
+      editor: null,
+      initial: newEventFields(at, newZone, settings),
+      calendarId: writable[0]?.id ?? "",
+      n: Date.now(),
+    });
+  };
+  const saved = (result: { eventId?: string | null; kept: boolean }, fields: EventFieldsWire) => {
+    const name = clean(fields.summary) || "No Title";
+    const editing = writeStep?.kind === "edit" ? writeStep.editor : null;
+    setStep(null);
+    setDraftState(null);
+    reload();
+    if (open && result.eventId !== open.occ.eventId) setOpen(null);
+    say(
+      result.kept
+        ? `Saved “${name}” on the mail server.`
+        : `Saved “${name}” on the mail server. It shows here after the next sync.`,
+    );
+    // A new event: its days are shown.
+    if (!editing) {
+      const day = fromDayKey(fields.startDate);
+      if (day && (day < range.from || day >= range.to)) setAnchor(day);
+    }
+  };
+  // The toast leaves after a while.
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => {
+      setToast(null);
+    }, 8000);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [toast]);
+
+  // A reminder's Open: its day is shown, and the event opened once the days are read.
+  const [showSeen, setShowSeen] = useState(0);
+  const [pendingShow, setPendingShow] = useState<{ eventId: string; occurrence: number } | null>(
+    null,
+  );
+  if (show && show.n !== showSeen) {
+    setShowSeen(show.n);
+    setPendingShow({ eventId: show.eventId, occurrence: show.occurrence });
+    setAnchor(shownDate(show.start, shown));
+  }
+  // Once the days are read, the event is opened (during render: state of this view only).
+  if (pendingShow && events.data) {
+    const key = `${pendingShow.eventId}@${String(pendingShow.occurrence)}`;
+    const occ =
+      occs.find((o) => o.key === key) ?? occs.find((o) => o.eventId === pendingShow.eventId);
+    if (occ) {
+      const id = `${occ.key}#show`;
+      setPendingShow(null);
+      setGone(false);
+      setFocusId(id);
+      setOpen({ occ, focusId: id });
+    }
+  }
 
   // ---------------------------------------------------------------- keys
 
@@ -962,6 +1378,11 @@ export function CalendarView({
     if (e.key === "t" || e.key === "T") {
       e.preventDefault();
       goToday();
+      return;
+    }
+    if ((e.key === "n" || e.key === "N") && writer && writable.length > 0 && online && !phone) {
+      e.preventDefault();
+      newEvent();
       return;
     }
     if (!phone && /^[1-5]$/.test(e.key)) {
@@ -1108,6 +1529,19 @@ export function CalendarView({
         onShown={setShown}
         idBase={idBase}
       />
+      {writer && found && anyCalendars && (
+        <button
+          type="button"
+          className="btn btn-ghost cal-deleted-btn"
+          onClick={() => {
+            setStep({ kind: "deleted" });
+            onPaneChosen?.();
+          }}
+        >
+          <Icon name="trash" size="sm" />
+          Recently Deleted Events
+        </button>
+      )}
     </nav>
   );
   const drawerPane =
@@ -1336,7 +1770,8 @@ export function CalendarView({
   const body = (() => {
     if (noneShown) return noneShown;
     if (eventsFailed) return failedBox;
-    const weekend = (d: Date) => d.getDay() === 0 || d.getDay() === 6;
+    // Days off (Settings → Calendar → Work Week) are shaded all day.
+    const weekend = (d: Date) => !workDays.includes(d.getDay());
     if (current === "agenda") {
       if (loadingFirst) return loadingBox;
       if (!range.days.some((d) => eventsOn(occs, d).length > 0)) return agendaEmpty(range.days);
@@ -1424,6 +1859,7 @@ export function CalendarView({
         now={now}
         hour12={hour12}
         weekend={weekend}
+        workHours={workHours}
         buttons={buttons}
         scrollRef={scrollRef}
         onDayHeading={range.days.length > 1 ? openDay : undefined}
@@ -1434,6 +1870,41 @@ export function CalendarView({
     );
   })();
 
+  const why = openOcc ? notChangeable(openOcc, shownDetails?.event ?? null, online) : null;
+  const actions =
+    openOcc && writer ? (
+      <div className="det-acts">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={why !== null || stepBusy}
+          aria-describedby={why ? `${headingId}-why` : undefined}
+          onClick={() => {
+            void startEdit(openOcc);
+          }}
+        >
+          <Icon name="pen" size="sm" />
+          Edit
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={why !== null || stepBusy}
+          aria-describedby={why ? `${headingId}-why` : undefined}
+          onClick={() => {
+            void startDelete(openOcc);
+          }}
+        >
+          <Icon name="trash" size="sm" />
+          Delete
+        </button>
+        {why && (
+          <p className="help" id={`${headingId}-why`}>
+            {why}
+          </p>
+        )}
+      </div>
+    ) : null;
   const detailsPane = openOcc ? (
     <EventDetails
       occ={openOcc}
@@ -1444,10 +1915,122 @@ export function CalendarView({
       hour12={hour12}
       now={now}
       phone={phone}
+      inert={phone && writeStep?.kind === "edit"}
       headingRef={headingRef}
       onClose={closeEvent}
       labelId={headingId}
+      actions={actions}
     />
+  ) : null;
+
+  const canCreate = writer !== null && writable.length > 0;
+  const newWhy = !online
+    ? "Needs A Connection"
+    : writable.length === 0
+      ? "No Calendar Of Yours Can Be Changed Here"
+      : undefined;
+  const writeDialogs = writer ? (
+    <>
+      {writeStep?.kind === "ask" && (
+        <RepeatQuestion
+          action={writeStep.action}
+          name={clean(writeStep.occ.summary)}
+          calendarName={calName(writeStep.occ.calendarId)}
+          changedDay={writeStep.occ.changed}
+          busy={stepBusy}
+          onCancel={() => {
+            setStep(null);
+          }}
+          onChoose={(series) => {
+            if (writeStep.action === "change") void openEditor(writeStep.occ, series);
+            else void doDelete(writeStep.occ, series, null);
+          }}
+        />
+      )}
+      {writeStep?.kind === "delete" && (
+        <DeleteEventDialog
+          name={clean(writeStep.occ.summary)}
+          calendarName={clean(writeStep.editor.calendarName)}
+          busy={stepBusy}
+          onCancel={() => {
+            setStep(null);
+          }}
+          onDelete={() => {
+            void doDelete(writeStep.occ, true, writeStep.editor);
+          }}
+        />
+      )}
+      {writeStep?.kind === "edit" && (
+        <EventEditor
+          key={writeStep.n}
+          writer={writer}
+          calendars={writable}
+          editor={writeStep.editor}
+          {...(writeStep.initial ? { initial: writeStep.initial } : {})}
+          {...(writeStep.calendarId ? { initialCalendarId: writeStep.calendarId } : {})}
+          zone={settings?.timeZone ?? zone}
+          phone={phone}
+          online={online}
+          onDraft={setDraft}
+          onClose={() => {
+            setStep(null);
+            setDraftState(null);
+          }}
+          onSaved={saved}
+        />
+      )}
+      {writeStep?.kind === "notice" && (
+        <NoticeDialog
+          title={writeStep.title}
+          text={writeStep.text}
+          onClose={() => {
+            setStep(null);
+          }}
+        />
+      )}
+      {writeStep?.kind === "deleted" && (
+        <RecentlyDeletedDialog
+          writer={writer}
+          online={online}
+          hour12={hour12}
+          zone={zone}
+          onClose={() => {
+            setStep(null);
+          }}
+          onRestored={(count) => {
+            reload();
+            say(count === 1 ? "Put back 1 event." : `Put back ${String(count)} events.`);
+          }}
+        />
+      )}
+      {toast && (
+        <div className="cal-toast">
+          <span>{toast.text}</span>
+          {toast.deleted && (
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => {
+                setToast(null);
+                setStep({ kind: "deleted" });
+              }}
+            >
+              Recently Deleted
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Dismiss"
+            onClick={() => {
+              setToast(null);
+            }}
+          >
+            <Icon name="x" size="sm" />
+          </button>
+        </div>
+      )}
+    </>
   ) : null;
 
   const viewWord = {
@@ -1460,9 +2043,18 @@ export function CalendarView({
 
   if (phone) {
     const phoneTitle = phoneView === "agenda" ? "Calendar" : label;
+    // The editor's full-screen sheet is modal: the calendar behind it is inert (no Tab, no
+    // screen-reader cursor) until it closes.
+    const behindSheet = writeStep?.kind === "edit" ? true : undefined;
     return (
       <main className="calendar calendar--phone" id={mainId} hidden={!visible} onKeyDown={onKey}>
-        <section className="cal-main" aria-label="Calendar" hidden={open !== null} ref={bodyRef}>
+        <section
+          className="cal-main"
+          aria-label="Calendar"
+          hidden={open !== null}
+          ref={bodyRef}
+          inert={behindSheet}
+        >
           <PhoneBar
             drawer={phoneDrawer}
             title={phoneTitle}
@@ -1502,9 +2094,24 @@ export function CalendarView({
           {banners.length > 0 && <div className="cal-banner">{banners}</div>}
           {softError && <div className="cal-banner">{softError}</div>}
           <div className="cal-body">{body}</div>
+          {writer && (
+            <button
+              type="button"
+              className="fab"
+              aria-label="New Event"
+              aria-disabled={!canCreate || !online}
+              title={newWhy}
+              onClick={() => {
+                if (canCreate && online) newEvent();
+              }}
+            >
+              <Icon name="plus" size="lg" />
+            </button>
+          )}
         </section>
         {detailsPane}
         {drawerPane}
+        {writeDialogs}
         {liveRegion}
       </main>
     );
@@ -1521,6 +2128,20 @@ export function CalendarView({
       {drawerPane}
       <section className="cal-main" aria-labelledby={`${headingId}-range`} ref={bodyRef}>
         <div className="cal-tools">
+          {writer && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                newEvent();
+              }}
+              disabled={!canCreate || !online}
+              title={newWhy ?? "New Event (N)"}
+            >
+              <Icon name="plus" size="sm" />
+              New Event
+            </button>
+          )}
           <button type="button" className="btn btn-secondary" onClick={goToday} title="Today (T)">
             Today
           </button>
@@ -1572,9 +2193,27 @@ export function CalendarView({
         <div className="cal-body">{body}</div>
       </section>
       {detailsPane}
+      {writeDialogs}
       {liveRegion}
     </main>
   );
+}
+
+/** Why the open event cannot be changed or deleted here (plain words), or null. */
+function notChangeable(
+  occ: OccurrenceWire,
+  event: EventWire | null,
+  online: boolean,
+): string | null {
+  if (!online) return "Changes need a connection.";
+  if (event?.readOnly ?? occ.readOnly)
+    return "This calendar is read-only for this account: changes come from its owner.";
+  if ((event?.status ?? occ.status) === "cancelled") return "A cancelled event cannot be changed.";
+  if (event && (event.attendees.length > 0 || (event.organizer && !event.organizer.you)))
+    return "This is a meeting with other people. Changing or deleting it means telling them, which WeMailIt does not do yet; change it in SOGo for now.";
+  if (event?.ruleUnsupported ?? occ.ruleUnsupported)
+    return "WeMailIt cannot work out how this event repeats, so it does not change it.";
+  return null;
 }
 
 function spanText(range: Range): string {

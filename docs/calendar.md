@@ -1,10 +1,10 @@
 # Calendar
 
 WeMailIt shows the calendars on your Mailcow server (SOGo, CalDAV): your own and the
-ones shared with you. This is **round one, "Look At Your Calendars"**: WeMailIt reads
-your calendars and never changes them. Calendar works in the web client (after a
-WeMailIt or Mail Account sign-in) and in the desktop app. Sample data and single
-sign-on sessions have no calendars.
+ones shared with you. You can look at them (round one) and, since **round two**, add,
+change and delete events in your own calendars, with reminders. Calendar works in the
+web client (after a WeMailIt or Mail Account sign-in) and in the desktop app. Sample
+data and single sign-on sessions have no calendars.
 
 ## Finding Your Calendars
 
@@ -37,8 +37,9 @@ syncs that account's calendars, and its events appear when the sync ends.
   computer and **Agenda** on a phone; after that each device remembers the last view.
   The week starts on the day usual for your language and region (Monday when it is
   not known), and times are shown as 24-hour or AM/PM in the same way.
-- **The grid**: the hours of the day, with the working hours (08:00 to 18:00) light
-  and the rest and weekends shaded; it opens scrolled to 07:30. All-day events and
+- **The grid**: the hours of the day, with your work hours light and the rest shaded,
+  and the days outside your work week shaded all day (08:00 to 18:00, Monday to Friday,
+  until you set them in Settings → Calendar); it opens scrolled to 07:30. All-day events and
   events of a whole day or more are in the row above the hours. Events at the same time
   are side by side. A coloured line shows the current time on today. Click a day's heading
   to open that day.
@@ -62,8 +63,12 @@ syncs that account's calendars, and its events appear when the sync ends.
 
 ### Time Zones
 
-Times are shown in your device's time zone. An event made in another zone shows its
-own times too, for example "15:00–16:00 (14:00–15:00 Europe/London)".
+Times are shown in your device's time zone, or in the zone chosen in Settings →
+Calendar → **Time Zone**: the days, the hours, the current-time line, reminders and
+Recently Deleted then all follow that zone. An event made in another zone shows its own
+times too, for example "15:00–16:00 (14:00–15:00 Europe/London)". (When the chosen zone
+differs from the device's, a time that does not exist on the device on the day its own
+clocks change can show an hour off.)
 
 ### Keys
 
@@ -71,7 +76,8 @@ Inside the calendar: **T** goes to today, **Alt+Left** and **Alt+Right** go back
 forward, and **1** to **5** choose Day, Work Week, Week, Month and Agenda. The arrow
 keys move between events (Up and Down within a day, Left and Right to the next day
 with events); in Month they move between days, and Enter opens the day. Enter opens
-an event's details; Escape closes them and goes back to the event.
+an event's details; Escape closes them and goes back to the event. Anywhere in WeMailIt,
+**F6** moves to the reminder notices while one is shown, and **F6** again goes back.
 
 ### Syncing
 
@@ -105,24 +111,174 @@ the previous and next day, and you can swipe left or right. **Month** shows the 
 with dots on the days with events, and the chosen day's events below. An event's
 details fill the screen, with **Back**.
 
+## Adding And Changing Events
+
+- **New Event** (in the toolbar, **N** inside the calendar, or the round **+** button on
+  a phone) opens the editor on the day shown, at the next whole hour today or 09:00 on
+  another day, for one hour. Choose the calendar it goes in: only your own calendars
+  are offered, never ones shared with you read-only.
+- **Edit** and **Delete** are in an event's details.
+- **The editor** has the title, the calendar, **All Day**, the start and end (for an
+  all-day event, the first and last day), **Change Time Zone** (an event can start and
+  end in different zones, for a flight), **Repeat**, the location, the reminder,
+  **Show As** (Busy or Free) and the description. Moving the start moves the end with
+  it, so the event keeps its length. A time that does not exist on a day the clocks
+  change is refused, with the reason.
+- **Repeat** offers Every Day, Every Weekday (Monday To Friday), Every Week, Every
+  Month (on the date or on a weekday such as the second Tuesday), Every Year and
+  **Custom…**: every 1 to 99 days, weeks, months or years, the days of the week, and
+  an end (never, on a date, or after a number of times). A series whose rule was made in
+  another program and that the editor cannot show keeps its rule as it is; WeMailIt says
+  so. The Custom panel says the rule in words with the day it really uses, for example
+  "Every Month On The 26th".
+- **Changing the start date** carries the repeat along when it follows the start: "Every
+  Month On The 26th" becomes "Every Month On The 1st" when the event moves to the 1st, and
+  "Every Week On Thursday" becomes the new weekday. Several weekdays, or Monday To
+  Friday, stay as they are.
+- A floating event (one made elsewhere without a time zone, the same clock time wherever
+  you are) says **Time Zone: None (Floating Time)**; **Change Time Zone** gives it one.
+- **Save** checks only what you changed, as the mail server does: an event made elsewhere
+  with no length or no title can still get a new reminder without changing its times.
+- **Save** saves the event on the mail server at once, so your other devices see it
+  too. Nothing is saved while you are offline.
+- **Cancel** or **Escape** with changes made asks **Discard Your Changes?** first. Going
+  to another part of WeMailIt, signing out or closing the window asks the same.
+- On a phone the editor fills the screen, with **Close** and **Save** in the top bar.
+  While it is open, Tab stays in the editor and the calendar behind it cannot be reached
+  (also not by a screen reader); reminder notices still show over it, and **F6** reaches
+  them.
+
+### Repeating Events
+
+Changing or deleting one day of a repeating event asks **This Event Only** or **All
+Events In The Series**.
+
+- **This Event Only** changes only that day; the other days stay as they are. Its
+  repeat cannot be changed (that belongs to the series).
+- **All Events In The Series** changes every day. Days you changed on their own keep
+  their own changes; moving the series moves them along with it, and the editor says
+  so.
+- **Deleting This Event Only** removes the day from the series. If that day was changed
+  on its own, it is first kept under Recently Deleted (with its own time, place and
+  notes), and **Put Back** brings it back as an event of its own; the question says so.
+  A day that was not changed on its own is simply left out of the series.
+- A day of someone else's series that reached you on its own (an invitation to one day,
+  without the rest of the series) is changed and deleted as an event of its own: there is
+  no question about the series.
+- If you change **This Event Only** and that day was meanwhile changed on its own
+  elsewhere in a way the open editor cannot show, **Was Changed Elsewhere** says so and
+  offers only **Close The Editor** (and **Keep Editing**); open the event again to change
+  that day. The editor never turns into one for the whole series: the version shown is
+  that day's own.
+- Moving a series whose repeat was made in another program (**Repeats (Rule Made Elsewhere)**)
+  moves its end date along with it, so the last day stays the last day. A repeat with
+  times of its own (for example several times a day) keeps the series' start and end
+  times as they are.
+
+### Deleting And Recently Deleted
+
+Delete always asks first and says which calendar the event is deleted from (for a
+repeating event in the **Delete A Repeating Event** question). Calendars have no Trash
+on the mail server, so WeMailIt keeps a copy of each event you delete (or each whole
+series) for 30 days under **Recently Deleted Events** (in the left pane, and in the
+message after a delete). **Put Back** saves it in its calendar on the mail server again.
+If WeMailIt cannot keep the copy, nothing is deleted and it says so. A single day deleted
+from a series is kept there only when it was changed on its own (it comes back as an
+event of its own); a plain day of the series is just left out of it. If the mail server
+did not answer when such a day was deleted, **Put Back** first checks the series: when
+the day is still in it (the delete did not happen), it answers **Already In The
+Calendar** and drops the copy, so the day never shows twice.
+
+### Changed Elsewhere
+
+If the event was changed on the mail server (in another program or on another
+device) after you opened it, nothing is saved and **Was Changed Elsewhere** shows the
+version on the server beside your changes. **Use The Server's Version** shows it in the
+editor, **Save Mine Over It** saves your changes over it, and **Keep Editing** goes back.
+An event deleted elsewhere meanwhile is reported as no longer on the server.
+
+### What Cannot Be Changed Here
+
+**Edit** and **Delete** are greyed out, with the reason, for:
+
+- events of calendars shared with you read-only;
+- **meetings** (events with other people or organized by someone else): changing them
+  means telling the others, which WeMailIt does not do yet;
+- cancelled events, and repeating events whose rule WeMailIt cannot work out;
+- everything while you are offline.
+
+Parts of an event the editor cannot show faithfully (for example several reminders,
+or a reminder at a fixed time) are kept as they are and cannot be changed in the
+editor; the editor says which.
+
+## Reminders
+
+A reminder shows as a notice in the corner of the WeMailIt window, never as a dialog
+in your way: the event, when it starts, where, and **Snooze** (5, 10 or 15 minutes, 1
+hour, or until it starts; "Until It Starts" is offered only when the event starts
+within a week, the longest snooze WeMailIt keeps), **Dismiss** and **Open** (goes to the
+event). With several reminders at once the newest is at the top, at most five are shown
+(then "N More"), and **Dismiss All** clears them. In the web client the tab's title
+shows the newest reminder too; in the desktop app the taskbar button flashes when a new
+reminder shows while the WeMailIt window is not in front.
+
+A screen reader hears each new reminder once, politely, without the notice taking the
+focus from what you are typing; it is not read again as "In 15 Minutes" counts down.
+**F6** moves to the notices, and **F6** there goes back to where you were.
+
+An event's title and place can come from someone else (an invitation). Outside the
+window, in system notifications and the tab title, they are shown as one short line of
+plain text (at most 60 characters of the title and 80 of the place), with "Calendar
+Reminder" in the notification, so they cannot pass for a message from WeMailIt itself. Snooze and Dismiss are remembered by WeMailIt (in the web client
+for your WeMailIt account, in the desktop app on this computer), so a reminder you
+dismissed does not come back on your other open windows.
+
+Nothing reminds you while WeMailIt is closed: there is no background service. Reminders
+that were due meanwhile show when you open WeMailIt, marked **Missed While WeMailIt Was
+Closed**, as long as the event has not ended and the reminder was due in the last 7
+days. Reminders are saved with the event, so
+other calendar programs (such as SOGo or your phone) remind you too. Calendars shared
+with you read-only do not remind you.
+
+## Settings → Calendar
+
+- **Reminders**: the reminder new events get (timed events: none, at the start, or 5
+  minutes to 1 day before; all-day events: none, 09:00 the day before or 09:00 on the
+  day). The notice in the window is always on. **Also Show System Notifications**
+  shows the browser's (or the computer's) notifications too; only ticking it asks the
+  browser for permission, and WeMailIt never asks by itself. **Play A Sound** plays a
+  short tone.
+- **Week And Hours**: the day the week starts on, the view the calendar opens in, the
+  days of the Work Week view (the other days are shaded), your work hours (the hours
+  outside them are shaded in Day, Work Week and Week), and the **Time Zone** the
+  calendar shows its days and times in and new events are made in (by default **Follow
+  This Browser** or **Follow This Computer**, which names the zone it follows).
+- In the desktop app, ticking **Also Show System Notifications** asks the WeMailIt
+  window for permission; if no notifications show, allow them for WeMailIt in the
+  system settings.
+
+Every change is saved at once. In the web client the settings belong to your WeMailIt
+account; in the desktop app to this computer.
+
 ## Privacy
 
 Your calendars are yours alone: nobody else on the WeMailIt server can see them, and a
 Mail Account sign-in sees only the calendars of that mail account. Nothing in an event
-makes WeMailIt fetch anything from the internet.
+makes WeMailIt fetch anything from the internet. WeMailIt's records of what you
+added, changed or deleted say which calendar, never the title or anything else of the
+event.
 
 ## Not Supported Yet
 
-- **New Event**, editing and deleting events (round two).
-- Answering invitations (**Accept**, **Tentative**, **Decline**) and invitations in
-  mail (round two).
+- Meetings: inviting people, answering invitations (**Accept**, **Tentative**,
+  **Decline**) and invitations in mail (round three).
+- Moving an event to another calendar.
 - **Remove From Calendar** for cancelled events.
-- Reminders and Settings → Calendar (week start, working hours, default view).
 - **Copy To My Calendar** for events of shared calendars.
 - **Subscribe To A Calendar** (web calendar addresses).
 - Searching events.
-- Conflicts when an event was changed elsewhere ("Changed Elsewhere").
 - Calendars with sample data and for single sign-on sessions.
 
-Nothing here has met a real Mailcow (SOGo) server yet: it was tested against a fake
-server shaped like SOGo as Mailcow serves it.
+Nothing here has met a real Mailcow (SOGo) server yet: reading and, since round two,
+writing calendars were tested only against a fake server shaped like SOGo as Mailcow
+serves it.

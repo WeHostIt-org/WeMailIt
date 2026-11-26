@@ -29,9 +29,14 @@ import {
   type MailExchange,
   type MailTexts,
   type Reply,
+  type ReminderStateRequestWire,
 } from "./http.ts";
 import {
   ApiError,
+  type CalendarSettingsWire,
+  type EventChangeWire,
+  type EventDeleteRequestWire,
+  type EventFieldsWire,
   type ContactFieldsWire,
   type ContactQueryWire,
   type ContactsExportTarget,
@@ -394,6 +399,78 @@ export class TauriMailExchange implements MailExchange {
   event(eventId: string): Promise<Reply> {
     return this.call("mail_calendar_event", () => ({ eventId: id(eventId) }));
   }
+
+  eventEditor(eventId: string, occurrence: number | null): Promise<Reply> {
+    return this.call("mail_calendar_event_editor", () => ({
+      eventId: id(eventId),
+      ...(occurrence === null ? {} : { occurrence }),
+    }));
+  }
+
+  createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply> {
+    return this.call("mail_calendar_event_create", () => ({
+      calendarId: id(calendarId),
+      request: { fields: request.fields },
+    }));
+  }
+
+  updateEvent(eventId: string, request: EventChangeWire): Promise<Reply> {
+    return this.call("mail_calendar_event_update", () => ({
+      eventId: id(eventId),
+      request: {
+        occurrence: request.occurrence ?? null,
+        revision: request.revision,
+        base: request.base,
+        fields: request.fields,
+      },
+    }));
+  }
+
+  deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_event_delete", () => ({
+      eventId: id(eventId),
+      request: {
+        occurrence: request.occurrence ?? null,
+        series: request.series,
+        revision: request.revision,
+      },
+    }));
+  }
+
+  deletedEvents(): Promise<Reply> {
+    return this.call("mail_calendar_deleted", () => ({}));
+  }
+
+  restoreEvents(request: { ids: string[] }): Promise<Reply> {
+    return this.call("mail_calendar_restore", () => ({ request: { ids: request.ids.map(id) } }));
+  }
+
+  calendarSettings(): Promise<Reply> {
+    return this.call("mail_calendar_settings", () => ({}));
+  }
+
+  setCalendarSettings(request: CalendarSettingsWire): Promise<Reply> {
+    return this.call("mail_calendar_set_settings", () => ({ request }));
+  }
+
+  reminders(range: EventRangeRequest): Promise<Reply> {
+    return this.call("mail_calendar_reminders", () => ({
+      from: range.from,
+      to: range.to,
+      timeZone: range.timeZone,
+    }));
+  }
+
+  setReminderState(request: ReminderStateRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_reminder_state", () => ({
+      request: {
+        eventId: id(request.eventId),
+        occurrence: request.occurrence,
+        action: request.action,
+        ...(request.until === undefined ? {} : { until: request.until }),
+      },
+    }));
+  }
 }
 
 function linkId(value: string): number {
@@ -554,6 +631,11 @@ export interface DesktopHost {
   accounts: DesktopAccountsClient;
   /** Asking before the window closes while a contact has changes not saved. */
   windowClose?: WindowCloseGuard | undefined;
+  /**
+   * A reminder is due: the window's taskbar button flashes when the window is not in front
+   * (`window_request_attention`). Never throws.
+   */
+  requestAttention?: (() => Promise<void>) | undefined;
 }
 
 const NO_ANSWER: StartupStatusWire = {
@@ -589,5 +671,12 @@ export function createDesktopHost(invoke: Invoke = tauriInvoke): DesktopHost {
     mail: new TauriMailClient(invoke),
     accounts: new TauriAccountsClient(invoke),
     windowClose: createWindowCloseGuard(invoke),
+    async requestAttention() {
+      try {
+        await invoke("window_request_attention", {});
+      } catch {
+        // The notice in the window is enough.
+      }
+    },
   };
 }

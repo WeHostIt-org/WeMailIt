@@ -145,7 +145,7 @@ fn unfold(text: &str) -> Result<Vec<String>, Unreadable> {
 }
 
 /// One content line read, or `None` when it is not one (skipped).
-fn content_line(line: &str) -> Option<Property> {
+pub(crate) fn content_line(line: &str) -> Option<Property> {
     // The name: letters, digits and '-'.
     let name_end = line
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))

@@ -8,15 +8,23 @@
 // zone of the machine it runs on (the zone the window asks with).
 
 import type {
+  CalendarSettingsWire,
   CalendarSyncWire,
   CalendarWire,
   ContactsOutcome,
+  EventEditorWire,
+  EventFieldsWire,
+  EventLockedField,
+  EventNotEditable,
   EventPersonWire,
+  EventRepeatWire,
   EventRuleWire,
   EventStatus,
   EventWire,
   OccurrenceWire,
+  ReminderWire,
 } from "./types.ts";
+import { editProblems, instantOf, knownZone, sameFields, wallText } from "../calendar/eventEdit.ts";
 
 type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
 
@@ -71,8 +79,14 @@ interface FakeEvent {
   /** A changed occurrence of `seriesOf`, on its own day. */
   seriesOf?: string;
   originalStartMin?: number;
+  /** The day (after the Monday) of the series it was on before it was changed. */
+  originalDay?: number;
   organizer?: EventPersonWire;
   attendees?: EventPersonWire[];
+  /** Round two: the version (the server's ETag), counted up by every change. */
+  rev?: number;
+  /** Minutes before the start, or null/undefined: no reminder. */
+  reminder?: number | null;
 }
 
 interface CalendarOf {
@@ -83,7 +97,26 @@ interface CalendarOf {
   pollsLeft: number;
   /** Unix seconds of local midnight of the Monday the events are placed around. */
   monday: number;
+  /** Round two: Recently Deleted (newest last). */
+  deleted: { id: string; event: FakeEvent; deletedAt: number }[];
+  settings: CalendarSettingsWire;
+  /** Reminder states by `${eventId}@${occurrence}`. */
+  reminderStates: Map<string, { dismissed: boolean; until: number | null }>;
 }
+
+/** The server's defaults of Settings → Calendar. */
+export const DEFAULT_CALENDAR_SETTINGS: CalendarSettingsWire = {
+  timedReminder: 15,
+  allDayReminder: "none",
+  systemNotifications: false,
+  sound: false,
+  weekStart: "auto",
+  openIn: "last",
+  workDays: ["MO", "TU", "WE", "TH", "FR"],
+  workStart: "08:00",
+  workEnd: "18:00",
+  timeZone: null,
+};
 
 const idleSync = (): CalendarSyncWire => ({
   state: "idle",
@@ -357,6 +390,65 @@ function dateKey(day: number): string {
   return `${String(d.getFullYear())}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+/** The zone of the machine the fake runs on (its events' local times). */
+function localZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+/** The engine's reasons (`NotEditable::reason`), without the final full stop. */
+const NOT_EDITABLE: Record<EventNotEditable, string> = {
+  read_only_calendar:
+    "This calendar is read-only for this account: changes come from its owner. Nothing was changed",
+  meeting:
+    "This is a meeting with other people. Changing or deleting it means telling them, which WeMailIt does not do yet; change it in SOGo for now. Nothing was changed",
+  cancelled: "A cancelled event cannot be changed. Nothing was changed",
+  rule_unsupported:
+    "WeMailIt cannot work out how this event repeats, so it does not change it. Nothing was changed",
+  unreadable:
+    "WeMailIt cannot read this event safely, so it does not change it. Nothing was changed",
+  no_version:
+    "The version of this event on the server is not known yet. Sync the calendars and try again. Nothing was changed",
+  too_large: "This event is larger than WeMailIt changes safely. Nothing was changed",
+  not_kept: "This event shows here after the next sync; change it then. Nothing was changed",
+  not_an_occurrence: "This day is no longer part of the series. Nothing was changed",
+};
+
+/** Control characters the server refuses (line breaks only in notes; never tabs). */
+function hasControls(text: string, multiline: boolean): boolean {
+  for (const ch of text) {
+    const c = ch.codePointAt(0) ?? 0;
+    if (multiline && c === 10) continue;
+    if (c < 32 || c === 127 || (c >= 0x80 && c < 0xa0) || HIDDEN.has(c)) return true;
+  }
+  return false;
+}
+
+const HIDDEN = new Set([
+  0x061c, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067,
+  0x2068, 0x2069,
+]);
+
+function isFields(v: unknown): v is EventFieldsWire {
+  if (typeof v !== "object" || v === null) return false;
+  const f = v as Record<string, unknown>;
+  const str = (k: string) => typeof f[k] === "string";
+  const zone = (k: string) => f[k] === null || typeof f[k] === "string";
+  const repeat = f.repeat as Record<string, unknown> | null | undefined;
+  return (
+    ["summary", "location", "description", "startDate", "startTime", "endDate", "endTime"].every(
+      str,
+    ) &&
+    typeof f.allDay === "boolean" &&
+    typeof f.free === "boolean" &&
+    zone("startZone") &&
+    zone("endZone") &&
+    (f.reminder === null || typeof f.reminder === "number") &&
+    typeof repeat === "object" &&
+    repeat !== null &&
+    ["none", "kept", "rule"].includes(String(repeat.kind))
+  );
+}
+
 /** The fake calendars of every person, by email (the owner). */
 export class FakeCalendar {
   /** Tests: what the next calendar syncs end with (then `synced` again). */
@@ -394,6 +486,12 @@ export class FakeCalendar {
         sync: idleSync(),
         pollsLeft: 0,
         monday: mondayOf(this.clock()),
+        deleted: [],
+        settings: {
+          ...DEFAULT_CALENDAR_SETTINGS,
+          workDays: [...DEFAULT_CALENDAR_SETTINGS.workDays],
+        },
+        reminderStates: new Map(),
       };
       this.people.set(owner, found);
     }
@@ -428,8 +526,22 @@ export class FakeCalendar {
   ): void {
     const of = this.of(owner);
     if (change === null) of.events = of.events.filter((e) => e.id !== id);
-    else of.events = of.events.map((e) => (e.id === id ? { ...e, ...change } : e));
+    else
+      of.events = of.events.map((e) =>
+        e.id === id ? { ...e, ...change, rev: (e.rev ?? 1) + 1 } : e,
+      );
     this.recount(of);
+  }
+
+  /** Tests: the person's fake event `id` as it is now (a copy), or undefined. */
+  eventOf(owner: string, id: string): Readonly<FakeEvent> | undefined {
+    const e = this.of(owner).events.find((x) => x.id === id);
+    return e ? { ...e } : undefined;
+  }
+
+  /** Tests: Settings → Calendar of the person (a copy). */
+  settingsOf(owner: string): CalendarSettingsWire {
+    return { ...this.of(owner).settings };
   }
 
   /** Tests: background sync starts a calendar sync of the person's account. */
@@ -536,8 +648,14 @@ export class FakeCalendar {
     const { start, end } = this.timesOn(e, day);
     const allDay = e.allDayDays !== undefined;
     const series = e.seriesOf ? of.events.find((s) => s.id === e.seriesOf) : undefined;
+    // As on the server: the number after `@` is the occurrence (its start as first
+    // planned; a changed occurrence keeps the start it had in its series).
+    const planned =
+      e.seriesOf !== undefined && e.originalDay !== undefined
+        ? atMinute(addDays(of.monday, e.originalDay), e.originalStartMin ?? e.startMin)
+        : start;
     return {
-      key: `${e.id}@${dateKey(day)}`,
+      key: `${e.id}@${String(planned)}`,
       eventId: e.id,
       calendarId: e.calendarId,
       accountId: cal?.accountId ?? "",
@@ -568,21 +686,648 @@ export class FakeCalendar {
       const n = Math.round((day - of.monday) / 86_400);
       for (const e of of.events) {
         if (!shown.has(e.calendarId)) continue;
-        let on: boolean;
-        if (e.weekdays) {
-          const dow = (new Date(day * 1000).getDay() + 6) % 7;
-          on =
-            n >= e.day &&
-            e.weekdays.includes(dow) &&
-            !(e.exceptions ?? []).includes(n) &&
-            !(e.changedDays ?? []).includes(n);
-        } else on = n === e.day;
-        if (!on) continue;
+        if (!this.occursOn(of, e, n, day)) continue;
         const { start, end } = this.timesOn(e, day);
         if (end > from && start < to) out.push(this.occurrence(of, e, day));
       }
     }
     return out.sort((a, b) => a.start - b.start || a.key.localeCompare(b.key));
+  }
+
+  /** Whether `e` happens on day `n` (after the Monday; `day` its local midnight). */
+  private occursOn(of: CalendarOf, e: FakeEvent, n: number, day: number): boolean {
+    if (!e.rule && !e.weekdays) return n === e.day;
+    if (n < e.day) return false;
+    if ((e.exceptions ?? []).includes(n) || (e.changedDays ?? []).includes(n)) return false;
+    if (!this.planned(of, e, n, day)) return false;
+    const count = e.rule?.count;
+    if (count) {
+      let seen = 0;
+      for (let k = e.day; k < n; k++)
+        if (this.planned(of, e, k, addDays(of.monday, k))) {
+          seen += 1;
+          if (seen >= count) return false;
+        }
+    }
+    return true;
+  }
+
+  /** The series' rule alone (before days left out or changed). */
+  private planned(of: CalendarOf, e: FakeEvent, n: number, day: number): boolean {
+    const rule = e.rule;
+    if (rule?.untilDate && dateKey(day) > rule.untilDate) return false;
+    const d = new Date(day * 1000);
+    const f = new Date(addDays(of.monday, e.day) * 1000);
+    const interval = Math.max(1, rule?.interval ?? 1);
+    const dow = (d.getDay() + 6) % 7;
+    switch (rule?.frequency ?? "weekly") {
+      case "daily":
+        return (n - e.day) % interval === 0;
+      case "weekly": {
+        const days = e.weekdays ?? (rule?.byDay ?? []).map((x) => WEEKDAYS.indexOf(x));
+        const weeks = Math.floor(n / 7) - Math.floor(e.day / 7);
+        return days.includes(dow) && weeks % interval === 0;
+      }
+      case "monthly": {
+        const months = (d.getFullYear() - f.getFullYear()) * 12 + d.getMonth() - f.getMonth();
+        if (months % interval !== 0) return false;
+        const byMonthDay = rule?.byMonthDay ?? [];
+        if (byMonthDay.length > 0) return byMonthDay.includes(d.getDate());
+        const m = /^(\d)([A-Z]{2})$/.exec(rule?.byDay[0] ?? "");
+        if (m) return WEEKDAYS[dow] === m[2] && Math.ceil(d.getDate() / 7) === Number(m[1]);
+        return d.getDate() === f.getDate();
+      }
+      case "yearly":
+        return (
+          (d.getFullYear() - f.getFullYear()) % interval === 0 &&
+          d.getMonth() === f.getMonth() &&
+          d.getDate() === f.getDate()
+        );
+    }
+  }
+
+  // ---------------------------------------------------------------------- round two
+
+  /** Tests: the next change of an event answers `changed` (a newer version first). */
+  readonly changedElsewhere = new Set<string>();
+  /** Tests: writes fail with this status (502: the mail server cannot be reached). */
+  failWrites: number | null = null;
+  /** Tests: the Recently Deleted copy cannot be kept (`copy_not_kept`). */
+  noDeletedCopy = false;
+  private nextEvent = 100;
+  private nextDeleted = 1;
+
+  private repeatOf(e: FakeEvent): EventRepeatWire {
+    const r = e.rule;
+    if (!r) return { kind: "none" };
+    if (r.byMonth.length > 0 || r.bySetPos.length > 0) return { kind: "kept" };
+    return {
+      kind: "rule",
+      frequency: r.frequency,
+      interval: r.interval,
+      byDay: [...r.byDay],
+      byMonthDay: [...r.byMonthDay],
+      until: r.untilDate ?? null,
+      count: r.count ?? null,
+    };
+  }
+
+  /** The editor's fields of `e` (on day `n` for one occurrence of a series). */
+  private fieldsOf(of: CalendarOf, e: FakeEvent, n = e.day, occurrence = false): EventFieldsWire {
+    const day = addDays(of.monday, n);
+    const zone = e.timeZone ?? localZone();
+    const { start, end } = this.timesOn(e, day);
+    const allDay = e.allDayDays !== undefined;
+    const s = wallText(start, zone);
+    const en = wallText(end, zone);
+    return {
+      summary: e.summary,
+      location: e.location,
+      description: e.description,
+      allDay,
+      startDate: allDay ? dateKey(day) : s.date,
+      startTime: allDay ? "" : s.time,
+      endDate: allDay ? dateKey(addDays(day, Math.max(1, e.allDayDays ?? 1) - 1)) : en.date,
+      endTime: allDay ? "" : en.time,
+      startZone: allDay ? null : zone,
+      endZone: allDay ? null : zone,
+      repeat: occurrence ? { kind: "none" } : this.repeatOf(e),
+      reminder: e.reminder ?? null,
+      free: e.free,
+    };
+  }
+
+  private notEditableOf(of: CalendarOf, e: FakeEvent): EventNotEditable | null {
+    const cal = of.calendars.find((c) => c.id === e.calendarId);
+    if (cal?.readOnly) return "read_only_calendar";
+    const series = e.seriesOf ? of.events.find((s) => s.id === e.seriesOf) : undefined;
+    const meeting = (x: FakeEvent | undefined) =>
+      x !== undefined && ((x.attendees?.length ?? 0) > 0 || (x.organizer && !x.organizer.you));
+    if (meeting(e) || meeting(series)) return "meeting";
+    if (e.status === "cancelled") return "cancelled";
+    return null;
+  }
+
+  /** The editor of `e`, or of its occurrence on day `n`. */
+  private editorOf(of: CalendarOf, e: FakeEvent, n: number | null): EventEditorWire {
+    const cal = of.calendars.find((c) => c.id === e.calendarId);
+    const why = this.notEditableOf(of, e);
+    const occurrence = n !== null;
+    const scope = occurrence || e.seriesOf ? "occurrence" : e.rule ? "series" : "single";
+    const locked: EventLockedField[] = ["calendar"];
+    if (scope === "occurrence") locked.push("repeat");
+    if (this.repeatOf(e).kind === "kept") locked.push("start", "end", "allDay", "repeat");
+    return {
+      eventId: e.id,
+      seriesEventId: e.seriesOf ?? null,
+      calendarId: e.calendarId,
+      accountId: cal?.accountId ?? "",
+      calendarName: cal?.name ?? "",
+      scope,
+      occurrence: occurrence ? atMinute(addDays(of.monday, n), e.startMin) : null,
+      revision: `"${String(e.rev ?? 1)}"`,
+      editable: why === null,
+      notEditable: why,
+      reason: why === null ? null : `${NOT_EDITABLE[why]}.`,
+      fields: this.fieldsOf(of, e, n ?? e.day, occurrence),
+      locked,
+      changedDays:
+        scope === "series" ? (e.changedDays ?? []).map((d) => dateKey(addDays(of.monday, d))) : [],
+      removedDays: scope === "series" ? (e.exceptions?.length ?? 0) : 0,
+    };
+  }
+
+  /** The day (after the Monday) of occurrence `occ` (its planned start) of the series `e`. */
+  private dayOfOccurrence(of: CalendarOf, e: FakeEvent, occ: number): number | null {
+    if (!e.rule && !e.weekdays) return null;
+    const local = new Date(occ * 1000);
+    const day = new Date(local.getFullYear(), local.getMonth(), local.getDate()).getTime() / 1000;
+    const n = Math.round((day - of.monday) / 86_400);
+    if (!this.occursOn(of, e, n, day)) return null;
+    return this.timesOn(e, day).start === occ ? n : null;
+  }
+
+  /** Writes `f` onto `e` (times, rule and the rest). */
+  private apply(of: CalendarOf, e: FakeEvent, f: EventFieldsWire, series: boolean): void {
+    e.summary = f.summary;
+    e.location = f.location;
+    e.description = f.description;
+    e.free = f.free;
+    e.reminder = f.reminder;
+    const [y, mo, d] = f.startDate.split("-").map(Number);
+    if (f.allDay) {
+      const day = new Date(y ?? 1970, (mo ?? 1) - 1, d ?? 1).getTime() / 1000;
+      e.day = Math.round((day - of.monday) / 86_400);
+      const [y2, mo2, d2] = f.endDate.split("-").map(Number);
+      const last = new Date(y2 ?? 1970, (mo2 ?? 1) - 1, d2 ?? 1).getTime() / 1000;
+      e.allDayDays = Math.round((last - day) / 86_400) + 1;
+      e.startMin = 0;
+      e.endMin = 0;
+      delete e.timeZone;
+    } else {
+      const zone = f.startZone ?? localZone();
+      const start = instantOf(f.startDate, f.startTime, zone) ?? 0;
+      const end = instantOf(f.endDate, f.endTime, f.endZone ?? zone) ?? start;
+      const s = new Date(start * 1000);
+      const day = new Date(s.getFullYear(), s.getMonth(), s.getDate()).getTime() / 1000;
+      const en = new Date(end * 1000);
+      const endDay = new Date(en.getFullYear(), en.getMonth(), en.getDate()).getTime() / 1000;
+      e.day = Math.round((day - of.monday) / 86_400);
+      e.startMin = s.getHours() * 60 + s.getMinutes();
+      e.endMin = Math.round((endDay - day) / 86_400) * 1440 + en.getHours() * 60 + en.getMinutes();
+      delete e.allDayDays;
+      if (zone === localZone()) delete e.timeZone;
+      else e.timeZone = zone;
+    }
+    if (!series) return;
+    const r = f.repeat;
+    if (r.kind === "none") {
+      delete e.rule;
+      delete e.weekdays;
+    } else if (r.kind === "rule" && r.frequency) {
+      e.rule = {
+        frequency: r.frequency,
+        interval: r.interval ?? 1,
+        byDay: r.byDay ?? [],
+        byMonthDay: r.byMonthDay ?? [],
+        byMonth: [],
+        bySetPos: [],
+        count: r.count ?? null,
+        untilDate: r.until ?? null,
+      };
+      if (r.frequency === "weekly")
+        e.weekdays = (r.byDay ?? []).map((x) => WEEKDAYS.indexOf(x)).filter((x) => x >= 0);
+      else delete e.weekdays;
+    }
+  }
+
+  /** The server's checks of the fields (a subset, with its codes and words). */
+  private problems(
+    f: EventFieldsWire,
+    base: EventFieldsWire | null,
+    stored: EventEditorWire | null,
+  ): Answer | null {
+    const out: { field: string; code: string; message: string }[] = [];
+    if (stored && base) {
+      const same: Record<string, boolean> = {
+        summary: base.summary === f.summary,
+        location: base.location === f.location,
+        description: base.description === f.description,
+        start:
+          base.startDate === f.startDate &&
+          base.startTime === f.startTime &&
+          base.startZone === f.startZone,
+        end: base.endDate === f.endDate && base.endTime === f.endTime && base.endZone === f.endZone,
+        allDay: base.allDay === f.allDay,
+        repeat: JSON.stringify(base.repeat) === JSON.stringify(f.repeat),
+        reminder: base.reminder === f.reminder,
+      };
+      for (const [field, ok] of Object.entries(same))
+        if (!ok && stored.locked.includes(field as EventLockedField))
+          out.push({
+            field,
+            code: "not_editable",
+            message: "WeMailIt cannot change this field of this event.",
+          });
+    }
+    for (const [field, text, multi] of [
+      ["summary", f.summary, false],
+      ["location", f.location, false],
+      ["description", f.description, true],
+    ] as const)
+      if (hasControls(text, multi))
+        out.push({
+          field,
+          code: "control_characters",
+          message: "Remove the control characters (such as tabs or line breaks) from this field.",
+        });
+    const zoneBad = (z: string | null) => z !== null && z !== "UTC" && !knownZone(z);
+    if (!f.allDay && (zoneBad(f.startZone) || zoneBad(f.endZone)))
+      out.push({
+        field: "startZone",
+        code: "time_zone",
+        message: "Choose a time zone from the list.",
+      });
+    // As the engine: only what changed from the stored event is checked.
+    for (const p of editProblems(f, stored?.fields ?? null)) out.push(p);
+    if (f.reminder !== null && (f.reminder < -1440 || f.reminder > 40_320))
+      out.push({
+        field: "reminder",
+        code: "reminder",
+        message: "Choose a reminder from four weeks before to a day after the start.",
+      });
+    if (f.repeat.kind === "kept" && base?.repeat.kind !== "kept")
+      out.push({ field: "repeat", code: "repeat", message: "Choose how the event repeats." });
+    if (
+      stored?.scope === "series" &&
+      base &&
+      base.allDay !== f.allDay &&
+      (stored.changedDays.length > 0 || stored.removedDays > 0)
+    )
+      out.push({
+        field: "allDay",
+        code: "series_exceptions",
+        message:
+          "Some days of this series were changed or left out on their own, so All Day cannot be changed for the whole series.",
+      });
+    if (out.length === 0) return null;
+    return err(422, "validation_failed", "Some values need attention.", { fields: out });
+  }
+
+  private refusal(why: EventNotEditable): Answer {
+    return err(422, "mail_action_refused", `${NOT_EDITABLE[why]}.`);
+  }
+
+  private writeRoute(
+    of: CalendarOf,
+    method: string,
+    parts: string[],
+    query: string,
+    body: unknown,
+  ): Answer | null {
+    const notFound = err(404, "not_found", "Not found.");
+    const shownEvent = (id: string | undefined) => {
+      const e = of.events.find((x) => x.id === id);
+      return e && of.calendars.find((c) => c.id === e.calendarId)?.shown === true ? e : undefined;
+    };
+    const record =
+      body !== null && typeof body === "object" ? (body as Record<string, unknown>) : null;
+    const badBody = err(400, "invalid_body", "The request body could not be read.");
+    const path = `${method} ${parts.join("/")}`;
+    if (path === "GET calendar-settings") return ok({ ...of.settings });
+    if (path === "PUT calendar-settings") {
+      const s = record as unknown as CalendarSettingsWire | null;
+      if (!s || !Array.isArray(s.workDays)) return badBody;
+      const out: { field: string; code: string; message: string }[] = [];
+      const bad = (field: string, message: string) => {
+        out.push({ field, code: "invalid", message });
+      };
+      if (!["none", "day_before", "on_the_day"].includes(s.allDayReminder))
+        bad("allDayReminder", "Choose a reminder from the list.");
+      if (!["auto", "monday", "sunday", "saturday"].includes(s.weekStart))
+        bad("weekStart", "Choose a day from the list.");
+      if (!["last", "day", "work_week", "week", "month", "agenda"].includes(s.openIn))
+        bad("openIn", "Choose a view from the list.");
+      if (s.timedReminder !== null && (s.timedReminder < 0 || s.timedReminder > 40_320))
+        bad("timedReminder", "Choose a reminder from the list.");
+      if (s.workDays.length === 0) bad("workDays", "Choose at least one day.");
+      else if (
+        new Set(s.workDays).size !== s.workDays.length ||
+        !s.workDays.every((d) => WEEKDAYS.includes(d))
+      )
+        bad("workDays", "Choose the days of the work week.");
+      const hm = (t: string) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(t) ? t : null);
+      if (!hm(s.workStart) || !hm(s.workEnd)) bad("workStart", "Enter a time (HH:MM).");
+      else if (s.workStart >= s.workEnd) bad("workEnd", "The end must be after the start.");
+      if (s.timeZone !== null && !knownZone(s.timeZone))
+        bad("timeZone", "Choose a time zone from the list.");
+      if (out.length > 0)
+        return err(422, "validation_failed", "Some values need attention.", { fields: out });
+      of.settings = { ...s, workDays: [...s.workDays] };
+      return ok({ ...of.settings });
+    }
+    if (path === "GET calendars/deleted")
+      return ok({
+        items: of.deleted
+          .filter((d) => d.deletedAt > this.clock() - 30 * 86_400)
+          .map((d) => this.deletedView(of, d))
+          .reverse(),
+      });
+    if (path === "POST calendars/deleted/restore") {
+      const ids = record?.ids;
+      if (!Array.isArray(ids) || !ids.every((x) => typeof x === "string")) return badBody;
+      // Every id is checked before anything is put back.
+      if (ids.some((id) => !of.deleted.some((d) => d.id === id))) return notFound;
+      if (ids.length === 0 || ids.length > 100)
+        return fields("ids", "invalid", "Check the request and try again.");
+      const results = ids.map((id) => {
+        const at = of.deleted.findIndex((d) => d.id === id);
+        const d = of.deleted[at];
+        if (!d) return { id, outcome: "not_tried", eventId: null };
+        if (!of.calendars.some((c) => c.id === d.event.calendarId))
+          return { id, outcome: "calendar_gone", eventId: null };
+        if (of.events.some((e) => e.id === d.event.id))
+          return { id, outcome: "exists", eventId: null };
+        of.deleted.splice(at, 1);
+        of.events.push({ ...d.event, rev: (d.event.rev ?? 1) + 1 });
+        return { id, outcome: "restored", eventId: d.event.id };
+      });
+      this.recount(of);
+      return ok({ results });
+    }
+    if (path.startsWith("GET calendars/reminders") && parts.length === 2) {
+      const params = new URLSearchParams(query);
+      const from = Number(params.get("from"));
+      const to = Number(params.get("to"));
+      if (!Number.isInteger(from) || !Number.isInteger(to) || from >= to)
+        return fields("to", "invalid", "Use a range whose end is after its start.");
+      if (to - from > 8 * 86_400)
+        return fields("to", "too_long", "Ask for at most eight days at once.");
+      return ok({ items: this.remindersIn(of, from, to) });
+    }
+    if (path === "POST calendars/reminders/state") {
+      const e = shownEvent(typeof record?.eventId === "string" ? record.eventId : undefined);
+      // The event id is checked before the rest of the body.
+      if (!e) return notFound;
+      const occurrence = record?.occurrence;
+      const action = record?.action;
+      if (typeof occurrence !== "number" || (action !== "dismiss" && action !== "snooze"))
+        return badBody;
+      const until = typeof record?.until === "number" ? record.until : null;
+      const now = this.clock();
+      if (action === "snooze" && (until === null || until <= now || until > now + 7 * 86_400))
+        return fields("request", "invalid", "Check the request and try again.");
+      of.reminderStates.set(`${e.id}@${String(occurrence)}`, {
+        dismissed: action === "dismiss",
+        until: action === "snooze" ? until : null,
+      });
+      return { status: 204 };
+    }
+    if (method === "POST" && parts.length === 3 && parts[2] === "events") {
+      const cal = of.calendars.find((c) => c.id === parts[1]);
+      // The calendar is checked before the body is looked at.
+      if (!cal) return notFound;
+      const f = record?.fields as EventFieldsWire | undefined;
+      if (!isFields(f)) return badBody;
+      if (cal.readOnly) return this.refusal("read_only_calendar");
+      const problem = this.problems(f, null, null);
+      if (problem) return problem;
+      if (this.failWrites !== null) return this.writeFailure();
+      const e: FakeEvent = {
+        id: `e${String(this.nextEvent++)}`,
+        calendarId: cal.id,
+        summary: "",
+        location: "",
+        description: "",
+        status: "confirmed",
+        free: false,
+        day: 0,
+        startMin: 0,
+        endMin: 0,
+        rev: 1,
+      };
+      this.apply(of, e, f, true);
+      of.events.push(e);
+      this.recount(of);
+      return ok({
+        outcome: "saved",
+        eventId: e.id,
+        kept: true,
+        current: this.editorOf(of, e, null),
+      });
+    }
+    if (parts[0] !== "calendars" || parts[1] !== "events" || parts.length < 3) return null;
+    const e = shownEvent(parts[2]);
+    if (method === "GET" && parts.length === 4 && parts[3] === "editor") {
+      if (!e) return notFound;
+      const raw = new URLSearchParams(query).get("occurrence");
+      if (raw === null) return ok(this.editorOf(of, e, null));
+      const occ = Number(raw);
+      if (!Number.isSafeInteger(occ)) return fields("occurrence", "invalid", "Use a whole number.");
+      const n = this.dayOfOccurrence(of, e, occ);
+      if (n === null) return this.refusal("not_an_occurrence");
+      return ok(this.editorOf(of, e, n));
+    }
+    if (method === "PUT" && parts.length === 3) {
+      if (!e) return notFound;
+      const change = record as {
+        occurrence?: unknown;
+        revision?: unknown;
+        base?: unknown;
+        fields?: unknown;
+      } | null;
+      if (
+        !change ||
+        typeof change.revision !== "string" ||
+        !isFields(change.base) ||
+        !isFields(change.fields) ||
+        (change.occurrence !== undefined &&
+          change.occurrence !== null &&
+          typeof change.occurrence !== "number")
+      )
+        return badBody;
+      if (change.revision === "" || change.revision.length > 1024)
+        return fields("revision", "revision", "Open the event again, then save.");
+      const why = this.notEditableOf(of, e);
+      if (why) return this.refusal(why);
+      const occ = typeof change.occurrence === "number" ? change.occurrence : null;
+      const n = occ === null ? null : this.dayOfOccurrence(of, e, occ);
+      if (occ !== null && n === null) return this.refusal("not_an_occurrence");
+      if (this.changedElsewhere.delete(e.id)) {
+        e.rev = (e.rev ?? 1) + 1;
+        e.summary = `${e.summary} (Changed Elsewhere)`;
+      }
+      // The engine's order: a stale revision first (nothing else is looked at), then the
+      // fields, then whether `base` is what the stored event reads as.
+      const stored = this.editorOf(of, e, n);
+      if (change.revision !== stored.revision)
+        return ok({ outcome: "changed", eventId: null, kept: false, current: stored });
+      const problem = this.problems(change.fields, change.base, stored);
+      if (problem) return problem;
+      if (!stored.fields || !sameFields(change.base, stored.fields))
+        return ok({ outcome: "changed", eventId: null, kept: false, current: stored });
+      if (this.failWrites !== null) return this.writeFailure();
+      if (n !== null) {
+        // "This Event Only": the day becomes a changed occurrence of its own.
+        const own: FakeEvent = {
+          ...e,
+          id: `e${String(this.nextEvent++)}`,
+          seriesOf: e.id,
+          originalDay: n,
+          originalStartMin: e.startMin,
+          exceptions: [],
+          changedDays: [],
+          rev: 1,
+        };
+        delete own.rule;
+        delete own.weekdays;
+        this.apply(of, own, change.fields, false);
+        e.changedDays = [...(e.changedDays ?? []), n];
+        e.rev = (e.rev ?? 1) + 1;
+        of.events.push(own);
+        this.recount(of);
+        return ok({
+          outcome: "saved",
+          eventId: own.id,
+          kept: true,
+          current: this.editorOf(of, own, null),
+        });
+      }
+      const before = { day: e.day, startMin: e.startMin };
+      this.apply(of, e, change.fields, stored.scope === "series");
+      // A series moved: its changed and left-out days move with it (by whole days here).
+      const moved = e.day - before.day;
+      if (stored.scope === "series" && moved !== 0) {
+        e.exceptions = (e.exceptions ?? []).map((d) => d + moved);
+        e.changedDays = (e.changedDays ?? []).map((d) => d + moved);
+        for (const o of of.events)
+          if (o.seriesOf === e.id && o.originalDay !== undefined) o.originalDay += moved;
+      }
+      e.rev = (e.rev ?? 1) + 1;
+      this.recount(of);
+      return ok({
+        outcome: "saved",
+        eventId: e.id,
+        kept: true,
+        current: this.editorOf(of, e, null),
+      });
+    }
+    if (method === "POST" && parts.length === 4 && parts[3] === "delete") {
+      if (!e) return notFound;
+      const req = record as { occurrence?: unknown; series?: unknown; revision?: unknown } | null;
+      if (
+        !req ||
+        typeof req.series !== "boolean" ||
+        typeof req.revision !== "string" ||
+        (req.occurrence !== undefined &&
+          req.occurrence !== null &&
+          typeof req.occurrence !== "number")
+      )
+        return badBody;
+      if (req.revision === "" || req.revision.length > 1024)
+        return fields("revision", "revision", "Open the event again, then save.");
+      const why = this.notEditableOf(of, e);
+      if (why) return this.refusal(why);
+      const occ = typeof req.occurrence === "number" ? req.occurrence : null;
+      const n = occ === null ? null : this.dayOfOccurrence(of, e, occ);
+      if (occ !== null && n === null) return this.refusal("not_an_occurrence");
+      if (this.changedElsewhere.delete(e.id)) e.rev = (e.rev ?? 1) + 1;
+      if (req.revision !== `"${String(e.rev ?? 1)}"`)
+        return ok({ outcome: "changed", deletedId: null, current: this.editorOf(of, e, n) });
+      if (this.failWrites !== null) return this.writeFailure();
+      if (!req.series) {
+        if (n !== null) {
+          // One day of a series: left out (a change, no copy).
+          e.exceptions = [...(e.exceptions ?? []), n];
+          e.rev = (e.rev ?? 1) + 1;
+          this.recount(of);
+          return ok({ outcome: "deleted", deletedId: null, current: null });
+        }
+        const series = e.seriesOf ? of.events.find((s) => s.id === e.seriesOf) : undefined;
+        if (series && e.originalDay !== undefined) {
+          // A changed day: it is left out of its series.
+          series.changedDays = (series.changedDays ?? []).filter((d) => d !== e.originalDay);
+          series.exceptions = [...(series.exceptions ?? []), e.originalDay];
+          series.rev = (series.rev ?? 1) + 1;
+          of.events = of.events.filter((x) => x.id !== e.id);
+          this.recount(of);
+          return ok({ outcome: "deleted", deletedId: null, current: null });
+        }
+      }
+      // The whole event: a copy under Recently Deleted first; no copy, no delete.
+      if (this.noDeletedCopy)
+        return ok({ outcome: "copy_not_kept", deletedId: null, current: null });
+      const whole = e.seriesOf ? (of.events.find((s) => s.id === e.seriesOf) ?? e) : e;
+      const id = `d${String(this.nextDeleted++)}`;
+      of.deleted.push({ id, event: { ...whole }, deletedAt: this.clock() });
+      of.events = of.events.filter((x) => x.id !== whole.id && x.seriesOf !== whole.id);
+      this.recount(of);
+      return ok({ outcome: "deleted", deletedId: id, current: null });
+    }
+    return null;
+  }
+
+  private writeFailure(): Answer {
+    const status = this.failWrites ?? 502;
+    return status === 504
+      ? err(504, "mail_server_timeout", "The mail server took too long to answer.")
+      : err(status, "mail_server_unavailable", "The mail server could not be reached.");
+  }
+
+  private deletedView(of: CalendarOf, d: { id: string; event: FakeEvent; deletedAt: number }) {
+    const cal = of.calendars.find((c) => c.id === d.event.calendarId);
+    const day = addDays(of.monday, d.event.day);
+    const allDay = d.event.allDayDays !== undefined;
+    return {
+      id: d.id,
+      summary: d.event.summary,
+      start: this.timesOn(d.event, day).start,
+      allDay,
+      startDate: allDay ? dateKey(day) : null,
+      calendarId: d.event.calendarId,
+      calendarName: cal?.name ?? "",
+      account: cal?.accountId ?? "",
+      deletedAt: d.deletedAt,
+    };
+  }
+
+  /** The reminders due in `[from, to)` (shown, writable or not, calendars). */
+  private remindersIn(of: CalendarOf, from: number, to: number): ReminderWire[] {
+    const out: ReminderWire[] = [];
+    // Occurrences whose reminder (a day after to four weeks before) or snooze (at most a
+    // week) can fall in the window.
+    for (const o of this.range(of, from - 8 * 86_400, to + 29 * 86_400)) {
+      const e = of.events.find((x) => x.id === o.eventId);
+      // Read-only (shared) calendars remind nobody here, as on the server.
+      if (o.readOnly) continue;
+      const occurrence = Number(o.key.slice(o.key.lastIndexOf("@") + 1));
+      const state = of.reminderStates.get(`${o.eventId}@${String(occurrence)}`);
+      if (!e || state?.dismissed) continue;
+      let due: number | null = null;
+      let snoozed = false;
+      if (state?.until) {
+        due = state.until;
+        snoozed = true;
+      } else if (e.reminder !== null && e.reminder !== undefined) due = o.start - e.reminder * 60;
+      if (due === null || due < from || due >= to) continue;
+      const cal = of.calendars.find((c) => c.id === o.calendarId);
+      out.push({
+        key: `${o.eventId}@${String(occurrence)}`,
+        eventId: o.eventId,
+        occurrence,
+        calendarId: o.calendarId,
+        calendarName: cal?.name ?? "",
+        summary: o.summary,
+        location: o.location,
+        start: o.start,
+        end: o.end,
+        allDay: o.allDay,
+        startDate: o.startDate ?? null,
+        alarmAt: due,
+        snoozed,
+      });
+    }
+    return out.sort((a, b) => a.alarmAt - b.alarmAt).slice(0, 200);
   }
 
   private details(of: CalendarOf, e: FakeEvent): EventWire {
@@ -657,6 +1402,7 @@ export class FakeCalendar {
   ): Answer | null {
     const isCalendar =
       parts[0] === "calendars" ||
+      parts[0] === "calendar-settings" ||
       (parts[0] === "accounts" && parts[2] === "calendars" && parts[3] === "sync");
     if (!isCalendar) return null;
     if (this.forbidden)
@@ -668,6 +1414,8 @@ export class FakeCalendar {
     const of = this.of(owner);
     const notFound = err(404, "not_found", "Not found.");
     const path = `${method} ${parts.join("/")}`;
+    const written = this.writeRoute(of, method, parts, query, body);
+    if (written) return written;
     if (path === "GET calendars") {
       if (accountId === null) return ok({ found: of.found, accounts: [] });
       return ok({

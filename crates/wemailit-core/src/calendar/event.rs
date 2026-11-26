@@ -40,20 +40,20 @@ const MAX_TZIDS: usize = 50;
 
 /// The time zones of one item: each `TZID` resolved once (with its
 /// `VTIMEZONE`, when it has one), however many values name it.
-struct Zones<'a> {
+pub(crate) struct Zones<'a> {
     components: Vec<&'a Component>,
     cache: RefCell<HashMap<String, Option<(ZoneSpec, TimeZone)>>>,
 }
 
 impl<'a> Zones<'a> {
-    fn new(components: Vec<&'a Component>) -> Self {
+    pub(crate) fn new(components: Vec<&'a Component>) -> Self {
         Self {
             components,
             cache: RefCell::new(HashMap::new()),
         }
     }
 
-    fn resolve(&self, tzid: &str) -> Option<(ZoneSpec, TimeZone)> {
+    pub(crate) fn resolve(&self, tzid: &str) -> Option<(ZoneSpec, TimeZone)> {
         if let Some(hit) = self.cache.borrow().get(tzid) {
             return hit.clone();
         }
@@ -82,16 +82,16 @@ pub(crate) enum Kind {
 /// A time read from a property: its frame, local seconds in it, its zone
 /// (with the zone itself, built once per item).
 #[derive(Debug, Clone)]
-struct Moment {
-    kind: Kind,
-    local: i64,
-    zone: Option<ZoneSpec>,
-    tz: Option<TimeZone>,
+pub(crate) struct Moment {
+    pub kind: Kind,
+    pub local: i64,
+    pub zone: Option<ZoneSpec>,
+    pub tz: Option<TimeZone>,
 }
 
 impl Moment {
     /// The instant, with floating times read as UTC.
-    fn instant_or_local(&self) -> i64 {
+    pub(crate) fn instant_or_local(&self) -> i64 {
         match (&self.kind, &self.tz) {
             (Kind::Zoned, Some(tz)) => to_instant(self.local, tz).unwrap_or(self.local),
             _ => self.local,
@@ -149,6 +149,62 @@ pub(crate) struct Indexed {
     /// A changed occurrence; its original start in the series' frame.
     #[serde(rename = "rid", default)]
     pub recurrence_key: Option<i64>,
+    /// Its reminders (`VALARM` that show or sound, not mail ones): seconds
+    /// from each occurrence's start (negative: before), at most
+    /// [`MAX_ALARMS`], sorted.
+    #[serde(rename = "al", default, skip_serializing_if = "Vec::is_empty")]
+    pub alarms: Vec<i64>,
+}
+
+/// Most reminders of one event kept in the index.
+pub(crate) const MAX_ALARMS: usize = 8;
+
+/// Most seconds a reminder may be from its occurrence's start (either way)
+/// to be kept: four weeks.
+pub(crate) const MAX_ALARM_OFFSET: i64 = 28 * DAY;
+
+/// The reminders of `v` (seconds from the start, sorted): its `VALARM`s
+/// with `ACTION` `DISPLAY` or `AUDIO` (or none given) and a `TRIGGER` that
+/// is a duration (from the start, or from the end with
+/// `RELATED=END`: `length` added) or, for an event that does not repeat, a
+/// time (`start` the event's start instant).
+pub(crate) fn alarms_of(v: &Component, length: i64, start: Option<i64>) -> Vec<i64> {
+    let mut out = Vec::new();
+    for alarm in v.children.iter().filter(|c| c.name == "VALARM").take(50) {
+        let shows = alarm.first("ACTION").is_none_or(|a| {
+            matches!(
+                a.value.trim().to_ascii_uppercase().as_str(),
+                "DISPLAY" | "AUDIO"
+            )
+        });
+        let Some(trigger) = alarm.first("TRIGGER") else {
+            continue;
+        };
+        if !shows {
+            continue;
+        }
+        let absolute = trigger
+            .param("VALUE")
+            .is_some_and(|v| v.eq_ignore_ascii_case("DATE-TIME"));
+        let offset = if absolute {
+            match (start, parse_date_time(trigger.value.trim())) {
+                (Some(start), Some((at, true))) => at - start,
+                _ => continue,
+            }
+        } else {
+            let Some((d, s)) = parse_duration(&trigger.value) else {
+                continue;
+            };
+            let from_end = trigger
+                .param("RELATED")
+                .is_some_and(|r| r.eq_ignore_ascii_case("END"));
+            d * DAY + s + if from_end { length } else { 0 }
+        };
+        if offset.abs() <= MAX_ALARM_OFFSET && out.len() < MAX_ALARMS {
+            out.push(offset);
+        }
+    }
+    sorted(out)
 }
 
 /// One attendee or the organizer as the index keeps them.
@@ -227,7 +283,7 @@ pub(crate) fn index_rows_guarded(raw: &[u8]) -> Result<Vec<IndexRow>, Unreadable
 
 /// The key of an event of an item: its `UID` and `RECURRENCE-ID` (value and
 /// zone), digested, so it is short whatever the item holds.
-fn event_key(uid: Option<&str>, rid: Option<&Property>) -> String {
+pub(crate) fn event_key(uid: Option<&str>, rid: Option<&Property>) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
     text.push_str(uid.unwrap_or_default());
@@ -453,11 +509,11 @@ fn text(c: &Component, name: &str, max: usize) -> String {
 }
 
 /// A time property read into its frame.
-fn moment(p: &Property, zones: &Zones<'_>) -> Option<Moment> {
+pub(crate) fn moment(p: &Property, zones: &Zones<'_>) -> Option<Moment> {
     moment_of(p.value.trim(), p, zones)
 }
 
-fn moment_of(value: &str, p: &Property, zones: &Zones<'_>) -> Option<Moment> {
+pub(crate) fn moment_of(value: &str, p: &Property, zones: &Zones<'_>) -> Option<Moment> {
     let plain = |kind, local| Moment {
         kind,
         local,
@@ -499,7 +555,12 @@ fn is_utc_name(name: &str) -> bool {
 /// `m` in the frame of an event of `kind` (with `zone`, built as `tz`).
 /// A time in the frame's own zone keeps its local time as written (also
 /// one that the clocks skip), so it matches the series' start it names.
-fn to_frame(m: &Moment, kind: Kind, zone: Option<&ZoneSpec>, tz: Option<&TimeZone>) -> i64 {
+pub(crate) fn to_frame(
+    m: &Moment,
+    kind: Kind,
+    zone: Option<&ZoneSpec>,
+    tz: Option<&TimeZone>,
+) -> i64 {
     match kind {
         Kind::Date => m.local.div_euclid(DAY) * DAY,
         Kind::Utc => m.instant_or_local(),
@@ -664,6 +725,15 @@ fn read_event(v: &Component, zones: &Zones<'_>) -> Option<Event> {
         }
     }
     let exceptions = u32::try_from(ex.len()).unwrap_or(u32::MAX);
+    let length = dur_days.saturating_mul(DAY).saturating_add(dur_secs);
+    let alarms = alarms_of(
+        v,
+        length,
+        (!repeats).then(|| match start.kind {
+            Kind::Floating | Kind::Date => start.local,
+            _ => start.instant_or_local(),
+        }),
+    );
     Some(Event {
         indexed: Indexed {
             summary: text(v, "SUMMARY", MAX_SUMMARY_CHARS),
@@ -684,6 +754,7 @@ fn read_event(v: &Component, zones: &Zones<'_>) -> Option<Event> {
             overridden: Vec::new(),
             repeats,
             recurrence_key: None,
+            alarms,
         },
         details: Details {
             description: v.first("DESCRIPTION").map_or_else(String::new, |p| {

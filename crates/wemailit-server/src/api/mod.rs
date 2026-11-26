@@ -45,6 +45,7 @@ pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod calendar;
+pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_write;
 pub mod download;
@@ -750,6 +751,45 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .mail_read("/mail/calendars/events", calendar::events)
         .mail_read("/mail/calendars/events/{eventId}", calendar::event)
+        // Calendars, round two (see `calendar_write`): events written to the
+        // calendars on the mail server, only the writable ones.
+        .mail_read(
+            "/mail/calendars/events/{eventId}/editor",
+            calendar_write::event_editor,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/events",
+            calendar_write::create_event,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/calendars/events/{eventId}",
+            calendar_write::update_event,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/events/{eventId}/delete",
+            calendar_write::delete_event,
+        )
+        .mail_read("/mail/calendars/deleted", calendar_write::deleted_events)
+        .mail(
+            Method::POST,
+            "/mail/calendars/deleted/restore",
+            calendar_write::restore_events,
+        )
+        .mail_read("/mail/calendar-settings", calendar_write::calendar_settings)
+        .mail(
+            Method::PUT,
+            "/mail/calendar-settings",
+            calendar_write::set_calendar_settings,
+        )
+        .mail_passive("/mail/calendars/reminders", calendar_write::reminders)
+        .mail(
+            Method::POST,
+            "/mail/calendars/reminders/state",
+            calendar_write::set_reminder_state,
+        )
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         .mail(
             Method::GET,
@@ -1155,6 +1195,16 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         calendar::set_shown,
         calendar::events,
         calendar::event,
+        calendar_write::event_editor,
+        calendar_write::create_event,
+        calendar_write::update_event,
+        calendar_write::delete_event,
+        calendar_write::deleted_events,
+        calendar_write::restore_events,
+        calendar_write::calendar_settings,
+        calendar_write::set_calendar_settings,
+        calendar_write::reminders,
+        calendar_write::set_reminder_state,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),
@@ -1164,7 +1214,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "auth", description = "Signing in and out, including the second step of two-step verification"),
         (name = "account", description = "The signed-in person's own security: two-step verification, trusted browsers, sessions"),
         (name = "admin", description = "Administration (administrators only)"),
-        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; no message is deleted permanently), and contacts (a deleted contact is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."),
+        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; no message is deleted permanently), contacts and calendars (a deleted contact or event is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."),
     )
 )]
 pub struct ApiDoc;

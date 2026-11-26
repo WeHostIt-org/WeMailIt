@@ -14,6 +14,10 @@ import { AppearanceFields } from "../setup/desktop/AppearanceFields.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
+import {
+  CalendarSettingsPage,
+  type CalendarSettingsPageProps,
+} from "../settings/CalendarSettingsPage.tsx";
 import { MailSettingsPage } from "../settings/MailSettingsPage.tsx";
 import { FiltersPage } from "../settings/FiltersPage.tsx";
 import type { FiltersClient } from "../settings/filtersModel.ts";
@@ -25,10 +29,10 @@ import { AddAccountPage } from "./AddAccountPage.tsx";
 import { ServerSettingsDialog } from "./ServerSettingsDialog.tsx";
 import { VacationLaterPage } from "../settings/VacationLaterPage.tsx";
 
-type Page = "accounts" | "add" | "mail" | "filters" | "vacation" | "appearance";
+type Page = "accounts" | "add" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
 
 const NAV: {
-  page: "accounts" | "mail" | "filters" | "vacation" | "appearance";
+  page: "accounts" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
   icon: IconName;
   label: string;
   /** Shown as "Later" (not part of this round). */
@@ -37,6 +41,7 @@ const NAV: {
   { page: "accounts", icon: "mail", label: "Accounts" },
   { page: "mail", icon: "refresh", label: "Mail" },
   { page: "filters", icon: "filter", label: "Filters" },
+  { page: "calendar", icon: "calendar", label: "Calendar" },
   { page: "vacation", icon: "away", label: "Vacation Reply", later: true },
   { page: "appearance", icon: "palette", label: "Appearance" },
 ];
@@ -57,6 +62,10 @@ export interface DesktopSettingsProps {
   onSyncSaved?: (() => void) | undefined;
   /** The rules kept on the mail server (Settings → Filters); without it there is no Filters page. */
   filters?: FiltersClient | null | undefined;
+  /** Settings → Calendar; without it there is no Calendar page. */
+  calendar?: CalendarSettingsPageProps["client"] | null | undefined;
+  /** After Settings → Calendar was saved. */
+  onCalendarSaved?: (() => void) | undefined;
 }
 
 export function DesktopSettings({
@@ -69,6 +78,8 @@ export function DesktopSettings({
   sync,
   onSyncSaved,
   filters,
+  calendar,
+  onCalendarSaved,
 }: DesktopSettingsProps) {
   const [page, setPage] = useState<Page>("accounts");
   const [accounts, setAccounts] = useState<DesktopAccount[] | null>(null);
@@ -156,6 +167,8 @@ export function DesktopSettings({
         onServerSettings={accounts && client.setFilterServer ? serverSettings : undefined}
       />
     );
+  } else if (page === "calendar" && calendar) {
+    content = <CalendarSettingsPage client={calendar} app="desktop" onSaved={onCalendarSaved} />;
   } else if (page === "vacation") {
     content = <VacationLaterPage />;
   } else if (page === "appearance") {
@@ -222,7 +235,10 @@ export function DesktopSettings({
             <p className="sub-head">Settings</p>
             <ul>
               {NAV.filter(
-                (n) => (n.page !== "mail" || sync) && (n.page !== "filters" || filters),
+                (n) =>
+                  (n.page !== "mail" || sync) &&
+                  (n.page !== "filters" || filters) &&
+                  (n.page !== "calendar" || calendar),
               ).map((n) => (
                 <li key={n.page}>
                   <button

@@ -165,7 +165,7 @@ impl Scope {
 
     /// Runs `work` in a session with account `account`'s contacts service
     /// on `host` (the book's), under the account's gate and claim.
-    async fn in_session<T>(
+    pub(super) async fn in_session<T>(
         &self,
         account: AccountId,
         host: &str,

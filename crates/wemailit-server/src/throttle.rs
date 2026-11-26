@@ -157,6 +157,10 @@ pub struct Policies {
     /// Calendar syncs started (`POST /mail/accounts/{accountId}/calendars/sync`)
     /// per signed-in user; each finds and downloads calendars.
     pub mail_calendar_sync: WindowLimit,
+    /// Calendar changes (new, changed and deleted events, restores,
+    /// Settings → Calendar, reminders dismissed or snoozed) per signed-in
+    /// user.
+    pub mail_calendar_write: WindowLimit,
     /// Two-step verification codes and recovery codes (at sign-in, when turning
     /// it on, and in "Confirm It Is You"): lock per account, never per address,
     /// shared by every kind of code.
@@ -270,6 +274,7 @@ impl Default for Policies {
                 max: 20,
                 window: 5 * 60,
             },
+            mail_calendar_write: WindowLimit::per_minute(60),
             two_step_codes: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
@@ -344,6 +349,8 @@ pub enum Scope {
     MailCalendar,
     /// Calendar syncs started per signed-in user.
     MailCalendarSync,
+    /// Calendar changes per signed-in user.
+    MailCalendarWrite,
     /// Wrong two-step codes and recovery codes per account.
     TwoStepCodes,
     /// Pending sign-in requests per address.

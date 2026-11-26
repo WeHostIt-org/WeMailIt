@@ -27,6 +27,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use super::calendar as cal;
+use super::calendar_write as cwr;
 use super::contacts as ct;
 use super::contacts_write as cw;
 use super::error::{CommandError, FieldError};
@@ -201,6 +202,66 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "get",
         "/mail/calendars/events/{eventId}",
         200,
+    ),
+    (
+        "mail_calendar_event_editor",
+        "get",
+        "/mail/calendars/events/{eventId}/editor",
+        200,
+    ),
+    (
+        "mail_calendar_event_create",
+        "post",
+        "/mail/calendars/{calendarId}/events",
+        200,
+    ),
+    (
+        "mail_calendar_event_update",
+        "put",
+        "/mail/calendars/events/{eventId}",
+        200,
+    ),
+    (
+        "mail_calendar_event_delete",
+        "post",
+        "/mail/calendars/events/{eventId}/delete",
+        200,
+    ),
+    (
+        "mail_calendar_deleted",
+        "get",
+        "/mail/calendars/deleted",
+        200,
+    ),
+    (
+        "mail_calendar_restore",
+        "post",
+        "/mail/calendars/deleted/restore",
+        200,
+    ),
+    (
+        "mail_calendar_settings",
+        "get",
+        "/mail/calendar-settings",
+        200,
+    ),
+    (
+        "mail_calendar_set_settings",
+        "put",
+        "/mail/calendar-settings",
+        200,
+    ),
+    (
+        "mail_calendar_reminders",
+        "get",
+        "/mail/calendars/reminders",
+        200,
+    ),
+    (
+        "mail_calendar_reminder_state",
+        "post",
+        "/mail/calendars/reminders/state",
+        204,
     ),
 ];
 
@@ -1445,6 +1506,257 @@ fn calendar_arguments() -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn event_fields(full: bool) -> cwr::EventFieldsView {
+    cwr::EventFieldsView {
+        summary: "Stand-up".into(),
+        location: "Room 2".into(),
+        description: "Notes".into(),
+        all_day: false,
+        start_date: "2026-03-30".into(),
+        start_time: "09:00".into(),
+        end_date: "2026-03-30".into(),
+        end_time: "09:15".into(),
+        start_zone: full.then(|| "Europe/Berlin".into()),
+        end_zone: full.then(|| "Europe/Berlin".into()),
+        repeat: if full {
+            cwr::RepeatView {
+                kind: "rule".into(),
+                frequency: Some("weekly".into()),
+                interval: Some(1),
+                by_day: vec!["MO".into()],
+                by_month_day: vec![30],
+                until: Some("2026-12-31".into()),
+                count: Some(10),
+            }
+        } else {
+            cwr::RepeatView {
+                kind: "none".into(),
+                ..cwr::RepeatView::default()
+            }
+        },
+        reminder: full.then_some(15),
+        free: full,
+    }
+}
+
+fn event_editor(full: bool) -> cwr::EventEditorView {
+    cwr::EventEditorView {
+        event_id: "12".into(),
+        series_event_id: full.then(|| "11".into()),
+        calendar_id: "7".into(),
+        account_id: "1".into(),
+        calendar_name: "Work".into(),
+        scope: "occurrence".into(),
+        occurrence: full.then_some(1_700_003_600),
+        revision: full.then(|| "\"1\"".into()),
+        editable: !full,
+        not_editable: full.then(|| "meeting".into()),
+        reason: full.then(|| "Meetings are changed in round three.".into()),
+        fields: full.then(|| event_fields(true)),
+        locked: if full {
+            vec!["calendar".into()]
+        } else {
+            Vec::new()
+        },
+        changed_days: if full {
+            vec!["2026-04-06".into()]
+        } else {
+            Vec::new()
+        },
+        removed_days: 1,
+    }
+}
+
+fn calendar_settings_view(full: bool) -> cwr::CalendarSettingsView {
+    cwr::CalendarSettingsView {
+        timed_reminder: full.then_some(15),
+        all_day_reminder: "day_before".into(),
+        system_notifications: full,
+        sound: full,
+        week_start: "monday".into(),
+        open_in: "work_week".into(),
+        work_days: vec!["MO".into(), "TU".into()],
+        work_start: "08:00".into(),
+        work_end: "18:00".into(),
+        time_zone: full.then(|| "Europe/Berlin".into()),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // One entry per command.
+fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let save = cwr::EventSaveView {
+            outcome: if full { "changed" } else { "saved" }.into(),
+            event_id: full.then(|| "12".into()),
+            kept: full,
+            current: full.then(|| event_editor(true)),
+        };
+        all.extend([
+            (
+                "mail_calendar_event_editor",
+                200,
+                to_value(event_editor(full)),
+                full,
+            ),
+            ("mail_calendar_event_create", 200, to_value(&save), full),
+            ("mail_calendar_event_update", 200, to_value(&save), full),
+            (
+                "mail_calendar_event_delete",
+                200,
+                to_value(cwr::EventDeleteView {
+                    outcome: "deleted".into(),
+                    deleted_id: full.then(|| "3".into()),
+                    current: full.then(|| event_editor(false)),
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_deleted",
+                200,
+                to_value(cwr::DeletedEventsView {
+                    items: vec![cwr::DeletedEventView {
+                        id: "3".into(),
+                        summary: "Stand-up".into(),
+                        start: 1_700_003_600,
+                        all_day: full,
+                        start_date: full.then(|| "2023-11-14".into()),
+                        calendar_id: "7".into(),
+                        calendar_name: "Work".into(),
+                        account: "1".into(),
+                        deleted_at: 1_700_000_000,
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_restore",
+                200,
+                to_value(cwr::EventRestoresView {
+                    results: vec![cwr::EventRestoreView {
+                        id: "3".into(),
+                        outcome: "restored".into(),
+                        event_id: full.then(|| "12".into()),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_settings",
+                200,
+                to_value(calendar_settings_view(full)),
+                full,
+            ),
+            (
+                "mail_calendar_set_settings",
+                200,
+                to_value(calendar_settings_view(full)),
+                full,
+            ),
+            (
+                "mail_calendar_reminders",
+                200,
+                to_value(cwr::RemindersView {
+                    items: vec![cwr::ReminderView {
+                        key: "12@1700003600".into(),
+                        event_id: "12".into(),
+                        occurrence: 1_700_003_600,
+                        calendar_id: "7".into(),
+                        calendar_name: "Work".into(),
+                        summary: "Stand-up".into(),
+                        location: "Room 2".into(),
+                        start: 1_700_003_600,
+                        end: 1_700_005_400,
+                        all_day: full,
+                        start_date: full.then(|| "2023-11-14".into()),
+                        alarm_at: 1_700_002_700,
+                        snoozed: full,
+                    }],
+                }),
+                full,
+            ),
+        ]);
+    }
+    all
+}
+
+fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_calendar_event_editor",
+            to_value(cwr::EditorArgs {
+                event_id: 12,
+                occurrence: Some(1_700_003_600),
+            }),
+        ),
+        (
+            "mail_calendar_event_create",
+            to_value(cwr::CalendarRequestArgs {
+                calendar_id: 7,
+                request: cwr::CreateEventRequest {
+                    fields: event_fields(true),
+                },
+            }),
+        ),
+        (
+            "mail_calendar_event_update",
+            to_value(cwr::EventRequestArgs {
+                event_id: 12,
+                request: cwr::UpdateEventRequest {
+                    occurrence: Some(1_700_003_600),
+                    revision: "\"1\"".into(),
+                    base: event_fields(true),
+                    fields: event_fields(true),
+                },
+            }),
+        ),
+        (
+            "mail_calendar_event_delete",
+            to_value(cwr::EventRequestArgs {
+                event_id: 12,
+                request: cwr::DeleteEventRequest {
+                    occurrence: Some(1_700_003_600),
+                    series: false,
+                    revision: "\"1\"".into(),
+                },
+            }),
+        ),
+        ("mail_calendar_deleted", to_value(NoArgs {})),
+        (
+            "mail_calendar_restore",
+            to_value(cwr::RequestArgs {
+                request: cwr::DeletedIdsRequest { ids: vec![3] },
+            }),
+        ),
+        ("mail_calendar_settings", to_value(NoArgs {})),
+        (
+            "mail_calendar_set_settings",
+            to_value(cwr::RequestArgs {
+                request: calendar_settings_view(true),
+            }),
+        ),
+        (
+            "mail_calendar_reminders",
+            to_value(cal::EventsArgs {
+                from: 1_700_000_000,
+                to: 1_700_086_400,
+                time_zone: "Europe/Berlin".into(),
+            }),
+        ),
+        (
+            "mail_calendar_reminder_state",
+            to_value(cwr::RequestArgs {
+                request: cwr::ReminderStateRequest {
+                    event_id: 12,
+                    occurrence: 1_700_003_600,
+                    action: "snooze".into(),
+                    until: Some(1_700_003_000),
+                },
+            }),
+        ),
+    ]
+}
+
 fn contacts_arguments() -> Vec<(&'static str, Value)> {
     vec![
         ("mail_address_books", to_value(NoArgs {})),
@@ -1707,6 +2019,7 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     all.extend(contacts_results());
     all.extend(contacts_write_results());
     all.extend(calendar_results());
+    all.extend(calendar_write_results());
     all
 }
 
@@ -1841,6 +2154,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
     all.extend(contacts_arguments());
     all.extend(contacts_write_arguments());
     all.extend(calendar_arguments());
+    all.extend(calendar_write_arguments());
     all
 }
 
@@ -1893,6 +2207,7 @@ fn errors() -> Vec<CommandError> {
         all.push(flt::filters_error(&err, true));
         all.push(flt::apply_error(&err));
         all.push(cw::write_error(&err));
+        all.push(cwr::write_error(&err));
     }
     for field in ["folder", "filters.rule"] {
         all.push(flt::apply_error(&MailError {
@@ -1940,6 +2255,8 @@ fn every_result_matches_the_contract_and_has_every_field() {
     }
     // Export answers `{ saved, count, skipped }` (the file is saved by the app).
     covered.insert("mail_contacts_export");
+    // A reminder dismissed or snoozed answers `null` (the server's 204).
+    covered.insert("mail_calendar_reminder_state");
     assert_eq!(
         covered.len(),
         MAIL_COMMANDS.len(),

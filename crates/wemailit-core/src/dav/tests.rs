@@ -3108,3 +3108,6 @@ async fn removing_the_last_account_forgets_the_calendar_consent() {
 
 #[path = "contacts_write_tests.rs"]
 mod contacts_write;
+
+#[path = "calendar_write_tests.rs"]
+mod calendar_write;

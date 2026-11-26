@@ -245,7 +245,7 @@ END:VCARD
     contacts.put_event(
         &work,
         "board.ics",
-        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:board\r\nDTSTART:20250106T100000Z\r\nSUMMARY:Board\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:board\r\nDTSTART:20250106T100000Z\r\nDTEND:20250106T110000Z\r\nSUMMARY:Board\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     );
     let (_fakes, s) = mailfake::start_with_contacts(&contacts).await;
     let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
@@ -258,14 +258,40 @@ END:VCARD
     let (calendar, event) = calendar_of(&mut b, &b_ids["accountId"]).await;
     b_ids.insert("calendarId", calendar);
     b_ids.insert("eventId", event);
+    // B's event as the editor opens it: the revision and fields B's own
+    // change is made over.
+    let editor = b
+        .get(&fill("/mail/calendars/events/{eventId}/editor", &b_ids))
+        .await
+        .json();
+    assert_eq!(editor["editable"], true, "{editor}");
+    let mut event_fields = editor["fields"].clone();
+    event_fields["location"] = json!("Room 4");
     // The body each route needs for the owner's own request to succeed. B's send
     // below makes B's idempotency key known (the send route comes before the
     // sent-copy route in the table). The flag and move routes come last, so B's
     // message is moved to Trash only after every other route has been checked.
     // B's contact is changed (over the revision read above) only by B's own
     // request, after A's were refused, and copied into B's own address book.
+    // B's event is changed the same way (over the revision read above); B's
+    // delete carries a revision that is not the event's, so it ends
+    // `changed` and the event stays.
     let body_for = |method: &Method, path: &str| -> Option<serde_json::Value> {
-        if path.ends_with("/{bookId}/contacts") {
+        if path == "/mail/calendars/{calendarId}/events" {
+            Some(json!({ "fields": {
+                "summary": "Planning",
+                "startDate": "2025-01-07", "startTime": "10:00",
+                "endDate": "2025-01-07", "endTime": "11:00",
+                "startZone": "UTC", "endZone": "UTC",
+                "repeat": { "kind": "none" } } }))
+        } else if method == Method::PUT && path == "/mail/calendars/events/{eventId}" {
+            Some(
+                json!({ "revision": editor["revision"], "base": editor["fields"],
+                "fields": event_fields }),
+            )
+        } else if path == "/mail/calendars/events/{eventId}/delete" {
+            Some(json!({ "revision": "\"not-the-event's\"", "series": true }))
+        } else if path.ends_with("/{bookId}/contacts") {
             Some(json!({ "fields": { "given": "Dee", "family": "Hart",
                 "emails": [{ "label": { "kind": "home" }, "value": "dee@example.net" }] } }))
         } else if method == Method::PUT && path == "/mail/contacts/{contactId}" {
@@ -357,10 +383,16 @@ END:VCARD
         // nothing (B's change went over the revision B read before them).
         let contacts_change =
             r.path.starts_with("/mail/address-books/") || r.path.starts_with("/mail/contacts/");
-        if contacts_change && r.method != Method::GET {
+        let calendar_change = r.path.starts_with("/mail/calendars/") && !r.path.ends_with("/shown");
+        if (contacts_change || calendar_change) && r.method != Method::GET {
+            let expected = if r.path.ends_with("/delete") {
+                "changed"
+            } else {
+                "saved"
+            };
             assert_eq!(
                 own.json()["outcome"],
-                "saved",
+                expected,
                 "{} {}: {}",
                 r.method,
                 r.path,
@@ -371,14 +403,17 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 17,
+        without_ids, 23,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and PUT \
          /mail/sync-settings, GET /mail/sync-status (each person's own; see \
          tests/background_sync.rs), GET /mail/address-books and the contacts \
          query, completion, sender check and forgetting (see tests/contacts.rs), \
          deleting, Recently Deleted, restoring and exporting contacts (ids in \
          the body: see other_peoples_contact_ids_in_a_body_are_not_found below), \
-         GET /mail/calendars and the events of a range (see tests/calendar.rs)"
+         GET /mail/calendars and the events of a range (see tests/calendar.rs), \
+         calendar Recently Deleted and restoring, GET and PUT \
+         /mail/calendar-settings, the reminders and a reminder's state (ids in \
+         the body: see tests/calendar_write.rs)"
     );
     assert_eq!(
         checked,

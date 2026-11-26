@@ -555,6 +555,25 @@ impl FakeContacts {
         self.dav.delete_item(path, name);
     }
 
+    /// From now on, every `PUT` and `DELETE` of the item at `path` (its
+    /// collection's path and its name) is answered `500` and changes nothing
+    /// (a write whose answer never came).
+    pub fn fail_writes_to(&self, path: &str) {
+        use crate::dav::fake::Canned;
+        for method in ["PUT", "DELETE"] {
+            self.dav.canned(method, path, Canned::status(500));
+        }
+    }
+
+    /// Writes are answered as usual again (after
+    /// [`FakeContacts::fail_writes_to`]).
+    pub fn answer_writes(&self) {
+        self.dav.with(|s| {
+            s.canned
+                .retain(|(method, _), _| method != "PUT" && method != "DELETE");
+        });
+    }
+
     /// From now on, no contacts service is found: the well-known address
     /// and the `SOGo` root answer `404`.
     pub fn hide_service(&self) {

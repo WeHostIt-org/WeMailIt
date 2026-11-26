@@ -4624,6 +4624,157 @@
         ]
       }
     },
+    "/mail/calendar-settings": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Settings → Calendar (the defaults until saved).",
+        "operationId": "calendar_settings",
+        "responses": {
+          "200": {
+            "description": "The settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSettingsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Saves Settings → Calendar.",
+        "operationId": "set_calendar_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarSettingsView"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The settings saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarSettingsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`invalid`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars": {
       "get": {
         "tags": [
@@ -4675,6 +4826,169 @@
         },
         "security": [
           {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/deleted": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Events under Recently Deleted (30 days), newest first.",
+        "operationId": "deleted_calendar_events",
+        "responses": {
+          "200": {
+            "description": "Recently Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedEventsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/deleted/restore": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Puts deleted events back on their calendars, only where nothing is.\nWhen any copy is unknown, nothing is restored.",
+        "operationId": "restore_calendar_events",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeletedIdsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One entry per copy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventRestoresView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: a copy is not yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: no ids or more than 50 (`ids`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
             "session": []
           }
         ]
@@ -4849,6 +5163,732 @@
         },
         "security": [
           {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Saves the changes to an event (or to one occurrence of its series) on\nits mail server: only the lines of the fields that differ between\n`base` and `fields` are rewritten, and only over the version `revision`\n(else `changed`, and nothing is written).",
+        "operationId": "update_calendar_event",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "description": "Event id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved (`saved`), changed on the server first (`changed`, nothing written) or gone (`gone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventSaveView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such event of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 256 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: field problems (as for a new event, and `not_editable`: a locked field changed; `series_exceptions`: All Day or the repeat of a series with days changed on their own; `revision`); or `mail_action_refused`: a read-only calendar, a meeting, a cancelled event, a series WeMailIt cannot work out, a day not of the series",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/events/{eventId}/delete": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Deletes an event (`series`: every occurrence; a copy is kept under\nRecently Deleted for 30 days first) or one occurrence of a series (the\nseries is changed to leave that day out), only if it was not changed on\nthe mail server since it was read.",
+        "operationId": "delete_calendar_event",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "description": "Event id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventDeleteView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such event of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`revision`); or `mail_action_refused` (as for a change)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/events/{eventId}/editor": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The editor of an event (or of one occurrence of its series): the fields\nread from WeMailIt's copy of the event, which are locked, and why it\ncannot be changed, if it cannot. Nothing is asked of the mail server.",
+        "operationId": "calendar_event_editor",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "description": "Event id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "occurrence",
+            "in": "query",
+            "description": "One occurrence of a series (the number after `@` in its key)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The editor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventEditorView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such event of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `occurrence` not a whole number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/reminders": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The reminders due in a window of at most eight days (`from`, `to` in\nUnix seconds, `timeZone`), not dismissed; a snoozed one at its snooze's\nend. From WeMailIt's copy: nothing is asked of the mail server, and\nreading changes nothing.",
+        "operationId": "calendar_reminders",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Start of the range (Unix seconds).",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "End of the range (Unix seconds, exclusive; at most 62 days after\n`from`).",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "timeZone",
+            "in": "query",
+            "description": "The viewer's IANA time zone (`Europe/Berlin`): floating and all-day\nevents are placed in it.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The reminders",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemindersView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: a wrong window (over eight days) or zone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/reminders/state": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Dismisses or snoozes one reminder (kept by WeMailIt for the person,\nnever sent to the mail server).",
+        "operationId": "set_reminder_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReminderStateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such event of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: a wrong action, occurrence or snooze",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/{calendarId}/events": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Adds an event to one of your calendars on its mail server, only where\nnothing is yet. Field problems are `422 validation_failed` and nothing\nis written.",
+        "operationId": "create_calendar_event",
+        "parameters": [
+          {
+            "name": "calendarId",
+            "in": "path",
+            "description": "Calendar id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved (`saved`) or the calendar is gone (`gone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventSaveView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such calendar of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 256 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: field problems (`required`, `end_before_start`, `date`, `time`, `time_zone`, `skipped_time`, `too_long`, `control_characters`, `repeat`, `reminder`, `item_too_large`); or `mail_action_refused`: the calendar is read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
             "session": []
           }
         ]
@@ -8871,6 +9911,73 @@
           "failed"
         ]
       },
+      "CalendarSettingsView": {
+        "type": "object",
+        "description": "Settings → Calendar.",
+        "required": [
+          "allDayReminder",
+          "systemNotifications",
+          "sound",
+          "weekStart",
+          "openIn",
+          "workDays",
+          "workStart",
+          "workEnd"
+        ],
+        "properties": {
+          "allDayReminder": {
+            "type": "string",
+            "description": "The reminder of a new all-day event: `none`, `day_before` (09:00 the\nday before) or `on_the_day` (09:00)."
+          },
+          "openIn": {
+            "type": "string",
+            "description": "`last`, `day`, `work_week`, `week`, `month` or `agenda`."
+          },
+          "sound": {
+            "type": "boolean",
+            "description": "Play a sound with a reminder."
+          },
+          "systemNotifications": {
+            "type": "boolean",
+            "description": "Also show system notifications (the browser asks once, when this is\nturned on)."
+          },
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The zone to show events in, or `null`: the browser's."
+          },
+          "timedReminder": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The reminder of a new timed event (minutes before), or `null`."
+          },
+          "weekStart": {
+            "type": "string",
+            "description": "`auto`, `monday`, `sunday` or `saturday`."
+          },
+          "workDays": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The work week (`MO` … `SU`)."
+          },
+          "workEnd": {
+            "type": "string",
+            "description": "`HH:MM`."
+          },
+          "workStart": {
+            "type": "string",
+            "description": "`HH:MM`."
+          }
+        },
+        "additionalProperties": false
+      },
       "CalendarSyncStateName": {
         "type": "string",
         "description": "Where a calendar sync stands.",
@@ -10297,6 +11404,46 @@
         },
         "additionalProperties": false
       },
+      "CreateEventRequest": {
+        "type": "object",
+        "description": "A new event.",
+        "required": [
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "$ref": "#/components/schemas/EventFieldsView",
+            "description": "Its fields."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DeleteEventRequest": {
+        "type": "object",
+        "description": "A delete.",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "occurrence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "One occurrence of a series (frame seconds), or `null`."
+          },
+          "revision": {
+            "type": "string",
+            "description": "The `revision` as read."
+          },
+          "series": {
+            "type": "boolean",
+            "description": "The whole event, every occurrence (\"All Events In The Series\")."
+          }
+        },
+        "additionalProperties": false
+      },
       "DeleteOutcomeName": {
         "type": "string",
         "description": "How deleting one contact ended.",
@@ -10411,6 +11558,96 @@
             "description": "Newest first."
           }
         }
+      },
+      "DeletedEventView": {
+        "type": "object",
+        "description": "An event under Recently Deleted (the server's text: show it as text).",
+        "required": [
+          "id",
+          "summary",
+          "start",
+          "allDay",
+          "calendarId",
+          "calendarName",
+          "account",
+          "deletedAt"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Mail account id."
+          },
+          "allDay": {
+            "type": "boolean",
+            "description": "All day (`startDate` the day)."
+          },
+          "calendarId": {
+            "type": "string",
+            "description": "Its calendar."
+          },
+          "calendarName": {
+            "type": "string",
+            "description": "That calendar's name."
+          },
+          "deletedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was deleted (Unix seconds); kept 30 days."
+          },
+          "id": {
+            "type": "string",
+            "description": "The copy's id."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its start (Unix seconds)."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the first day."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Its title."
+          }
+        }
+      },
+      "DeletedEventsView": {
+        "type": "object",
+        "description": "Recently Deleted events.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeletedEventView"
+            },
+            "description": "Newest first."
+          }
+        }
+      },
+      "DeletedIdsRequest": {
+        "type": "object",
+        "description": "Copies under Recently Deleted, by id.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "1 to 50 ids."
+          }
+        },
+        "additionalProperties": false
       },
       "DetectMailServerRequest": {
         "type": "object",
@@ -10542,6 +11779,214 @@
           "internal"
         ]
       },
+      "EventDeleteView": {
+        "type": "object",
+        "description": "How deleting ended.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EventEditorView",
+                "description": "`changed`: the version there now."
+              }
+            ]
+          },
+          "deletedId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The copy under Recently Deleted (a whole event)."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`deleted`; `changed` (nothing deleted; `current` the version there\nnow); `gone` (already gone); `unavailable` (no answer: it may have\nhappened; the copy is kept); `copy_not_kept` (no copy could be kept\nunder Recently Deleted, so nothing was deleted)."
+          }
+        }
+      },
+      "EventEditorView": {
+        "type": "object",
+        "description": "An event as the editor opens it.",
+        "required": [
+          "eventId",
+          "calendarId",
+          "accountId",
+          "calendarName",
+          "scope",
+          "editable",
+          "locked",
+          "changedDays",
+          "removedDays"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "Its account."
+          },
+          "calendarId": {
+            "type": "string",
+            "description": "Its calendar."
+          },
+          "calendarName": {
+            "type": "string",
+            "description": "The calendar's name (the server's text: show it as text)."
+          },
+          "changedDays": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "A series: the days changed on their own (`YYYY-MM-DD`)."
+          },
+          "editable": {
+            "type": "boolean",
+            "description": "Whether WeMailIt can change it."
+          },
+          "eventId": {
+            "type": "string",
+            "description": "The event."
+          },
+          "fields": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EventFieldsView",
+                "description": "The fields as stored (`null` when they cannot be read)."
+              }
+            ]
+          },
+          "locked": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields shown but never changed here: `summary`, `location`,\n`description`, `start`, `end`, `allDay`, `repeat`, `reminder`,\n`calendar`."
+          },
+          "notEditable": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why not: `read_only_calendar`, `meeting`, `cancelled`,\n`rule_unsupported`, `unreadable`, `no_version`, `too_large`,\n`not_kept`, `not_an_occurrence`."
+          },
+          "occurrence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "\"This Event Only\" of an occurrence not changed on its own yet: send\nit back with the change."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What to say about it."
+          },
+          "removedDays": {
+            "type": "integer",
+            "format": "int32",
+            "description": "A series: how many days are left out.",
+            "minimum": 0
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version to save against."
+          },
+          "scope": {
+            "type": "string",
+            "description": "`single`, `series` or `occurrence`."
+          },
+          "seriesEventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A changed occurrence: its series' event (for \"All Events\")."
+          }
+        }
+      },
+      "EventFieldsView": {
+        "type": "object",
+        "description": "The fields of the event editor.",
+        "properties": {
+          "allDay": {
+            "type": "boolean",
+            "description": "An all-day event (no times or zones)."
+          },
+          "description": {
+            "type": "string",
+            "description": "Notes (line breaks as `\\n`)."
+          },
+          "endDate": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`; all-day: the last day."
+          },
+          "endTime": {
+            "type": "string",
+            "description": "`HH:MM` (empty for all-day)."
+          },
+          "endZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "As `startZone`."
+          },
+          "free": {
+            "type": "boolean",
+            "description": "Show As Free."
+          },
+          "location": {
+            "type": "string",
+            "description": "Where."
+          },
+          "reminder": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Minutes before the start (negative: after), or `null`: none."
+          },
+          "repeat": {
+            "$ref": "#/components/schemas/RepeatView",
+            "description": "How it repeats."
+          },
+          "startDate": {
+            "type": "string",
+            "description": "`YYYY-MM-DD`."
+          },
+          "startTime": {
+            "type": "string",
+            "description": "`HH:MM` (empty for all-day)."
+          },
+          "startZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An IANA zone, `UTC`, or `null` (a floating time)."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The title (required)."
+          }
+        },
+        "additionalProperties": false
+      },
       "EventRangeView": {
         "type": "object",
         "description": "The occurrences of the shown calendars in a range.",
@@ -10577,6 +12022,83 @@
           "truncated": {
             "type": "boolean",
             "description": "Some were left out (at most 3 000 occurrences, 400 of one event, and\na bounded amount of work and data, shared fairly between the\ncalendars)."
+          }
+        }
+      },
+      "EventRestoreView": {
+        "type": "object",
+        "description": "One copy of a restore.",
+        "required": [
+          "id",
+          "outcome"
+        ],
+        "properties": {
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`restored`: the event's id (when kept here)."
+          },
+          "id": {
+            "type": "string",
+            "description": "The copy's id."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`restored`, `exists` (something is at its place: the copy stays),\n`calendar_gone`, `unavailable`, `not_tried`."
+          }
+        }
+      },
+      "EventRestoresView": {
+        "type": "object",
+        "description": "A restore, one entry per copy.",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventRestoreView"
+            },
+            "description": "In the order asked."
+          }
+        }
+      },
+      "EventSaveView": {
+        "type": "object",
+        "description": "How saving an event ended.",
+        "required": [
+          "outcome",
+          "kept"
+        ],
+        "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EventEditorView",
+                "description": "The event as stored now (`saved`), or the newer version (`changed`)."
+              }
+            ]
+          },
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`saved`: the event's id here (`null` when not `kept`)."
+          },
+          "kept": {
+            "type": "boolean",
+            "description": "`saved`: stored here too (else the next sync shows it; never save it\nagain: it is on the server)."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`saved`; `changed` (changed on the mail server since it was read:\nnothing was written; `current` is the version there now, to show\nside by side; to save yours over it, send `{revision:\ncurrent.revision, base: current.fields, fields: yours}`); `gone`."
           }
         }
       },
@@ -13356,6 +14878,134 @@
           "password"
         ]
       },
+      "ReminderStateRequest": {
+        "type": "object",
+        "description": "What the person did with a reminder.",
+        "required": [
+          "eventId",
+          "occurrence",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "`dismiss` or `snooze`."
+          },
+          "eventId": {
+            "type": "string",
+            "description": "The event."
+          },
+          "occurrence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The occurrence (the reminder's `occurrence`)."
+          },
+          "until": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`snooze`: until when (Unix seconds, within a week)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReminderView": {
+        "type": "object",
+        "description": "A reminder due (the server's text: show it as text).",
+        "required": [
+          "key",
+          "eventId",
+          "occurrence",
+          "calendarId",
+          "calendarName",
+          "summary",
+          "location",
+          "start",
+          "end",
+          "allDay",
+          "alarmAt",
+          "snoozed"
+        ],
+        "properties": {
+          "alarmAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it is due (Unix seconds)."
+          },
+          "allDay": {
+            "type": "boolean",
+            "description": "All day."
+          },
+          "calendarId": {
+            "type": "string",
+            "description": "Its calendar."
+          },
+          "calendarName": {
+            "type": "string",
+            "description": "That calendar's name."
+          },
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End."
+          },
+          "eventId": {
+            "type": "string",
+            "description": "The event."
+          },
+          "key": {
+            "type": "string",
+            "description": "A key for this reminder (event and occurrence)."
+          },
+          "location": {
+            "type": "string",
+            "description": "Where."
+          },
+          "occurrence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The occurrence (send it back to dismiss or snooze)."
+          },
+          "snoozed": {
+            "type": "boolean",
+            "description": "Snoozed: due at the snooze's end."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Start and end (Unix seconds)."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the first day."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Title."
+          }
+        }
+      },
+      "RemindersView": {
+        "type": "object",
+        "description": "The reminders due in a window.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReminderView"
+            },
+            "description": "Newest first (at most 200: when more are due, the oldest are left\nout). Reminders of events already over are not listed."
+          }
+        }
+      },
       "RemoteImagesView": {
         "type": "object",
         "description": "What Load Images did. Counts are of images in the message (one address\nused twice counts twice).",
@@ -13422,6 +15072,67 @@
           "removeIdentityLinks": {
             "type": "boolean",
             "description": "Accept that removing the provider deletes its identity links. Without\n`true` the removal of a provider with links is refused with\n`409 conflict`. Default `false`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RepeatView": {
+        "type": "object",
+        "description": "How an event repeats.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "byDay": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`rule`: weekly, the days (`MO` … `SU`); monthly, one ordinal day\n(`4WE`: the fourth Wednesday)."
+          },
+          "byMonthDay": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int32"
+            },
+            "description": "`rule`: monthly, one day of the month (1 to 31)."
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`rule`: how many times (1 to 999), or none.",
+            "minimum": 0
+          },
+          "frequency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`rule`: `daily`, `weekly`, `monthly` or `yearly`."
+          },
+          "interval": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`rule`: every 1 to 99 days, weeks, months or years.",
+            "minimum": 0
+          },
+          "kind": {
+            "type": "string",
+            "description": "`none`; `kept` (a rule made elsewhere, kept as it is: send it back\nunchanged); or `rule`."
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`rule`: the last day (`YYYY-MM-DD`), or none."
           }
         },
         "additionalProperties": false
@@ -15626,6 +17337,38 @@
         },
         "additionalProperties": false
       },
+      "UpdateEventRequest": {
+        "type": "object",
+        "description": "A change to an event: the fields as read (`base`) and as edited\n(`fields`); only what differs is written.",
+        "required": [
+          "revision",
+          "base",
+          "fields"
+        ],
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/EventFieldsView",
+            "description": "The fields as read."
+          },
+          "fields": {
+            "$ref": "#/components/schemas/EventFieldsView",
+            "description": "The fields as edited."
+          },
+          "occurrence": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "\"This Event Only\" of a series: the occurrence (`occurrence` of the\neditor, from the occurrence's key). `null`: the event itself."
+          },
+          "revision": {
+            "type": "string",
+            "description": "The `revision` of the event as read."
+          }
+        },
+        "additionalProperties": false
+      },
       "UserView": {
         "type": "object",
         "description": "The signed-in person.",
@@ -15710,7 +17453,7 @@
     },
     {
       "name": "mail",
-      "description": "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; no message is deleted permanently), and contacts (a deleted contact is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."
+      "description": "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; no message is deleted permanently), contacts and calendars (a deleted contact or event is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."
     }
   ]
 }

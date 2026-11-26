@@ -107,6 +107,16 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_calendar_set_shown",
     "mail_calendar_events",
     "mail_calendar_event",
+    "mail_calendar_event_editor",
+    "mail_calendar_event_create",
+    "mail_calendar_event_update",
+    "mail_calendar_event_delete",
+    "mail_calendar_deleted",
+    "mail_calendar_restore",
+    "mail_calendar_settings",
+    "mail_calendar_set_settings",
+    "mail_calendar_reminders",
+    "mail_calendar_reminder_state",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -174,6 +184,7 @@ struct State {
     contacts_write: Window,
     calendar: Window,
     calendar_sync: Window,
+    calendar_write: Window,
     sending: bool,
     checking: bool,
     searching: usize,
@@ -439,6 +450,13 @@ impl MailHost {
         self.hit(|s| &mut s.calendar_sync, |p| p.calendar_sync)
     }
 
+    /// Counts one calendar change (an event added, changed, deleted or
+    /// restored, Settings → Calendar saved, a reminder dismissed or
+    /// snoozed), before anything is looked at.
+    pub(super) fn hit_calendar_write(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.calendar_write, |p| p.calendar_write)
+    }
+
     /// One of the mail action slots (as `mail_set_flags` and `mail_move`).
     pub(super) fn action_slot(&self) -> Result<Slot, CommandError> {
         self.slot(SlotKind::Action)
@@ -649,6 +667,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_contact_create" | "mail_contact_update" => {
             super::contacts_write::MAX_CONTACT_ARGS_BYTES
         }
+        "mail_calendar_event_create" | "mail_calendar_event_update" => {
+            super::calendar_write::MAX_EVENT_ARGS_BYTES
+        }
         _ => MAX_ARGS_BYTES,
     };
     if json_size(&args, limit) > limit {
@@ -682,6 +703,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::calendar::CALENDAR_COMMANDS.contains(&name) => {
             super::calendar::dispatch(host, name, args).await
+        }
+        name if super::calendar_write::CALENDAR_WRITE_COMMANDS.contains(&name) => {
+            super::calendar_write::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }

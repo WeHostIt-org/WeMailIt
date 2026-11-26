@@ -55,6 +55,7 @@ use crate::mime::{
 };
 mod actions;
 mod calendar;
+mod calendar_write;
 mod contacts;
 mod contacts_write;
 mod dav;
@@ -5842,6 +5843,107 @@ owner_operations! {
     /// [`ErrorCode::NotFound`] for another owner's or a missing event,
     /// [`ErrorCode::Internal`] if the store fails.
     CalendarEvent => fn calendar_event(event: CalendarEventId) -> crate::calendar::EventDetails;
+
+    /// Checks that `calendar` is one of the owner's shown event calendars
+    /// in the accounts this handle sees (before a request's body is read),
+    /// and its account.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar.
+    CheckCalendar => fn check_calendar(calendar: DavCollectionId) -> crate::calendar::write::EventTarget;
+
+    /// Checks that `event` is one of the owner's events in the accounts this
+    /// handle sees (before a request's body is read), and its account and
+    /// calendar.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign event.
+    CheckCalendarEvent => fn check_calendar_event(event: CalendarEventId) -> crate::calendar::write::EventTarget;
+
+    /// The editor of `event` (or of one `occurrence` of its series, frame
+    /// seconds): the fields read from the stored item, which are locked,
+    /// and why it cannot be changed, if it cannot.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing event.
+    CalendarEventEditor => fn calendar_event_editor(event: CalendarEventId, occurrence: Option<i64>) -> crate::calendar::write::EventEditor;
+
+    /// Saves a new event in `calendar` on its mail server
+    /// (`If-None-Match: *`), then fetches and stores it.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar,
+    /// [`ErrorCode::Refused`] for a read-only one, [`ErrorCode::Busy`],
+    /// DAV errors. Field problems are [`crate::calendar::write::EventWrite::Invalid`].
+    CreateCalendarEvent => fn create_calendar_event(calendar: DavCollectionId, fields: crate::calendar::edit::EventFields) -> crate::calendar::write::EventWrite;
+
+    /// Changes `event` (or one `occurrence` of its series) from `base` (what
+    /// the editor read) to `fields`, against `revision`: only the edited
+    /// lines of the stored item change; `If-Match` the stored version.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::create_calendar_event`]; meetings and other events
+    /// WeMailIt does not change are [`ErrorCode::Refused`].
+    UpdateCalendarEvent => fn update_calendar_event(event: CalendarEventId, occurrence: Option<i64>, revision: String, base: crate::calendar::edit::EventFields, fields: crate::calendar::edit::EventFields) -> crate::calendar::write::EventWrite;
+
+    /// Deletes `event` (`series`: the whole event, kept under Recently
+    /// Deleted first) or one occurrence of its series (an `EXDATE`).
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::update_calendar_event`].
+    DeleteCalendarEvent => fn delete_calendar_event(event: CalendarEventId, occurrence: Option<i64>, series: bool, revision: String) -> crate::calendar::write::EventDelete;
+
+    /// Events under Recently Deleted (30 days), newest first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    DeletedCalendarEvents => fn deleted_calendar_events() -> Vec<crate::calendar::write::DeletedEvent>;
+
+    /// Puts deleted events back on their calendars (`If-None-Match: *`).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for no or too many, [`ErrorCode::NotFound`]
+    /// when any copy is unknown (nothing is restored).
+    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>) -> Vec<crate::calendar::write::EventRestoreResult>;
+
+    /// Settings → Calendar of the person (defaults until saved).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    CalendarSettings => fn calendar_settings() -> crate::calendar::write::CalendarSettings;
+
+    /// Saves Settings → Calendar (or answers what is wrong with them).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetCalendarSettings => fn set_calendar_settings(settings: crate::calendar::write::CalendarSettings) -> std::result::Result<crate::calendar::write::CalendarSettings, Vec<crate::contacts::edit::FieldProblem>>;
+
+    /// The reminders due in `[from, to)` (at most eight days), not
+    /// dismissed, with snoozed ones at their snooze's end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a wrong window or zone.
+    CalendarReminders => fn calendar_reminders(from: i64, to: i64, time_zone: String) -> Vec<crate::calendar::write::Reminder>;
+
+    /// Dismisses or snoozes the reminder of one occurrence of `event`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing event,
+    /// [`ErrorCode::InvalidInput`] for an occurrence that is not the
+    /// event's or a snooze out of range.
+    SetReminderState => fn set_reminder_state(event: CalendarEventId, occurrence: i64, action: crate::calendar::write::ReminderAction) -> ();
 
     /// The calendar sync of `account` for background sync, after its mail
     /// and contacts syncs in the same slot: only once the person asked for

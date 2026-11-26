@@ -1850,6 +1850,207 @@ export interface CalendarMethods {
   events?(range: EventRangeRequest, options?: ReadOptions): Promise<EventRangeWire>;
   /** One event's details. */
   event?(eventId: string, options?: ReadOptions): Promise<EventWire>;
+  // Round two: making and changing events on the mail server.
+  /** The editor of an event (or of one occurrence of its series, by its key's number). */
+  eventEditor?(eventId: string, occurrence?: number | null): Promise<EventEditorWire>;
+  /** Saves a new event in a writable calendar. */
+  createEvent?(calendarId: string, fields: EventFieldsWire): Promise<EventSaveWire>;
+  /** Saves the change from `base` to `fields` onto the version `revision`. */
+  updateEvent?(eventId: string, change: EventChangeWire): Promise<EventSaveWire>;
+  /** Deletes an event (`series`), or one occurrence of its series. */
+  deleteEvent?(eventId: string, request: EventDeleteRequestWire): Promise<EventDeleteWire>;
+  /** Events under Recently Deleted. */
+  deletedEvents?(): Promise<DeletedEventWire[]>;
+  /** Puts deleted events back. */
+  restoreEvents?(ids: string[]): Promise<EventRestoreWire[]>;
+  /** Settings → Calendar. */
+  calendarSettings?(): Promise<CalendarSettingsWire>;
+  /** Saves Settings → Calendar. */
+  setCalendarSettings?(settings: CalendarSettingsWire): Promise<CalendarSettingsWire>;
+  /** The reminders due in a window of at most eight days. */
+  reminders?(range: EventRangeRequest, options?: ReadOptions): Promise<ReminderWire[]>;
+  /** Dismisses, or snoozes until `until` (Unix seconds), one reminder. */
+  setReminderState?(
+    eventId: string,
+    occurrence: number,
+    action: "dismiss" | "snooze",
+    until?: number | null,
+  ): Promise<void>;
+}
+
+// ---------------------------------------------------------------------------
+// Calendar, round two (the editor, delete, conflicts, reminders, Settings → Calendar)
+// ---------------------------------------------------------------------------
+
+/** Wire: `RepeatView`. */
+export interface EventRepeatWire {
+  /** `kept`: a rule made elsewhere, kept as it is (send it back unchanged). */
+  kind: "none" | "kept" | "rule";
+  frequency?: "daily" | "weekly" | "monthly" | "yearly";
+  interval?: number;
+  /** Weekly: the days ("MO" … "SU"); monthly: one ordinal day ("4WE"). */
+  byDay?: string[];
+  byMonthDay?: number[];
+  /** The last day, "YYYY-MM-DD". */
+  until?: string | null;
+  count?: number | null;
+}
+
+/** Wire: `EventFieldsView`: the fields of the event editor. */
+export interface EventFieldsWire {
+  summary: string;
+  location: string;
+  /** Notes (line breaks as "\n"). */
+  description: string;
+  allDay: boolean;
+  /** "YYYY-MM-DD". */
+  startDate: string;
+  /** "HH:MM" (empty for all-day). */
+  startTime: string;
+  /** "YYYY-MM-DD"; all-day: the last day (inclusive). */
+  endDate: string;
+  endTime: string;
+  /** IANA zone or "UTC"; null: a floating time (kept only for floating events). */
+  startZone: string | null;
+  endZone: string | null;
+  repeat: EventRepeatWire;
+  /** Minutes before the start (negative: after), or null: none. */
+  reminder: number | null;
+  /** Show As Free. */
+  free: boolean;
+}
+
+/** Why an event cannot be changed here. */
+export type EventNotEditable =
+  | "read_only_calendar"
+  | "meeting"
+  | "cancelled"
+  | "rule_unsupported"
+  | "unreadable"
+  | "no_version"
+  | "too_large"
+  | "not_kept"
+  | "not_an_occurrence";
+
+/** A field the editor shows but never changes. */
+export type EventLockedField =
+  | "summary"
+  | "location"
+  | "description"
+  | "start"
+  | "end"
+  | "allDay"
+  | "repeat"
+  | "reminder"
+  | "calendar";
+
+/** Wire: `EventEditorView`. */
+export interface EventEditorWire {
+  eventId: string;
+  /** A changed occurrence: its series' event (for "All Events"). */
+  seriesEventId?: string | null;
+  calendarId: string;
+  accountId: string;
+  /** The server's text: show it as text. */
+  calendarName: string;
+  scope: "single" | "series" | "occurrence";
+  /** "This Event Only" of an occurrence not yet changed on its own: send it back. */
+  occurrence?: number | null;
+  revision?: string | null;
+  editable: boolean;
+  notEditable?: EventNotEditable | null;
+  /** WeMailIt's fixed text. */
+  reason?: string | null;
+  fields?: EventFieldsWire | null;
+  locked: EventLockedField[];
+  /** A series: the days changed on their own ("YYYY-MM-DD"). */
+  changedDays: string[];
+  /** A series: how many days are left out. */
+  removedDays: number;
+}
+
+/** A change sent to `updateEvent`. */
+export interface EventChangeWire {
+  occurrence?: number | null;
+  revision: string;
+  base: EventFieldsWire;
+  fields: EventFieldsWire;
+}
+
+/** Wire: `EventSaveView`. */
+export interface EventSaveWire {
+  /** `changed`: changed elsewhere since it was read; nothing was written. */
+  outcome: "saved" | "changed" | "gone";
+  eventId?: string | null;
+  /** Stored here too (else the next sync shows it). */
+  kept: boolean;
+  /** Saved: as stored now; changed: the version there now. */
+  current?: EventEditorWire | null;
+}
+
+/** The body of `deleteEvent`. */
+export interface EventDeleteRequestWire {
+  occurrence?: number | null;
+  series: boolean;
+  revision: string;
+}
+
+/** Wire: `EventDeleteView`. */
+export interface EventDeleteWire {
+  outcome: "deleted" | "changed" | "gone" | "unavailable" | "copy_not_kept";
+  deletedId?: string | null;
+  current?: EventEditorWire | null;
+}
+
+/** Wire: `DeletedEventView`. */
+export interface DeletedEventWire {
+  id: string;
+  summary: string;
+  start: number;
+  allDay: boolean;
+  startDate?: string | null;
+  calendarId: string;
+  calendarName: string;
+  account: string;
+  deletedAt: number;
+}
+
+/** Wire: `EventRestoreView`. */
+export interface EventRestoreWire {
+  id: string;
+  outcome: "restored" | "exists" | "calendar_gone" | "unavailable" | "not_tried";
+  eventId?: string | null;
+}
+
+/** Wire: `CalendarSettingsView`. */
+export interface CalendarSettingsWire {
+  timedReminder: number | null;
+  allDayReminder: "none" | "day_before" | "on_the_day";
+  systemNotifications: boolean;
+  sound: boolean;
+  weekStart: "auto" | "monday" | "sunday" | "saturday";
+  openIn: "last" | "day" | "work_week" | "week" | "month" | "agenda";
+  workDays: string[];
+  workStart: string;
+  workEnd: string;
+  timeZone: string | null;
+}
+
+/** Wire: `ReminderView`. */
+export interface ReminderWire {
+  key: string;
+  eventId: string;
+  occurrence: number;
+  calendarId: string;
+  calendarName: string;
+  summary: string;
+  location: string;
+  start: number;
+  end: number;
+  allDay: boolean;
+  startDate?: string | null;
+  alarmAt: number;
+  snoozed: boolean;
 }
 
 /** Contacts, rounds one and two. Optional on `MailClient`: clients without them have no Contacts. */

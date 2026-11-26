@@ -209,7 +209,10 @@ Security rules for this code, which reviews should check:
   `/mail/conversations/{conversationId}`, for contacts `/mail/address-books`,
   `/mail/accounts/{accountId}/contacts/sync` and `/mail/contacts/{contactId}`, and for
   calendars `/mail/calendars`, `/mail/accounts/{accountId}/calendars/sync`,
-  `/mail/calendars/events` and `/mail/calendars/events/{eventId}`;
+  `/mail/calendars/events`, `/mail/calendars/events/{eventId}`,
+  `/mail/calendars/events/{eventId}/editor`, `/mail/calendars/deleted` and
+  `/mail/calendar-settings`; `GET /mail/calendars/reminders` is always passive
+  (`Routes::mail_passive`, the reminder poll);
   `tests/routes.rs` holds that reviewed list too) are passive only for a `GET` carrying
   `X-Passive-Request: 1`; the one `POST` that may be passive is
   `/mail/contacts/senders`, registered with `Routes::mail_lookup` (`Idle::LookupWhenAsked`:
@@ -1961,6 +1964,16 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_set_shown` | `{calendarId, request: ShownRequest}` | `CalendarView` | `POST /mail/calendars/{id}/shown` |
 | `mail_calendar_events` | `{from, to, timeZone}` | `EventRangeView` | `GET /mail/calendars/events` |
 | `mail_calendar_event` | `{eventId}` | `EventView` | `GET /mail/calendars/events/{id}` |
+| `mail_calendar_event_editor` | `{eventId, occurrence?}` | `EventEditorView` | `GET /mail/calendars/events/{id}/editor` |
+| `mail_calendar_event_create` | `{calendarId, request: CreateEventRequest}` | `EventSaveView` | `POST /mail/calendars/{id}/events` |
+| `mail_calendar_event_update` | `{eventId, request: UpdateEventRequest}` | `EventSaveView` | `PUT /mail/calendars/events/{id}` |
+| `mail_calendar_event_delete` | `{eventId, request: DeleteEventRequest}` | `EventDeleteView` | `POST /mail/calendars/events/{id}/delete` |
+| `mail_calendar_deleted` | `{}` | `DeletedEventView[]` | `GET /mail/calendars/deleted` |
+| `mail_calendar_restore` | `{request}` | `EventRestoreView[]` | `POST /mail/calendars/deleted/restore` |
+| `mail_calendar_settings` | `{}` | `CalendarSettingsView` | `GET /mail/calendar-settings` |
+| `mail_calendar_set_settings` | `{request: CalendarSettingsView}` | `CalendarSettingsView` | `PUT /mail/calendar-settings` |
+| `mail_calendar_reminders` | `{from, to, timeZone}` | `ReminderView[]` | `GET /mail/calendars/reminders` |
+| `mail_calendar_reminder_state` | `{request: ReminderStateRequest}` | `null` | `POST /mail/calendars/reminders/state` (204) |
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
@@ -3929,6 +3942,152 @@ is show/hide, kept by WeMailIt. User docs: [Calendar](calendar.md).
   isolation, validation and CSRF, rate limits, background sync after mail) and the id
   sweeps in `tests/mail.rs` and `tests/mail_security.rs`.
 - **Not tried against a real SOGo server.**
+
+### Calendar (Round Two)
+
+"Write" (`design/mockups/calendar.html`, round two): the event editor (no attendees),
+one occurrence or the series, delete with confirmation and Recently Deleted,
+"Changed Elsewhere", reminders and Settings → Calendar. Meetings stay read-only
+(round three). User docs: [Calendar](calendar.md#adding-and-changing-events).
+
+- **Engine.**
+  - `calendar/edit.rs`: the editor's view of a stored event (`EventFields`,
+    `EditScope` single/series/occurrence, the `LOCKABLE` fields: whatever cannot be
+    carried faithfully is locked: styled descriptions, seconds, `RDATE`, several or
+    absolute `VALARM`s), the field checks with the server's codes (`required`,
+    `date`, `time`, `time_zone`, `skipped_time`, `end_before_start`, `too_long`,
+    `control_characters`, `repeat`, `reminder`, `not_editable`,
+    `series_exceptions`, `revision`) and the writer. A change rewrites only the
+    lines of the changed fields (`MAX_EDIT_LINES` 20 000); everything else stays byte
+    for byte. New events carry `VERSION:2.0`, `PRODID` (`PRODID` constant), `UID`,
+    `DTSTAMP`, `SEQUENCE`; text is escaped and folded; times use `TZID` with a
+    `VTIMEZONE`; all-day events `VALUE=DATE` with an exclusive end. Control and
+    direction characters are refused (`\n` only in the description). "This Event
+    Only" writes a `RECURRENCE-ID` override, deleting one day adds an `EXDATE`, both at
+    the occurrence's exact instant in its zone; "All Events" moves the overrides and
+    `EXDATE`s by the same shift (an `EXDATE;VALUE=DATE` or `RECURRENCE-ID;VALUE=DATE`
+    of a timed series stays a date and moves by the difference of the start days
+    only). Unsupported rules are not editable. A component with a `RECURRENCE-ID`
+    (also a changed day stored without its series) has `repeat` locked, and the
+    writer refuses to put a rule into it. A new override and a Recently Deleted copy
+    of a changed day always carry a `DTSTAMP` (added when the source had none).
+  - Checks are of the **changed fields only** (`check` compares with the stored
+    editor): an event made elsewhere without a title, without `DTEND`, or with times
+    WeMailIt would not make stays editable in its other fields, and a change that
+    does not touch the times writes no `DTEND`. Dates and times are ASCII digits only
+    (`+1`, `-5` refused).
+  - A **rule made elsewhere** (`Repeat::Kept`) moved with its series: its `UNTIL` is
+    rewritten by the same days in the form RFC 5545 asks for the new start (`DATE` for
+    an all-day start, else UTC), so the last day stays the last day
+    (`moved_until`). A kept rule with times of its own (`BYHOUR`, `BYMINUTE`,
+    `BYSECOND`, sub-daily `FREQ`) or an `UNTIL` WeMailIt cannot read locks `start`,
+    `end` and `allDay`. An `UNTIL` earlier in its day than the start (`…T000000Z` of a
+    09:00 series) shows the day before (`until_day`).
+  - Written text: a stored `TZID` holding `:`, `;` or `,` is quoted; one with `"` or a
+    control character locks the times. New properties go before the first child
+    component (`VALARM`), never after it. The edit reader refuses (`unreadable`) a
+    folded line after an empty one, where the index reader would join it differently.
+    `VTIMEZONE`s use the yearly-rule form only when that year's two changes follow a
+    rule the next year keeps; otherwise every change from the year before to three
+    years after, after the offset in force before.
+  - **Changed days.** Opening, saving or deleting a day of a series that is changed on
+    its own (also when a `412` shows it changed meanwhile) answers that day's own
+    editor (scope `occurrence`, its own event id, `seriesEventId`, `occurrence`
+    `null`), never the series'. Deleting a changed day keeps it first under Recently
+    Deleted as an event of its own (`detached_occurrence`: the override with a new
+    `UID`, no `RECURRENCE-ID` or rule, the item's `VTIMEZONE`s) at a new address in
+    the calendar; no copy, no delete. A changed day stored without its series is
+    deleted as a whole item, with its copy. Restore puts a copy back only inside its
+    own calendar (same account and host, `href` under the calendar's). The copy of a
+    changed day remembers its series' item and the day's event key (`origin_href`,
+    `origin_key`, migration 14): restore first reads the series from the server and,
+    while that day is still in it (a delete that got no answer and did not happen),
+    answers `exists` and drops the copy instead of making a duplicate; when the
+    series cannot be read it answers `unavailable` and keeps the copy. Once a restore
+    `PUT` succeeded, storing the item here, dropping the copy and finding the new id
+    are best effort (logged), so the answer is always `restored` and audited.
+  - `calendar/write.rs` and `engine/calendar_write.rs`: the owner operations
+    (`calendar_event_editor`, `create_calendar_event`, `update_calendar_event`,
+    `delete_calendar_event`, `deleted_calendar_events`, `restore_calendar_events`,
+    `calendar_settings`, `set_calendar_settings`, `calendar_reminders`,
+    `set_reminder_state`, and `check_calendar` / `check_calendar_event` for the
+    id-first checks). Only calendars the stored sync state says are writable;
+    create with `If-None-Match: *`, change and delete with `If-Match` on the stored
+    etag; `412` is `Changed` with the event fetched again; a `PUT` answer without an
+    etag (SOGo) is normal and the item is fetched again. Parsing runs outside the store
+    writer, in `catch_unwind`, with the DAV budgets and caps (`MAX_EVENT_ITEM_BYTES`
+    1 MiB). A whole delete stores the Recently Deleted copy before the `DELETE`; no
+    copy, no delete (`CopyNotKept`). Rule expansion (`refuse_early`,
+    `editor_for`, `closed_occurrence`) runs on the blocking pool in `catch_unwind`.
+    A save that changes nothing writes nothing (`Saved { changed: false }`).
+    Reminders: at most `MAX_REMINDERS` (200) in a window of at most 8 days, snooze up
+    to 7 days; read-only calendars do not remind. A poll takes a range turn (as the
+    views) and one work budget (`RANGE_WORK`), shared fairly: each row gets an equal
+    part of what is left when its turn comes, and a row that needs less leaves the
+    rest to the rows after it, so costly rows can cut only their own reminders, never
+    the one due now of a cheap row (an old daily series is cheap: its expansion
+    jumps to the window); the store reads only rows with a `VALARM` that
+    have not ended, or with a snooze (`calendar_reminder_rows`), and the states in one
+    query; each row is expanded only where its reminders can fall in the window;
+    reminders of occurrences already over are left out (missed ones show while the
+    event is on), and the answer is newest first, so old ones never crowd out the one
+    due now.
+  - Migration 13 (`store/migrations.rs`): `calendar_deleted` (30 days, at most 1000
+    copies and 64 MiB per account), `calendar_settings` (JSON) and
+    `calendar_reminders` (dismissed and snoozed); calendar items are fetched again
+    so their `VALARM`s are indexed. Migration 14 adds `origin_href` and `origin_key`
+    to `calendar_deleted` (the series of a changed day's copy).
+- **Server routes** (`crates/wemailit-server/src/api/calendar_write.rs`). Order: rate
+  limit, then every id (path and body) checked as the person's, then the body; a
+  foreign, missing or malformed id is the same `404`. Writes are never passive; CSRF as
+  on every route. Read-only calendars, meetings, cancelled events and unsupported
+  series are `422 mail_action_refused`; field problems `422` with `fields`.
+
+  | Route | Answer | Window |
+  |---|---|---|
+  | `GET /mail/calendars/events/{id}/editor?occurrence` | `EventEditorView` | calendar |
+  | `POST /mail/calendars/{id}/events` | `EventSaveView` | calendar write |
+  | `PUT /mail/calendars/events/{id}` | `{occurrence?, revision, base, fields}` → `EventSaveView` (`saved`, `changed` with `current`, `gone`) | calendar write |
+  | `POST /mail/calendars/events/{id}/delete` | `{occurrence?, series, revision}` → `EventDeleteView` (`deleted`, `changed`, `gone`, `unavailable`, `copy_not_kept`) | calendar write |
+  | `GET /mail/calendars/deleted` | `DeletedEventView[]` | calendar |
+  | `POST /mail/calendars/deleted/restore` | `{ids}` (at most 50) → `EventRestoreView[]` | calendar write |
+  | `GET` / `PUT /mail/calendar-settings` | `CalendarSettingsView` | calendar / calendar write |
+  | `GET /mail/calendars/reminders?from&to&timeZone` | `ReminderView[]` (always passive) | calendar |
+  | `POST /mail/calendars/reminders/state` | `{eventId, occurrence, action, until?}` → `204` | calendar write |
+
+  Calendar write: 60 a minute per person (`mail_calendar_write`). Audit:
+  `mail.calendar_event_created`, `_changed`, `_deleted` with the person, account and
+  calendar, never event content. Every change written on the mail server is recorded
+  (also one not stored here, and a delete answered `unavailable`, which may have
+  happened), from the account and calendar looked up before the write; a save that
+  changed nothing and `gone` are not. An audit entry that cannot be written after the
+  write is logged (`calendar_audit_failed`), never answered as a failure, so a client
+  retrying a create does not make a second event. Tests: `tests/calendar_write.rs`; every route is in the reviewed lists of
+  `tests/routes.rs` and the id sweeps of `tests/mail_security.rs` (a second person's
+  ids).
+- **Desktop commands** (`commands/calendar_write.rs`, table above): the server's
+  shapes, checks and order (rate window → engine → id → body; `limits.rs`:
+  `calendar_write`, 60 a minute), main window only; `contract_tests.rs` checks the
+  views against `api/openapi.json`. `window_request_attention` (`commands/window.rs`,
+  capability `allow-window-request-attention` only) flashes the main window's taskbar
+  button (`request_user_attention`, informational) when a reminder shows while the
+  window is not in front; the web client calls it from `Reminders.tsx` in the desktop
+  app only (`DesktopHost.requestAttention`).
+- **Web** (`web/src/calendar/`): `eventEdit.ts` (wall-clock arithmetic in a named
+  zone, presets, the editor's checks with the server's codes, conflict rows),
+  `CalendarWrite.tsx` (editor, one-or-series question, delete, Changed Elsewhere,
+  Recently Deleted; full-screen sheet on a phone), `Reminders.tsx` (the notices,
+  polled once a minute with `X-Passive-Request`; a browser notification only when on
+  and already allowed), `settings/CalendarSettingsPage.tsx` (asks for notification
+  permission only on the person's tick). Drafts use the shared "Discard Your
+  Changes?" dialog and the desktop close guard. The fake (`fakeCalendar.ts`) mirrors
+  the server: `changedElsewhere`, `failWrites`, `noDeletedCopy`, read-only and locked
+  fields, the validation codes. Tests: `eventEdit.test.ts` (Europe/Berlin and
+  America/New_York clock changes, independent of the machine's zone),
+  `CalendarWrite.test.tsx`, `Reminders.test.tsx` and the round-two contract tests.
+- **Not tried against a real SOGo server**: writing was tested only against the
+  SOGo-shaped fake (`FakeContacts` in the engine, `fakeCalendar.ts` in the web
+  client).
 
 ## API Contract
 

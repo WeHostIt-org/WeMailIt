@@ -46,6 +46,16 @@
     "allow-mail-calendar-set-shown",
     "allow-mail-calendar-events",
     "allow-mail-calendar-event",
+    "allow-mail-calendar-event-editor",
+    "allow-mail-calendar-event-create",
+    "allow-mail-calendar-event-update",
+    "allow-mail-calendar-event-delete",
+    "allow-mail-calendar-deleted",
+    "allow-mail-calendar-restore",
+    "allow-mail-calendar-settings",
+    "allow-mail-calendar-set-settings",
+    "allow-mail-calendar-reminders",
+    "allow-mail-calendar-reminder-state",
     "allow-account-list",
     "allow-account-detect",
     "allow-account-add",
@@ -56,6 +66,7 @@
     "allow-account-set-filter-server",
     "allow-mail-save-attachment",
     "allow-window-close-guard",
-    "allow-window-close"
+    "allow-window-close",
+    "allow-window-request-attention"
   ]
 }

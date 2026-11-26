@@ -120,6 +120,8 @@ struct Ids {
     event: crate::model::CalendarEventId,
     /// A copy under Recently Deleted.
     deleted: i64,
+    /// A copy under Recently Deleted events.
+    deleted_event: i64,
 }
 
 /// Fields of a valid new contact.
@@ -153,6 +155,10 @@ async fn attempt(
         | Operation::CompleteAddresses
         | Operation::CheckSenders
         | Operation::DeletedContacts
+        | Operation::DeletedCalendarEvents
+        | Operation::CalendarSettings
+        | Operation::SetCalendarSettings
+        | Operation::CalendarReminders
         | Operation::ForgetRecent => Vec::new(),
         Operation::RemoveAccount => vec![handle.remove_account(ids.account).await],
         Operation::SetPassword => vec![
@@ -419,6 +425,63 @@ async fn attempt(
             .await
             .map(drop)],
         Operation::CalendarEvent => vec![handle.calendar_event(ids.event).await.map(drop)],
+        Operation::CheckCalendar => vec![handle.check_calendar(ids.dav_collection).await.map(drop)],
+        Operation::CheckCalendarEvent => {
+            vec![handle.check_calendar_event(ids.event).await.map(drop)]
+        }
+        Operation::CalendarEventEditor => vec![
+            handle
+                .calendar_event_editor(ids.event, None)
+                .await
+                .map(drop),
+            handle
+                .calendar_event_editor(ids.event, Some(0))
+                .await
+                .map(drop),
+        ],
+        Operation::CreateCalendarEvent => vec![
+            handle
+                .create_calendar_event(ids.dav_collection, event_fields())
+                .await
+                .map(drop),
+            // An address book is not a calendar.
+            handle
+                .create_calendar_event(ids.address_book, event_fields())
+                .await
+                .map(drop),
+        ],
+        Operation::UpdateCalendarEvent => vec![handle
+            .update_calendar_event(
+                ids.event,
+                None,
+                "\"any\"".to_owned(),
+                event_fields(),
+                event_fields(),
+            )
+            .await
+            .map(drop)],
+        Operation::DeleteCalendarEvent => vec![
+            handle
+                .delete_calendar_event(ids.event, None, true, "\"any\"".to_owned())
+                .await
+                .map(drop),
+            handle
+                .delete_calendar_event(ids.event, Some(0), false, "\"any\"".to_owned())
+                .await
+                .map(drop),
+        ],
+        Operation::RestoreCalendarEvents => vec![handle
+            .restore_calendar_events(vec![ids.deleted_event])
+            .await
+            .map(drop)],
+        Operation::SetReminderState => vec![handle
+            .set_reminder_state(
+                ids.event,
+                0,
+                crate::calendar::write::ReminderAction::Dismiss,
+            )
+            .await
+            .map(drop)],
         Operation::SendMessage => vec![
             handle
                 .send_message(ids.account, draft(None), None)
@@ -640,6 +703,56 @@ const DAN_CARD: &[u8] =
 
 /// Stores Dan in `book` of `account` of `owner` and moves him to Recently
 /// Deleted (as a delete on the server would), returning the copy's id.
+/// A copy of `event` under Recently Deleted events of `owner`.
+async fn seed_deleted_event(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+    event: crate::model::CalendarEventId,
+) -> i64 {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let visible = [crate::store::Visible {
+                account,
+                host: "127.0.0.1".to_owned(),
+            }];
+            let e = s
+                .writable_calendar_event(&owner, &visible, event)?
+                .expect("the seeded event");
+            let facts = crate::store::DeletedEventFacts {
+                summary: "Secret".to_owned(),
+                start: 0,
+                all_day: false,
+                start_date: None,
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+            match s.keep_deleted_event(&owner, &e, &facts, now)? {
+                crate::store::KeptCopy::Kept(id) => Ok(id),
+                other => panic!("not kept: {other:?}"),
+            }
+        })
+        .await
+        .unwrap()
+}
+
+/// Fields of a valid new event.
+fn event_fields() -> crate::calendar::edit::EventFields {
+    crate::calendar::edit::EventFields {
+        summary: "Planning".to_owned(),
+        start_date: "2026-11-25".to_owned(),
+        start_time: "10:00".to_owned(),
+        end_date: "2026-11-25".to_owned(),
+        end_time: "11:00".to_owned(),
+        start_zone: Some("Europe/Berlin".to_owned()),
+        end_zone: Some("Europe/Berlin".to_owned()),
+        ..crate::calendar::edit::EventFields::default()
+    }
+}
+
 async fn seed_deleted(
     engine: &Engine,
     owner: &OwnerId,
@@ -791,8 +904,10 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     let (address_book, contact) = seed_contact(&engine, &alice_id(), alice.account.id).await;
     let (calendar, event) = seed_calendar_event(&engine, &alice_id(), alice.account.id).await;
     let deleted = seed_deleted(&engine, &alice_id(), alice.account.id, address_book).await;
+    let deleted_event = seed_deleted_event(&engine, &alice_id(), alice.account.id, event).await;
     let foreign = Ids {
         deleted,
+        deleted_event,
         account: alice.account.id,
         folder: inbox.id,
         conversation,
@@ -814,6 +929,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         contact: crate::model::DavItemId(9_000),
         event: crate::model::CalendarEventId(9_000),
         deleted: 9_000,
+        deleted_event: 9_000,
     };
 
     let snapshot = |u: &User| {
@@ -1043,8 +1159,10 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
     let (address_book, contact) = seed_contact(&engine, &alice_id(), other.account.id).await;
     let (calendar, event) = seed_calendar_event(&engine, &alice_id(), other.account.id).await;
     let deleted = seed_deleted(&engine, &alice_id(), other.account.id, address_book).await;
+    let deleted_event = seed_deleted_event(&engine, &alice_id(), other.account.id, event).await;
     let hidden = Ids {
         deleted,
+        deleted_event,
         account: other.account.id,
         folder: inbox.id,
         conversation: page.items[0].id,
@@ -1066,6 +1184,7 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         contact: crate::model::DavItemId(9_000),
         event: crate::model::CalendarEventId(9_000),
         deleted: 9_000,
+        deleted_event: 9_000,
     };
 
     let restricted = engine

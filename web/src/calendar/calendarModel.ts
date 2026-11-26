@@ -121,6 +121,29 @@ export function fromDayKey(key: string | null | undefined): Date | null {
 
 export const unix = (d: Date): number => Math.round(d.getTime() / 1000);
 
+/** Work hours shaded around when Settings → Calendar has none (or an odd pair). */
+export const DEFAULT_WORK_HOURS = { start: 8, end: 18 } as const;
+
+/**
+ * Settings → Calendar's Work Hours ("08:00", "18:00") as hours of the day (8.5 for
+ * 08:30); the default when either is missing or the end is not after the start.
+ */
+export function workHoursOf(
+  start: string | null | undefined,
+  end: string | null | undefined,
+): { start: number; end: number } {
+  const hours = (t: string | null | undefined) => {
+    const m = /^(\d{2}):(\d{2})$/.exec(t ?? "");
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    return h <= 24 && min < 60 && h * 60 + min <= 1440 ? h + min / 60 : null;
+  };
+  const a = hours(start);
+  const b = hours(end);
+  return a !== null && b !== null && b > a ? { start: a, end: b } : { ...DEFAULT_WORK_HOURS };
+}
+
 /** The viewer's zone (the one the window asks the server with). */
 export function viewerZone(): string {
   try {
@@ -174,7 +197,13 @@ export interface Range {
 const daysFrom = (first: Date, n: number): Date[] =>
   Array.from({ length: n }, (_, i) => addDays(first, i));
 
-export function rangeOf(view: CalView, anchor: Date, weekStart: number): Range {
+/** `workDays`: the work week (0 = Sunday … 6 = Saturday), from Settings → Calendar. */
+export function rangeOf(
+  view: CalView,
+  anchor: Date,
+  weekStart: number,
+  workDays: readonly number[] = [1, 2, 3, 4, 5],
+): Range {
   const day = startOfDay(anchor);
   let days: Date[];
   switch (view) {
@@ -184,11 +213,12 @@ export function rangeOf(view: CalView, anchor: Date, weekStart: number): Range {
     case "week":
       days = daysFrom(startOfWeek(day, weekStart), 7);
       break;
-    case "workweek":
-      days = daysFrom(startOfWeek(day, weekStart), 7).filter(
-        (d) => d.getDay() >= 1 && d.getDay() <= 5,
-      );
+    case "workweek": {
+      const week = daysFrom(startOfWeek(day, weekStart), 7);
+      const work = week.filter((d) => workDays.includes(d.getDay()));
+      days = work.length > 0 ? work : week;
       break;
+    }
     case "month": {
       const first = startOfWeek(new Date(day.getFullYear(), day.getMonth(), 1), weekStart);
       const last = new Date(day.getFullYear(), day.getMonth() + 1, 0);
@@ -292,6 +322,22 @@ export function timeRangeText(start: number, end: number, hour12: boolean): stri
   return `${day(a)}, ${timeText(a, hour12)} – ${day(b)}, ${timeText(b, hour12)}`;
 }
 
+/**
+ * The real start and end (Unix seconds) of an occurrence whose times were moved so that
+ * this device's clock shows the wall clock of another zone (`shownZone.ts`).
+ */
+const REAL_TIMES = new WeakMap<object, { start: number; end: number }>();
+
+/** Remembers the real times of `shown`, a moved copy of an occurrence. */
+export function rememberRealTimes(shown: object, real: { start: number; end: number }): void {
+  REAL_TIMES.set(shown, { start: real.start, end: real.end });
+}
+
+/** The real times of `o` (itself when it was not moved). */
+export function realTimes(o: { start: number; end: number }): { start: number; end: number } {
+  return REAL_TIMES.get(o) ?? o;
+}
+
 /** The wall clock of `at` (Unix seconds) in `zone`, or null for an unknown zone. */
 function clockIn(at: number, zone: string, hour12: boolean): { text: string; day: string } | null {
   try {
@@ -324,9 +370,11 @@ export function otherZoneText(
   hour12: boolean,
 ): string | null {
   if (o.allDay || !o.timeZone || o.timeZone === zone) return null;
-  const a = clockIn(o.start, o.timeZone, hour12);
-  const b = clockIn(o.end, o.timeZone, hour12);
-  const here = clockIn(o.start, zone, hour12);
+  // An occurrence moved to the zone shown (Settings → Calendar → Time Zone): its real times.
+  const real = REAL_TIMES.get(o) ?? o;
+  const a = clockIn(real.start, o.timeZone, hour12);
+  const b = clockIn(real.end, o.timeZone, hour12);
+  const here = clockIn(real.start, zone, hour12);
   if (!a || !b) return null;
   if (here && here.text === a.text && here.day === a.day) return null;
   return `${a.text}–${b.text} ${o.timeZone}`;

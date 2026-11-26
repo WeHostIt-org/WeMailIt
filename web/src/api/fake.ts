@@ -3576,6 +3576,7 @@ export class FakeServer implements ApiClients {
         parts[0] === "address-books" ||
         parts[2] === "contacts" ||
         parts[0] === "calendars" ||
+        parts[0] === "calendar-settings" ||
         parts[2] === "calendars")
     )
       return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");

@@ -389,6 +389,7 @@ export function App({
                   compose={composeServices}
                   syncStatus={syncStatus}
                   windowClose={runtime === "desktop" ? desktop?.windowClose : undefined}
+                  requestAttention={runtime === "desktop" ? desktop?.requestAttention : undefined}
                   desktopAccounts={
                     runtime === "desktop" && desktop && localMail && source === serverSource
                       ? { client: desktop.accounts, toast: showToast }
@@ -396,7 +397,7 @@ export function App({
                   }
                   settings={
                     runtime === "desktop" && desktop
-                      ? ({ onBack, owner, onSyncSaved }) => (
+                      ? ({ onBack, owner, onSyncSaved, onCalendarSaved }) => (
                           <DesktopSettings
                             client={desktop.accounts}
                             prefs={prefs}
@@ -405,6 +406,8 @@ export function App({
                             owner={owner}
                             sync={localMail ? syncSettings : null}
                             filters={localMail ? filterSettings : null}
+                            calendar={localMail ? (calendarOfClient?.write ?? null) : null}
+                            onCalendarSaved={onCalendarSaved}
                             onSyncSaved={onSyncSaved}
                             onAccountsChanged={(count) => {
                               setStart(
@@ -417,10 +420,17 @@ export function App({
                           />
                         )
                       : runtime === "web" && start.user && syncSettings && source === serverSource
-                        ? ({ onBack, onSyncSaved }) => (
+                        ? ({ onBack, onSyncSaved, onCalendarSaved }) => (
                             <WebSettings
                               client={syncSettings}
                               filters={filterSettings}
+                              calendar={
+                                // A single sign-on session cannot open calendars yet.
+                                start.user?.method === "single_sign_on"
+                                  ? null
+                                  : (calendarOfClient?.write ?? null)
+                              }
+                              onCalendarSaved={onCalendarSaved}
                               session={start.user?.method}
                               onBack={onBack}
                               account={

@@ -768,7 +768,13 @@ pub type CollectionTotals = (i64, (i64, i64), (i64, i64));
 /// mail host too): the account is removed, or now points at another mail
 /// host.
 pub(super) fn delete_account_dav(tx: &rusqlite::Transaction<'_>, id: AccountId) -> Result<()> {
+    tx.execute(
+        "DELETE FROM calendar_reminders WHERE event_id IN \
+             (SELECT id FROM calendar_events WHERE account_id = ?1)",
+        [id.0],
+    )?;
     tx.execute("DELETE FROM calendar_events WHERE account_id = ?1", [id.0])?;
+    tx.execute("DELETE FROM calendar_deleted WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM contact_emails WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM contact_index WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM dav_items WHERE account_id = ?1", [id.0])?;

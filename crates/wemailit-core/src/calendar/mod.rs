@@ -39,11 +39,13 @@
 //! - **Hidden calendars** are listed but never downloaded; hiding one drops
 //!   what was stored of it.
 
+pub mod edit;
 pub(crate) mod event;
 pub(crate) mod ical;
 pub(crate) mod rrule;
 pub(crate) mod time;
 pub(crate) mod tz;
+pub mod write;
 
 #[cfg(test)]
 mod tests;

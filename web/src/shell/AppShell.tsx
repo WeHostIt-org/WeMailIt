@@ -23,8 +23,11 @@ import {
 } from "../contacts/contactsClient.ts";
 import { DiscardDialog } from "../contacts/ContactDialogs.tsx";
 import { ContactsWindow } from "../contacts/ContactsWindow.tsx";
+import type { ReminderWire } from "../api/types.ts";
 import { useCalendarClient } from "../calendar/calendarClient.ts";
+import { hour12Of, viewerZone } from "../calendar/calendarModel.ts";
 import { CalendarView } from "../calendar/CalendarView.tsx";
+import { Reminders } from "../calendar/Reminders.tsx";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
 import { BY_ITSELF } from "../mail/source.ts";
@@ -87,6 +90,8 @@ interface AppShellProps {
    * "Discard Your Changes?" first (the browser asks through `beforeunload` instead).
    */
   windowClose?: WindowCloseGuard | undefined;
+  /** The desktop app: a reminder is due, the taskbar button flashes. */
+  requestAttention?: (() => Promise<void>) | undefined;
 }
 
 export interface DesktopAccountsControl {
@@ -101,6 +106,8 @@ export interface SettingsFrame {
   owner: Person | undefined;
   /** After the sync choice changed: the next sync time is asked again. */
   onSyncSaved: () => void;
+  /** After Settings → Calendar was saved: the calendar and the reminders read it again. */
+  onCalendarSaved: () => void;
 }
 
 /**
@@ -125,6 +132,7 @@ export function AppShell({
   desktopAccounts,
   syncStatus,
   windowClose,
+  requestAttention,
 }: AppShellProps) {
   const source = useMailSource();
   const layout = useWindowLayout();
@@ -176,12 +184,22 @@ export function AppShell({
   // survives Mail and Calendar (the window stays in the page), but Settings, signing out
   // and the account pages close the window: those ask "Discard Your Changes?" first.
   const [contactsDraft, setContactsDraft] = useState<ContactsDraft | null>(null);
-  const [leaving, setLeaving] = useState<{ name: string; go: () => void } | null>(null);
+  // An event being edited with changes not saved (Calendar round two): the same question.
+  const [calendarDraft, setCalendarDraft] = useState<{ name: string } | null>(null);
+  const [leaving, setLeaving] = useState<{
+    name: string;
+    fallback: string;
+    go: () => void;
+  } | null>(null);
   const [contactsDiscard, setContactsDiscard] = useState(0);
-  /** Runs `go` at once, or after Discard Changes when a contact draft would be lost. */
+  const [calendarDiscard, setCalendarDiscard] = useState(0);
+  /** Runs `go` at once, or after Discard Changes when a contact or event draft would be lost. */
   const guardContacts = (go: () => void) => {
-    if (contactsDraft === null) go();
-    else setLeaving({ name: contactsDraft.name, go });
+    if (contactsDraft !== null)
+      setLeaving({ name: contactsDraft.name, fallback: "the new contact", go });
+    else if (calendarDraft !== null)
+      setLeaving({ name: calendarDraft.name, fallback: "the new event", go });
+    else go();
   };
   const setModule = (next: ModuleId) => {
     if (next === "settings")
@@ -192,7 +210,7 @@ export function AppShell({
   };
   // The desktop window's close goes through the same question while a draft is open; its
   // Discard Changes closes the window. Without a draft the window closes as usual.
-  const hasDraft = contactsDraft !== null;
+  const hasDraft = contactsDraft !== null || calendarDraft !== null;
   const askBeforeClosing = useEffectEvent(() => {
     if (!windowClose) return;
     guardContacts(() => {
@@ -212,7 +230,7 @@ export function AppShell({
   const guardedAccount: AccountProps | undefined = account && {
     ...account,
     onSignOut: () => {
-      if (!contactsDraft) return account.onSignOut();
+      if (!contactsDraft && !calendarDraft) return account.onSignOut();
       guardContacts(() => {
         void account.onSignOut();
       });
@@ -262,6 +280,29 @@ export function AppShell({
   const [calendarOpened, setCalendarOpened] = useState(false);
   if (module === "calendar" && calendarClient && !calendarOpened) setCalendarOpened(true);
   const [calendarStatus, setCalendarStatus] = useState<CalendarStatusInfo | null>(null);
+  // Round two: a reminder's Open shows its event; Settings → Calendar saved is read again.
+  const [calendarShow, setCalendarShow] = useState<{
+    eventId: string;
+    occurrence: number;
+    start: number;
+    n: number;
+  } | null>(null);
+  const [calendarSettingsRev, setCalendarSettingsRev] = useState(0);
+  const onCalendarSaved = useCallback(() => {
+    setCalendarSettingsRev((n) => n + 1);
+  }, []);
+  const calendarWriter = calendarClient?.write ?? null;
+  const calendarZone = useMemo(() => viewerZone(), []);
+  const calendarHour12 = useMemo(() => hour12Of(), []);
+  const openReminder = useCallback((r: ReminderWire) => {
+    setCalendarShow((s) => ({
+      eventId: r.eventId,
+      occurrence: r.occurrence,
+      start: r.start,
+      n: (s?.n ?? 0) + 1,
+    }));
+    setModuleState("calendar");
+  }, []);
   const runSync = useCallback(() => {
     if (!onSync) return;
     setSyncState({ kind: "syncing" });
@@ -480,6 +521,7 @@ export function AppShell({
                     },
                     owner: overview?.owner,
                     onSyncSaved: refreshBackground,
+                    onCalendarSaved,
                   })}
                 </div>
               ) : (
@@ -594,6 +636,10 @@ export function AppShell({
                       visible={module === "calendar"}
                       recentlyUsed={recentlyUsed}
                       onStatus={setCalendarStatus}
+                      onDraft={setCalendarDraft}
+                      discard={calendarDiscard}
+                      show={calendarShow}
+                      settingsRev={calendarSettingsRev}
                     />
                   )}
 
@@ -624,6 +670,7 @@ export function AppShell({
               {leaving && (
                 <DiscardDialog
                   name={leaving.name}
+                  fallback={leaving.fallback}
                   onKeep={() => {
                     setLeaving(null);
                   }}
@@ -632,8 +679,21 @@ export function AppShell({
                     setLeaving(null);
                     setContactsDraft(null);
                     setContactsDiscard((n) => n + 1);
+                    setCalendarDraft(null);
+                    setCalendarDiscard((n) => n + 1);
                     go();
                   }}
+                />
+              )}
+              {calendarWriter && (
+                <Reminders
+                  writer={calendarWriter}
+                  online={online}
+                  onOpen={openReminder}
+                  settingsRev={calendarSettingsRev}
+                  hour12={calendarHour12}
+                  zone={calendarZone}
+                  requestAttention={requestAttention}
                 />
               )}
               {changingPassword && desktopAccounts && (

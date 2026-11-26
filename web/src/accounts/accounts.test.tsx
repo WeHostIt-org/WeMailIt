@@ -899,7 +899,7 @@ describe("desktop settings: mail", () => {
       within(nav)
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Accounts", "Mail", "Filters", "Vacation ReplyLater", "Appearance"]);
+    ).toEqual(["Accounts", "Mail", "Filters", "Calendar", "Vacation ReplyLater", "Appearance"]);
     fireEvent.click(within(nav).getByRole("button", { name: "Mail" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Mail" })).toBeInTheDocument();
     expect(

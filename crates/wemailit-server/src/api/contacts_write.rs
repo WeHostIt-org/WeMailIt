@@ -491,7 +491,7 @@ fn invalid(problems: Vec<wemailit_core::contacts::edit::FieldProblem>) -> AppErr
 
 /// Reads a JSON object body of at most `limit` bytes as `T` (after the ids
 /// were checked).
-async fn read_json<T: serde::de::DeserializeOwned>(
+pub(super) async fn read_json<T: serde::de::DeserializeOwned>(
     req: Request,
     limit: usize,
 ) -> Result<Result<T, Response>, AppError> {

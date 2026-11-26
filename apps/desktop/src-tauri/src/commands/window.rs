@@ -1,5 +1,5 @@
 //! The main window's close while the page has changes that are not saved
-//! (a contact being edited).
+//! (a contact being edited), and its taskbar button when a reminder is due.
 //!
 //! A webview window closed by the system (the title bar's Close, Alt+F4)
 //! does not ask the page (`beforeunload` is not run), so the page tells the
@@ -13,9 +13,12 @@
 //!   usual again.
 //! - `window_close`: after Discard Changes. The guard is dropped and the
 //!   window is closed the usual way (the exit then goes on as for any close).
+//! - `window_request_attention`: a reminder is due. The main window's
+//!   taskbar button flashes when the window is not in front ([`attention`]);
+//!   it takes no argument and does nothing else.
 //!
-//! Neither command has a server operation (the browser has its own
-//! `beforeunload` question). Both act on the main window only; another
+//! None of them has a server operation (the browser has its own
+//! `beforeunload` question). All act on the main window only; another
 //! window (there is none) is ignored. When the page cannot be told (its
 //! channel is gone), the window closes as usual: a close is never lost.
 
@@ -24,7 +27,20 @@ use std::sync::Mutex;
 use tauri::ipc::Channel;
 
 /// The window commands, in the order of [`super::COMMANDS`].
-pub const WINDOW_COMMANDS: &[&str] = &["window_close_guard", "window_close"];
+pub const WINDOW_COMMANDS: &[&str] = &[
+    "window_close_guard",
+    "window_close",
+    "window_request_attention",
+];
+
+/// How the main window asks for attention when a reminder is due: the
+/// taskbar button flashes (until the window is brought to the front) when
+/// the window is not in front; nothing when it is (the page shows the
+/// reminder).
+#[must_use]
+pub fn attention(focused: bool) -> Option<tauri::UserAttentionType> {
+    (!focused).then_some(tauri::UserAttentionType::Informational)
+}
 
 /// Whether closing the main window asks the page first, and how it is asked.
 #[derive(Default)]
@@ -81,7 +97,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    use super::CloseGuard;
+    use super::{attention, CloseGuard};
     use tauri::ipc::Channel;
 
     fn channel(told: &Arc<AtomicUsize>, works: bool) -> Channel<()> {
@@ -120,6 +136,15 @@ mod tests {
         guard.clear();
         assert!(!guard.close_requested());
         assert_eq!(told.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_due_reminder_flashes_only_a_window_not_in_front() {
+        assert!(matches!(
+            attention(false),
+            Some(tauri::UserAttentionType::Informational)
+        ));
+        assert!(attention(true).is_none());
     }
 
     #[test]

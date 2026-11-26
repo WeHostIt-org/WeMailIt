@@ -706,7 +706,7 @@ fn problem(field: &str, code: &str, message: &str) -> FieldError {
 
 /// The server's `check_range`: `to` after `from` and at most 62 days
 /// later, `timeZone` a known IANA zone.
-fn check_range(args: EventsArgs) -> Result<EventQuery, CommandError> {
+pub(super) fn check_range(args: EventsArgs) -> Result<EventQuery, CommandError> {
     let mut errors = Vec::new();
     if args.to <= args.from {
         errors.push(problem("to", "invalid", "The end must be after the start."));

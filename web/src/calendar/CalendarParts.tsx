@@ -33,6 +33,7 @@ import {
   dayTitle,
   daysOf,
   eventsOn,
+  DEFAULT_WORK_HOURS,
   hourLabel,
   inAllDayRow,
   longDate,
@@ -445,6 +446,7 @@ export function TimeGrid({
   now,
   hour12,
   weekend,
+  workHours = DEFAULT_WORK_HOURS,
   buttons,
   scrollRef,
   onDayHeading,
@@ -457,7 +459,10 @@ export function TimeGrid({
   cals: CalIndex;
   now: Date;
   hour12: boolean;
+  /** Days off: shaded all day. */
   weekend: (d: Date) => boolean;
+  /** Settings → Calendar → Work Hours (hours of the day): the rest is shaded. */
+  workHours?: { start: number; end: number };
   buttons: EventButtons;
   scrollRef: RefObject<HTMLDivElement | null>;
   onDayHeading?: ((d: Date) => void) | undefined;
@@ -467,7 +472,11 @@ export function TimeGrid({
 }) {
   const placed = placeTimed(occs, days);
   const { lanes, count } = allDayLanes(occs, days);
-  const style = { "--days": String(days.length) } as CSSProperties;
+  const style = {
+    "--days": String(days.length),
+    "--work-start": String(workHours.start),
+    "--work-end": String(workHours.end),
+  } as CSSProperties;
   const swipeRef = useRef({ x: 0, y: 0, on: false });
   const down = (e: PointerEvent) => {
     const swipe = swipeRef.current;
@@ -964,9 +973,11 @@ export function EventDetails({
   hour12,
   now,
   phone,
+  inert = false,
   headingRef,
   onClose,
   labelId,
+  actions,
 }: {
   occ: OccurrenceWire;
   event: EventWire | null;
@@ -976,9 +987,13 @@ export function EventDetails({
   hour12: boolean;
   now: Date;
   phone: boolean;
+  /** Behind the phone's editor sheet: not reachable until it closes. */
+  inert?: boolean;
   headingRef: RefObject<HTMLHeadingElement | null>;
   onClose: () => void;
   labelId: string;
+  /** Round two: Edit and Delete (and why they are off). */
+  actions?: ReactNode;
 }) {
   const title = titleOf(event ?? occ);
   const readOnly = event?.readOnly ?? occ.readOnly;
@@ -1061,8 +1076,13 @@ export function EventDetails({
   );
 
   return (
-    <aside className={phone ? "det det--phone" : "det"} aria-labelledby={labelId}>
+    <aside
+      className={phone ? "det det--phone" : "det"}
+      aria-labelledby={labelId}
+      inert={inert ? true : undefined}
+    >
       {head}
+      {actions}
       <div className="det-body">
         <div className="det-line">
           <Icon name="clock" />

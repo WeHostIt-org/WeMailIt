@@ -118,6 +118,18 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path.ends_with("/{contactId}/copy") {
         return Some(json!({ "bookId": ids["bookId"] }));
     }
+    // The calendar changes: a valid event, change or delete.
+    let event = json!({ "summary": "Spy", "startDate": "2026-12-01", "startTime": "09:00",
+        "endDate": "2026-12-01", "endTime": "10:00", "startZone": "UTC", "endZone": "UTC" });
+    if path == "/mail/calendars/{calendarId}/events" {
+        return Some(json!({ "fields": event }));
+    }
+    if path == "/mail/calendars/events/{eventId}" {
+        return Some(json!({ "revision": "\"1\"", "base": event, "fields": event }));
+    }
+    if path == "/mail/calendars/events/{eventId}/delete" {
+        return Some(json!({ "revision": "\"1\"", "series": true }));
+    }
     let targets = json!({
         "messageIds": [ids["messageId"]],
         "conversationIds": [ids["conversationId"]],
@@ -134,9 +146,21 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
 }
 
 /// Every mail route that takes an id (reading, syncing, sending, Sent-copy
-/// outcomes, changing flags, moving, changing contacts) answers 404 for `ids`,
-/// with exactly the body of an id that does not exist.
+/// outcomes, changing flags, moving, changing contacts and events) answers 404
+/// for `ids`, with exactly the body of an id that does not exist; so do the
+/// routes with ids in the body, and search.
 async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'static str, String>) {
+    path_ids_not_found(c, s, ids).await;
+    body_ids_not_found(c, ids).await;
+    search_finds_none(c, ids).await;
+}
+
+/// The routes with an id in the path, in the route list's order.
+async fn path_ids_not_found(
+    c: &mut Client<'_>,
+    s: &TestServer,
+    ids: &HashMap<&'static str, String>,
+) {
     let (_, table) = routes(&s.state);
     let missing: HashMap<&'static str, String> =
         ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
@@ -173,7 +197,10 @@ async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'stat
         checked += 1;
     }
     assert!(checked > 0);
+}
 
+/// The routes with ids in the body.
+async fn body_ids_not_found(c: &mut Client<'_>, ids: &HashMap<&'static str, String>) {
     // The contacts routes with ids in the body (deleting, restoring and
     // exporting contacts) are "not found" for these ids like for ids that do
     // not exist, and Recently Deleted shows none of them.
@@ -204,8 +231,42 @@ async fn none_reachable(c: &mut Client<'_>, s: &TestServer, ids: &HashMap<&'stat
     assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
     assert_eq!(deleted.json()["items"], json!([]));
 
-    // Search (a route without ids in its path) finds none of that mail, and the
-    // ids as search scope are "not found" like ids that do not exist.
+    // The calendar routes with ids in the body (a reminder's event, a
+    // deleted event's copy) likewise.
+    for (path, body) in [
+        (
+            "/api/v1/mail/calendars/reminders/state",
+            json!({ "eventId": ids["eventId"], "occurrence": 0, "action": "dismiss" }),
+        ),
+        (
+            "/api/v1/mail/calendars/deleted/restore",
+            json!({ "ids": [ids["eventId"]] }),
+        ),
+    ] {
+        let mut absent_body = body.clone();
+        if let Some(id) = absent_body.get_mut("eventId") {
+            *id = json!("987654321");
+        } else {
+            absent_body["ids"] = json!(["987654321"]);
+        }
+        let foreign = c.post(path, &body).await;
+        let absent = c.post(path, &absent_body).await;
+        assert_eq!(
+            foreign.status,
+            StatusCode::NOT_FOUND,
+            "{path}: {}",
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{path}");
+    }
+    let deleted = c.get("/api/v1/mail/calendars/deleted").await;
+    assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
+    assert_eq!(deleted.json()["items"], json!([]));
+}
+
+/// Search (a route without ids in its path) finds none of that mail, and the
+/// ids as search scope are "not found" like ids that do not exist.
+async fn search_finds_none(c: &mut Client<'_>, ids: &HashMap<&'static str, String>) {
     let found = c
         .post("/api/v1/mail/search", &json!({ "q": "Private" }))
         .await;
@@ -260,10 +321,15 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
             "/mail/contacts/delete",
             "/mail/contacts/deleted/restore",
             "/mail/contacts/export",
+            "/mail/calendars/deleted/restore",
         ]
         .contains(&r.path)
         {
             bodies.push(Some(json!({ "ids": ["1"] })));
+        } else if r.path == "/mail/calendars/reminders/state" {
+            bodies.push(Some(
+                json!({ "eventId": "1", "occurrence": 0, "action": "dismiss" }),
+            ));
         }
         for body in &bodies {
             let res = c
@@ -294,6 +360,15 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/contacts/deleted",
         "/mail/contacts/deleted/restore",
         "/mail/contacts/export",
+        "/mail/calendars/{calendarId}/events",
+        "/mail/calendars/events/{eventId}",
+        "/mail/calendars/events/{eventId}/editor",
+        "/mail/calendars/events/{eventId}/delete",
+        "/mail/calendars/deleted",
+        "/mail/calendars/deleted/restore",
+        "/mail/calendars/reminders",
+        "/mail/calendars/reminders/state",
+        "/mail/calendar-settings",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }

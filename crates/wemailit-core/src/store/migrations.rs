@@ -623,6 +623,65 @@ CREATE TABLE contact_deleted (
 );
 CREATE INDEX contact_deleted_account ON contact_deleted (account_id, deleted_at);
 ",
+    // 13: calendars, round two (`crate::calendar::edit`). `calendar_deleted`
+    //    keeps a copy of each event WeMailIt deleted on the mail server
+    //    (Recently Deleted, as `contact_deleted`: 30 days, at most 1000
+    //    copies and 64 MiB per account). `calendar_settings` holds each
+    //    person's Settings → Calendar (JSON). `calendar_reminders` remembers
+    //    reminders dismissed or snoozed, per event occurrence (dropped 30
+    //    days after the occurrence). The index now keeps each event's
+    //    reminders (`VALARM`): calendar items are dropped with their sync
+    //    state and fetched again.
+    r"
+CREATE TABLE calendar_deleted (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    collection_id INTEGER NOT NULL,
+    calendar_name TEXT    NOT NULL,
+    href          TEXT    NOT NULL,
+    summary       TEXT    NOT NULL,
+    start         INTEGER NOT NULL,
+    all_day       INTEGER NOT NULL,
+    start_date    TEXT,
+    raw           BLOB    NOT NULL,
+    size          INTEGER NOT NULL,
+    deleted_at    INTEGER NOT NULL
+);
+CREATE INDEX calendar_deleted_account ON calendar_deleted (account_id, deleted_at);
+
+CREATE TABLE calendar_settings (
+    owner      TEXT    PRIMARY KEY,
+    settings   TEXT    NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE calendar_reminders (
+    owner         TEXT    NOT NULL,
+    event_id      INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    occurrence    INTEGER NOT NULL,
+    starts_at     INTEGER NOT NULL,
+    dismissed     INTEGER NOT NULL,
+    snoozed_until INTEGER,
+    PRIMARY KEY (owner, event_id, occurrence)
+);
+CREATE INDEX calendar_reminders_event ON calendar_reminders (event_id);
+
+DELETE FROM dav_items
+ WHERE collection_id IN (SELECT id FROM dav_collections WHERE kind = 'calendar');
+UPDATE dav_collections
+   SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
+ WHERE kind = 'calendar';
+",
+    // 14: a Recently Deleted copy of one changed day of a series remembers
+    //    that series' item (`origin_href`) and the day's event key
+    //    (`origin_key`), so putting it back is refused while that day is
+    //    still in the series (a delete that got no answer may not have
+    //    happened).
+    r"
+ALTER TABLE calendar_deleted ADD COLUMN origin_href TEXT;
+ALTER TABLE calendar_deleted ADD COLUMN origin_key TEXT;
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

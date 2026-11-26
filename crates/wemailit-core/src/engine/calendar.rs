@@ -144,8 +144,9 @@ impl BackgroundRun {
 
 /// One events query's turn: one of the owner's
 /// ([`crate::calendar::RANGES_PER_OWNER`]) and one of the engine's
-/// ([`crate::calendar::RANGES_ENGINE_WIDE`]); released when dropped.
-struct RangeTurn {
+/// ([`crate::calendar::RANGES_ENGINE_WIDE`]); released when dropped. The
+/// reminders poll takes one too (`calendar_write`).
+pub(super) struct RangeTurn {
     inner: std::sync::Arc<super::Inner>,
     owner: crate::owner::OwnerId,
     _owner_slot: tokio::sync::OwnedSemaphorePermit,
@@ -154,7 +155,7 @@ struct RangeTurn {
 
 impl RangeTurn {
     /// Waits up to [`crate::calendar::RANGE_WAIT`] for a turn, else busy.
-    async fn take(
+    pub(super) async fn take(
         inner: &std::sync::Arc<super::Inner>,
         owner: &crate::owner::OwnerId,
     ) -> Result<Self> {

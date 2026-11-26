@@ -338,6 +338,11 @@
   --cal-5-fg: var(--tag-pink-fg);
   --cal-6-bg: #eee8f7;
   --cal-6-fg: #5b3d99;
+  /* Calendar round two: the event editor, the reminder notices */
+  --event-editor-w: 640px;
+  --event-zone-w: 220px;
+  --reminder-w: 340px;
+  --z-reminders: 25; /* above the page toast, below dialogs */
 
   color-scheme: light;
 }

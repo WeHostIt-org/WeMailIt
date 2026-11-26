@@ -155,6 +155,21 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/calendars/{calendarId}/shown"),
     ("GET", "/mail/calendars/events"),
     ("GET", "/mail/calendars/events/{eventId}"),
+    // Calendars, round two: the first routes that write to a calendar on the
+    // mail server, only a writable one, never over a newer version, never a
+    // meeting. Deleting a whole event keeps a copy under Recently Deleted
+    // first (restorable for 30 days). Settings and reminder states are kept
+    // by WeMailIt; reading reminders is passive and changes nothing.
+    ("GET", "/mail/calendars/events/{eventId}/editor"),
+    ("POST", "/mail/calendars/{calendarId}/events"),
+    ("PUT", "/mail/calendars/events/{eventId}"),
+    ("POST", "/mail/calendars/events/{eventId}/delete"),
+    ("GET", "/mail/calendars/deleted"),
+    ("POST", "/mail/calendars/deleted/restore"),
+    ("GET", "/mail/calendar-settings"),
+    ("PUT", "/mail/calendar-settings"),
+    ("GET", "/mail/calendars/reminders"),
+    ("POST", "/mail/calendars/reminders/state"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second
@@ -262,7 +277,8 @@ async fn mail_routes_are_exactly_the_reviewed_list() {
 }
 
 /// Passive routes do not refresh the session's idle time or count as the
-/// person being active; only the mail window's status poll is one.
+/// person being active; only the mail window's status poll and the
+/// calendar's reminder poll are.
 #[tokio::test]
 async fn passive_routes_are_exactly_the_reviewed_list() {
     let s = TestServer::new();
@@ -274,11 +290,18 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         .collect();
     assert_eq!(
         passive,
-        [(
-            "GET".to_owned(),
-            "/mail/sync-status".to_owned(),
-            Access::Mail
-        )]
+        [
+            (
+                "GET".to_owned(),
+                "/mail/sync-status".to_owned(),
+                Access::Mail
+            ),
+            (
+                "GET".to_owned(),
+                "/mail/calendars/reminders".to_owned(),
+                Access::Mail
+            )
+        ]
     );
 
     // Passive when asked (`X-Passive-Request: 1` on a GET, or on the one POST
@@ -287,7 +310,9 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
     // sync runs (Recently Deleted's count included; none of the routes that
     // change contacts), the sender check of a list loaded again, and the
     // Calendar window's reads while a calendar sync runs or after one by
-    // itself.
+    // itself, and its round-two reads that change nothing (the editor's
+    // starting values, Recently Deleted, Settings → Calendar; none of the
+    // routes that change events, settings or a reminder).
     let when_asked: Vec<(String, String, Access)> = table
         .iter()
         .filter(|r| r.passive_when_asked)
@@ -307,6 +332,9 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("GET", "/mail/accounts/{accountId}/calendars/sync"),
         ("GET", "/mail/calendars/events"),
         ("GET", "/mail/calendars/events/{eventId}"),
+        ("GET", "/mail/calendars/events/{eventId}/editor"),
+        ("GET", "/mail/calendars/deleted"),
+        ("GET", "/mail/calendar-settings"),
     ]
     .iter()
     .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), Access::Mail))

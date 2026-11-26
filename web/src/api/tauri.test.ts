@@ -685,4 +685,12 @@ describe("createDesktopHost", () => {
     const odd = fakeInvoke({ startup_status: 42 });
     expect((await createDesktopHost(odd.invoke).startupStatus()).status).toBe("error");
   });
+
+  it("asks for attention with no arguments, and never throws", async () => {
+    const ok = fakeInvoke({ window_request_attention: null });
+    await createDesktopHost(ok.invoke).requestAttention?.();
+    expect(ok.calls).toEqual([{ command: "window_request_attention", args: {} }]);
+    const silent = fakeInvoke({ window_request_attention: reject(new Error("no ipc")) });
+    await expect(createDesktopHost(silent.invoke).requestAttention?.()).resolves.toBeUndefined();
+  });
 });

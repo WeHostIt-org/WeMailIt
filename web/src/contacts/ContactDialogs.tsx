@@ -14,11 +14,14 @@ import "./contacts.css";
 /** "Discard Your Changes?": Keep Editing (focused) or Discard Changes. */
 export function DiscardDialog({
   name,
+  fallback = "the new contact",
   onKeep,
   onDiscard,
 }: {
-  /** The contact's name, or "" for a new contact without one. */
+  /** The contact's (or event's) name, or "" for a new one without one. */
   name: string;
+  /** What to say when there is no name ("the new contact", "the new event"). */
+  fallback?: string;
   onKeep: () => void;
   onDiscard: () => void;
 }) {
@@ -29,7 +32,7 @@ export function DiscardDialog({
         Discard Your Changes?
       </h2>
       <p className="dlg-text">
-        Your changes to <b>{name || "the new contact"}</b> are not saved yet.
+        Your changes to <b>{name || fallback}</b> are not saved yet.
       </p>
       <div className="acts">
         <button type="button" className="btn btn-secondary" data-autofocus onClick={onKeep}>

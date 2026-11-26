@@ -77,6 +77,11 @@ impl Budget {
         self.spent.get()
     }
 
+    /// Units not used yet.
+    pub fn left(&self) -> u64 {
+        self.left.get()
+    }
+
     /// Units used so far, out of `of` (tests).
     #[cfg(test)]
     pub fn used(&self, of: u64) -> u64 {
