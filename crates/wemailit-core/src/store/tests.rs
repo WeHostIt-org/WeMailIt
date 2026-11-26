@@ -991,6 +991,211 @@ fn migration_7_leaves_existing_accounts_without_a_sync_outcome() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A store at schema 14 (before contact lists) with an address book of
+/// four stored cards (a person, a vCard list, a SOGo list, a card that
+/// cannot be read) indexed the old way, a calendar item, and a Recently
+/// Deleted copy.
+fn v14_store_with_cards(path: &std::path::Path) {
+    const ADA: &str =
+        "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:ada-1\r\nFN:Ada Byron\r\nEMAIL:ada@byron.example\r\nEND:VCARD\r\n";
+    const TEAM: &str = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:team-1\r\nKIND:group\r\nFN:Team\r\nMEMBER:urn:uuid:ada-1\r\nMEMBER:mailto:guest@example.net\r\nEND:VCARD\r\n";
+    const BOARD: &str = "BEGIN:VLIST\r\nUID:b.vlf\r\nVERSION:1.0\r\nFN:Board\r\nCARD;EMAIL=ada@byron.example;FN=Ada:ada.vcf\r\nEND:VLIST\r\n";
+    let _ = std::fs::remove_file(path);
+    let mut conn = Connection::open(path).unwrap();
+    migrations::migrate_to(&mut conn, 14).unwrap();
+    let config = to_json(&AccountConfig::mailcow(
+        "Ada",
+        "ada@example.org",
+        "mail.example.org",
+    ))
+    .unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO accounts (id, config_json, created_at, owner) \
+           VALUES (1, '{config}', 0, 'local');
+         INSERT INTO dav_collections (id, account_id, kind, host, href, href_key, home, \
+             discovered_at, sync_token, ctag, last_synced_at) \
+           VALUES (1, 1, 'contacts', 'mail.example.org', '/b/', '/b/', '/', 0, 't', 'c', 5), \
+                  (2, 1, 'calendar', 'mail.example.org', '/c/', '/c/', '/', 0, 't', 'c', 5);
+         INSERT INTO contact_deleted (account_id, host, collection_id, book_name, href, \
+             name, raw, size, deleted_at) \
+           VALUES (1, 'mail.example.org', 1, 'B', '/b/z.vcf', 'Z', x'00', 1, 0);"
+    ))
+    .unwrap();
+    let items: [(i64, i64, &str, &[u8]); 5] = [
+        (1, 1, "/b/ada.vcf", ADA.as_bytes()),
+        (2, 1, "/b/team.vcf", TEAM.as_bytes()),
+        (3, 1, "/b/board.vlf", BOARD.as_bytes()),
+        (4, 1, "/b/broken.vcf", b"\xff not a card"),
+        (5, 2, "/c/e.ics", b"abc"),
+    ];
+    for (id, collection, href, raw) in items {
+        conn.execute(
+            "INSERT INTO dav_items (id, collection_id, account_id, href, href_key, size, \
+                 last_seen, raw) VALUES (?1, ?2, 1, ?3, ?3, ?4, 0, ?5)",
+            rusqlite::params![id, collection, href, i64::try_from(raw.len()).unwrap(), raw],
+        )
+        .unwrap();
+        if collection == 1 {
+            // The old index: every card a person, no `UID`, no members.
+            conn.execute(
+                "INSERT INTO contact_index (item_id, collection_id, account_id, name, \
+                     name_last_first, company, sort_first, sort_last, letter_first, \
+                     letter_last, name_key, name_text, search_text) \
+                 VALUES (?1, 1, 1, 'Old', 'Old', '', 'old', 'old', 'O', 'O', 'old', ' old ', \
+                     ' old ')",
+                [id],
+            )
+            .unwrap();
+        }
+    }
+    conn.execute(
+        "INSERT INTO contact_emails (item_id, account_id, address_key, address, position, \
+             label_kind, search) VALUES (1, 1, 'ada@byron.example', 'ada@byron.example', 0, \
+             'other', ' ada ')",
+        [],
+    )
+    .unwrap();
+}
+
+/// Migrations 15 and 16 (contact lists, SOGo lists) on a store that has
+/// cards: nothing is emptied or fetched again; the stored cards are
+/// indexed again from their text when the store opens (lists found, their
+/// members written, sizes counted again), once.
+#[test]
+fn migrations_15_and_16_index_the_stored_cards_again_in_place() {
+    let dir = std::env::temp_dir().join(format!("wemailit-lists-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v14.sqlite3");
+    v14_store_with_cards(&path);
+    drop(Store::open(&path).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    // Every card kept and indexed again; the sync state kept.
+    assert_eq!(count("SELECT COUNT(*) FROM dav_items"), 5);
+    assert_eq!(count("SELECT COUNT(*) FROM contact_index"), 4);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM dav_collections WHERE sync_token = 't' AND ctag = 'c'"),
+        2
+    );
+    assert_eq!(
+        count(
+            "SELECT COUNT(*) FROM contact_index WHERE item_id = 1 AND name = 'Ada Byron' \
+             AND uid_key = 'ada-1' AND is_group = 0 AND file_key = 'ada.vcf' AND readable = 1"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            "SELECT COUNT(*) FROM contact_index WHERE is_group = 1 AND member_count > 0 \
+             AND name IN ('Team', 'Board')"
+        ),
+        2
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM contact_index WHERE item_id = 4 AND readable = 0"),
+        1
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM contact_members WHERE item_id = 2"),
+        2
+    );
+    assert_eq!(
+        count(
+            "SELECT COUNT(*) FROM contact_members WHERE item_id = 3 AND file_key = 'ada.vcf' \
+             AND address = 'ada@byron.example' AND name = 'Ada'"
+        ),
+        1
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM contact_emails"), 1);
+    // Sizes counted again with the new index; the totals follow.
+    assert_eq!(
+        count("SELECT COUNT(*) FROM dav_items WHERE collection_id = 1 AND size > length(raw)"),
+        4
+    );
+    assert_eq!(
+        count(
+            "SELECT COUNT(*) FROM dav_collections c WHERE item_bytes = \
+             (SELECT SUM(size) FROM dav_items d WHERE d.collection_id = c.id) \
+             AND item_count = (SELECT COUNT(*) FROM dav_items d WHERE d.collection_id = c.id)"
+        ),
+        2
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM contact_deleted"), 1);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM meta WHERE key = 'contacts_reindex'"),
+        0
+    );
+    drop(conn);
+
+    // The engine's queries see the lists (the owner's view).
+    let store = Store::open(&path).unwrap();
+    let visible = [contacts::Visible {
+        account: AccountId(1),
+        host: "mail.example.org".into(),
+    }];
+    let page = store
+        .contacts(
+            &l(),
+            &visible,
+            None,
+            crate::contacts::ContactShow::Lists,
+            "",
+            crate::contacts::ContactSort::FirstName,
+            0,
+            10,
+        )
+        .unwrap();
+    let names: Vec<&str> = page.items.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Board", "Team"]);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Indexing again past its time: the cards not reached are dropped and
+/// their book's sync state reset, so the next sync fetches them.
+#[test]
+fn indexing_again_past_its_time_leaves_the_rest_to_the_next_sync() {
+    let dir = std::env::temp_dir().join(format!("wemailit-relist-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v14.sqlite3");
+    v14_store_with_cards(&path);
+    let mut store = Store::open(&path).unwrap();
+    // Up to date, but asked to index again (as a migration would).
+    store
+        .conn
+        .execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')",
+            [contacts::REINDEX_KEY],
+        )
+        .unwrap();
+    store.reindex_contacts(Duration::ZERO).unwrap();
+    let count = |sql: &str| -> i64 { store.conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert_eq!(
+        count("SELECT COUNT(*) FROM dav_items WHERE collection_id = 1"),
+        0
+    );
+    assert_eq!(count("SELECT COUNT(*) FROM contact_index"), 0);
+    assert_eq!(count("SELECT COUNT(*) FROM contact_members"), 0);
+    assert_eq!(
+        count(
+            "SELECT COUNT(*) FROM dav_collections WHERE id = 1 AND sync_token IS NULL \
+             AND ctag IS NULL AND last_synced_at IS NULL AND item_count = 0 AND item_bytes = 0"
+        ),
+        1
+    );
+    // The calendar is untouched.
+    assert_eq!(
+        count("SELECT COUNT(*) FROM dav_items WHERE collection_id = 2"),
+        1
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM meta WHERE key = 'contacts_reindex'"),
+        0
+    );
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn accounts_per_owner_are_capped() {
     let mut store = Store::open_in_memory().unwrap();

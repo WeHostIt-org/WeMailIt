@@ -43,9 +43,10 @@ use wemailit_core::contacts::vcard::{
     Card, CardProblem, CardVersion, Label, LabelKind, PhotoProblem, Unreadable,
 };
 use wemailit_core::contacts::{
-    AccountBooks, Completion, ContactCard, ContactQuery, ContactSort, ContactSummary,
-    ContactsOutcome, ContactsSync, ContactsSyncState, SenderMatch, SenderQuery, MAX_COMPLETIONS,
-    MAX_CONTACTS_PAGE, MAX_QUERY_CHARS, MAX_QUERY_WORDS, MAX_SENDERS, MAX_SENDER_CHARS,
+    AccountBooks, Completion, ContactCard, ContactList, ContactQuery, ContactShow, ContactSort,
+    ContactSummary, ContactsOutcome, ContactsSync, ContactsSyncState, SenderMatch, SenderQuery,
+    MAX_COMPLETIONS, MAX_CONTACTS_PAGE, MAX_QUERY_CHARS, MAX_QUERY_WORDS, MAX_RECIPIENT_IDS,
+    MAX_SENDERS, MAX_SENDER_CHARS,
 };
 use wemailit_core::{AccountId, DavCollectionId, DavItemId};
 
@@ -76,6 +77,8 @@ pub enum Counted {
     Sync,
     /// `mail_contacts_write` ([`super::contacts_write`]).
     Write,
+    /// `mail_contacts_recipients` (lists expanded into their members).
+    Recipients,
 }
 
 // ---------------------------------------------------------------------------
@@ -120,7 +123,7 @@ pub struct AddressBookView {
     /// told from its address on the mail server, never from its name). At
     /// most one per account; `false` for every book when it cannot be told.
     pub personal: bool,
-    /// Contacts stored (lists left out).
+    /// Contacts stored (lists included).
     pub contacts: u32,
     /// When it was last brought up to date completely (Unix seconds).
     pub last_synced_at: Option<i64>,
@@ -359,6 +362,11 @@ pub struct ContactSummaryView {
     pub company: String,
     /// Its address book is read-only on the server.
     pub read_only: bool,
+    /// A contact list (a vCard of kind `group`), not a person. Lists are
+    /// read-only in this version.
+    pub list: bool,
+    /// A list's members (0 for a person).
+    pub members: u32,
 }
 
 fn summary_view(s: ContactSummary) -> ContactSummaryView {
@@ -372,6 +380,61 @@ fn summary_view(s: ContactSummary) -> ContactSummaryView {
         email: s.email,
         company: s.company,
         read_only: s.read_only,
+        list: s.list,
+        members: s.members,
+    }
+}
+
+/// A member of a list.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListMemberView {
+    /// The member's contact id in the list's own address book; `null` for a
+    /// plain address that is no contact ("Not In This Address Book"). A
+    /// `mailto:` member is that contact when exactly one person of the book
+    /// has the address.
+    pub contact_id: Option<String>,
+    /// The contact's name (show as text only). For a plain address: empty,
+    /// or the name a SOGo list saved for a member whose card is gone or
+    /// cannot be read.
+    pub name: String,
+    /// The address used: the contact's first one (a `mailto:` member: the
+    /// list's address); `null` when the contact has none (it is left out
+    /// when sending).
+    pub address: Option<String>,
+}
+
+/// The members of a list, looked up in the list's own address book only.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ListView {
+    /// The members found and the plain addresses, in the list's order (at
+    /// most 1,000).
+    pub members: Vec<ListMemberView>,
+    /// Members not found in the address book (their card was probably
+    /// deleted, or the member is named by two cards there): left out.
+    pub not_found: u32,
+    /// Members that are lists themselves (or the list itself): not
+    /// expanded, left out.
+    pub nested: u32,
+    /// Members past the first 1,000, not shown.
+    pub more: u32,
+}
+
+fn list_view(l: ContactList) -> ListView {
+    ListView {
+        members: l
+            .members
+            .into_iter()
+            .map(|m| ListMemberView {
+                contact_id: m.contact.map(|id| id.0.to_string()),
+                name: m.name,
+                address: m.address,
+            })
+            .collect(),
+        not_found: l.not_found,
+        nested: l.nested,
+        more: l.more,
     }
 }
 
@@ -629,8 +692,9 @@ pub struct ContactView {
     pub editable: bool,
     /// Why not: `read_only_book`, `unreadable`, `old_version`,
     /// `undecodable`, `no_version`, `too_large` (more lines than WeMailIt
-    /// changes safely) or `not_kept` (saved on the mail server but not
-    /// stored here yet: it shows after the next sync).
+    /// changes safely), `not_kept` (saved on the mail server but not
+    /// stored here yet: it shows after the next sync) or `list` (lists are
+    /// read-only in this version).
     pub not_editable: Option<String>,
     /// What the editor starts from, read from the stored card (`null` when
     /// not editable). Send it unchanged as `base` with a change. Its note is
@@ -641,6 +705,8 @@ pub struct ContactView {
     /// `given`, `family`, `additional`, `nickname`, `company`, `title`
     /// (longer than 1,000 characters).
     pub locked_fields: Vec<String>,
+    /// A list's members (`null` for a person).
+    pub list: Option<ListView>,
 }
 
 /// An email address or phone number of the editor's fields.
@@ -766,6 +832,7 @@ pub(super) fn contact_view(c: ContactCard) -> ContactView {
             f.locked.iter().map(|l| (*l).to_owned()).collect()
         }),
         fields: c.fields.as_ref().map(|f| fields_view(&f.fields)),
+        list: c.list.map(list_view),
     }
 }
 
@@ -799,18 +866,45 @@ pub struct RecentAddressView {
     pub last_sent_at: i64,
 }
 
+/// A list suggested by completion: picked, it becomes its members
+/// (`POST /mail/contacts/recipients`).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletionListView {
+    /// The list's contact id.
+    pub contact_id: String,
+    /// Its name.
+    pub name: String,
+    /// How many members it has.
+    pub members: u32,
+    /// Its address book's name.
+    pub book_name: String,
+}
+
 /// Address completion.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CompletionView {
     /// Contacts, written to lately first.
     pub contacts: Vec<CompletionContactView>,
+    /// Lists whose name has words starting with the words typed, by name.
+    pub lists: Vec<CompletionListView>,
     /// Recently Written To.
     pub recent: Vec<RecentAddressView>,
 }
 
 fn completion_view(c: Completion) -> CompletionView {
     CompletionView {
+        lists: c
+            .lists
+            .into_iter()
+            .map(|l| CompletionListView {
+                contact_id: l.contact.0.to_string(),
+                name: l.name,
+                members: l.members,
+                book_name: l.book_name,
+            })
+            .collect(),
         contacts: c
             .contacts
             .into_iter()
@@ -901,6 +995,39 @@ fn sender_view(m: SenderMatch) -> SenderMatchView {
     }
 }
 
+/// A recipient made from a contact or a list member.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipientView {
+    /// The name (show as text only; empty: none).
+    pub name: String,
+    /// The address.
+    pub address: String,
+}
+
+/// Contacts and lists as recipients.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipientsView {
+    /// Each person's first address and every member of each list, each
+    /// address once, in the order asked (at most 1,000).
+    pub recipients: Vec<RecipientView>,
+    /// People or members left out because they have no email address.
+    pub without_address: u32,
+    /// List members left out because they were not found in the list's
+    /// address book.
+    pub not_found: u32,
+    /// List members left out because they are lists themselves (never
+    /// expanded).
+    pub nested: u32,
+    /// List members left out because their list has more than 1,000 (only
+    /// the first 1,000 of a list are read).
+    pub more: u32,
+    /// Stopped early: 1,000 addresses reached, or 5,000 list members looked
+    /// at in all; the contacts and lists after that point were left out.
+    pub truncated: bool,
+}
+
 /// How many addresses were forgotten.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -924,10 +1051,34 @@ pub enum ContactSortName {
     LastName,
 }
 
+/// Which cards a contacts list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactShowName {
+    /// People and lists.
+    #[default]
+    All,
+    /// People only.
+    People,
+    /// Lists only.
+    Lists,
+}
+
+/// Contacts and lists to write to.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipientsRequest {
+    /// Contact and list ids, 1 to 500.
+    pub ids: Vec<String>,
+}
+
 /// A contacts list or search.
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContactQueryRequest {
+    /// People, lists or both (default `all`).
+    #[serde(default)]
+    pub show: ContactShowName,
     /// Words that must each start a word of the name, an email address or
     /// the company (case and accents ignored); empty or missing lists
     /// every contact. At most 200 characters and 10 words.
@@ -1108,10 +1259,10 @@ pub async fn sync_status(
     Ok(Json(ContactsSyncView::of(sync)))
 }
 
-/// A page of contacts (lists left out) of every account this sign-in opens,
-/// of one account, or of one address book, matching the search words. The
-/// words travel in the body, never in the URL. A `POST` that changes
-/// nothing.
+/// A page of contacts (people, lists or both: `show`) of every account
+/// this sign-in opens, of one account, or of one address book, matching the
+/// search words. The words travel in the body, never in the URL. A `POST`
+/// that changes nothing.
 #[utoipa::path(
     post,
     path = "/mail/contacts/query",
@@ -1169,6 +1320,11 @@ pub async fn query(
         .contacts(ContactQuery {
             account,
             book,
+            show: match request.show {
+                ContactShowName::All => ContactShow::All,
+                ContactShowName::People => ContactShow::People,
+                ContactShowName::Lists => ContactShow::Lists,
+            },
             text: request.q,
             sort: match request.sort {
                 ContactSortName::FirstName => ContactSort::FirstName,
@@ -1265,6 +1421,64 @@ pub async fn complete(
         .await
         .map_err(|e| mail_error(&e))?;
     Ok(Json(completion_view(found)))
+}
+
+/// Contacts and lists as recipients of a new message (New Message To List,
+/// a list picked in To, Cc or Bcc, or several contacts chosen): each
+/// person's first address and every member of each list (looked up in the
+/// list's own address book only), each address once, at most 1,000. The
+/// ids travel in the body. A `POST` that changes nothing. Every id is
+/// looked up first: one that is not yours answers `404` and nothing else.
+#[utoipa::path(
+    post,
+    path = "/mail/contacts/recipients",
+    operation_id = "contact_recipients",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    request_body = RecipientsRequest,
+    responses(
+        (status = 200, description = "The recipients", body = RecipientsView),
+        (status = 400, description = "`invalid_body` (also for unknown fields)", body = ApiError),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: a contact or list is not yours (or not in an account this sign-in opens)", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`: the body is not `application/json`", body = ApiError),
+        (status = 422, description = "`validation_failed`: no ids (`required`) or more than 500 (`too_many`)", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 recipients requests a minute)", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`: looking up the members took longer than 3 seconds", body = ApiError),
+    )
+)]
+pub async fn recipients(
+    mail: MailAccess,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<RecipientsView>> {
+    mail.count_contacts(Counted::Recipients)?;
+    let request: RecipientsRequest = json_body(&headers, &body)?;
+    let ids = super::contacts_write::ids_of(&request.ids, MAX_RECIPIENT_IDS)?
+        .into_iter()
+        .map(DavItemId)
+        .collect();
+    let found = mail
+        .mail()
+        .contact_recipients(ids)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(Json(RecipientsView {
+        recipients: found
+            .recipients
+            .into_iter()
+            .map(|r| RecipientView {
+                name: r.name,
+                address: r.address,
+            })
+            .collect(),
+        without_address: found.without_address,
+        not_found: found.not_found,
+        nested: found.nested,
+        more: found.more,
+        truncated: found.truncated,
+    }))
 }
 
 /// The sender check of a message list: for each sender, the contact saved

@@ -56,6 +56,7 @@ fn main() {
             "mail_contacts_complete",
             "mail_contacts_senders",
             "mail_contacts_forget_recent",
+            "mail_contacts_recipients",
             "mail_contact_create",
             "mail_contact_update",
             "mail_contact_copy",

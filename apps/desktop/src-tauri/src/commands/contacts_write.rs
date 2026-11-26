@@ -428,7 +428,7 @@ fn invalid(problems: Vec<FieldProblem>) -> CommandError {
 }
 
 /// 1 to `max` positive ids (else the same `not_found` as an unknown one).
-fn ids_of(raw: &[i64], max: usize) -> Result<Vec<i64>, CommandError> {
+pub(super) fn ids_of(raw: &[i64], max: usize) -> Result<Vec<i64>, CommandError> {
     if raw.is_empty() || raw.len() > max {
         return Err(CommandError::problem(
             "ids",

@@ -453,7 +453,8 @@ async fn get_one(
     };
     let accept = match kind {
         DavKind::Calendar => "text/calendar",
-        DavKind::Contacts => "text/vcard, text/x-vcard",
+        // SOGo's own lists are `text/x-vlist` ([`crate::contacts::vcard`]).
+        DavKind::Contacts => "text/vcard, text/x-vcard, text/x-vlist",
     };
     let item_url = session.endpoint().url(&path)?;
     let response = match session

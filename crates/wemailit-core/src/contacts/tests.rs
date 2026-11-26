@@ -466,6 +466,84 @@ fn lists_are_marked() {
 }
 
 #[test]
+fn list_members_are_read_in_both_forms() {
+    use super::vcard::CardMember;
+    let list = card(&vcard(&[
+        "UID:urn:uuid:LIST-1",
+        "KIND:group",
+        "FN:Team",
+        "MEMBER:urn:uuid:A-1",
+        "MEMBER:mailto:guest%40example.net?subject=hi",
+        "MEMBER:mailto:not an address",
+        "MEMBER:sip:someone@example.org",
+        "MEMBER:urn:uuid:a-1",
+        "MEMBER:urn:uuid:",
+        "MEMBER:urn:uuid:\u{200B}x",
+    ]));
+    assert_eq!(list.uid_key.as_deref(), Some("list-1"));
+    assert_eq!(
+        list.members,
+        [
+            CardMember::Card("a-1".into()),
+            CardMember::Address("guest@example.net".into()),
+            CardMember::Unusable,
+            // Any other address is taken as a UID; it finds nothing.
+            CardMember::Card("sip:someone@example.org".into()),
+            CardMember::Unusable,
+            CardMember::Unusable,
+        ]
+    );
+    assert_eq!(list.member_count, 6);
+    // Members are not fields WeMailIt cannot show.
+    assert_eq!(list.unknown_count, 0);
+
+    let apple = card(&vcard(&[
+        "X-ADDRESSBOOKSERVER-KIND:group",
+        "FN:Family",
+        "X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:b-2",
+    ]));
+    assert_eq!(apple.members, [CardMember::Card("b-2".into())]);
+
+    // A person's MEMBER lines are no members.
+    let person = card(&vcard(&["FN:Ada", "MEMBER:urn:uuid:x"]));
+    assert_eq!(person.members.len(), 0);
+    assert_eq!(person.member_count, 0);
+}
+
+#[test]
+fn a_list_keeps_at_most_the_member_cap() {
+    let mut lines = vec!["KIND:group".to_owned(), "FN:Big".to_owned()];
+    for n in 0..super::vcard::MAX_MEMBERS + 5 {
+        lines.push(format!("MEMBER:urn:uuid:m{n}"));
+    }
+    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let big = card(&vcard(&refs));
+    assert_eq!(big.members.len(), super::vcard::MAX_MEMBERS);
+    assert_eq!(
+        big.member_count,
+        u32::try_from(super::vcard::MAX_MEMBERS + 5).unwrap()
+    );
+    let row = index_row(&vcard(&refs));
+    assert!(row.is_group);
+    assert_eq!(row.members.len(), super::vcard::MAX_MEMBERS);
+}
+
+#[test]
+fn uid_keys_are_compared_without_case_or_urn() {
+    use super::vcard::{uid_key, MAX_UID_CHARS};
+    assert_eq!(uid_key("urn:uuid:ABC-1").as_deref(), Some("abc-1"));
+    assert_eq!(uid_key(" abc-1 ").as_deref(), Some("abc-1"));
+    assert_eq!(uid_key("a\\,b").as_deref(), Some("a,b"));
+    assert_eq!(uid_key(""), None);
+    assert_eq!(uid_key("a b"), None);
+    assert_eq!(uid_key(&"x".repeat(MAX_UID_CHARS + 1)), None);
+    assert!(uid_key(&"x".repeat(MAX_UID_CHARS)).is_some());
+    // Never a panic on a short or multi-byte value.
+    assert_eq!(uid_key("urn:uuid").as_deref(), Some("urn:uuid"));
+    assert_eq!(uid_key("ü").as_deref(), Some("ü"));
+}
+
+#[test]
 fn hostile_cards_are_unreadable_never_a_panic() {
     assert_eq!(unreadable(b""), Unreadable::NotVCard);
     assert_eq!(unreadable(b"FN:Ada\r\n"), Unreadable::NotVCard);
@@ -907,13 +985,13 @@ async fn address_books_list_only_shown_books_with_their_contacts() {
         .iter()
         .map(|b| (b.name.as_str(), b.read_only, b.personal, b.contacts))
         .collect();
-    // Lists are not counted; the hidden book is not listed; the book at
+    // Lists are counted (round three); the hidden book is not listed; the book at
     // `<home>/personal/` is the account's own.
     assert_eq!(
         books,
-        [("Personal", false, true, 5), ("Team", true, false, 1)]
+        [("Personal", false, true, 7), ("Team", true, false, 1)]
     );
-    assert_eq!(all[0].sync.contacts, 6);
+    assert_eq!(all[0].sync.contacts, 8);
     assert_eq!(all[0].sync.state, super::ContactsSyncState::Idle);
 }
 
@@ -930,7 +1008,7 @@ async fn search_matches_word_starts_of_names_addresses_and_companies() {
         ("home", vec!["Mira Okafor"]),
         ("lima", vec!["Ana Lima"]),
         ("ira", vec![]),
-        ("list", vec![]),
+        ("list", vec!["Apple List", "Team List"]),
         ("hidden", vec![]),
         ("mira jonas", vec![]),
     ] {
@@ -966,7 +1044,7 @@ async fn search_matches_word_starts_of_names_addresses_and_companies() {
         book: Some(env.personal),
         ..query("")
     };
-    assert_eq!(env.handle.contacts(mine).await.unwrap().total, 5);
+    assert_eq!(env.handle.contacts(mine).await.unwrap().total, 7);
 }
 
 #[tokio::test]
@@ -982,9 +1060,11 @@ async fn contacts_are_sorted_by_first_or_last_name_with_letters() {
         listed,
         [
             ("Ana Lima", "A"),
+            ("Apple List", "A"),
             ("Jonas Berg", "J"),
             ("Many Mails", "M"),
             ("Mira Okafor", "M"),
+            ("Team List", "T"),
             ("Zoë Adler", "Z"),
             ("8th Floor Reception", "#"),
         ]
@@ -1003,15 +1083,17 @@ async fn contacts_are_sorted_by_first_or_last_name_with_letters() {
         listed,
         [
             ("Adler, Zoë", "A"),
+            ("Apple List", "A"),
             ("Berg, Jonas", "B"),
             ("Lima, Ana", "L"),
             ("Many Mails", "M"),
             ("Okafor, Mira", "O"),
+            ("Team List", "T"),
             ("8th Floor Reception", "#"),
         ]
     );
-    assert_eq!(page.items[4].email.as_deref(), Some("mira@okafor.example"));
-    assert_eq!(page.items[4].company, "Okafor Design");
+    assert_eq!(page.items[5].email.as_deref(), Some("mira@okafor.example"));
+    assert_eq!(page.items[5].company, "Okafor Design");
 }
 
 #[tokio::test]
@@ -1026,7 +1108,7 @@ async fn pages_and_limits_are_bounded() {
         })
         .await
         .unwrap();
-    assert_eq!((page.total, page.offset, page.items.len()), (6, 4, 2));
+    assert_eq!((page.total, page.offset, page.items.len()), (8, 4, 4));
     let past = ContactQuery {
         offset: 100,
         ..query("")
@@ -1063,35 +1145,46 @@ async fn pages_and_limits_are_bounded() {
 }
 
 #[tokio::test]
-async fn one_contact_is_read_with_its_card_and_lists_are_not_contacts() {
+async fn one_contact_is_read_with_its_card_and_lists_are_read_only() {
     let env = env().await;
     let mira = env.id_of("mira").await;
     let contact = env.handle.contact(mira).await.unwrap();
     assert_eq!(contact.book_name, "Personal");
     assert_eq!(contact.summary.name, "Mira Okafor");
+    assert!(!contact.summary.list);
     let card = contact.card.unwrap();
     assert_eq!(card.emails.len(), 2);
-    // Lists and hidden books' contacts are "not found", like missing ones.
+    // Lists are read (round three), never editable; hidden books' contacts
+    // are "not found", like missing ones.
     let (personal, hidden) = (env.personal, env.hidden);
-    let ids: Vec<DavItemId> = env
+    let (lists, hidden_ids): (Vec<DavItemId>, Vec<DavItemId>) = env
         .engine
         .db_for_tests()
         .call(move |s| {
-            let mut ids = Vec::new();
-            for book in [personal, hidden] {
-                ids.extend(
-                    s.dav_items(&OwnerId::local(), book, Paging::first(50))?
-                        .into_iter()
-                        .filter(|i| i.href.contains("list") || i.href.contains("hidden"))
-                        .map(|i| i.id),
-                );
-            }
-            Ok(ids)
+            let lists = s
+                .dav_items(&OwnerId::local(), personal, Paging::first(50))?
+                .into_iter()
+                .filter(|i| i.href.contains("list"))
+                .map(|i| i.id)
+                .collect();
+            let hidden = s
+                .dav_items(&OwnerId::local(), hidden, Paging::first(50))?
+                .into_iter()
+                .map(|i| i.id)
+                .collect();
+            Ok((lists, hidden))
         })
         .await
         .unwrap();
-    assert_eq!(ids.len(), 3);
-    for id in ids.into_iter().chain([DavItemId(9_999)]) {
+    assert_eq!(lists.len(), 2);
+    for id in lists {
+        let list = env.handle.contact(id).await.unwrap();
+        assert!(list.summary.list);
+        assert_eq!(list.editable, Err(crate::contacts::edit::NotEditable::List));
+        assert!(list.list.is_some());
+    }
+    assert_eq!(hidden_ids.len(), 1);
+    for id in hidden_ids.into_iter().chain([DavItemId(9_999)]) {
         let err = env.handle.contact(id).await.unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound, "{id:?}");
     }
@@ -1275,7 +1368,7 @@ async fn recently_written_to_keeps_the_last_500_and_forgets_on_request() {
         assert_eq!(err.code, ErrorCode::InvalidInput);
     }
     // Contacts are never touched by forgetting.
-    assert_eq!(env.handle.contacts(query("")).await.unwrap().total, 6);
+    assert_eq!(env.handle.contacts(query("")).await.unwrap().total, 8);
 }
 
 #[tokio::test]
@@ -1472,7 +1565,8 @@ fn the_index_of_a_hostile_card_is_capped() {
 async fn index_bytes_count_toward_the_storage_caps() {
     let env = env().await;
     let raw = hostile_card();
-    let index = index_row(&raw).stored_bytes();
+    // The index, and the file name it keeps (for SOGo lists).
+    let index = index_row(&raw).stored_bytes() + "big.vcf".len();
     // An account cap the card alone fits in, but not with its index.
     let in_use: i64 = env
         .engine

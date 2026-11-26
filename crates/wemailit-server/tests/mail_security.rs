@@ -202,13 +202,14 @@ async fn path_ids_not_found(
 /// The routes with ids in the body.
 async fn body_ids_not_found(c: &mut Client<'_>, ids: &HashMap<&'static str, String>) {
     // The contacts routes with ids in the body (deleting, restoring and
-    // exporting contacts) are "not found" for these ids like for ids that do
+    // exporting contacts, contacts and lists as recipients) are "not found" for these ids like for ids that do
     // not exist, and Recently Deleted shows none of them.
     for (path, key, field) in [
         ("/api/v1/mail/contacts/delete", "contactId", "ids"),
         ("/api/v1/mail/contacts/deleted/restore", "contactId", "ids"),
         ("/api/v1/mail/contacts/export", "contactId", "ids"),
         ("/api/v1/mail/contacts/export", "bookId", "bookId"),
+        ("/api/v1/mail/contacts/recipients", "contactId", "ids"),
     ] {
         let at = |id: &str| {
             if field == "ids" {
@@ -321,6 +322,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
             "/mail/contacts/delete",
             "/mail/contacts/deleted/restore",
             "/mail/contacts/export",
+            "/mail/contacts/recipients",
             "/mail/calendars/deleted/restore",
         ]
         .contains(&r.path)
@@ -360,6 +362,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/contacts/deleted",
         "/mail/contacts/deleted/restore",
         "/mail/contacts/export",
+        "/mail/contacts/recipients",
         "/mail/calendars/{calendarId}/events",
         "/mail/calendars/events/{eventId}",
         "/mail/calendars/events/{eventId}/editor",

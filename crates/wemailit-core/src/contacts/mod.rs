@@ -4,7 +4,8 @@
 //! store, address completion, Recently Written To and the sender check of
 //! the message list. Round two ("Add And Edit"): new, changed, copied and
 //! deleted contacts written line by line ([`edit`]) to writable books only,
-//! Recently Deleted and export (`engine/contacts_write.rs`).
+//! Recently Deleted and export (`engine/contacts_write.rs`). Round three
+//! ("Lists"): lists shown and used as recipients, read-only.
 //!
 //! - **Owner-scoped.** Every query joins the account on the owner and keeps
 //!   to the accounts the handle sees ([`crate::OwnerHandle::restricted_to_imap`]);
@@ -17,9 +18,16 @@
 //!   each once, at most [`MAX_SEARCH_TEXT_BYTES`]) and up to
 //!   [`MAX_INDEXED_ADDRESSES`] email addresses with their label and own
 //!   search words, so completion and the sender check never read a stored
-//!   card. Its bytes count toward the DAV storage caps. Lists
-//!   (`KIND:group`) are indexed but never listed or completed in this
-//!   round.
+//!   card. Its bytes count toward the DAV storage caps.
+//! - **Lists** (round three, read-only; migration 15): a card of kind
+//!   `group` (`KIND:group` with `MEMBER`, or Apple's
+//!   `X-ADDRESSBOOKSERVER-KIND:group` with `X-ADDRESSBOOKSERVER-MEMBER`)
+//!   is listed among the contacts and offered by completion; its members
+//!   (`contact_members`, at most [`vcard::MAX_MEMBERS`]) are looked up by
+//!   `UID` ([`vcard::uid_key`]) in the list's own address book only, never
+//!   another; a `mailto:` member is a plain address. Lists are never
+//!   changed, copied or deleted ([`edit::NotEditable::List`]). The sender
+//!   check and the look-alike check use people only.
 //! - **Folding** ([`fold`]): NFKC (full-width and compatibility forms
 //!   become plain ones), lower case, NFD with every combining mark,
 //!   format character and hidden character dropped (so accents go in every
@@ -83,7 +91,7 @@ pub struct AddressBook {
     /// per account (the first such book found); `false` when it cannot be
     /// told.
     pub personal: bool,
-    /// Contacts (lists left out) stored now.
+    /// Contacts (lists included) stored now.
     pub contacts: u32,
     /// When it was last brought up to date completely (Unix seconds).
     pub last_synced_at: Option<i64>,
@@ -187,7 +195,7 @@ pub enum ContactsSyncState {
 pub struct ContactsSync {
     /// Where it stands.
     pub state: ContactsSyncState,
-    /// Contacts of the account stored now (lists left out).
+    /// Contacts of the account stored now (lists included).
     pub contacts: u32,
     /// When the account's contacts were last brought up to date (Unix
     /// seconds): the latest completed sync of its shown address books on
@@ -240,6 +248,19 @@ pub enum ContactSort {
     LastName,
 }
 
+/// Which cards a contacts listing shows (the Show filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContactShow {
+    /// People and lists.
+    #[default]
+    All,
+    /// People (and organisations) only.
+    People,
+    /// Lists only.
+    Lists,
+}
+
 /// A contacts listing or search.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ContactQuery {
@@ -247,6 +268,8 @@ pub struct ContactQuery {
     pub account: Option<AccountId>,
     /// Only this address book.
     pub book: Option<DavCollectionId>,
+    /// People, lists or both.
+    pub show: ContactShow,
     /// Words that must each start a word of the name, an email address or
     /// the company (case and accents ignored); empty lists everything.
     pub text: String,
@@ -279,6 +302,81 @@ pub struct ContactSummary {
     pub company: String,
     /// Whether its address book is read-only.
     pub read_only: bool,
+    /// A list (`KIND:group`), not a person.
+    pub list: bool,
+    /// A list's members (0 for a person).
+    pub members: u32,
+}
+
+/// A member of a list as its card shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListMember {
+    /// The member's contact in the list's own address book; `None` for a
+    /// plain address that is no card ("Not In This Address Book").
+    pub contact: Option<DavItemId>,
+    /// The contact's name (empty for a plain address, or a card without one).
+    pub name: String,
+    /// The first email address; `None` when the contact has none (left out
+    /// when sending).
+    pub address: Option<String>,
+}
+
+/// The members of a list, looked up in the list's own address book only.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContactList {
+    /// The members found, and plain addresses, in the card's order.
+    pub members: Vec<ListMember>,
+    /// Members that could not be found in the address book (their card was
+    /// probably deleted, the `UID` names more than one card there, or the
+    /// member is not an address WeMailIt uses).
+    pub not_found: u32,
+    /// Members that are lists themselves (or the list itself): never
+    /// expanded, left out when sending.
+    pub nested: u32,
+    /// Members past [`vcard::MAX_MEMBERS`], not read.
+    pub more: u32,
+}
+
+/// Most contacts and lists of one [`crate::OwnerHandle::contact_recipients`].
+pub const MAX_RECIPIENT_IDS: usize = 500;
+/// Most addresses one [`crate::OwnerHandle::contact_recipients`] answers.
+pub const MAX_RECIPIENTS: usize = 1_000;
+/// Most list member rows one [`crate::OwnerHandle::contact_recipients`]
+/// looks at, over all its lists (members found or not): past it the request
+/// stops ([`Recipients::truncated`]).
+pub const MAX_RECIPIENT_MEMBER_ROWS: u32 = 5_000;
+/// How long one [`crate::OwnerHandle::contact_recipients`] may read the
+/// store.
+pub const RECIPIENTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A recipient made from a contact or a list member.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recipient {
+    /// The name (empty: none).
+    pub name: String,
+    /// The address.
+    pub address: String,
+}
+
+/// Contacts and lists as recipients: one address per person (the first),
+/// every member of a list, each address once.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Recipients {
+    /// The addresses, in the order asked (a list's in its order).
+    pub recipients: Vec<Recipient>,
+    /// People (or list members) left out: no email address.
+    pub without_address: u32,
+    /// List members left out: not found in the list's address book.
+    pub not_found: u32,
+    /// List members left out: lists themselves (never expanded).
+    pub nested: u32,
+    /// List members left out: past the [`vcard::MAX_MEMBERS`] read of their
+    /// list.
+    pub more: u32,
+    /// Stopped early: [`MAX_RECIPIENTS`] addresses reached, or
+    /// [`MAX_RECIPIENT_MEMBER_ROWS`] list members looked at; the ids after
+    /// that point (and the rest of that list) were left out.
+    pub truncated: bool,
 }
 
 /// A page of contacts.
@@ -308,6 +406,8 @@ pub struct ContactCard {
     /// What the editor starts from (when it is editable): the fields as
     /// stored, and those it does not change.
     pub fields: Option<edit::EditorFields>,
+    /// A list's members (`None` for a person).
+    pub list: Option<ContactList>,
 }
 
 /// What saving a contact (new, changed, copied or restored) ended with.
@@ -455,7 +555,8 @@ pub struct ContactsExport {
     pub vcard: String,
     /// Cards in it.
     pub count: u32,
-    /// Stored cards left out because they are not UTF-8 text.
+    /// Stored cards left out because they are not UTF-8 text, or are SOGo
+    /// lists (`BEGIN:VLIST`: not a vCard).
     pub skipped: u32,
 }
 
@@ -519,11 +620,26 @@ pub struct RecentAddress {
     pub last_sent_at: i64,
 }
 
+/// A list offered by completion (picked, it becomes its members).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CompletionList {
+    /// The list.
+    pub contact: DavItemId,
+    /// Its name.
+    pub name: String,
+    /// How many members it has.
+    pub members: u32,
+    /// Its address book's name.
+    pub book_name: String,
+}
+
 /// What completion suggests for typed text.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct Completion {
     /// Contacts (written to lately first).
     pub contacts: Vec<CompletionContact>,
+    /// Lists whose name has words starting with the words typed, by name.
+    pub lists: Vec<CompletionList>,
     /// Recently Written To that are not contacts.
     pub recent: Vec<RecentAddress>,
 }
@@ -714,7 +830,7 @@ pub fn book_name(display_name: Option<&str>, href: &str) -> String {
 }
 
 /// `%XX` decoding, when the result is UTF-8.
-fn percent_decode(text: &str) -> Option<String> {
+pub(crate) fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -785,13 +901,48 @@ pub(crate) struct IndexRow {
     pub emails: Vec<IndexedEmail>,
     /// How many email addresses the card has (also those not indexed).
     pub email_count: usize,
+    /// The card's `UID` as lists find it ([`vcard::uid_key`]).
+    pub uid_key: Option<String>,
+    /// A list's members (at most [`vcard::MAX_MEMBERS`]).
+    pub members: Vec<vcard::CardMember>,
+    /// How many members a list has (also those not kept).
+    pub member_count: u32,
+    /// Whether the card could be read (a SOGo list member whose card cannot
+    /// be read falls back to the address the list saved).
+    pub readable: bool,
 }
+
+/// Bytes counted for each member row of a list beside its texts: the row
+/// and its entry in the primary-key index (measured at about 40 to 50).
+pub(crate) const MEMBER_ROW_BYTES: usize = 56;
 
 impl IndexRow {
     /// The bytes it takes in the store, roughly (its texts), counted with
     /// the card against the storage caps ([`crate::store`]).
     pub fn stored_bytes(&self) -> usize {
-        let texts = self.name.len()
+        let members: usize = self
+            .members
+            .iter()
+            .map(|m| {
+                MEMBER_ROW_BYTES
+                    + match m {
+                        vcard::CardMember::Card(k) | vcard::CardMember::Address(k) => k.len(),
+                        vcard::CardMember::Reference {
+                            file,
+                            address,
+                            name,
+                        } => {
+                            file.as_ref().map_or(0, String::len)
+                                + address.as_ref().map_or(0, String::len)
+                                + name.len()
+                        }
+                        vcard::CardMember::Unusable => 0,
+                    }
+            })
+            .sum();
+        let texts = members
+            + self.uid_key.as_ref().map_or(0, String::len)
+            + self.name.len()
             + self.name_last_first.len()
             + self.first_email.as_ref().map_or(0, String::len)
             + self.company.len()
@@ -850,6 +1001,10 @@ fn unreadable_row() -> IndexRow {
         search_text: " ".to_owned(),
         emails: Vec::new(),
         email_count: 0,
+        uid_key: None,
+        members: Vec::new(),
+        member_count: 0,
+        readable: false,
     }
 }
 
@@ -914,8 +1069,16 @@ pub(crate) fn index_row(raw: &[u8]) -> IndexRow {
             search,
         });
     }
+    let is_group = card.kind == CardKind::Group;
     IndexRow {
-        is_group: card.kind == CardKind::Group,
+        is_group,
+        uid_key: card.uid_key.clone(),
+        member_count: if is_group { card.member_count } else { 0 },
+        members: if is_group {
+            card.members.clone()
+        } else {
+            Vec::new()
+        },
         name_key: name_key(&name),
         sort_first: pick(given, family),
         sort_last: pick(family, given),
@@ -927,6 +1090,7 @@ pub(crate) fn index_row(raw: &[u8]) -> IndexRow {
         search_text,
         emails,
         email_count: card.emails.len(),
+        readable: true,
     }
 }
 

@@ -33,6 +33,7 @@
     "allow-mail-contacts-complete",
     "allow-mail-contacts-senders",
     "allow-mail-contacts-forget-recent",
+    "allow-mail-contacts-recipients",
     "allow-mail-contact-create",
     "allow-mail-contact-update",
     "allow-mail-contact-copy",

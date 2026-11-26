@@ -436,11 +436,17 @@ impl Store {
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         migrations::migrate(&mut conn)?;
         let (deadline, interrupt) = watch_deadline(&mut conn)?;
-        Ok(Self {
+        let mut store = Self {
             conn,
             deadline,
             interrupt,
-        })
+        };
+        // A failure leaves the request in place for the next open; the old
+        // index still answers meanwhile.
+        if let Err(err) = store.reindex_contacts(contacts::REINDEX_TIME) {
+            tracing::warn!(error = %err, "indexing the stored contacts again failed");
+        }
+        Ok(store)
     }
 
     /// The database's random identifier (see `migrations::ensure_store_id`).

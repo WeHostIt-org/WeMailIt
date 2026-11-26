@@ -16,6 +16,7 @@ export function contactsClient(client: MailClient | null | undefined): ContactsC
     !client.completeAddresses ||
     !client.checkSenders ||
     !client.forgetRecent ||
+    !client.contactRecipients ||
     !client.createContact ||
     !client.updateContact ||
     !client.deleteContacts ||
@@ -35,6 +36,7 @@ export function contactsClient(client: MailClient | null | undefined): ContactsC
     completeAddresses: client.completeAddresses.bind(client),
     checkSenders: client.checkSenders.bind(client),
     forgetRecent: client.forgetRecent.bind(client),
+    contactRecipients: client.contactRecipients.bind(client),
     createContact: client.createContact.bind(client),
     updateContact: client.updateContact.bind(client),
     deleteContacts: client.deleteContacts.bind(client),

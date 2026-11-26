@@ -552,6 +552,117 @@ a.c-val {
   color: var(--color-text-muted);
 }
 
+/* ---------- Lists (round three, view 4) ---------- */
+.c-row-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* The name's own span keeps the ellipsis now that the row name is a flex row (every row
+   name, Recently Deleted's too, puts its text in it). */
+.c-row-name-text {
+  min-width: var(--space-0);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-row-name .tag {
+  flex: none;
+}
+
+.c-list-avatar {
+  display: grid;
+  place-items: center;
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+}
+
+.c-show {
+  flex: none;
+}
+
+.c-tip-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.c-tip-wrap .btn[aria-disabled="true"] {
+  color: var(--color-text-faint);
+  cursor: not-allowed;
+}
+
+.c-tip {
+  position: absolute;
+  bottom: calc(100% + var(--space-2));
+  left: var(--space-0);
+  z-index: var(--z-tooltip);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-tooltip-bg);
+  color: var(--color-tooltip-text);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.c-tip-wrap:hover .c-tip,
+.c-tip-wrap:focus-within .c-tip {
+  visibility: visible;
+}
+
+.c-members {
+  max-width: var(--reader-max);
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.c-member {
+  display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: var(--space-4);
+  min-height: var(--control-h);
+  padding: var(--space-2) var(--space-0);
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.c-member-pic {
+  font-size: var(--font-size-2xs);
+}
+
+.c-member-main {
+  min-width: var(--space-0);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+}
+
+.c-member-name,
+.c-member-sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.c-member-name {
+  font-size: var(--font-size-sm);
+}
+
+.c-member-sub {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.c-member--plain .c-member-name {
+  color: var(--color-text);
+}
+
 /* ---------- Whole-window states ---------- */
 .c-wide {
   min-height: var(--space-0);

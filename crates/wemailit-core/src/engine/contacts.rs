@@ -29,9 +29,9 @@ use crate::contacts::edit::NotEditable;
 use crate::contacts::vcard::{read_card, ReadCard};
 use crate::contacts::{
     AccountBooks, Completion, ContactCard, ContactPage, ContactQuery, ContactsBackground,
-    ContactsOutcome, ContactsSync, ContactsSyncState, SenderMatch, SenderQuery,
+    ContactsOutcome, ContactsSync, ContactsSyncState, Recipients, SenderMatch, SenderQuery,
     CONTACTS_BACKGROUND_INTERVAL, CONTACTS_BACKGROUND_RETRY, MAX_CONTACTS_PAGE, MAX_QUERY_CHARS,
-    MAX_QUERY_WORDS, MAX_SENDERS, MAX_SENDER_CHARS,
+    MAX_QUERY_WORDS, MAX_RECIPIENTS, MAX_RECIPIENT_IDS, MAX_SENDERS, MAX_SENDER_CHARS,
 };
 use crate::dav::{host_key, DavDiscovery, DavKind, DavSync};
 use crate::error::{Error, Result};
@@ -525,6 +525,7 @@ impl Scope {
                     &owner,
                     &visible,
                     query.book,
+                    query.show,
                     &query.text,
                     query.sort,
                     query.offset,
@@ -552,7 +553,9 @@ impl Scope {
         })
         .await
         .map_err(|_| Error::Internal("reading a contact stopped".into()))?;
-        let (editable, fields) = if stored.summary.read_only {
+        let (editable, fields) = if stored.summary.list {
+            (Err(NotEditable::List), None)
+        } else if stored.summary.read_only {
             (Err(NotEditable::ReadOnlyBook), None)
         } else {
             match edit {
@@ -571,7 +574,31 @@ impl Scope {
             revision: stored.etag,
             editable,
             fields,
+            list: stored.list,
         })
+    }
+
+    /// [`OwnerHandle::contact_recipients`](crate::OwnerHandle::contact_recipients).
+    pub(crate) async fn contact_recipients(&self, ids: Vec<DavItemId>) -> Result<Recipients> {
+        if ids.is_empty() || ids.len() > MAX_RECIPIENT_IDS {
+            return Err(Error::invalid_config(
+                "contacts",
+                format!("must be 1 to {MAX_RECIPIENT_IDS} contacts"),
+            ));
+        }
+        let mut unique: Vec<DavItemId> = Vec::with_capacity(ids.len());
+        let mut seen = std::collections::HashSet::new();
+        for id in ids {
+            if seen.insert(id) {
+                unique.push(id);
+            }
+        }
+        let visible = self.visible().await?;
+        let owner = self.owner.clone();
+        self.db()
+            .read(move |s| s.recipients(&owner, &visible, &unique, MAX_RECIPIENTS))
+            .await?
+            .map_err(contact_not_found)
     }
 
     /// [`OwnerHandle::complete_addresses`](crate::OwnerHandle::complete_addresses).

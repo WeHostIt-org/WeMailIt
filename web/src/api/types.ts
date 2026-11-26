@@ -1412,8 +1412,13 @@ export interface AddressBooksWire {
 /** Wire: `ContactSortName`. */
 export type ContactSort = "first_name" | "last_name";
 
+/** Wire: `ContactShowName`: people and lists, people only, or lists only. */
+export type ContactShow = "all" | "people" | "lists";
+
 /** Wire: `ContactQueryRequest`. The words travel in the body. */
 export interface ContactQueryWire {
+  /** Default `all`. */
+  show?: ContactShow;
   q?: string;
   accountId?: string;
   bookId?: string;
@@ -1436,6 +1441,10 @@ export interface ContactSummaryWire {
   email?: string | null;
   company: string;
   readOnly: boolean;
+  /** A contact list (a vCard of kind `group`), not a person: read-only in this version. */
+  list: boolean;
+  /** A list's members (0 for a person). */
+  members: number;
 }
 
 /** Wire: `ContactPageView`. */
@@ -1505,7 +1514,7 @@ export interface ContactWire {
   /**
    * Why not: `read_only_book`, `unreadable`, `old_version`, `undecodable`, `no_version`,
    * `too_large` (more lines than WeMailIt changes safely) or `not_kept` (saved on the mail
-   * server, not kept here until the next sync).
+   * server, not kept here until the next sync) or `list` (lists are read-only in this version).
    */
   notEditable?: string | null;
   /**
@@ -1519,6 +1528,54 @@ export interface ContactWire {
    * characters it does not write.
    */
   lockedFields?: string[];
+  /** A list's members (null for a person). */
+  list?: ContactListWire | null;
+}
+
+/** Wire: `ListMemberView`. */
+export interface ListMemberWire {
+  /**
+   * The member's contact in the list's own address book; null: a plain address. A `mailto:`
+   * member is that contact when exactly one person of the book has the address.
+   */
+  contactId: string | null;
+  /**
+   * The contact's name. A plain address: empty, or the name a SOGo list saved for a member whose
+   * card is gone or cannot be read.
+   */
+  name: string;
+  /** The address used; null: no email address (left out when sending). */
+  address: string | null;
+}
+
+/** Wire: `ListView`: the members, looked up in the list's own address book only. */
+export interface ContactListWire {
+  /** At most 1,000, in the list's order. */
+  members: ListMemberWire[];
+  /** Members whose card was not found (probably deleted, or named by two cards): left out. */
+  notFound: number;
+  /** Members that are lists themselves (or the list itself): not expanded, left out. */
+  nested: number;
+  /** Members past the first 1,000, not shown. */
+  more: number;
+}
+
+/** Wire: `RecipientsView`: contacts and lists as recipients, each address once. */
+export interface RecipientsWire {
+  recipients: { name: string; address: string }[];
+  /** People or members left out without an email address. */
+  withoutAddress: number;
+  /** List members left out, not found in the list's address book. */
+  notFound: number;
+  /** List members left out because they are lists themselves (never expanded). */
+  nested: number;
+  /** List members left out because their list has more than 1,000 (not read). */
+  more: number;
+  /**
+   * Stopped early: 1,000 addresses reached, or 5,000 list members looked at in all; the contacts
+   * and lists after that point were left out.
+   */
+  truncated: boolean;
 }
 
 /** Wire: the fields of the contact editor (`ContactFields`), sent as `fields` and `base`. */
@@ -1615,9 +1672,18 @@ export interface RecentAddressWire {
   lastSentAt: number;
 }
 
+/** Wire: `CompletionListView`: a list; picked, it becomes its members. */
+export interface CompletionListWire {
+  contactId: string;
+  name: string;
+  members: number;
+  bookName: string;
+}
+
 /** Wire: `CompletionView`. */
 export interface CompletionWire {
   contacts: CompletionContactWire[];
+  lists: CompletionListWire[];
   recent: RecentAddressWire[];
 }
 
@@ -2053,7 +2119,7 @@ export interface ReminderWire {
   snoozed: boolean;
 }
 
-/** Contacts, rounds one and two. Optional on `MailClient`: clients without them have no Contacts. */
+/** Contacts, rounds one to three. Optional on `MailClient`: clients without them have no Contacts. */
 export interface ContactsMethods {
   /** Every account's address books and contacts sync (nothing is asked of a server). */
   addressBooks?(options?: ReadOptions): Promise<AddressBooksWire>;
@@ -2071,6 +2137,8 @@ export interface ContactsMethods {
   checkSenders?(senders: SenderQueryWire[], options?: ReadOptions): Promise<SenderMatchWire[]>;
   /** Forgets one address, or all (`null`), from Recently Written To. */
   forgetRecent?(address: string | null): Promise<number>;
+  /** Round three: contacts and lists (1 to 500) as recipients, each address once. */
+  contactRecipients?(ids: string[]): Promise<RecipientsWire>;
   // Round two: changing address books on the mail server.
   /** Saves a new contact in a writable address book. */
   createContact?(bookId: string, fields: ContactFieldsWire): Promise<ContactSaveWire>;

@@ -322,7 +322,11 @@ async fn nothing_of_one_persons_contacts_reaches_another() {
     assert_eq!(page["total"], 0, "{page}");
     for q in ["mira", "quinn", "ana"] {
         let found = b.post(COMPLETE, &json!({ "q": q })).await.json();
-        assert_eq!(found, json!({ "contacts": [], "recent": [] }), "{q}");
+        assert_eq!(
+            found,
+            json!({ "contacts": [], "lists": [], "recent": [] }),
+            "{q}"
+        );
     }
     let checked = b
         .post(
@@ -392,7 +396,7 @@ async fn completion_offers_contacts_and_recently_written_to() {
     // Nothing typed: nothing suggested.
     assert_eq!(
         c.post(COMPLETE, &json!({ "q": "  " })).await.json(),
-        json!({ "contacts": [], "recent": [] })
+        json!({ "contacts": [], "lists": [], "recent": [] })
     );
 
     // Only addresses a message was accepted for are recorded.

@@ -26,6 +26,10 @@
 //!   fetched), at most [`MAX_PHOTO_BYTES`], PNG, JPEG, GIF or WebP by its
 //!   bytes (never SVG), and a size the picture checks of mail accept.
 //!
+//! - SOGo's own lists (`BEGIN:VLIST`, `text/x-vlist`) are read by the same
+//!   rules ([`read_card`] chooses by the first line): a list whose `CARD`
+//!   lines name member cards by file name ([`CardMember::Reference`]).
+//!
 //! Nothing here panics on any input: slicing is by checked positions only.
 
 use std::collections::HashMap;
@@ -55,6 +59,11 @@ pub const MAX_UNKNOWN_LISTED: usize = 50;
 pub const MAX_UNKNOWN_CHARS: usize = 300;
 /// Most parameters of one property.
 const MAX_PARAMS: usize = 32;
+/// Most members of a list read (round three); more are counted only.
+pub const MAX_MEMBERS: usize = 1_000;
+/// Most characters of a `UID` (or a member's `urn:uuid:`) used to find a
+/// list's members; a longer one finds nothing.
+pub const MAX_UID_CHARS: usize = 255;
 /// Most `X-ABLabel` groups read from one card (the rest are not labels).
 const MAX_LABELS: usize = 300;
 /// Most characters of an `X-ABLabel` value read (it is cut to 60 shown).
@@ -82,10 +91,82 @@ pub enum CardKind {
     Group,
 }
 
+/// A member of a list (`MEMBER` in vCard 4, Apple's
+/// `X-ADDRESSBOOKSERVER-MEMBER` in vCard 3, `CARD` in SOGo's `VLIST`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CardMember {
+    /// A card of the list's own address book, by its `UID` ([`uid_key`]).
+    Card(String),
+    /// A plain email address (`mailto:`), not a card.
+    Address(String),
+    /// A SOGo list's member (`CARD;EMAIL=…;FN=…:<file name>`): the card of
+    /// the list's own address book stored under that file name
+    /// ([`file_key`]), and the address and name the list saved with it,
+    /// used when that card is gone or cannot be read.
+    Reference {
+        /// The member card's file name ([`file_key`]).
+        file: Option<String>,
+        /// The address saved with it, when it passes the composer's check.
+        address: Option<String>,
+        /// The name saved with it (cleaned, may be empty).
+        name: String,
+    },
+    /// Neither (another kind of address, or one that does not pass the
+    /// composer's check): found nowhere.
+    Unusable,
+}
+
+impl CardMember {
+    /// What makes two members the same one (a list naming a member twice
+    /// keeps it once): its `UID`, its address (case ignored), its file name
+    /// (else its saved address), or for an unusable one the line's value.
+    fn same_key(&self, value: &str) -> String {
+        match self {
+            Self::Card(k) => format!("c:{k}"),
+            Self::Address(a) => format!("a:{}", super::address_key(a)),
+            Self::Reference {
+                file: Some(f),
+                address: _,
+                name: _,
+            } => format!("f:{f}"),
+            Self::Reference {
+                file: None,
+                address,
+                name: _,
+            } => format!(
+                "r:{}",
+                address.as_deref().map_or_default(super::address_key)
+            ),
+            Self::Unusable => format!("u:{}", cut_chars(value.trim(), MAX_TEXT_CHARS)),
+        }
+    }
+}
+
+/// Keeps a list's members: each once (also past the cap, so the count holds
+/// no duplicates), at most [`MAX_MEMBERS`], the rest only counted.
+#[derive(Default)]
+struct Members {
+    seen: std::collections::HashSet<String>,
+}
+
+impl Members {
+    /// Adds `m` (read from the line value `value`) to `card` unless it is
+    /// there already.
+    fn add(&mut self, card: &mut Card, m: CardMember, value: &str) {
+        if !self.seen.insert(m.same_key(value)) {
+            return;
+        }
+        card.member_count = card.member_count.saturating_add(1);
+        if card.members.len() < MAX_MEMBERS {
+            card.members.push(m);
+        }
+    }
+}
+
 /// Why a card cannot be read at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unreadable {
-    /// It does not start with `BEGIN:VCARD`.
+    /// It does not start with `BEGIN:VCARD` (or SOGo's `BEGIN:VLIST`).
     NotVCard,
     /// Its bytes are not UTF-8.
     Encoding,
@@ -294,6 +375,113 @@ pub struct Card {
     /// [`MAX_UNKNOWN_LISTED`]; lines that are not content lines are counted
     /// only.
     pub unknown: Vec<String>,
+    /// The card's `UID` as a list finds it ([`uid_key`]), if usable.
+    pub uid_key: Option<String>,
+    /// A list's members, each once, in the card's order, at most
+    /// [`MAX_MEMBERS`] (empty for a person).
+    pub members: Vec<CardMember>,
+    /// How many members a list has (also those past [`MAX_MEMBERS`]).
+    pub member_count: u32,
+}
+
+/// The form of a `UID`, or of a member's `urn:uuid:`, by which a list finds
+/// its members: unescaped, `urn:uuid:` dropped, trimmed, ASCII lower case;
+/// `None` when empty, over [`MAX_UID_CHARS`], or holding white space or a
+/// hidden character.
+pub fn uid_key(value: &str) -> Option<String> {
+    let text = unescape(value);
+    let text = text.trim();
+    let text = text
+        .get(..9)
+        .filter(|p| p.eq_ignore_ascii_case("urn:uuid:"))
+        .and_then(|_| text.get(9..))
+        .unwrap_or(text)
+        .trim();
+    if text.is_empty()
+        || text.chars().count() > MAX_UID_CHARS
+        || text.chars().any(|c| c.is_whitespace() || is_hidden_char(c))
+    {
+        return None;
+    }
+    Some(text.to_ascii_lowercase())
+}
+
+/// A member line's value as a [`CardMember`]: `mailto:` (percent-decoded,
+/// without a `?` part) is a plain address when it passes the composer's
+/// check; anything else is a card's `UID` ([`uid_key`]).
+fn member(value: &str) -> CardMember {
+    let text = value.trim();
+    let mailto = text
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("mailto:"))
+        .and_then(|_| text.get(7..));
+    if let Some(rest) = mailto {
+        let rest = rest.split('?').next().unwrap_or_default();
+        let decoded = super::percent_decode(rest);
+        let address = decoded.as_deref().unwrap_or(rest).trim();
+        return if usable_address(address) {
+            CardMember::Address(address.to_owned())
+        } else {
+            CardMember::Unusable
+        };
+    }
+    uid_key(text).map_or(CardMember::Unusable, CardMember::Card)
+}
+
+/// The form of an item's file name (the last part of its address, or a
+/// SOGo list's `CARD` value) by which a SOGo list finds its members:
+/// percent-decoded (when that gives UTF-8), trimmed, ASCII lower case;
+/// `None` when empty, over [`MAX_UID_CHARS`], or holding white space or a
+/// hidden character.
+pub fn file_key(value: &str) -> Option<String> {
+    let last = value.trim().rsplit('/').next().unwrap_or_default();
+    let decoded = super::percent_decode(last);
+    let text = decoded.as_deref().unwrap_or(last).trim();
+    if text.is_empty()
+        || text.chars().count() > MAX_UID_CHARS
+        || text.chars().any(|c| c.is_whitespace() || is_hidden_char(c))
+    {
+        return None;
+    }
+    Some(text.to_ascii_lowercase())
+}
+
+/// Whether `raw` is a SOGo list (`BEGIN:VLIST`, `text/x-vlist`) rather than
+/// a vCard: its first line that is not blank, compared on bytes.
+pub fn is_vlist(raw: &[u8]) -> bool {
+    let raw = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw);
+    raw.split(|&b| b == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .find(|l| !l.is_empty())
+        .is_some_and(|l| l.eq_ignore_ascii_case(b"BEGIN:VLIST"))
+}
+
+/// The first value of parameter `name` (upper case) as written (not lower
+/// cased), its parts joined again when unquoted commas split it.
+fn param_text(line: &Line<'_>, name: &str) -> Option<String> {
+    line.params
+        .iter()
+        .find(|p| p.name == name)
+        .map(|p| p.values.join(","))
+}
+
+/// A SOGo list's `CARD` line as a [`CardMember::Reference`] (or
+/// [`CardMember::Unusable`] when it names neither a file nor a usable
+/// address).
+fn reference(line: &Line<'_>) -> CardMember {
+    let file = file_key(&unescape(line.value));
+    let address = param_text(line, "EMAIL")
+        .map(|a| a.trim().to_owned())
+        .filter(|a| usable_address(a));
+    let name = param_text(line, "FN").map_or_default(|n| clean_line(&n, MAX_TEXT_CHARS));
+    if file.is_none() && address.is_none() {
+        return CardMember::Unusable;
+    }
+    CardMember::Reference {
+        file,
+        address,
+        name,
+    }
 }
 
 /// The result of reading a card.
@@ -917,6 +1105,9 @@ fn read(raw: &[u8], with_photo: bool) -> Result<Card, Unreadable> {
         .map(String::as_str)
         .filter(|l| !l.trim().is_empty());
     let first = lines.next().ok_or(Unreadable::NotVCard)?;
+    if first.trim().eq_ignore_ascii_case("BEGIN:VLIST") {
+        return read_vlist(lines);
+    }
     if !first.trim().eq_ignore_ascii_case("BEGIN:VCARD") {
         return Err(Unreadable::NotVCard);
     }
@@ -967,40 +1158,36 @@ fn read(raw: &[u8], with_photo: bool) -> Result<Card, Unreadable> {
     }
     let custom = |line: &Line<'_>| line.group.as_deref().and_then(|g| labels.get(g));
 
-    let mut card = Card {
+    let mut card = empty_card(
         version,
-        kind: if group {
+        if group {
             CardKind::Group
         } else {
             CardKind::Individual
         },
-        problem: (version == CardVersion::V21).then_some(CardProblem::OldVersion),
-        formatted_name: String::new(),
-        name: NameParts::default(),
-        nickname: String::new(),
-        company: String::new(),
-        title: String::new(),
-        emails: Vec::new(),
-        phones: Vec::new(),
-        addresses: Vec::new(),
-        birthday: None,
-        websites: Vec::new(),
-        note: String::new(),
-        has_photo: false,
-        photo: None,
-        photo_problem: None,
-        unknown_count: 0,
-        unknown: Vec::new(),
-    };
+    );
     for _ in unparsed {
         not_shown(&mut card, None);
     }
+    // A list's members, each once (a set: a card naming one member many
+    // times costs no more).
+    let mut members = Members::default();
     let mut emails: Vec<(u32, CardEmail)> = Vec::new();
     let mut phones: Vec<(u32, CardPhone)> = Vec::new();
     // The one-of fields already read (`FN`, `N`, …): another is not shown.
     let mut seen: Vec<&str> = Vec::new();
     for line in &parsed {
         let name = line.name.as_str();
+        if name == "UID" {
+            if card.uid_key.is_none() {
+                card.uid_key = uid_key(line.value);
+            }
+            continue;
+        }
+        if group && matches!(name, "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER") {
+            members.add(&mut card, member(line.value), line.value);
+            continue;
+        }
         if BOOKKEEPING.contains(&name) {
             continue;
         }
@@ -1197,5 +1384,86 @@ fn read(raw: &[u8], with_photo: bool) -> Result<Card, Unreadable> {
     phones.sort_by_key(|(pref, _)| *pref);
     card.emails = emails.into_iter().map(|(_, e)| e).collect();
     card.phones = phones.into_iter().map(|(_, p)| p).collect();
+    Ok(card)
+}
+
+/// A card with nothing read yet.
+fn empty_card(version: CardVersion, kind: CardKind) -> Card {
+    Card {
+        version,
+        kind,
+        problem: (version == CardVersion::V21).then_some(CardProblem::OldVersion),
+        formatted_name: String::new(),
+        name: NameParts::default(),
+        nickname: String::new(),
+        company: String::new(),
+        title: String::new(),
+        emails: Vec::new(),
+        phones: Vec::new(),
+        addresses: Vec::new(),
+        birthday: None,
+        websites: Vec::new(),
+        note: String::new(),
+        has_photo: false,
+        photo: None,
+        photo_problem: None,
+        unknown_count: 0,
+        unknown: Vec::new(),
+        uid_key: None,
+        members: Vec::new(),
+        member_count: 0,
+    }
+}
+
+/// Reads a SOGo list (`BEGIN:VLIST` … `END:VLIST`, `text/x-vlist`), the
+/// lines after `BEGIN:VLIST` (unfolded, UTF-8, at most [`MAX_LINES`]
+/// already): a list ([`CardKind::Group`]) named by `FN`, found by `UID`,
+/// with a [`CardMember::Reference`] per `CARD` line (each once, at most
+/// [`MAX_MEMBERS`], the rest counted). `NICKNAME` and `DESCRIPTION` are
+/// shown as the nickname and the note; anything else is counted as not
+/// shown. Same rules as a vCard: checked positions only, texts cleaned and
+/// cut, and anything nested ([`Unreadable::Nested`]) unreadable.
+fn read_vlist<'a>(lines: impl Iterator<Item = &'a str>) -> Result<Card, Unreadable> {
+    let mut card = empty_card(CardVersion::Other, CardKind::Group);
+    let mut members = Members::default();
+    let mut seen: Vec<&'static str> = Vec::new();
+    for text in lines {
+        let trimmed = text.trim();
+        if trimmed.eq_ignore_ascii_case("END:VLIST") {
+            break;
+        }
+        let Some(line) = parse_line(text) else {
+            not_shown(&mut card, None);
+            continue;
+        };
+        let once = |seen: &mut Vec<&'static str>, name: &'static str| {
+            if seen.contains(&name) {
+                false
+            } else {
+                seen.push(name);
+                true
+            }
+        };
+        match line.name.as_str() {
+            "CARD" => members.add(&mut card, reference(&line), line.value),
+            "UID" => {
+                if card.uid_key.is_none() {
+                    card.uid_key = uid_key(line.value);
+                }
+            }
+            "FN" if !line.undecodable() && once(&mut seen, "FN") => {
+                card.formatted_name = clean_line(&unescape(line.value), MAX_TEXT_CHARS);
+            }
+            "NICKNAME" if !line.undecodable() && once(&mut seen, "NICKNAME") => {
+                card.nickname = clean_line(&unescape(line.value), MAX_TEXT_CHARS);
+            }
+            "DESCRIPTION" if !line.undecodable() && once(&mut seen, "DESCRIPTION") => {
+                card.note = clean_multiline(&unescape(line.value), MAX_NOTE_CHARS);
+            }
+            "BEGIN" => return Err(Unreadable::Nested),
+            "VERSION" | "PRODID" | "REV" => {}
+            other => not_shown(&mut card, Some(other)),
+        }
+    }
     Ok(card)
 }

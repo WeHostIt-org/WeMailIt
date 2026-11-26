@@ -71,10 +71,13 @@ impl ItemIndex {
         }
     }
 
-    /// Bytes the index takes, counted with the item against the caps.
-    fn stored_bytes(&self) -> usize {
+    /// Bytes the index of the item stored at `key` takes, counted with the
+    /// item against the caps (a card's file name is kept in its index).
+    fn stored_bytes_at(&self, key: &str) -> usize {
         match self {
-            Self::Contact(row) => row.stored_bytes(),
+            Self::Contact(row) => {
+                row.stored_bytes() + crate::contacts::vcard::file_key(key).map_or(0, |k| k.len())
+            }
             Self::Events(rows) => rows
                 .iter()
                 .map(crate::calendar::event::IndexRow::stored_bytes)
@@ -537,7 +540,7 @@ impl Store {
             // [`crate::calendar::event::IndexRow::stored_bytes`]), so the
             // index never takes the store past the caps. An event item that
             // cannot be read is kept (byte for byte) without index rows.
-            let accounted = item.raw.len() + item.index.stored_bytes();
+            let accounted = item.raw.len() + item.index.stored_bytes_at(item.key);
             let size = i64::try_from(accounted).unwrap_or(i64::MAX);
             let old: Option<i64> = tx
                 .prepare_cached(
@@ -585,7 +588,7 @@ impl Store {
                 .query_row(params![id.0, item.key], |r| r.get(0))?;
             match item.index {
                 ItemIndex::Contact(row) => {
-                    super::contacts::index_item(&tx, item_id, id.0, account.0, row)?;
+                    super::contacts::index_item(&tx, item_id, id.0, account.0, item.key, row)?;
                 }
                 ItemIndex::Events(rows) => {
                     super::calendar::index_item(&tx, item_id, id.0, account.0, rows)?;
@@ -776,6 +779,11 @@ pub(super) fn delete_account_dav(tx: &rusqlite::Transaction<'_>, id: AccountId) 
     tx.execute("DELETE FROM calendar_events WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM calendar_deleted WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM contact_emails WHERE account_id = ?1", [id.0])?;
+    tx.execute(
+        "DELETE FROM contact_members WHERE item_id IN \
+             (SELECT item_id FROM contact_index WHERE account_id = ?1)",
+        [id.0],
+    )?;
     tx.execute("DELETE FROM contact_index WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM dav_items WHERE account_id = ?1", [id.0])?;
     tx.execute("DELETE FROM dav_collections WHERE account_id = ?1", [id.0])?;

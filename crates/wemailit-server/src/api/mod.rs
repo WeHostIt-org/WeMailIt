@@ -693,6 +693,12 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         .mail(Method::POST, "/mail/contacts/query", contacts::query)
         .mail_read("/mail/contacts/{contactId}", contacts::contact)
         .mail(Method::POST, "/mail/contacts/complete", contacts::complete)
+        // Contacts round three: lists (and people) as recipients.
+        .mail(
+            Method::POST,
+            "/mail/contacts/recipients",
+            contacts::recipients,
+        )
         .mail_lookup("/mail/contacts/senders", contacts::senders)
         .mail(
             Method::POST,
@@ -1180,6 +1186,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts::query,
         contacts::contact,
         contacts::complete,
+        contacts::recipients,
         contacts::senders,
         contacts::forget_recent,
         contacts_write::create_contact,

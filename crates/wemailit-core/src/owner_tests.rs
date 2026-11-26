@@ -346,6 +346,7 @@ async fn attempt(
         Operation::Contacts => vec![
             handle
                 .contacts(crate::contacts::ContactQuery {
+                    show: crate::contacts::ContactShow::All,
                     account: Some(ids.account),
                     book: None,
                     text: String::new(),
@@ -357,6 +358,7 @@ async fn attempt(
                 .map(drop),
             handle
                 .contacts(crate::contacts::ContactQuery {
+                    show: crate::contacts::ContactShow::All,
                     account: None,
                     book: Some(ids.address_book),
                     text: String::new(),
@@ -368,6 +370,9 @@ async fn attempt(
                 .map(drop),
         ],
         Operation::Contact => vec![handle.contact(ids.contact).await.map(drop)],
+        Operation::ContactRecipients => {
+            vec![handle.contact_recipients(vec![ids.contact]).await.map(drop)]
+        }
         // Writes: the id is checked before the fields, the book or a server.
         Operation::CheckAddressBook => vec![handle.check_address_book(ids.address_book).await],
         Operation::CheckContact => vec![handle.check_contact(ids.contact).await],
@@ -992,6 +997,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         "{bob_books:?}"
     );
     let all = |text: &str| crate::contacts::ContactQuery {
+        show: crate::contacts::ContactShow::All,
         account: None,
         book: None,
         text: text.to_owned(),

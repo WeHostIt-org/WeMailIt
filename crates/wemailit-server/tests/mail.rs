@@ -403,11 +403,12 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 23,
+        without_ids, 24,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and PUT \
          /mail/sync-settings, GET /mail/sync-status (each person's own; see \
          tests/background_sync.rs), GET /mail/address-books and the contacts \
-         query, completion, sender check and forgetting (see tests/contacts.rs), \
+         query, completion, sender check, forgetting and contacts as recipients \
+         (see tests/contacts.rs and other_peoples_contact_ids_in_a_body_are_not_found), \
          deleting, Recently Deleted, restoring and exporting contacts (ids in \
          the body: see other_peoples_contact_ids_in_a_body_are_not_found below), \
          GET /mail/calendars and the events of a range (see tests/calendar.rs), \
@@ -431,7 +432,8 @@ END:VCARD
 type BodyWith<'a> = Box<dyn Fn(&str) -> serde_json::Value + 'a>;
 
 /// The contacts routes that take ids in the body (deleting, restoring and
-/// exporting contacts, and the address book of a copy or of an export), so
+/// exporting contacts, contacts and lists as recipients, and the address
+/// book of a copy or of an export), so
 /// the sweep above cannot fill them in: A naming B's ids gets exactly the
 /// answer of ids that do not exist or are malformed, also when they come
 /// with A's own; nothing of B's changes; both reach their own.
@@ -479,10 +481,11 @@ async fn other_peoples_contact_ids_in_a_body_are_not_found() {
     assert_ne!(a_book, b_book);
     let writes = contacts.writes().len();
 
-    let (delete, restore, export) = (
+    let (delete, restore, export, recipients) = (
         "/api/v1/mail/contacts/delete",
         "/api/v1/mail/contacts/deleted/restore",
         "/api/v1/mail/contacts/export",
+        "/api/v1/mail/contacts/recipients",
     );
     let copy = format!("/api/v1/mail/contacts/{a_contact}/copy");
     let missing = "987654321";
@@ -496,6 +499,8 @@ async fn other_peoples_contact_ids_in_a_body_are_not_found() {
         (export, Box::new(|id| json!({ "ids": [a_contact, id] }))),
         (export, Box::new(|id| json!({ "bookId": id }))),
         (copy.as_str(), Box::new(|id| json!({ "bookId": id }))),
+        (recipients, Box::new(|id| json!({ "ids": [id] }))),
+        (recipients, Box::new(|id| json!({ "ids": [a_contact, id] }))),
     ];
     let foreign_of = |path: &str, body: &serde_json::Value| {
         if path == restore {
@@ -542,6 +547,14 @@ async fn other_peoples_contact_ids_in_a_body_are_not_found() {
         assert_eq!(r.status, StatusCode::OK, "{body}: {}", r.body);
         assert_eq!(r.json()["count"], 1, "{body}: {}", r.body);
     }
+    let r = a.post(recipients, &json!({ "ids": [a_contact] })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.json()["recipients"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        r.body
+    );
     let r = a.post(&copy, &json!({ "bookId": a_book })).await;
     assert_eq!(r.json()["outcome"], "saved", "{}", r.body);
 
@@ -558,6 +571,13 @@ async fn other_peoples_contact_ids_in_a_body_are_not_found() {
         )
         .await;
     assert_eq!(r.json()["outcome"], "saved", "{}", r.body);
+    let r = b.post(recipients, &json!({ "ids": [b_contact] })).await;
+    assert_eq!(
+        r.json()["recipients"],
+        json!([{ "name": "Cy Park", "address": "cy@example.net" }]),
+        "{}",
+        r.body
+    );
     let r = b.post(restore, &json!({ "ids": [b_copy] })).await;
     assert_eq!(r.json()["results"][0]["outcome"], "restored", "{}", r.body);
     let r = b.post(delete, &json!({ "ids": [b_contact] })).await;

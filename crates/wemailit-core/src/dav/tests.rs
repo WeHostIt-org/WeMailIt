@@ -2085,16 +2085,16 @@ async fn a_contacts_sync_finds_and_stores_the_address_books() {
             complete: true
         }
     );
-    // Lists are stored but not counted as contacts.
+    // Lists are stored and counted with the contacts (round three).
     let sync = env.handle.contacts_sync(env.account.id).await.unwrap();
-    assert_eq!(sync.contacts, 2);
+    assert_eq!(sync.contacts, 3);
     let books = env.handle.address_books().await.unwrap();
     let listed: Vec<(&str, bool, u32)> = books[0]
         .books
         .iter()
         .map(|b| (b.name.as_str(), b.read_only, b.contacts))
         .collect();
-    assert_eq!(listed, [("Personal", false, 1), ("Team", true, 1)]);
+    assert_eq!(listed, [("Personal", false, 2), ("Team", true, 1)]);
     assert!(books[0].books.iter().all(|b| b.last_synced_at.is_some()));
     // Nothing was written to the server: only reads.
     assert!(env
@@ -2128,7 +2128,7 @@ async fn a_contacts_sync_finds_and_stores_the_address_books() {
     env.dav.delete_item(&team, "jonas.vcf");
     sync_contacts_now(&env).await;
     let sync = env.handle.contacts_sync(env.account.id).await.unwrap();
-    assert_eq!(sync.contacts, 1);
+    assert_eq!(sync.contacts, 2, "Mira and the list");
 }
 
 #[tokio::test]
@@ -3108,6 +3108,9 @@ async fn removing_the_last_account_forgets_the_calendar_consent() {
 
 #[path = "contacts_write_tests.rs"]
 mod contacts_write;
+
+#[path = "contacts_lists_tests.rs"]
+mod contacts_lists;
 
 #[path = "calendar_write_tests.rs"]
 mod calendar_write;

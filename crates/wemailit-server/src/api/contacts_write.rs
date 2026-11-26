@@ -512,7 +512,7 @@ pub(super) async fn read_json<T: serde::de::DeserializeOwned>(
 
 /// Ids from a body: each a positive number (else the same `404` as an
 /// unknown one), 1 to `max` of them.
-fn ids_of(raw: &[String], max: usize) -> ApiResult<Vec<i64>> {
+pub(super) fn ids_of(raw: &[String], max: usize) -> ApiResult<Vec<i64>> {
     if raw.is_empty() || raw.len() > max {
         let mut e = crate::settings::Errors::default();
         e.add(

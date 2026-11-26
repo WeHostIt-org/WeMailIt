@@ -682,6 +682,46 @@ UPDATE dav_collections
 ALTER TABLE calendar_deleted ADD COLUMN origin_href TEXT;
 ALTER TABLE calendar_deleted ADD COLUMN origin_key TEXT;
 ",
+    // 15: contact lists (`crate::contacts`, round three). Each card's `UID`
+    //    as lists find it (`uid_key`, looked up per address book) and a
+    //    list's member count; `contact_members` holds a list's members in
+    //    its order (at most 1000): a card's `uid_key`, a plain address, or
+    //    neither (found nowhere). The index format changed: the stored
+    //    cards are indexed again from their stored text when the store
+    //    opens (`contacts_reindex` in `meta`, `Store::reindex_contacts`),
+    //    so nothing is emptied or downloaded again.
+    r"
+ALTER TABLE contact_index ADD COLUMN uid_key TEXT;
+ALTER TABLE contact_index ADD COLUMN member_count INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX contact_index_uid ON contact_index (collection_id, uid_key);
+
+CREATE TABLE contact_members (
+    item_id  INTEGER NOT NULL REFERENCES contact_index(item_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    uid_key  TEXT,
+    address  TEXT,
+    PRIMARY KEY (item_id, position)
+);
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
+",
+    // 16: SOGo's own lists (`BEGIN:VLIST`). Each card's file name as such
+    //    a list finds it (`file_key`, looked up per address book) and
+    //    whether the card could be read (`readable`); a list member may be
+    //    a file name (`contact_members.file_key`) with the name the list
+    //    saved beside its address (`contact_members.name`, the address in
+    //    `address`). The stored cards are indexed again when the store
+    //    opens, as after 15.
+    r"
+ALTER TABLE contact_index ADD COLUMN file_key TEXT;
+ALTER TABLE contact_index ADD COLUMN readable INTEGER NOT NULL DEFAULT 1;
+CREATE INDEX contact_index_file ON contact_index (collection_id, file_key);
+
+ALTER TABLE contact_members ADD COLUMN file_key TEXT;
+ALTER TABLE contact_members ADD COLUMN name TEXT;
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

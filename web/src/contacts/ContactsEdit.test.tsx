@@ -443,9 +443,11 @@ describe("Contacts round two", () => {
     await screen.findByText(/A copy is kept in Recently Deleted/);
     fireEvent.click(within(books).getByRole("button", { name: /Recently Deleted/ }));
     const restore = await screen.findByRole("button", { name: "Restore Daniel Berg" });
-    expect(screen.getByRole("list", { name: "Recently Deleted" })).toHaveTextContent(
-      "From Personal",
-    );
+    const deleted = screen.getByRole("list", { name: "Recently Deleted" });
+    expect(deleted).toHaveTextContent("From Personal");
+    // The name has its own span, which keeps the ellipsis of a long name (the row name
+    // itself is a flex row since lists got their tag).
+    expect(within(deleted).getByText("Daniel Berg")).toHaveClass("c-row-name-text");
     fireEvent.click(restore);
     expect(await screen.findByText("Restored on the mail server.")).toBeTruthy();
     expect(await screen.findByText("Nothing Deleted Lately")).toBeTruthy();

@@ -3553,7 +3553,8 @@ completion, the sender check. Changes are round two (below).
     Recently Written To in SQL and ranks (recently written first, then sort order)
     before the cut, de-duplicating an address over books with `ROW_NUMBER`, books
     you can write to first. Lists (`KIND:group`, `X-ADDRESSBOOKSERVER-KIND:group`)
-    and hidden books are left out. Every query joins `accounts` on the owner and the
+    and hidden books are left out (lists come in round three, as a group of their
+    own). Every query joins `accounts` on the owner and the
     handle's visible accounts.
   - Owner operations: `address_books`, `sync_contacts(account, wait)`,
     `contacts_sync`, `contacts(ContactQuery)`, `contact`, `complete_addresses`,
@@ -3639,7 +3640,8 @@ completion, the sender check. Changes are round two (below).
 ### Contacts (Round Two)
 
 "Add And Edit" (`design/mockups/contacts.html`, round two): new, changed, copied,
-deleted and restored contacts, Recently Deleted and export. Lists are round three.
+deleted and restored contacts, Recently Deleted and export. Lists are round three
+(below).
 
 - **Engine.** `contacts/edit.rs` (tests in `contacts/edit_tests.rs`) and
   `engine/contacts_write.rs`.
@@ -3814,6 +3816,120 @@ deleted and restored contacts, Recently Deleted and export. Lists are round thre
   how SOGo answers `If-Match`/`If-None-Match`, keeps unknown lines, groups and
   `X-ABLabel`, and names new cards is assumed from its documentation and other
   clients.
+
+### Contacts (Round Three)
+
+"Lists shown and used as recipients, read-only" (`design/mockups/contacts.html`,
+round three, view 4). Nothing about a list is ever written.
+
+- **Engine.**
+  - **Reading a vCard list** (`contacts/vcard.rs`): a card is a list when `KIND` (or
+    Apple's `X-ADDRESSBOOKSERVER-KIND`) is `group`; its `MEMBER` /
+    `X-ADDRESSBOOKSERVER-MEMBER` lines are members. A `mailto:` member is a plain
+    address (checked like any address); anything else is a card's `UID`, compared by
+    `uid_key` (`urn:uuid:` dropped, unescaped, lower case, at most `MAX_UID_CHARS`; a
+    value with spaces or empty is unusable and counted as not found). Every card's own
+    `UID` is indexed as `uid_key` too.
+  - **Reading a SOGo list** (`read_vlist`, chosen by the first line `BEGIN:VLIST`;
+    `text/x-vlist`, which the sync now accepts): what a list made in SOGo's web
+    interface is stored as. `FN` is its name, `UID` its `UID`, `NICKNAME` and
+    `DESCRIPTION` its nickname and note; each `CARD;EMAIL=…;FN=…:<file name>` line is
+    a member (`CardMember::Reference`): the card stored under that file name in the
+    same book (`file_key`: the last path part, percent-decoded, lower case, at most
+    `MAX_UID_CHARS`, no spaces or hidden characters), with the address (checked) and
+    name (cleaned) the list saved. The same rules as the vCard reader: unfolded on
+    bytes, UTF-8, at most `MAX_LINES`, checked positions only, anything nested
+    unreadable; parsed outside the store writer, inside `catch_unwind`.
+  - **Members, each once** (both forms): a member named again (a `UID` or file name
+    in another case, the same address in another case) counts once, also past the cap;
+    at most `MAX_MEMBERS` = 1,000 are kept, the rest counted as `more`.
+  - **Storage** (migrations 15 and 16, append-only): `contact_index` gains `uid_key`
+    and `file_key` (each indexed per address book), `member_count`, and `readable`;
+    `contact_members` holds each member of a list in order (`uid_key`, `address`,
+    `file_key`, and `name` for a SOGo member), deleted with its item (and named in
+    `delete_account_dav`). Each member row counts `MEMBER_ROW_BYTES` = 56 plus its
+    texts toward the DAV caps, and each card its file name.
+  - **Indexing again on upgrade** (`Store::reindex_contacts`, run when the store
+    opens after a migration set `contacts_reindex` in `meta`): every stored card is
+    indexed again from its stored text, so nothing is emptied or downloaded again and
+    contacts, completion, lists and the saved-name and look-alike checks keep working
+    across the upgrade. In steps of at most 200 cards and 8 MiB, each read before its
+    write transaction (`index_row_guarded`); each card's size is counted again. It may
+    take `REINDEX_TIME` = 120 s; the cards not reached by then are dropped and their
+    books' sync state reset (the next sync fetches them). Stopped half way, it goes on
+    at the next open; the flag is cleared at the end.
+  - **Members are looked up in the list's own address book only**
+    (`Store::list_members`), never another book or account, and only when exactly one
+    card there carries the `UID` or file name (two cards: not found, so no second card
+    can take a member's place). A member that is a list (a list inside a list, or the
+    list itself) is `nested`: never expanded, left out, not counted as not found. A
+    SOGo member whose card is gone, cannot be read, or is named twice falls back to
+    the saved address and name, shown and used as a plain address. A `mailto:` member
+    is the contact of the book with that address when exactly one person has it.
+    `ContactQuery.show` (`ContactShow::{All, People, Lists}`) picks rows; completion
+    adds a `lists` group (`complete_lists`: name words only, hidden books left out, at
+    most the request's limit); the sender check and the look-alike check use people
+    only. SOGo lists are lists everywhere (rows, Show, counts, completion, recipients).
+  - **Refused writes.** Update, copy and delete check the list first (`NotEditable::List`,
+    wire `"list"`, before `read_only_book`), so a list in a read-only book still says
+    `list`; a delete with a list among its ids deletes nothing. Restore is unchanged.
+    **Export** writes the stored card byte for byte, vCard lists included; a `.vcf`
+    holds vCards only, so SOGo lists are left out and counted in `skipped`.
+  - **Recipients** (`contact_recipients`): 1 to `MAX_RECIPIENT_IDS` = 500 ids
+    (more: `InvalidInput`, 422), duplicates dropped; every id is checked first (one
+    foreign or missing id is `NotFound`, nothing else is told). A person gives their
+    first address; a list gives each member's address in order, each address once by
+    `address_key`. Bounds: each list gives at most its first 1,000 members (the rest
+    are `more`); the request looks at most `MAX_RECIPIENT_MEMBER_ROWS` = 5,000 list
+    members in all (found or not) and stops at `MAX_RECIPIENTS` = 1,000 addresses:
+    either sets `truncated`, and the ids after that point are left out. A list past
+    its cap does not stop the people chosen after it. The read runs under
+    `RECIPIENTS_TIMEOUT` = 3 s (`Error::Timeout`, `504 mail_server_timeout`).
+    `withoutAddress` counts people and members with no address, `notFound` members not
+    found, `nested` members that are lists.
+- **Server routes.** `POST /mail/contacts/query` takes `show` (`all` default,
+  `people`, `lists`); `ContactSummaryView` gains `list` and `members`;
+  `ContactView` gains `list` (`ListView {members: [{contactId, name, address}],
+  notFound, nested, more}`, null for a person); `CompletionView` gains `lists`
+  (`[{contactId, name, members, bookName}]`). New: `POST /mail/contacts/recipients`
+  (`{ids}` → `RecipientsView {recipients: [{name, address}], withoutAddress,
+  notFound, nested, more, truncated}`), `Access::Mail`, counted first in a window of
+  its own (`mail_contacts_recipients`, 60 a minute: each request may look at 5,000
+  members), then the body (`deny_unknown_fields`), then the ids (`422
+  validation_failed` `required` / `too_many`, then `404 not_found` for any foreign
+  id). It changes nothing, so no audit entry. Guards: `tests/routes.rs`, the id sweeps
+  in `tests/mail.rs` and `tests/mail_security.rs`.
+- **Desktop command** `mail_contacts_recipients` (`{request: {ids}}`), registered in
+  `build.rs`, `lib.rs` and `capabilities/default.json`, in its own window
+  (`contacts_recipients`, 60 a minute, `limits.rs`); the contract tests cover its
+  shapes.
+- **Web.** `contacts/ListCard.tsx` (the list's card: members, plain addresses, the
+  not-found and more notes, New Message To List, Edit List `aria-disabled` with its
+  tooltip); `ContactsView.tsx` (the Show control, list rows and tag, **No Lists
+  Here**, lists among several chosen: New Message To All expands them through
+  `contactRecipients`, Delete is off and the Delete key skips lists);
+  `compose/RecipientField.tsx` (the Lists group, `MAX_LIST_SUGGESTIONS` = 2, shown
+  only when the client has `contactRecipients`; a picked list adds its members as
+  chips and announces what was added and left out). `http.ts` reads an older
+  server's missing `list`, `members` and `lists` as a person, 0 and `[]`. The fake
+  (`fakeContacts.ts`) has two lists behind `FakeContacts.withLists` (off by default
+  so earlier counts stay; the development server turns it on), `FakeContacts.addList`
+  for tests, and answers recipients as the engine does (400 shape, 422, 404, then the
+  expansion with the same caps, `nested`, `more` and `truncated`).
+- **Tests.** Engine: `contacts/tests.rs` (parsing, `uid_key`), `store/tests.rs`
+  (migrations 15 and 16 on a store with cards, indexed again in place; indexing past
+  its time), `dav/contacts_lists_tests.rs` (sync of lists, members in their own book
+  only, show, completion, refused writes, recipients, a capped list followed by
+  people, SOGo lists with a missing and an unreadable member card, hostile SOGo list
+  text, lists inside lists and a list naming itself, a `UID` on two cards, `mailto:`
+  members who are contacts, 500 lists of unknown members against the work bound) and
+  `owner_tests.rs`. Server: `tests/contacts_lists.rs` (flow, SOGo list and the
+  recipients window, read-only refusals with nothing written, another person's ids).
+  Web: `contacts/ContactsLists.test.tsx`, the lists cases of
+  `compose/RecipientField.test.tsx` and the round-three contract tests (including the
+  fake's bounds).
+- **Not tried against a real SOGo server**: the `VLIST` reader follows SOGo's stored
+  format (`CARD` values are the member cards' file names in the same book).
 
 ### Calendar (Round One)
 

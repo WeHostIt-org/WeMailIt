@@ -245,6 +245,7 @@ describe("contract with api/openapi.json", () => {
       "/mail/contacts/complete",
       "/mail/contacts/senders",
       "/mail/contacts/recent/forget",
+      "/mail/contacts/recipients",
       "/mail/calendars",
       "/mail/accounts/{accountId}/calendars/sync",
       "/mail/calendars/{calendarId}/shown",
@@ -306,7 +307,8 @@ describe("contract with api/openapi.json", () => {
     // body; the contacts sync changes only WeMailIt's own copy, and forgetting changes
     // only the person's own Recently Written To. Contacts round two writes address books:
     // create, change, delete (with a copy kept first), copy and restore; export is a POST
-    // only so its ids travel in the body.
+    // only so its ids travel in the body. Contacts round three: recipients is a POST only so
+    // its ids travel in the body; it changes nothing.
     // Calendar (round one): the calendar sync changes only WeMailIt's own copy, and
     // show/hide is WeMailIt's own choice. Calendar round two writes events: create,
     // change, delete (with a copy kept first) and restore; the settings and a reminder's
@@ -329,6 +331,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/contacts/export",
       "POST /mail/contacts/query",
       "POST /mail/contacts/recent/forget",
+      "POST /mail/contacts/recipients",
       "POST /mail/contacts/senders",
       "POST /mail/contacts/{contactId}/copy",
       "POST /mail/folders/{folderId}/flags",
@@ -1369,6 +1372,129 @@ describe("contract with api/openapi.json", () => {
     const exists = await mail.restoreContacts?.([outcomes?.[1]?.deletedId ?? ""]);
     expect(exists?.[0]).toMatchObject({ outcome: "exists", contactId: null });
     expect(file).toMatchObject({ kind: "file", fileName: "contacts.vcf", skipped: 0 });
+    expectContract(fake);
+  });
+
+  it("contacts round three: lists shown, opened, suggested and used as recipients match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    fake.contacts.withLists = true;
+    await mail.syncContacts?.("a1");
+    // Lists sit among the people; Show picks one or the other.
+    const lists = await mail.queryContacts?.({ show: "lists" });
+    expect(lists?.items.map((c) => [c.name, c.list, c.members])).toEqual([
+      ["Book Club", true, 2],
+      ["Design Team", true, 4],
+    ]);
+    const people = await mail.queryContacts?.({ show: "people" });
+    expect(people?.items.every((c) => !c.list && c.members === 0)).toBe(true);
+    const all = await mail.queryContacts?.({});
+    expect(all?.total).toBe((lists?.total ?? 0) + (people?.total ?? 0));
+    // A list's card: read-only, its members from its own book.
+    const team = await mail.contact?.("l1");
+    expect(team).toMatchObject({ editable: false, notEditable: "list", fields: null });
+    expect(team?.list).toEqual({
+      members: [
+        { contactId: "c1", name: "Mira Okafor", address: "mira@okafor.example.test" },
+        { contactId: "c2", name: "Daniel Berg", address: "daniel@berg.example.test" },
+        { contactId: null, name: "", address: "studio@okafor.example.test" },
+      ],
+      notFound: 1,
+      nested: 0,
+      more: 0,
+    });
+    expect((await mail.contact?.("c1"))?.list).toBeNull();
+    // Completion's lists group.
+    const suggested = await mail.completeAddresses?.("des");
+    expect(suggested?.lists).toEqual([
+      { contactId: "l1", name: "Design Team", members: 4, bookName: "Personal" },
+    ]);
+    // Recipients: every member, each address once; a person's first address.
+    const to = await mail.contactRecipients?.(["l1", "l2", "c1"]);
+    expect(to).toEqual({
+      recipients: [
+        { name: "Mira Okafor", address: "mira@okafor.example.test" },
+        { name: "Daniel Berg", address: "daniel@berg.example.test" },
+        { name: "", address: "studio@okafor.example.test" },
+        { name: "Example Accounting", address: "billing@accounting.example.test" },
+      ],
+      withoutAddress: 0,
+      notFound: 1,
+      nested: 0,
+      more: 0,
+      truncated: false,
+    });
+    await expect(mail.contactRecipients?.([])).rejects.toMatchObject({ status: 422 });
+    await expect(mail.contactRecipients?.(["l1", "not-mine"])).rejects.toMatchObject({
+      status: 404,
+    });
+    // Lists are never changed, copied or deleted.
+    await expect(mail.deleteContacts?.(["c2", "l1"])).rejects.toMatchObject({
+      status: 422,
+      code: "mail_action_refused",
+    });
+    await expect(mail.copyContact?.("l1", "b1")).rejects.toMatchObject({ status: 422 });
+    expect((await mail.queryContacts?.({ show: "lists" }))?.total).toBe(2);
+    expectContract(fake);
+  });
+
+  it("contacts round three: the fake bounds lists as the engine does", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    fake.contacts.withLists = true;
+    await mail.syncContacts?.("a1");
+    const owner = FAKE_MAILBOX.email;
+    // A list past the 1,000 read, then a person: the person still comes, the list's
+    // unread members are `more`, and nothing is `truncated`.
+    const big = fake.contacts.addList(
+      owner,
+      "Everyone",
+      Array.from({ length: 1001 }, (_, n) => ({ address: `p${String(n)}@example.test` })),
+    );
+    const half = fake.contacts.addList(
+      owner,
+      "Half",
+      Array.from({ length: 1200 }, (_, n) =>
+        n % 2 === 0 ? { uid: `none-${String(n)}` } : { address: `h${String(n)}@example.test` },
+      ),
+    );
+    const everyone = await mail.contactRecipients?.([big]);
+    expect(everyone).toMatchObject({ more: 1, truncated: false });
+    expect(everyone?.recipients).toHaveLength(1000);
+    const halfThenMira = await mail.contactRecipients?.([half, "c1"]);
+    expect(halfThenMira).toMatchObject({ more: 200, notFound: 500, truncated: false });
+    expect(halfThenMira?.recipients).toHaveLength(501);
+    expect(halfThenMira?.recipients.at(-1)?.address).toBe("mira@okafor.example.test");
+    // A list inside a list, and a list naming itself: `nested`, not "not found"; a
+    // `mailto:` member who is a contact of the book is that contact.
+    const outer = fake.contacts.addList(
+      owner,
+      "Outer",
+      [{ uid: "inner-1" }, { uid: "outer-1" }, { address: "MIRA@okafor.example.test" }],
+      "outer-1",
+    );
+    fake.contacts.addList(owner, "Inner", [{ uid: "mira-okafor" }], "inner-1");
+    expect((await mail.contact?.(outer))?.list).toEqual({
+      members: [{ contactId: "c1", name: "Mira Okafor", address: "MIRA@okafor.example.test" }],
+      notFound: 0,
+      nested: 2,
+      more: 0,
+    });
+    // Many lists of members found nowhere: stopped at 5,000 looked at.
+    const empty = Array.from({ length: 6 }, (_, l) =>
+      fake.contacts.addList(
+        owner,
+        `Empty ${String(l)}`,
+        Array.from({ length: 1000 }, (_, n) => ({ uid: `x${String(n)}` })),
+      ),
+    );
+    expect(await mail.contactRecipients?.(empty)).toMatchObject({
+      recipients: [],
+      notFound: 5000,
+      truncated: true,
+    });
     expectContract(fake);
   });
 

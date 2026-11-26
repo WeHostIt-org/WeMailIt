@@ -78,8 +78,12 @@ import {
   type EventRestoreWire,
   type EventSaveWire,
   type ReminderWire,
+  type CompletionListWire,
   type CompletionWire,
   type ContactCardWire,
+  type ContactListWire,
+  type ContactSummaryWire,
+  type RecipientsWire,
   type ContactDeleteResultWire,
   type ContactFieldsWire,
   type ContactLabelWire,
@@ -1472,6 +1476,7 @@ export interface MailExchange {
   completeAddresses(request: { q: string; limit?: number }): Promise<Reply>;
   checkSenders(request: { senders: SenderQueryWire[] }, options?: ReadOptions): Promise<Reply>;
   forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply>;
+  contactRecipients(request: { ids: string[] }): Promise<Reply>;
   createContact(bookId: string, request: { fields: ContactFieldsWire }): Promise<Reply>;
   updateContact(
     contactId: string,
@@ -1697,6 +1702,10 @@ class HttpMailExchange implements MailExchange {
 
   forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply> {
     return this.http.request("POST", "/mail/contacts/recent/forget", "session", request);
+  }
+
+  contactRecipients(request: { ids: string[] }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/recipients", "session", request);
   }
 
   createContact(bookId: string, request: { fields: ContactFieldsWire }): Promise<Reply> {
@@ -2375,6 +2384,7 @@ export class ReplyMailClient implements MailClient {
   /** POST /mail/contacts/query `ContactQueryRequest` → 200 `ContactPageView`. */
   async queryContacts(query: ContactQueryWire): Promise<ContactPageWire> {
     const request: ContactQueryWire = {};
+    if (query.show !== undefined && query.show !== "all") request.show = query.show;
     if (query.q !== undefined) request.q = query.q;
     if (query.accountId !== undefined) request.accountId = query.accountId;
     if (query.bookId !== undefined) request.bookId = query.bookId;
@@ -2399,7 +2409,8 @@ export class ReplyMailClient implements MailClient {
       typeof body.offset !== "number"
     )
       throw new ApiError("Unexpected contacts from the server", 200);
-    return body as unknown as ContactPageWire;
+    const page = body as unknown as ContactPageWire;
+    return { ...page, items: page.items.map(summaryOf) };
   }
 
   /** GET /mail/contacts/{id} → 200 `ContactView`. */
@@ -2440,7 +2451,60 @@ export class ReplyMailClient implements MailClient {
       )
     )
       throw new ApiError("Unexpected suggestions from the server", 200);
-    return body as unknown as CompletionWire;
+    // An older server has no lists group: none.
+    const lists = body.lists === undefined ? [] : objects(body.lists);
+    if (
+      !lists?.every(
+        (l) =>
+          typeof l.contactId === "string" &&
+          typeof l.name === "string" &&
+          typeof l.members === "number" &&
+          typeof l.bookName === "string",
+      )
+    )
+      throw new ApiError("Unexpected suggestions from the server", 200);
+    return {
+      ...(body as unknown as CompletionWire),
+      lists: lists as unknown as CompletionListWire[],
+    };
+  }
+
+  /**
+   * POST /mail/contacts/recipients `{ ids }` → 200 `RecipientsView`: each person's first
+   * address and every member of each list, each address once. 404: a contact or list is gone.
+   */
+  async contactRecipients(ids: string[]): Promise<RecipientsWire> {
+    const reply = await this.exchange.contactRecipients({ ids });
+    if (reply.status === 404)
+      throw new ApiError(
+        "A contact or list is no longer available. Sync contacts to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status === 422)
+      throw new ApiError("Choose 1 to 500 contacts and lists.", 422, errorCode(reply.body));
+    if (reply.status !== 200) throw contactsFailure(reply, "Adding the recipients", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !(
+        objects(body.recipients)?.every(
+          (r) => typeof r.name === "string" && typeof r.address === "string",
+        ) ?? false
+      ) ||
+      typeof body.withoutAddress !== "number" ||
+      typeof body.notFound !== "number" ||
+      !(body.nested === undefined || typeof body.nested === "number") ||
+      !(body.more === undefined || typeof body.more === "number") ||
+      typeof body.truncated !== "boolean"
+    )
+      throw new ApiError("Unexpected recipients from the server", 200);
+    // An older server sends neither `nested` nor `more`: none.
+    return {
+      ...(body as unknown as RecipientsWire),
+      nested: typeof body.nested === "number" ? body.nested : 0,
+      more: typeof body.more === "number" ? body.more : 0,
+    };
   }
 
   /** POST /mail/contacts/senders `SendersRequest` → 200 `SendersView`. */
@@ -3192,7 +3256,10 @@ function isContactSummary(c: Json): boolean {
     typeof c.listedName === "string" &&
     typeof c.letter === "string" &&
     typeof c.company === "string" &&
-    typeof c.readOnly === "boolean"
+    typeof c.readOnly === "boolean" &&
+    // Round three: an older server sends neither (people only).
+    (c.list === undefined || typeof c.list === "boolean") &&
+    (c.members === undefined || typeof c.members === "number")
   );
 }
 
@@ -3232,6 +3299,8 @@ function contactOf(body: unknown): ContactWire {
     lockedFields: Array.isArray(b.lockedFields)
       ? b.lockedFields.filter((f): f is string => typeof f === "string")
       : [],
+    summary: summaryOf(view.summary),
+    list: listOf(b.list),
   };
 }
 
@@ -3428,6 +3497,39 @@ function contactShapeOf(body: unknown): ContactWire {
     };
   }
   return { ...(body as unknown as ContactWire), card: null };
+}
+
+/** A checked `ContactSummaryView`: an older server's (people only) as a person. */
+function summaryOf(
+  c: Omit<ContactSummaryWire, "list" | "members"> & { list?: unknown; members?: unknown },
+): ContactSummaryWire {
+  return { ...c, list: c.list === true, members: typeof c.members === "number" ? c.members : 0 };
+}
+
+/** A `ListView`; null when absent or not one (then no members are shown). */
+function listOf(v: unknown): ContactListWire | null {
+  if (!isObject(v) || typeof v.notFound !== "number" || typeof v.more !== "number") return null;
+  const members = objects(v.members);
+  if (
+    !members?.every(
+      (m) =>
+        (m.contactId === null || typeof m.contactId === "string") &&
+        typeof m.name === "string" &&
+        (m.address === null || typeof m.address === "string"),
+    )
+  )
+    return null;
+  return {
+    members: members.map((m) => ({
+      contactId: m.contactId as string | null,
+      name: m.name as string,
+      address: m.address as string | null,
+    })),
+    notFound: v.notFound,
+    // An older server counted lists inside a list as not found and sent no `nested`.
+    nested: typeof v.nested === "number" ? v.nested : 0,
+    more: v.more,
+  };
 }
 
 const APPLY_OUTCOMES: readonly FilterApplyResultWire["outcome"][] = [

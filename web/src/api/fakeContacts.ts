@@ -1,6 +1,7 @@
-// The fake server's contacts (round one): address books, the contacts sync,
-// searching, completion with Recently Written To, and the sender check, with the
-// server's wire shapes, checks and codes (a subset). Every person's contacts and
+// The fake server's contacts (rounds one to three): address books, the contacts sync,
+// searching, completion with Recently Written To, the sender check, changes, and lists
+// (read-only, used as recipients), with the server's wire shapes, checks and codes (a
+// subset). Every person's contacts and
 // recents are their own, as on the server; another person's id is a 404.
 //
 // The people below are fictional (example.test).
@@ -20,6 +21,8 @@ import { safeFileName } from "../mail/saveFile.ts";
 import type {
   AddressBookWire,
   CompletionContactWire,
+  CompletionListWire,
+  ContactListWire,
   ContactCardWire,
   ContactFieldsWire,
   ContactLabelWire,
@@ -27,6 +30,7 @@ import type {
   ContactsSyncWire,
   ContactSummaryWire,
   RecentAddressWire,
+  RecipientsWire,
   SenderMatchWire,
 } from "./types.ts";
 
@@ -64,6 +68,14 @@ export const CONTACTS_LIMITS = {
   senders: 200,
   senderChars: 320,
   recent: 500,
+  /** Contacts and lists of one recipients request. */
+  recipientIds: 500,
+  /** Addresses one recipients request answers with. */
+  recipients: 1000,
+  /** Members of one list read (`vcard::MAX_MEMBERS`); the rest are counted as `more`. */
+  listMembers: 1000,
+  /** List members one recipients request looks at in all (`MAX_RECIPIENT_MEMBER_ROWS`). */
+  recipientMemberRows: 5000,
 } as const;
 
 /** A 1×1 PNG (grey), for the contact with a photo. */
@@ -80,7 +92,16 @@ interface FakeCard {
   card: ContactCardWire;
   /** Its version on the server (the etag is `"e{version}"`). */
   version?: number;
+  /** Its `UID` (members name people by it). */
+  uid?: string;
+  /** A list (a vCard of kind `group`): its members, each once, in the card's order. */
+  members?: FakeMember[];
 }
+
+/** A list member: a card's `UID`, a plain address (`mailto:`), or one that cannot be used. */
+export type FakeMember = { uid: string } | { address: string } | { unusable: true };
+
+const isList = (c: FakeCard): boolean => c.members !== undefined;
 
 /** A deleted card's copy under Recently Deleted. */
 interface DeletedCopy {
@@ -147,6 +168,7 @@ export function fakeAddressCards(): { books: AddressBookWire[]; cards: FakeCard[
     {
       id: "c1",
       bookId: "b1",
+      uid: "mira-okafor",
       card: card({
         formattedName: "Mira Okafor",
         name: named("Mira", "Okafor"),
@@ -180,6 +202,7 @@ export function fakeAddressCards(): { books: AddressBookWire[]; cards: FakeCard[
     {
       id: "c2",
       bookId: "b1",
+      uid: "daniel-berg",
       card: card({
         formattedName: "Daniel Berg",
         name: named("Daniel", "Berg"),
@@ -213,6 +236,7 @@ export function fakeAddressCards(): { books: AddressBookWire[]; cards: FakeCard[
     {
       id: "c5",
       bookId: "b1",
+      uid: "example-accounting",
       card: card({
         formattedName: "Example Accounting",
         company: "Example Accounting",
@@ -239,6 +263,34 @@ export function fakeAddressCards(): { books: AddressBookWire[]; cards: FakeCard[
     },
   ];
   return { books, cards };
+}
+
+/**
+ * The fictional lists: "Design Team" (Mira, Daniel, a plain address, and a card that was
+ * deleted) in Personal, and "Book Club" (Mira, Example Accounting) also in Personal. Kept
+ * apart from the people so the round-one counts stay as they were: tests ask for them with
+ * `FakeContacts.withLists` (the development server does too).
+ */
+export function fakeLists(): FakeCard[] {
+  return [
+    {
+      id: "l1",
+      bookId: "b1",
+      card: card({ formattedName: "Design Team", version: "4.0" }),
+      members: [
+        { uid: "mira-okafor" },
+        { uid: "daniel-berg" },
+        { address: "studio@okafor.example.test" },
+        { uid: "left-the-team" },
+      ],
+    },
+    {
+      id: "l2",
+      bookId: "b1",
+      card: card({ formattedName: "Book Club" }),
+      members: [{ uid: "mira-okafor" }, { uid: "example-accounting" }],
+    },
+  ];
 }
 
 /** One person's contacts, as the server keeps them per owner. */
@@ -301,6 +353,8 @@ export class FakeContacts {
   forbidden = false;
   /** Tests: syncs found nothing at all (no books, as for a server without contacts). */
   empty = false;
+  /** The first sync also finds the lists of `fakeLists` (the development server's seed). */
+  withLists = false;
   /** Tests: requests that were throttled (`429 rate_limited`) next, one per request. */
   throttleNext = 0;
   /**
@@ -365,6 +419,25 @@ export class FakeContacts {
   }
 
   /**
+   * Tests: adds a list to the person's first address book (after a sync): members by `UID`
+   * (`{ uid }`), plain addresses (`{ address }`) or unusable ones, each once, any number (past
+   * 1,000 they are counted as `more`, as the engine does). `uid` is the list's own `UID`.
+   */
+  addList(owner: string, name: string, members: FakeMember[], uid?: string): string {
+    const of = this.of(owner);
+    const id = `l${String(100 + of.cards.length)}`;
+    of.cards.push({
+      id,
+      bookId: of.books[0]?.id ?? "b1",
+      card: card({ formattedName: name, version: "4.0" }),
+      members,
+      ...(uid === undefined ? {} : { uid }),
+    });
+    this.recount(of);
+    return id;
+  }
+
+  /**
    * Tests: background sync starts a contacts sync of the person's account (it runs until
    * asked about `runningPolls` times, or while `holdRunning`).
    */
@@ -384,7 +457,7 @@ export class FakeContacts {
     if (of.books.length === 0) {
       const seed = fakeAddressCards();
       of.books = seed.books;
-      of.cards = seed.cards;
+      of.cards = this.withLists ? [...seed.cards, ...fakeLists()] : seed.cards;
     }
     for (const b of of.books) b.lastSyncedAt = at;
     of.sync = {
@@ -453,7 +526,7 @@ export class FakeContacts {
       if (of.books.length === 0) {
         const seed = fakeAddressCards();
         of.books = seed.books;
-        of.cards = seed.cards;
+        of.cards = this.withLists ? [...seed.cards, ...fakeLists()] : seed.cards;
       }
       for (const b of of.books) b.lastSyncedAt = now;
       done.complete = true;
@@ -546,6 +619,7 @@ export class FakeContacts {
     if (path === "POST contacts/complete") return this.complete(of, body);
     if (path === "POST contacts/senders") return this.senders(of, body);
     if (path === "POST contacts/recent/forget") return this.forget(of, body);
+    if (path === "POST contacts/recipients") return this.recipients(of, body);
     if (path === "GET contacts/deleted") return this.deletedList(of);
     if (path === "POST contacts/delete") return this.remove(of, body);
     if (path === "POST contacts/deleted/restore") return this.restore(of, body);
@@ -567,11 +641,13 @@ export class FakeContacts {
   /** `ContactView` with the version and whether WeMailIt may change the card. */
   private contactView(of: ContactsOf, c: FakeCard) {
     const book = of.books.find((b) => b.id === c.bookId);
-    const notEditable = book?.readOnly
-      ? "read_only_book"
-      : c.card.version !== "3.0" && c.card.version !== "4.0"
-        ? "old_version"
-        : null;
+    const notEditable = isList(c)
+      ? "list"
+      : book?.readOnly
+        ? "read_only_book"
+        : c.card.version !== "3.0" && c.card.version !== "4.0"
+          ? "old_version"
+          : null;
     return {
       summary: this.summary(of, c, "first_name"),
       bookName: book?.name ?? "",
@@ -583,7 +659,57 @@ export class FakeContacts {
       // The editor's values as the server reads them from the stored card.
       fields: notEditable === null ? fieldsOfFakeCard(c.card) : null,
       lockedFields: notEditable === null ? lockedOf(c.card) : [],
+      list: isList(c) ? this.listOf(of, c).list : null,
     };
+  }
+
+  /**
+   * A list's members as the engine finds them, in the list's own book only, reading at most
+   * `budget` of them (the first 1,000; the rest are `more`): a `UID` named by exactly one card
+   * (a list: `nested`; none or two: not found); a plain address, the one person of the book
+   * with it when there is exactly one. Also says how many were read.
+   */
+  private listOf(
+    of: ContactsOf,
+    list: FakeCard,
+    budget: number = CONTACTS_LIMITS.listMembers,
+  ): { list: ContactListWire; read: number } {
+    const all = list.members ?? [];
+    const stored = all.slice(0, CONTACTS_LIMITS.listMembers);
+    const read = stored.slice(0, Math.max(0, budget));
+    const out: ContactListWire = {
+      members: [],
+      notFound: 0,
+      nested: 0,
+      more: all.length - stored.length,
+    };
+    const inBook = of.cards.filter((p) => p.bookId === list.bookId);
+    for (const m of read) {
+      if ("address" in m) {
+        const key = addressKey(m.address);
+        const people = inBook.filter(
+          (p) => !isList(p) && p.card.emails.some((e) => addressKey(e.address) === key),
+        );
+        const person = people.length === 1 ? people[0] : undefined;
+        out.members.push(
+          person
+            ? { contactId: person.id, name: person.card.formattedName, address: m.address }
+            : { contactId: null, name: "", address: m.address },
+        );
+      } else if ("uid" in m) {
+        const named = inBook.filter((p) => p.uid === m.uid);
+        const found = named.length === 1 ? named[0] : undefined;
+        if (found === undefined) out.notFound += 1;
+        else if (isList(found)) out.nested += 1;
+        else
+          out.members.push({
+            contactId: found.id,
+            name: found.card.formattedName,
+            address: found.card.emails[0]?.address ?? null,
+          });
+      } else out.notFound += 1;
+    }
+    return { list: out, read: read.length };
   }
 
   private static etag(c: FakeCard): string {
@@ -642,6 +768,7 @@ export class FakeContacts {
     if (!base || !next) return err(400, "invalid_body", "The request body is not valid.");
     // Read-only first; then the checks (against the stored card, never `base`); then the
     // other reasons a card is not changed.
+    if (isList(c)) return refused();
     const book = of.books.find((b) => b.id === c.bookId);
     if (book?.readOnly ?? true) return refused();
     const stored = fieldsOfFakeCard(c.card);
@@ -725,7 +852,7 @@ export class FakeContacts {
       return err(400, "invalid_body", "The request body is not valid.");
     const book = of.books.find((b) => b.id === body.bookId);
     if (!book) return err(404, "not_found", "Not found.");
-    if (book.readOnly) return refused();
+    if (isList(c) || book.readOnly) return refused();
     const down = this.unreachable();
     if (down) return down;
     const copy: FakeCard = {
@@ -759,6 +886,7 @@ export class FakeContacts {
     const found = ids.map((id) => of.cards.find((c) => c.id === id));
     if (found.some((c) => c === undefined)) return err(404, "not_found", "Not found.");
     const cards = found as FakeCard[];
+    if (cards.some(isList)) return refused();
     if (cards.some((c) => of.books.find((b) => b.id === c.bookId)?.readOnly ?? true))
       return refused();
     const down = this.unreachable();
@@ -871,19 +999,23 @@ export class FakeContacts {
       email: c.card.emails[0]?.address ?? null,
       company: c.card.company,
       readOnly: book?.readOnly ?? true,
+      list: isList(c),
+      members: c.members?.length ?? 0,
     };
   }
 
   private query(of: ContactsOf, body: unknown): Answer {
-    const known = ["q", "accountId", "bookId", "sort", "offset", "limit"];
+    const known = ["show", "q", "accountId", "bookId", "sort", "offset", "limit"];
     if (!isObject(body) || Object.keys(body).some((k) => !known.includes(k)))
       return err(400, "invalid_body", "The request body is not valid.");
     const q = body.q ?? "";
+    const show = body.show ?? "all";
     const sort = body.sort ?? "first_name";
     const offset = body.offset ?? 0;
     const limit = body.limit ?? CONTACTS_LIMITS.defaultPage;
     if (
       typeof q !== "string" ||
+      (show !== "all" && show !== "people" && show !== "lists") ||
       (sort !== "first_name" && sort !== "last_name") ||
       typeof offset !== "number" ||
       typeof limit !== "number"
@@ -898,6 +1030,7 @@ export class FakeContacts {
       if (body.accountId !== "a1") return err(404, "not_found", "Not found.");
     const matching = of.cards
       .filter((c) => body.bookId === undefined || c.bookId === body.bookId)
+      .filter((c) => show === "all" || (show === "lists") === isList(c))
       .filter((c) => {
         if (fold(q) === "") return true;
         const hay = [
@@ -931,12 +1064,13 @@ export class FakeContacts {
     const limit = body.limit ?? CONTACTS_LIMITS.defaultCompletions;
     if (!Number.isInteger(limit) || limit < 1 || limit > CONTACTS_LIMITS.completions)
       return fields("limit", "invalid", "Use a whole number from 1 to 10.");
-    if (fold(q) === "") return ok({ contacts: [], recent: [] });
+    if (fold(q) === "") return ok({ contacts: [], lists: [], recent: [] });
     const sentAt = (address: string) =>
       of.recent.find((r) => addressKey(r.address) === addressKey(address))?.lastSentAt ?? null;
     const seen = new Set<string>();
     const contacts: CompletionContactWire[] = [];
     for (const c of of.cards) {
+      if (isList(c)) continue;
       const byName = wordsStart(`${c.card.formattedName} ${c.card.company}`, q);
       for (const e of c.card.emails) {
         const key = addressKey(e.address);
@@ -964,7 +1098,17 @@ export class FakeContacts {
       .filter((r) => !everyContactAddress.has(addressKey(r.address)))
       .filter((r) => wordsStart(`${r.name ?? ""} ${r.address}`, q))
       .slice(0, limit);
-    return ok({ contacts: contacts.slice(0, limit), recent });
+    const lists: CompletionListWire[] = of.cards
+      .filter((c) => isList(c) && wordsStart(c.card.formattedName, q))
+      .sort((a, b) => fold(a.card.formattedName).localeCompare(fold(b.card.formattedName)))
+      .slice(0, limit)
+      .map((c) => ({
+        contactId: c.id,
+        name: c.card.formattedName,
+        members: c.members?.length ?? 0,
+        bookName: of.books.find((b) => b.id === c.bookId)?.name ?? "",
+      }));
+    return ok({ contacts: contacts.slice(0, limit), lists, recent });
   }
 
   private senders(of: ContactsOf, body: unknown): Answer {
@@ -988,11 +1132,15 @@ export class FakeContacts {
       )
         return fields("senders", "too_long", "Use at most 320 characters per address and name.");
       const key = addressKey(s.address);
-      const saved = of.cards.find((c) => c.card.emails.some((e) => addressKey(e.address) === key));
+      const saved = of.cards.find(
+        (c) => !isList(c) && c.card.emails.some((e) => addressKey(e.address) === key),
+      );
       const bookName = (c: FakeCard) => of.books.find((b) => b.id === c.bookId)?.name ?? "";
       let nameClash: SenderMatchWire["nameClash"] = null;
       if (!saved && name !== null && nameKey(name) !== "") {
-        const clash = of.cards.find((c) => nameKey(c.card.formattedName) === nameKey(name));
+        const clash = of.cards.find(
+          (c) => !isList(c) && nameKey(c.card.formattedName) === nameKey(name),
+        );
         if (clash)
           nameClash = {
             contactId: clash.id,
@@ -1014,6 +1162,77 @@ export class FakeContacts {
       });
     }
     return ok({ senders: out });
+  }
+
+  /**
+   * `POST /mail/contacts/recipients`, checked in the server's order: the body's shape
+   * (400), 1 to 500 ids (422), every id the person's (404 for the whole request), then each
+   * person's first address and every list member, each address once. As the engine: each
+   * list gives at most its first 1,000 members (the rest counted in `more`), and the request
+   * stops (`truncated`) only at 1,000 addresses or 5,000 list members looked at in all.
+   */
+  private recipients(of: ContactsOf, body: unknown): Answer {
+    if (
+      !isObject(body) ||
+      !Array.isArray(body.ids) ||
+      Object.keys(body).length !== 1 ||
+      !body.ids.every((i) => typeof i === "string")
+    )
+      return err(400, "invalid_body", "The request body is not valid.");
+    const ids = body.ids;
+    if (ids.length === 0) return fields("ids", "required", "Choose 1 to 500 contacts.");
+    if (ids.length > CONTACTS_LIMITS.recipientIds)
+      return fields("ids", "too_many", "Choose 1 to 500 contacts.");
+    const found = [...new Set(ids)].map((id) => of.cards.find((c) => c.id === id));
+    if (found.some((c) => c === undefined)) return err(404, "not_found", "Not found.");
+    const out: RecipientsWire = {
+      recipients: [],
+      withoutAddress: 0,
+      notFound: 0,
+      nested: 0,
+      more: 0,
+      truncated: false,
+    };
+    const seen = new Set<string>();
+    /** Adds an address (once); false when 1,000 are reached (stop). */
+    const add = (name: string, address: string): boolean => {
+      if (seen.has(addressKey(address))) return true;
+      if (out.recipients.length >= CONTACTS_LIMITS.recipients) {
+        out.truncated = true;
+        return false;
+      }
+      seen.add(addressKey(address));
+      out.recipients.push({ name, address });
+      return true;
+    };
+    let budget: number = CONTACTS_LIMITS.recipientMemberRows;
+    ids: for (const c of found as FakeCard[]) {
+      if (!isList(c)) {
+        const address = c.card.emails[0]?.address;
+        if (address === undefined) out.withoutAddress += 1;
+        else if (!add(c.card.formattedName, address)) break;
+        continue;
+      }
+      const stored = Math.min((c.members ?? []).length, CONTACTS_LIMITS.listMembers);
+      if (budget === 0 && stored > 0) {
+        out.truncated = true;
+        break;
+      }
+      const { list, read } = this.listOf(of, c, budget);
+      budget -= read;
+      out.notFound += list.notFound;
+      out.nested += list.nested;
+      out.more += list.more;
+      for (const m of list.members) {
+        if (m.address === null) out.withoutAddress += 1;
+        else if (!add(m.name, m.address)) break ids;
+      }
+      if (read < stored) {
+        out.truncated = true;
+        break;
+      }
+    }
+    return ok(out);
   }
 
   private forget(of: ContactsOf, body: unknown): Answer {

@@ -136,6 +136,8 @@ fn unkept_card(
             email: row.first_email,
             company: row.company,
             read_only: book.public.read_only,
+            list: row.is_group,
+            members: row.member_count,
         },
         book_name: crate::contacts::book_name(
             book.public.display_name.as_deref(),
@@ -145,6 +147,7 @@ fn unkept_card(
         revision: None,
         editable: Err(NotEditable::NotKept),
         fields: None,
+        list: None,
     }
 }
 
@@ -446,6 +449,9 @@ impl Scope {
         fields: ContactFields,
     ) -> Result<ContactWrite> {
         let c = self.writable(id).await?;
+        if c.list {
+            return Err(refused(NotEditable::List));
+        }
         if c.read_only {
             return Err(refused(NotEditable::ReadOnlyBook));
         }
@@ -528,6 +534,9 @@ impl Scope {
     ) -> Result<ContactWrite> {
         let source = self.writable(id).await?;
         let target = self.contacts_book(book).await?;
+        if source.list {
+            return Err(refused(NotEditable::List));
+        }
         if target.public.read_only {
             return Err(refused(NotEditable::ReadOnlyBook));
         }
@@ -580,6 +589,9 @@ impl Scope {
         let mut contacts = Vec::with_capacity(unique.len());
         for id in &unique {
             contacts.push(self.writable(*id).await?);
+        }
+        if contacts.iter().any(|c| c.list) {
+            return Err(refused(NotEditable::List));
         }
         if contacts.iter().any(|c| c.read_only) {
             return Err(refused(NotEditable::ReadOnlyBook));

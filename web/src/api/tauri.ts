@@ -326,6 +326,10 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_contacts_forget_recent", () => ({ request }));
   }
 
+  contactRecipients(request: { ids: string[] }): Promise<Reply> {
+    return this.call("mail_contacts_recipients", () => ({ request: { ids: request.ids.map(id) } }));
+  }
+
   createContact(bookId: string, request: { fields: ContactFieldsWire }): Promise<Reply> {
     return this.call("mail_contact_create", () => ({
       bookId: id(bookId),

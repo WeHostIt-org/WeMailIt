@@ -26,11 +26,19 @@ import {
   type ContactSaveWire,
   type ContactsExportTarget,
   type ContactsSyncWire,
+  type ContactShow,
   type ContactSort,
   type ContactSummaryWire,
   type ContactWire,
   type DeletedContactWire,
 } from "../api/types.ts";
+import {
+  addedText,
+  anyLeftOut,
+  lookupFailure,
+  type MergeCounts,
+  recipientsOf,
+} from "../compose/listRecipients.ts";
 import { isTauri } from "../engine.ts";
 import { useBackStep } from "../layout/hooks.ts";
 import { forgetSenderFacts } from "../mail/senderFacts.ts";
@@ -53,11 +61,15 @@ import {
 import { ContactEditor, type BookChoice } from "./ContactEditor.tsx";
 import type { ContactPrefill, ContactsClient, ContactsDraft } from "./contactsClient.ts";
 import { defaultBook, plural, syncedAt, syncProblem, triedText } from "./contactsModel.ts";
+import { ListCard } from "./ListCard.tsx";
 import { MoreMenu } from "./MoreMenu.tsx";
 import "./contacts.css";
 
 /** Contacts shown per page of the list (more with Show More). */
 export const CONTACTS_PAGE = 200;
+/** At most this many chosen contacts and lists start one new message (the server's limit). */
+export const MAIL_MAX = 500;
+const mailTooManyText = `A new message can be started from at most ${String(MAIL_MAX)} chosen contacts and lists. Choose fewer, or write to a list instead.`;
 /** Opening Contacts starts a sync by itself only when the last one is older than this. */
 export const SYNC_AFTER_MS = 15 * 60_000;
 /** A running sync is asked about this often… */
@@ -86,7 +98,11 @@ export interface ContactsViewProps {
   create?: { prefill: ContactPrefill; n: number } | null | undefined;
   /** New Message is possible (a mail account to send from). */
   canMail: boolean;
-  onNewMessage: (to: Recipient[]) => void;
+  /**
+   * Adds to the New Message's To. Returns what it added and left out (already on the
+   * message, the person's own address, past the recipient limit); undefined: all added.
+   */
+  onNewMessage: (to: Recipient[]) => MergeCounts | undefined;
   online: boolean;
   /** Shown (false: kept in the page while another module is shown). */
   visible?: boolean;
@@ -190,6 +206,7 @@ interface Listed {
   key: string;
   q: string;
   book: string;
+  show: ContactShow;
   sort: ContactSort;
   page: ContactPageWire;
 }
@@ -197,6 +214,7 @@ interface Listed {
 /** What survives the window being closed and opened again (Settings and back). */
 interface Remembered {
   book: string;
+  show: ContactShow;
   text: string;
   openId: string | null;
   shownN: number;
@@ -210,7 +228,7 @@ const remembered = new WeakMap<ContactsClient, Remembered>();
 function rememberedOf(client: ContactsClient): Remembered {
   let m = remembered.get(client);
   if (!m) {
-    m = { book: "all", text: "", openId: null, shownN: 0, createdN: 0, scrollTop: 0 };
+    m = { book: "all", show: "all", text: "", openId: null, shownN: 0, createdN: 0, scrollTop: 0 };
     remembered.set(client, m);
   }
   return m;
@@ -250,6 +268,8 @@ function lastTryOf(a: AccountRow): number | null {
 /** The name a row shows, and its second line without repeating it. */
 function rowText(c: ContactSummaryWire): { name: string; sub: string } {
   const name = c.listedName || c.name || c.email || c.company || "No Name";
+  // A list's second line is how many members it has (view 4).
+  if (c.list) return { name, sub: plural(c.members, "Member", "Members") };
   const company = c.company.trim();
   const showCompany = company !== "" && company !== name.trim() && company !== c.name.trim();
   const sub = [c.email && c.email !== name ? c.email : "", showCompany ? company : ""]
@@ -295,6 +315,10 @@ export function ContactsView({
   const [text, setText] = useState(memory.text);
   const [q, setQ] = useState(memory.text);
   const [sort, setSortState] = useState<ContactSort>(storedSort);
+  // Round three: people and lists, people only, or lists only.
+  const [showKind, setShowKind] = useState<ContactShow>(memory.show);
+  // New Message To List (or to chosen rows with lists) is asking for the members.
+  const [mailBusy, setMailBusy] = useState(false);
   const [listRev, setListRev] = useState(0);
   const [listed, setListed] = useState<Listed | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -549,15 +573,16 @@ export function ContactsView({
   }, [text, q, searchDelayMs]);
 
   const anyBooks = accounts.some((a) => a.books.length > 0);
-  const listKey = `${q.trim()}\n${book}\n${sort}\n${String(listRev)}`;
+  const listKey = `${q.trim()}\n${book}\n${showKind}\n${sort}\n${String(listRev)}`;
   useEffect(() => {
     if (!anyBooks || book === DELETED_BOOK) return;
     let live = true;
-    const query = { q: q.trim(), book, sort };
+    const query = { q: q.trim(), book, show: showKind, sort };
     client
       .queryContacts({
         ...(query.q === "" ? {} : { q: query.q }),
         ...(query.book === "all" ? {} : { bookId: query.book }),
+        ...(query.show === "all" ? {} : { show: query.show }),
         sort: query.sort,
         offset: 0,
         limit: CONTACTS_PAGE,
@@ -575,7 +600,7 @@ export function ContactsView({
     return () => {
       live = false;
     };
-  }, [client, q, book, sort, listKey, anyBooks]);
+  }, [client, q, book, showKind, sort, listKey, anyBooks]);
 
   // Recently Deleted (its count in the left pane, its list when chosen).
   useEffect(() => {
@@ -612,6 +637,7 @@ export function ContactsView({
       .queryContacts({
         ...(from.q === "" ? {} : { q: from.q }),
         ...(from.book === "all" ? {} : { bookId: from.book }),
+        ...(from.show === "all" ? {} : { show: from.show }),
         sort: from.sort,
         offset,
         limit: CONTACTS_PAGE,
@@ -682,6 +708,7 @@ export function ContactsView({
   useEffect(() => {
     const m = rememberedOf(client);
     m.book = book;
+    m.show = showKind;
     m.text = text;
     // (A contact not kept here, "", cannot be shown again after the window closes.)
     m.openId = openId === "" ? null : openId;
@@ -838,7 +865,7 @@ export function ContactsView({
     if (key === "Delete" && !ctrl && !e.altKey) {
       e.preventDefault();
       const list = choosing ? sel : [c];
-      if (!blocked && list.every((x) => !x.readOnly)) askDelete(list);
+      if (!blocked && list.every((x) => !x.readOnly && !x.list)) askDelete(list);
       return;
     }
     if (key === "Enter" && !phone && !choosing && contact?.summary.id === c.id) {
@@ -853,11 +880,60 @@ export function ContactsView({
     }
   };
 
+  /**
+   * A new message to contacts and lists: lists become their members (asked of the server,
+   * looked up in each list's own address book), each address once. What was left out is
+   * said in the note at the bottom and to screen readers.
+   */
+  const mailTo = async (chosen: ContactSummaryWire[], label: string) => {
+    // Stopped here, before any request: the server takes at most this many.
+    if (chosen.length > MAIL_MAX) {
+      say(mailTooManyText);
+      return;
+    }
+    let to: Recipient[];
+    let server = { withoutAddress: 0, notFound: 0, nested: 0, more: 0, truncated: false };
+    if (!chosen.some((c) => c.list)) {
+      to = chosen
+        .filter((c) => c.email)
+        .map((c) => ({ ...(c.name ? { name: c.name } : {}), address: c.email ?? "" }));
+      if (to.length === 0) return;
+      server = { ...server, withoutAddress: chosen.length - to.length };
+    } else {
+      if (mailBusy) return;
+      setMailBusy(true);
+      try {
+        const r = await client.contactRecipients(chosen.map((c) => c.id));
+        if (!alive.current) return;
+        if (r.recipients.length === 0) {
+          say(`${label}: no member has an email address, so there is no one to write to.`);
+          return;
+        }
+        to = recipientsOf(r);
+        server = r;
+      } catch (e) {
+        if (alive.current) say(`${label} could not be written to: ${lookupFailure(e)}`);
+        return;
+      } finally {
+        if (alive.current) setMailBusy(false);
+      }
+    }
+    // The New Message's own rules: not twice, never the person's own address, the limit.
+    const merged = onNewMessage(to) ?? { added: to.length, present: 0, mine: 0, overLimit: 0 };
+    const left = {
+      ...merged,
+      withoutAddress: server.withoutAddress,
+      notFound: server.notFound,
+      nested: server.nested,
+      more: server.more,
+      truncated: server.truncated,
+    };
+    const text = addedText(label, merged.added, left);
+    setLive(text);
+    if (anyLeftOut(left)) say(text);
+  };
   const mailChosen = () => {
-    const to = sel
-      .filter((c) => c.email)
-      .map((c) => ({ ...(c.name ? { name: c.name } : {}), address: c.email ?? "" }));
-    if (to.length > 0) onNewMessage(to);
+    void mailTo(sel, plural(sel.length, "chosen contact", "chosen contacts"));
   };
 
   // ---------------------------------------------------------------- round two: changes
@@ -1311,6 +1387,7 @@ export function ContactsView({
     try {
       const all = await client.queryContacts({
         ...(query === "" ? {} : { q: query }),
+        ...(showKind === "all" ? {} : { show: showKind }),
         sort,
         offset: 0,
         limit: EXPORT_MAX,
@@ -1516,12 +1593,15 @@ export function ContactsView({
     <SyncBanners accounts={accounts} syncs={syncs} online={online} error={syncError} />
   );
 
-  const withMail = sel.filter((c) => c.email).length;
-  const deleteBlocked = sel.some((c) => c.readOnly)
-    ? "Some Are In Read-Only Address Books"
-    : sel.length > 100
-      ? "At Most 100 At A Time"
-      : blocked;
+  // A list counts as one: its members are added when the message opens (view 4).
+  const withMail = sel.filter((c) => c.email || c.list).length;
+  const deleteBlocked = sel.some((c) => c.list)
+    ? "Lists Are Read-Only In This Version"
+    : sel.some((c) => c.readOnly)
+      ? "Some Are In Read-Only Address Books"
+      : sel.length > 100
+        ? "At Most 100 At A Time"
+        : blocked;
   const listMenu = (
     <MoreMenu
       label="More List Actions"
@@ -1554,8 +1634,8 @@ export function ContactsView({
     <div className="c-choose" role="region" aria-label="Chosen Contacts">
       <span className="c-choose-count">{sel.length} Chosen</span>
       {canMail && withMail > 0 && (
-        <button type="button" className="btn btn-ghost" onClick={mailChosen}>
-          <Icon name="mail" size="sm" />
+        <button type="button" className="btn btn-ghost" disabled={mailBusy} onClick={mailChosen}>
+          <Icon name={mailBusy ? "loader" : "mail"} size="sm" />
           New Message
         </button>
       )}
@@ -1677,6 +1757,29 @@ export function ContactsView({
           <Icon name="sort" size="sm" />
           Sort: {sort === "first_name" ? "First Name" : "Last Name"}
         </button>
+        <div className="segmented c-show" role="group" aria-label="Show">
+          {(
+            [
+              ["all", "All"],
+              ["people", "People"],
+              ["lists", "Lists"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={showKind === value}
+              onClick={() => {
+                guard(() => {
+                  setShowKind(value);
+                  setSel([]);
+                });
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         {!phone && syncButton}
         {!phone && listMenu}
       </div>
@@ -1701,6 +1804,7 @@ export function ContactsView({
           page={page}
           error={listError}
           q={listed?.q ?? q.trim()}
+          show={listed?.show ?? showKind}
           title={title}
           inBook={bookInfo !== null}
           openId={openId}
@@ -1807,9 +1911,15 @@ export function ContactsView({
           <div className="c-card-scroll">
             <header className="c-card-head">
               <span className="c-stack" aria-hidden="true">
-                {sel.slice(0, 4).map((c) => (
-                  <ContactPicture key={c.id} name={c.name || c.email || ""} size="md" />
-                ))}
+                {sel.slice(0, 4).map((c) =>
+                  c.list ? (
+                    <span key={c.id} className="avatar c-avatar c-list-avatar">
+                      <Icon name="list" size="sm" />
+                    </span>
+                  ) : (
+                    <ContactPicture key={c.id} name={c.name || c.email || ""} size="md" />
+                  ),
+                )}
               </span>
               <div className="c-card-id">
                 <h2 className="c-card-name" id={`${listHeadingId}-several`} tabIndex={-1}>
@@ -1826,8 +1936,13 @@ export function ContactsView({
             </header>
             <div className="c-card-acts">
               {canMail && withMail > 0 && (
-                <button type="button" className="btn btn-primary" onClick={mailChosen}>
-                  <Icon name="mail" size="sm" />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={mailBusy}
+                  onClick={mailChosen}
+                >
+                  <Icon name={mailBusy ? "loader" : "mail"} size="sm" />
                   New Message To All {withMail}
                 </button>
               )}
@@ -1857,11 +1972,24 @@ export function ContactsView({
             </div>
             {deleteBlocked && (
               <p className="c-help" id={`${listHeadingId}-delwhy`}>
-                {deleteBlocked === "Some Are In Read-Only Address Books"
-                  ? "Some chosen contacts are in address books shared with you, which only their owner can change."
-                  : deleteBlocked === "Needs A Connection"
-                    ? "Deleting needs a connection to the mail server."
-                    : "Delete at most 100 contacts at a time."}
+                {deleteBlocked === "Lists Are Read-Only In This Version"
+                  ? "Lists are read-only in this version: change them in SOGo. Choose people only to delete them."
+                  : deleteBlocked === "Some Are In Read-Only Address Books"
+                    ? "Some chosen contacts are in address books shared with you, which only their owner can change."
+                    : deleteBlocked === "Needs A Connection"
+                      ? "Deleting needs a connection to the mail server."
+                      : "Delete at most 100 contacts at a time."}
+              </p>
+            )}
+            {sel.some((c) => c.list) && canMail && (
+              <p className="c-help">
+                Lists are written to as their members: each address once on the message, and never
+                your own.
+              </p>
+            )}
+            {sel.length > MAIL_MAX && canMail && withMail > 0 && (
+              <p className="c-help" role="note">
+                {mailTooManyText}
               </p>
             )}
             {withMail < sel.length && (
@@ -1872,6 +2000,29 @@ export function ContactsView({
             )}
           </div>
         </article>
+      );
+    if (openId !== null && contact && contact.summary.id === openId && contact.summary.list)
+      return (
+        <ListCard
+          contact={contact}
+          phone={phone}
+          accountEmail={openBook?.email ?? ""}
+          canMail={canMail}
+          mailBusy={mailBusy}
+          onMailList={() => {
+            void mailTo([contact.summary], contact.summary.name || "The list");
+          }}
+          onOpenMember={(id) => {
+            guard(() => {
+              setSel([]);
+              setOpenId(id);
+              setFocusId(id);
+              anchor.current = id;
+            });
+          }}
+          onCopy={copy}
+          onBack={closePhoneCard}
+        />
       );
     if (openId !== null && contact && contact.summary.id === openId)
       return (
@@ -2230,7 +2381,9 @@ function DeletedList({
             <li key={d.id} className="c-del-row">
               <ContactPicture name={name} size="md" />
               <span className="c-row-main">
-                <span className="c-row-name">{name}</span>
+                <span className="c-row-name">
+                  <span className="c-row-name-text">{name}</span>
+                </span>
                 <span className="c-row-sub">
                   {[d.email ?? "", `From ${d.bookName}`, emailOf(d.account)]
                     .filter(Boolean)
@@ -2331,6 +2484,7 @@ function ContactList({
   page,
   error,
   q,
+  show,
   title,
   inBook,
   openId,
@@ -2356,6 +2510,7 @@ function ContactList({
   page: ContactPageWire | null;
   error: string | null;
   q: string;
+  show: ContactShow;
   title: string;
   inBook: boolean;
   openId: string | null;
@@ -2424,6 +2579,12 @@ function ContactList({
               </button>
             )}
           </EmptyBox>
+        ) : show === "lists" ? (
+          <EmptyBox
+            icon="list"
+            title="No Lists Here"
+            text="Lists are made in SOGo for now; WeMailIt shows them and sends to them."
+          />
         ) : (
           <EmptyBox
             icon="contacts"
@@ -2510,9 +2671,22 @@ function ContactList({
                     <span className="c-check" aria-hidden="true">
                       <Icon name="check" size="sm" />
                     </span>
-                    <ContactPicture name={c.name || c.email || c.company} size="md" />
+                    {c.list ? (
+                      <span className="avatar c-avatar c-list-avatar" aria-hidden="true">
+                        <Icon name="list" size="sm" />
+                      </span>
+                    ) : (
+                      <ContactPicture name={c.name || c.email || c.company} size="md" />
+                    )}
                     <span className="c-row-main">
-                      <span className="c-row-name">{name}</span>
+                      <span className="c-row-name">
+                        <span className="c-row-name-text">{name}</span>
+                        {c.list && (
+                          <span className="tag c-tag">
+                            List<span className="visually-hidden">,</span>
+                          </span>
+                        )}
+                      </span>
                       {sub && <span className="c-row-sub">{sub}</span>}
                     </span>
                     {c.readOnly && !phone && (

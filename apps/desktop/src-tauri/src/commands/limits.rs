@@ -86,6 +86,11 @@ pub struct Policy {
     /// `mail_contacts_forget_recent`), counted before anything is looked at.
     /// Server: 300 per minute (`mail_contacts`).
     pub contacts: WindowLimit,
+    /// Contacts and lists turned into recipients
+    /// (`mail_contacts_recipients`; each may look at up to 5,000 list
+    /// members), counted before anything is looked at. Server: 60 per
+    /// minute (`mail_contacts_recipients`).
+    pub contacts_recipients: WindowLimit,
     /// Address completions (`mail_contacts_complete`). Server: 300 per
     /// minute (`mail_contacts_complete`).
     pub contacts_complete: WindowLimit,
@@ -168,6 +173,10 @@ impl Policy {
             },
             contacts: WindowLimit {
                 max: 300,
+                window: Duration::from_secs(60),
+            },
+            contacts_recipients: WindowLimit {
+                max: 60,
                 window: Duration::from_secs(60),
             },
             contacts_complete: WindowLimit {

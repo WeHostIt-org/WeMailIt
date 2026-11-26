@@ -1,7 +1,9 @@
 import { useCallback } from "react";
 
+import { sameAddress } from "../compose/addresses.ts";
 import { useCompose } from "../compose/composeApi.ts";
-import { NEW_DRAFT } from "../compose/composeState.ts";
+import { type Draft, NEW_DRAFT } from "../compose/composeState.ts";
+import { type MergeCounts, mergeMembers } from "../compose/listRecipients.ts";
 import type { DrawerButton } from "../shell/TopBar.tsx";
 import type { Recipient } from "./ContactCard.tsx";
 import type { ContactPrefill, ContactsClient, ContactsDraft } from "./contactsClient.ts";
@@ -43,20 +45,29 @@ export function ContactsWindow({
   discard?: number;
 }) {
   const compose = useCompose();
-  const { openNew, update, available } = compose;
+  const { openNew, update, available, drafts, mine, limits } = compose;
+  // The New Message's To gets the addresses not already on it (To, Cc or Bcc), never the
+  // person's own, and none past the recipient limit (when the limits are known yet); what
+  // was left out is counted for the Contacts window's note.
   const newMessage = useCallback(
-    (to: Recipient[]) => {
+    (to: Recipient[]): MergeCounts => {
+      const max = limits.status === "ready" ? limits.limits.maxRecipients : Infinity;
+      const merge = (d: Pick<Draft, "to" | "cc" | "bcc">) => {
+        const all = [...d.to, ...d.cc, ...d.bcc];
+        return mergeMembers(d.to, to, {
+          present: (a) => all.some((r) => sameAddress(r.address, a)),
+          mine,
+          room: max - all.length,
+        });
+      };
+      // Counted on the New Message as shown now; applied to it as it is when React updates.
+      const m = merge(drafts.get(NEW_DRAFT) ?? { to: [], cc: [], bcc: [] });
       openNew();
-      update(NEW_DRAFT, (d) => {
-        const have = new Set(
-          [...d.to, ...d.cc, ...d.bcc].map((r) => r.address.trim().toLowerCase()),
-        );
-        const added = to.filter((r) => !have.has(r.address.trim().toLowerCase()));
-        return { ...d, to: [...d.to, ...added] };
-      });
+      update(NEW_DRAFT, (d) => ({ ...d, to: merge(d).next }));
       onShowMail();
+      return { added: m.added, present: m.present, mine: m.mine, overLimit: m.overLimit };
     },
-    [openNew, update, onShowMail],
+    [openNew, update, onShowMail, drafts, mine, limits],
   );
   return (
     <ContactsView

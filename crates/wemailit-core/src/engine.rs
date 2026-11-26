@@ -5623,9 +5623,9 @@ owner_operations! {
     /// [`ErrorCode::Internal`] if the store fails.
     ContactsSyncOf => fn contacts_sync(account: AccountId) -> crate::contacts::ContactsSync;
 
-    /// A page of contacts (lists left out) of every account the handle sees,
-    /// of one account, or of one address book, matching the search words,
-    /// in the order asked for. Nothing is asked of a server.
+    /// A page of contacts (people, lists or both) of every account the
+    /// handle sees, of one account, or of one address book, matching the
+    /// search words, in the order asked for. Nothing is asked of a server.
     ///
     /// # Errors
     ///
@@ -5638,16 +5638,30 @@ owner_operations! {
     Contacts => fn contacts(query: crate::contacts::ContactQuery) -> crate::contacts::ContactPage;
 
     /// One contact with its card read (photo checked), or why the card
-    /// cannot be read.
+    /// cannot be read; a list with its members looked up in its own
+    /// address book.
     ///
     /// # Errors
     ///
-    /// [`ErrorCode::NotFound`] for an unknown contact (or a list),
+    /// [`ErrorCode::NotFound`] for an unknown contact,
     /// [`ErrorCode::Internal`] if the store fails.
     Contact => fn contact(contact: DavItemId) -> crate::contacts::ContactCard;
 
-    /// Address completion: contacts and Recently Written To whose words
-    /// start with the words typed, at most `limit` of each.
+    /// Contacts and lists as recipients of a new message: each person's
+    /// first address, every member of each list (looked up in the list's
+    /// own address book), each address once, at most
+    /// [`crate::contacts::MAX_RECIPIENTS`]. Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for no ids or more than
+    /// [`crate::contacts::MAX_RECIPIENT_IDS`], [`ErrorCode::NotFound`] when
+    /// any id is not a contact of the handle's (nothing is answered then),
+    /// [`ErrorCode::Internal`] if the store fails.
+    ContactRecipients => fn contact_recipients(contacts: Vec<DavItemId>) -> crate::contacts::Recipients;
+
+    /// Address completion: contacts, lists and Recently Written To whose
+    /// words start with the words typed, at most `limit` of each.
     ///
     /// # Errors
     ///

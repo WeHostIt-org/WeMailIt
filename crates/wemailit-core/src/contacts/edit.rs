@@ -960,6 +960,8 @@ pub enum NotEditable {
     /// Saved on the server but not kept here (storage limits): there is no
     /// stored version to change until the next sync.
     NotKept,
+    /// A list (`KIND:group`): lists are read-only in this version.
+    List,
 }
 
 impl NotEditable {
@@ -973,6 +975,7 @@ impl NotEditable {
             NotEditable::NoVersion => "no_version",
             NotEditable::TooLarge => "too_large",
             NotEditable::NotKept => "not_kept",
+            NotEditable::List => "list",
         }
     }
 
@@ -1001,6 +1004,9 @@ impl NotEditable {
             }
             NotEditable::NotKept => {
                 "This contact shows here after the next sync; change it then. Nothing was changed"
+            }
+            NotEditable::List => {
+                "Lists are read-only in this version: change them in SOGo. Nothing was changed"
             }
         }
     }

@@ -1,7 +1,8 @@
 //! Contacts, round one: `mail_address_books`, `mail_contacts_sync`,
 //! `mail_contacts_sync_status`, `mail_contacts_query`, `mail_contact`,
-//! `mail_contacts_complete`, `mail_contacts_senders` and
-//! `mail_contacts_forget_recent`, the local owner's read-only address books
+//! `mail_contacts_complete`, `mail_contacts_senders`,
+//! `mail_contacts_forget_recent` and (round three, lists)
+//! `mail_contacts_recipients`, the local owner's address books
 //! found and synced through the DAV base ([`wemailit_core::contacts`]). The
 //! server's `/mail/address-books`, `/mail/accounts/{accountId}/contacts/sync`
 //! and `/mail/contacts/...` routes
@@ -28,9 +29,10 @@ use wemailit_core::contacts::vcard::{
     Card, CardProblem, CardVersion, Label, LabelKind, PhotoProblem, Unreadable,
 };
 use wemailit_core::contacts::{
-    AccountBooks, Completion, ContactCard, ContactQuery, ContactSort, ContactSummary,
-    ContactsOutcome, ContactsSync, ContactsSyncState, SenderMatch, SenderQuery, MAX_COMPLETIONS,
-    MAX_CONTACTS_PAGE, MAX_QUERY_CHARS, MAX_QUERY_WORDS, MAX_SENDERS, MAX_SENDER_CHARS,
+    AccountBooks, Completion, ContactCard, ContactList, ContactQuery, ContactShow, ContactSort,
+    ContactSummary, ContactsOutcome, ContactsSync, ContactsSyncState, Recipients, SenderMatch,
+    SenderQuery, MAX_COMPLETIONS, MAX_CONTACTS_PAGE, MAX_QUERY_CHARS, MAX_QUERY_WORDS,
+    MAX_RECIPIENT_IDS, MAX_SENDERS, MAX_SENDER_CHARS,
 };
 use wemailit_core::{AccountId, DavCollectionId, DavItemId};
 
@@ -58,6 +60,7 @@ pub const CONTACTS_COMMANDS: &[&str] = &[
     "mail_contacts_complete",
     "mail_contacts_senders",
     "mail_contacts_forget_recent",
+    "mail_contacts_recipients",
 ];
 
 // ---------------------------------------------------------------------------
@@ -341,6 +344,10 @@ pub struct ContactSummaryView {
     pub company: String,
     /// Its address book is read-only on the server.
     pub read_only: bool,
+    /// A contact list, not a person (read-only in this version).
+    pub list: bool,
+    /// A list's members (0 for a person).
+    pub members: u32,
 }
 
 fn summary_view(s: ContactSummary) -> ContactSummaryView {
@@ -354,6 +361,52 @@ fn summary_view(s: ContactSummary) -> ContactSummaryView {
         email: s.email,
         company: s.company,
         read_only: s.read_only,
+        list: s.list,
+        members: s.members,
+    }
+}
+
+/// The server's `ListMemberView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListMemberView {
+    /// The member's contact id; `null` for a plain address.
+    pub contact_id: Option<String>,
+    /// The contact's name (a plain address: empty, or the name a SOGo list
+    /// saved with it).
+    pub name: String,
+    /// The address used; `null` when none.
+    pub address: Option<String>,
+}
+
+/// The server's `ListView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListView {
+    /// The members, in the list's order (at most 1,000).
+    pub members: Vec<ListMemberView>,
+    /// Members not found in the list's address book.
+    pub not_found: u32,
+    /// Members that are lists themselves (not expanded).
+    pub nested: u32,
+    /// Members past the first 1,000.
+    pub more: u32,
+}
+
+fn list_view(l: ContactList) -> ListView {
+    ListView {
+        members: l
+            .members
+            .into_iter()
+            .map(|m| ListMemberView {
+                contact_id: m.contact.map(|id| id.0.to_string()),
+                name: m.name,
+                address: m.address,
+            })
+            .collect(),
+        not_found: l.not_found,
+        nested: l.nested,
+        more: l.more,
     }
 }
 
@@ -608,13 +661,15 @@ pub struct ContactView {
     /// WeMailIt can change this card.
     pub editable: bool,
     /// Why not: `read_only_book`, `unreadable`, `old_version`,
-    /// `undecodable`, `no_version`, `too_large` or `not_kept`.
+    /// `undecodable`, `no_version`, `too_large`, `not_kept` or `list`.
     pub not_editable: Option<String>,
     /// What the editor starts from (`null` when not editable): sent back
     /// unchanged as `base`.
     pub fields: Option<ContactFieldsView>,
     /// Fields the editor must send back unchanged.
     pub locked_fields: Vec<String>,
+    /// A list's members (`null` for a person).
+    pub list: Option<ListView>,
 }
 
 /// The server's `FieldEntryView`.
@@ -739,6 +794,7 @@ pub(super) fn contact_view(c: ContactCard) -> ContactView {
             f.locked.iter().map(|l| (*l).to_owned()).collect()
         }),
         fields: c.fields.as_ref().map(|f| fields_view(&f.fields)),
+        list: c.list.map(list_view),
     }
 }
 
@@ -772,18 +828,44 @@ pub struct RecentAddressView {
     pub last_sent_at: i64,
 }
 
+/// The server's `CompletionListView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompletionListView {
+    /// The list's contact id.
+    pub contact_id: String,
+    /// Its name.
+    pub name: String,
+    /// How many members it has.
+    pub members: u32,
+    /// Its address book's name.
+    pub book_name: String,
+}
+
 /// Address completion.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompletionView {
     /// Contacts, written to lately first.
     pub contacts: Vec<CompletionContactView>,
+    /// Lists, by name.
+    pub lists: Vec<CompletionListView>,
     /// Recently Written To.
     pub recent: Vec<RecentAddressView>,
 }
 
 fn completion_view(c: Completion) -> CompletionView {
     CompletionView {
+        lists: c
+            .lists
+            .into_iter()
+            .map(|l| CompletionListView {
+                contact_id: l.contact.0.to_string(),
+                name: l.name,
+                members: l.members,
+                book_name: l.book_name,
+            })
+            .collect(),
         contacts: c
             .contacts
             .into_iter()
@@ -874,6 +956,53 @@ fn sender_view(m: SenderMatch) -> SenderMatchView {
     }
 }
 
+/// The server's `RecipientView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipientView {
+    /// The name (empty: none).
+    pub name: String,
+    /// The address.
+    pub address: String,
+}
+
+/// The server's `RecipientsView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipientsView {
+    /// Each address once, in the order asked (at most 1,000).
+    pub recipients: Vec<RecipientView>,
+    /// People or members left out without an email address.
+    pub without_address: u32,
+    /// List members not found in the list's address book.
+    pub not_found: u32,
+    /// List members that are lists themselves (not expanded).
+    pub nested: u32,
+    /// List members past the first 1,000 of their list (not read).
+    pub more: u32,
+    /// Stopped early (1,000 addresses, or 5,000 list members looked at):
+    /// the rest were left out.
+    pub truncated: bool,
+}
+
+fn recipients_view(r: Recipients) -> RecipientsView {
+    RecipientsView {
+        recipients: r
+            .recipients
+            .into_iter()
+            .map(|r| RecipientView {
+                name: r.name,
+                address: r.address,
+            })
+            .collect(),
+        without_address: r.without_address,
+        not_found: r.not_found,
+        nested: r.nested,
+        more: r.more,
+        truncated: r.truncated,
+    }
+}
+
 /// How many addresses were forgotten.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -898,11 +1027,28 @@ pub enum ContactSortName {
     LastName,
 }
 
+/// Which cards a contacts list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "snake_case")]
+pub enum ContactShowName {
+    /// People and lists.
+    #[default]
+    All,
+    /// People only.
+    People,
+    /// Lists only.
+    Lists,
+}
+
 /// The server's `ContactQueryRequest` (ids as numbers, as in every command).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContactQueryRequest {
+    /// People, lists or both.
+    #[serde(default)]
+    pub show: ContactShowName,
     /// Search words (at most 200 characters and 10 words).
     #[serde(default)]
     pub q: String,
@@ -992,6 +1138,24 @@ pub struct SendersArgs {
     pub request: SendersRequest,
 }
 
+/// The server's `RecipientsRequest` (ids as numbers).
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipientsRequest {
+    /// Contact and list ids, 1 to 500.
+    pub ids: Vec<i64>,
+}
+
+/// `{ request }` of `mail_contacts_recipients`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecipientsArgs {
+    /// The server's body.
+    pub request: RecipientsRequest,
+}
+
 /// The server's `ForgetRecentRequest`.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
@@ -1065,6 +1229,7 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
         "mail_contacts_complete" => to_json(complete(host, parse(args)?).await),
         "mail_contacts_senders" => to_json(senders(host, parse(args)?).await),
         "mail_contacts_forget_recent" => to_json(forget_recent(host, parse(args)?).await),
+        "mail_contacts_recipients" => to_json(recipients(host, parse(args)?).await),
         _ => Err(CommandError::not_found()),
     }
 }
@@ -1124,6 +1289,11 @@ async fn query(host: &MailHost, args: QueryArgs) -> Result<ContactPageView, Comm
         .contacts(ContactQuery {
             account,
             book,
+            show: match request.show {
+                ContactShowName::All => ContactShow::All,
+                ContactShowName::People => ContactShow::People,
+                ContactShowName::Lists => ContactShow::Lists,
+            },
             text: request.q,
             sort: match request.sort {
                 ContactSortName::FirstName => ContactSort::FirstName,
@@ -1220,6 +1390,20 @@ async fn senders(host: &MailHost, args: SendersArgs) -> Result<SendersView, Comm
     Ok(SendersView {
         senders: found.into_iter().map(sender_view).collect(),
     })
+}
+
+async fn recipients(host: &MailHost, args: RecipientsArgs) -> Result<RecipientsView, CommandError> {
+    host.hit_contacts_recipients()?;
+    let ids = super::contacts_write::ids_of(&args.request.ids, MAX_RECIPIENT_IDS)?
+        .into_iter()
+        .map(DavItemId)
+        .collect();
+    let found = host
+        .mail()?
+        .contact_recipients(ids)
+        .await
+        .map_err(|e| mail_error(&e))?;
+    Ok(recipients_view(found))
 }
 
 async fn forget_recent(host: &MailHost, args: ForgetArgs) -> Result<ForgottenView, CommandError> {

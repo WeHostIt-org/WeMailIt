@@ -120,6 +120,65 @@ not UTF-8 text is left out, and the note says how many were. The file is named a
 the contact or address book, with characters Windows does not allow in file names
 replaced.
 
+### Lists
+
+Contact lists (groups) on your mail server are shown among your contacts and can be
+written to; they are **read-only in this version** (make and change them in SOGo).
+
+- A list's row shows a list mark, a **List** tag and how many members it has.
+  **Show** (All / People / Lists, after Sort) picks what the list in the middle shows;
+  like the address book and the search, it is kept while WeMailIt is open.
+- A list's card shows its **Members**. A member is looked up only in the list's own
+  address book: one found there opens their card when chosen (a member without an
+  email address is shown, and left out when sending); an address that is not a
+  contact is shown as **Not In This Address Book**, still receives, and can be copied.
+  A list made in SOGo keeps each member's name and address too: when that member's
+  card is gone, the member is shown the same way, by the name and address the list
+  kept, and still receives. A `mailto:` member whose address belongs to exactly one
+  person of the same address book is shown as that person, with the address the list
+  names. Members that cannot be found at all (their card was probably deleted) are
+  counted in a note and left out.
+- **A list inside a list.** A member that is itself a list (or a list naming itself)
+  is not opened: a note says how many members are lists that cannot be opened here,
+  and they are left out when sending. Write to that list on its own instead.
+- **Lists over 1,000 members.** WeMailIt reads the first 1,000 members of a list; a
+  note says how many more were not read, and those are not shown and are left out
+  when sending. People and lists chosen after such a list are still used.
+- **New Message To List** writes to every member with an email address. The note at
+  the bottom (and screen readers) says how many recipients were added and what was left
+  out, and why. **Edit List** is shown but off, with why; so is New Message To List
+  when no member has an email address (the reason is read out with the button).
+- Lists can be chosen together with people: **New Message To All** turns lists into
+  their members, **Delete** is off while a list is chosen, and the Delete key leaves
+  lists alone. At most 500 contacts and lists can be chosen for one new message; with
+  more, WeMailIt says so and asks nothing of the server. Lists are not copied, changed,
+  deleted or exported member by member; Export saves the list's card as it is.
+- In To, Cc and Bcc, a **Lists** group comes after Contacts (at most two lists, each
+  with how many members it has); choosing one adds its members as separate recipients.
+  Another list can be chosen while the first is still being looked up, and anything
+  typed, added or removed meanwhile is kept.
+- Wherever a list's members are added, each address is added **once across the whole
+  message**: an address already in To, Cc or Bcc is not added again, your own address
+  is never added from a list, and nothing is added past the message's recipient limit.
+  The note says how many were added, and how many were left out for each reason
+  (already on the message, your own address, over the recipient limit, without an email
+  address, not found, a list inside a list, not read past a list's first 1,000
+  members).
+- One request adds at most 1,000 addresses and looks at most at 5,000 list members.
+  When it stops early, the note says so: the contacts and lists chosen after that
+  point were not used. Choose fewer and write a second message for the rest.
+- When looking up the members takes too long (the server is busy), nothing is added
+  and the note says "Looking up the members took too long because the server is busy.
+  Try again in a moment." In To, Cc and Bcc, what you had typed comes back so you can
+  choose the list again. Asking for members too often in a short time gets "Too many
+  contacts requests. Wait a moment and try again."
+
+WeMailIt reads lists stored as vCards: `KIND:group` with `MEMBER` (vCard 4), and the
+`X-ADDRESSBOOKSERVER-KIND` / `X-ADDRESSBOOKSERVER-MEMBER` form of Apple Contacts, as
+well as the lists SOGo makes in its own list format. vCard members are `urn:uuid:`
+references to a card's `UID` or `mailto:` addresses; SOGo's members refer to a card in
+the same address book and carry the name and address the list kept.
+
 ### Syncing
 
 Contacts sync **together with your mail**: when mail's background sync runs (see
@@ -204,9 +263,8 @@ text.
 - Merging duplicate contacts.
 - Adding or changing photos (photos already on a card stay as they are).
 - Importing vCard files.
-- Contact lists (groups): lists on the server are left out of the window, the
-  suggestions and the counts; the All / People / Lists filter comes with them (round
-  three).
+- Making, changing, copying or deleting contact lists (they are read-only; see
+  [Lists](#lists)).
 - The **Everyone At …** directory of your mail domain.
 - Photos in the list rows (the list shows initials; the card shows the photo).
 - Photos stored at a web address (only photos inside the card are shown), and photos

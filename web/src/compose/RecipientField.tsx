@@ -2,16 +2,18 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 
-import type { CompletionWire } from "../api/types.ts";
+import type { CompletionWire, RecipientsWire } from "../api/types.ts";
 import { initialsOf, labelText, wordsStart } from "../contacts/names.ts";
 import { dayMonth } from "../mail/format.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { parseRecipient, type Recipient, sameAddress, splitRecipients } from "./addresses.ts";
+import { addedText, lookupFailure, mergeMembers, recipientsOf } from "./listRecipients.ts";
 import type { KnownPerson } from "./peopleBook.ts";
 
 export interface RecipientFieldHandle {
@@ -26,6 +28,8 @@ export interface RecipientFieldHandle {
 export interface Completion {
   completeAddresses: (q: string, limit?: number) => Promise<CompletionWire>;
   forgetRecent: (address: string | null) => Promise<number>;
+  /** Round three: a picked list becomes its members. Left out, no lists are suggested. */
+  contactRecipients?: (ids: string[]) => Promise<RecipientsWire>;
 }
 
 /** Suggestions are asked for after typing pauses this long. */
@@ -35,6 +39,10 @@ const MAX_QUERY_CHARS = 200;
 /** At most this many of each group are shown (design/mockups/contacts.html, view 3). */
 export const MAX_CONTACT_SUGGESTIONS = 5;
 export const MAX_RECENT_SUGGESTIONS = 3;
+export const MAX_LIST_SUGGESTIONS = 2;
+
+const count = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
+const noneMine = () => false;
 
 /** The server's answer for the words it was asked about, or that it could not answer. */
 type Answer = { query: string; result: CompletionWire } | { query: string; failed: true };
@@ -54,6 +62,8 @@ interface RecipientFieldProps {
   suggest: (query: string, exclude: (address: string) => boolean) => KnownPerson[];
   /** Everyone already on the message (and the person's own addresses), left out of suggestions. */
   present: (address: string) => boolean;
+  /** The person's own addresses: never added from a list (told apart in the announcement). */
+  mine?: (address: string) => boolean;
   /** Contacts and Recently Written To; null: suggestions from the person's own mail. */
   completion?: Completion | null;
   tools?: ReactNode;
@@ -63,13 +73,15 @@ interface RecipientFieldProps {
 
 /** One suggestion. Every text in it comes from the server or the mail: shown as text only. */
 interface Option {
-  kind: "contact" | "recent" | "mail";
+  kind: "contact" | "recent" | "mail" | "list";
   name: string;
   address: string;
   /** The address's label, when the contact has several. */
   detail: string | null;
   /** Its address book. */
   source: string | null;
+  /** A list: its contact id and how many members it has (`address` is empty). */
+  list?: { contactId: string; members: number };
 }
 
 interface Group {
@@ -86,6 +98,7 @@ function groupsOf(
   answer: CompletionWire,
   exclude: (address: string) => boolean,
   narrow: string | null,
+  lists: boolean,
 ): Group[] {
   const groups: Group[] = [];
   const fits = (name: string, address: string) =>
@@ -102,6 +115,21 @@ function groupsOf(
       source: c.bookName || null,
     }));
   if (contacts.length > 0) groups.push({ key: "c", label: "Contacts", options: contacts });
+  // Lists (view 3): after Contacts, before Recently Written To; picked, each member is added.
+  const listed = lists
+    ? answer.lists
+        .filter((l) => narrow === null || wordsStart(l.name, narrow))
+        .slice(0, MAX_LIST_SUGGESTIONS)
+        .map((l): Option => ({
+          kind: "list",
+          name: l.name,
+          address: "",
+          detail: null,
+          source: l.bookName || null,
+          list: { contactId: l.contactId, members: l.members },
+        }))
+    : [];
+  if (listed.length > 0) groups.push({ key: "l", label: "Lists", options: listed });
   const recent = answer.recent
     .filter((r) => !exclude(r.address) && fits(r.name ?? "", r.address))
     .slice(0, MAX_RECENT_SUGGESTIONS)
@@ -131,6 +159,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
       placeholder,
       suggest,
       present,
+      mine = noneMine,
       completion,
       tools,
       help,
@@ -154,6 +183,26 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
     const errorId = `${id}-err`;
 
     const query = text.trim();
+    const withLists = !!completion?.contactRecipients;
+    // How many picked lists are being turned into their members.
+    const [expanding, setExpanding] = useState(0);
+    // The field as it is now (not as it was when a list was picked): a list's members are
+    // merged into it when they arrive, so nothing typed, added or removed meanwhile is lost
+    // or brought back. Kept current after every render and every change made here.
+    const latest = useRef({ recipients, room, present, mine, onChange, onTooMany, text });
+    useLayoutEffect(() => {
+      latest.current = { recipients, room, present, mine, onChange, onTooMany, text };
+    });
+    /** Changes the field's recipients (based on `latest`, never on an older render's). */
+    const emit = (next: Recipient[]) => {
+      const l = latest.current;
+      latest.current = {
+        ...l,
+        recipients: next,
+        room: l.room - (next.length - l.recipients.length),
+      };
+      l.onChange(next);
+    };
     const askable =
       !!completion &&
       !disabled &&
@@ -201,11 +250,11 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
         if ("failed" in answer) failed = true;
         else {
           answered = true;
-          groups = groupsOf(answer.result, present, null);
+          groups = groupsOf(answer.result, present, null, withLists);
         }
       } else if (askable && answer && !("failed" in answer)) {
         // The last answer, narrowed to what is typed now, until the new one comes.
-        groups = groupsOf(answer.result, present, query);
+        groups = groupsOf(answer.result, present, query, withLists);
       }
     } else if (!disabled && !dismissed) {
       const hits = suggest(text, present);
@@ -238,14 +287,16 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
       el?.scrollIntoView?.({ block: "nearest" });
     }, [open, current, listId]);
 
-    const add = (list: Recipient[], more: Recipient[]): Recipient[] => {
-      const next = [...list];
-      let left = room;
+    /** Typed or picked one by one: the same address only once in this field. */
+    const add = (more: Recipient[]): Recipient[] => {
+      const l = latest.current;
+      const next = [...l.recipients];
+      let left = l.room;
       for (const r of more) {
         // The same address only once (an incomplete one too, as typed).
         if (next.some((x) => !x.bad === !r.bad && sameAddress(x.address, r.address))) continue;
         if (left <= 0) {
-          onTooMany();
+          l.onTooMany();
           break;
         }
         next.push(r);
@@ -259,10 +310,11 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
         .map(parseRecipient)
         .filter((r): r is Recipient => r !== null);
       setText("");
+      latest.current.text = "";
       setActive(0);
-      if (parsed.length === 0) return recipients;
-      const next = add(recipients, parsed);
-      onChange(next);
+      if (parsed.length === 0) return latest.current.recipients;
+      const next = add(parsed);
+      emit(next);
       return next;
     };
 
@@ -273,19 +325,69 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
     const settle = useRef<(result: CompletionWire | null) => void>(() => undefined);
     useEffect(() => {
       settle.current = (result) => {
-        const first = result ? groupsOf(result, present, null).flatMap((g) => g.options)[0] : null;
+        const first = result
+          ? groupsOf(result, present, null, withLists).flatMap((g) => g.options)[0]
+          : null;
         if (first) pick(first);
         else if (result) commitText(text);
         else setStatus("Suggestions cannot be loaded now. Type the whole address.");
       };
     });
 
+    /**
+     * A picked list: its members are asked for and merged into the field as it is when they
+     * arrive. Another list may be picked meanwhile; each is applied when its answer comes.
+     * Members already on the message (any field) or the person's own address are not added
+     * again, nor any past the recipient limit; the announcement says how many and why.
+     */
+    const pickList = (option: Option, list: { contactId: string; members: number }) => {
+      const expand = completion?.contactRecipients;
+      if (!expand) return;
+      const typed = text;
+      setExpanding((n) => n + 1);
+      setText("");
+      latest.current.text = "";
+      setActive(0);
+      setStatus(`Adding ${option.name}…`);
+      expand([list.contactId])
+        .then(
+          (r) => {
+            const l = latest.current;
+            const m = mergeMembers(l.recipients, recipientsOf(r), {
+              present: l.present,
+              mine: l.mine,
+              room: l.room,
+            });
+            if (m.added > 0) emit(m.next);
+            if (m.overLimit > 0) l.onTooMany();
+            setStatus(addedText(option.name, m.added, { ...m, ...r }));
+          },
+          (e: unknown) => {
+            // What was typed before the pick comes back, unless something was typed since.
+            if (latest.current.text === "" && typed.trim() !== "") {
+              setText(typed);
+              latest.current.text = typed;
+            }
+            setStatus(`${option.name} could not be added: ${lookupFailure(e)}`);
+          },
+        )
+        .finally(() => {
+          setExpanding((n) => n - 1);
+        });
+      input.current?.focus();
+    };
+
     const pick = (option: Option) => {
+      if (option.list) {
+        pickList(option, option.list);
+        return;
+      }
       const r: Recipient = option.name
         ? { name: option.name, address: option.address }
         : { address: option.address };
-      onChange(add(recipients, [r]));
+      emit(add([r]));
       setText("");
+      latest.current.text = "";
       setActive(0);
       setStatus(
         option.name ? `${option.name}, ${option.address}, added.` : `${option.address} added.`,
@@ -321,21 +423,23 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
     };
 
     useImperativeHandle(ref, () => ({
-      commit: () => (text.trim() ? commitText(text) : recipients),
+      commit: () => (text.trim() ? commitText(text) : latest.current.recipients),
       focus: () => input.current?.focus(),
       focusBad: () => row.current?.querySelector<HTMLElement>(".rchip.bad .lbl")?.focus(),
     }));
 
     const remove = (index: number) => {
-      onChange(recipients.filter((_, i) => i !== index));
+      emit(latest.current.recipients.filter((_, i) => i !== index));
       input.current?.focus();
     };
 
     const editBad = (index: number) => {
-      const chip = recipients[index];
+      const chip = latest.current.recipients[index];
       if (!chip) return;
-      onChange(recipients.filter((_, i) => i !== index));
-      setText(chip.name ? `${chip.name} <${chip.address}>` : chip.address);
+      emit(latest.current.recipients.filter((_, i) => i !== index));
+      const typed = chip.name ? `${chip.name} <${chip.address}>` : chip.address;
+      setText(typed);
+      latest.current.text = typed;
       input.current?.focus();
     };
 
@@ -418,6 +522,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
                   }
                 : {})}
               {...(error ? { "aria-invalid": true, "aria-describedby": errorId } : {})}
+              aria-busy={expanding > 0 || undefined}
               autoComplete="off"
               spellCheck={false}
               placeholder={recipients.length === 0 ? placeholder : undefined}
@@ -428,6 +533,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
                 if (/[,;\n]$/.test(value)) commitText(value);
                 else {
                   setText(value);
+                  latest.current.text = value;
                   setActive(0);
                   setDismissed(false);
                 }
@@ -482,7 +588,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
                   e.stopPropagation();
                   setDismissed(true);
                 } else if (e.key === "Backspace" && text === "" && recipients.length > 0) {
-                  onChange(recipients.slice(0, -1));
+                  emit(latest.current.recipients.slice(0, -1));
                 }
               }}
               onBlur={() => {
@@ -503,15 +609,16 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
                       {g.options.map((o) => {
                         const i = index++;
                         const who = o.name || o.address;
-                        const sub =
-                          o.kind === "recent" && !o.name
+                        const sub = o.list
+                          ? `${count(o.list.members, "member", "members")}, each added`
+                          : o.kind === "recent" && !o.name
                             ? "Not in your contacts"
                             : o.name
                               ? o.address + (o.detail ? ` (${o.detail})` : "")
                               : o.detail;
                         return (
                           <div
-                            key={`${g.key}-${o.address}`}
+                            key={`${g.key}-${o.list?.contactId ?? o.address}`}
                             id={`${listId}-${String(i)}`}
                             className={i === current ? "opt active" : "opt"}
                             role="option"
@@ -522,7 +629,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, RecipientFieldPro
                             }}
                           >
                             <span className="avatar sm" aria-hidden="true">
-                              {initialsOf(who)}
+                              {o.list ? <Icon name="list" size="sm" /> : initialsOf(who)}
                             </span>
                             <span className="sg-main">
                               {who}

@@ -241,6 +241,7 @@ pub fn run() -> ExitCode {
             commands::mail_contacts_complete,
             commands::mail_contacts_senders,
             commands::mail_contacts_forget_recent,
+            commands::mail_contacts_recipients,
             commands::mail_contact_create,
             commands::mail_contact_update,
             commands::mail_contact_copy,

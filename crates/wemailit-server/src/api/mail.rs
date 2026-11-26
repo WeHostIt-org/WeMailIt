@@ -1160,6 +1160,10 @@ mod access {
                 Counted::Complete => (Scope::MailContactsComplete, policies.mail_contacts_complete),
                 Counted::Sync => (Scope::MailContactsSync, policies.mail_contacts_sync),
                 Counted::Write => (Scope::MailContactsWrite, policies.mail_contacts_write),
+                Counted::Recipients => (
+                    Scope::MailContactsRecipients,
+                    policies.mail_contacts_recipients,
+                ),
             };
             state
                 .throttle()

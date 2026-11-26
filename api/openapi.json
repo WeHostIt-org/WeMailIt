@@ -6511,7 +6511,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "A page of contacts (lists left out) of every account this sign-in opens,\nof one account, or of one address book, matching the search words. The\nwords travel in the body, never in the URL. A `POST` that changes\nnothing.",
+        "summary": "A page of contacts (people, lists or both: `show`) of every account\nthis sign-in opens, of one account, or of one address book, matching the\nsearch words. The words travel in the body, never in the URL. A `POST`\nthat changes nothing.",
         "operationId": "query_contacts",
         "requestBody": {
           "content": {
@@ -6693,6 +6693,123 @@
           },
           "429": {
             "description": "`rate_limited` (300 contacts requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contacts/recipients": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Contacts and lists as recipients of a new message (New Message To List,\na list picked in To, Cc or Bcc, or several contacts chosen): each\nperson's first address and every member of each list (looked up in the\nlist's own address book only), each address once, at most 1,000. The\nids travel in the body. A `POST` that changes nothing. Every id is\nlooked up first: one that is not yours answers `404` and nothing else.",
+        "operationId": "contact_recipients",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipientsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The recipients",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipientsView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: a contact or list is not yours (or not in an account this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: no ids (`required`) or more than 500 (`too_many`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 recipients requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`: looking up the members took longer than 3 seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -9487,7 +9604,7 @@
           "contacts": {
             "type": "integer",
             "format": "int32",
-            "description": "Contacts stored (lists left out).",
+            "description": "Contacts stored (lists included).",
             "minimum": 0
           },
           "id": {
@@ -10530,11 +10647,42 @@
           }
         }
       },
+      "CompletionListView": {
+        "type": "object",
+        "description": "A list suggested by completion: picked, it becomes its members\n(`POST /mail/contacts/recipients`).",
+        "required": [
+          "contactId",
+          "name",
+          "members",
+          "bookName"
+        ],
+        "properties": {
+          "bookName": {
+            "type": "string",
+            "description": "Its address book's name."
+          },
+          "contactId": {
+            "type": "string",
+            "description": "The list's contact id."
+          },
+          "members": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many members it has.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          }
+        }
+      },
       "CompletionView": {
         "type": "object",
         "description": "Address completion.",
         "required": [
           "contacts",
+          "lists",
           "recent"
         ],
         "properties": {
@@ -10544,6 +10692,13 @@
               "$ref": "#/components/schemas/CompletionContactView"
             },
             "description": "Contacts, written to lately first."
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompletionListView"
+            },
+            "description": "Lists whose name has words starting with the words typed, by name."
           },
           "recent": {
             "type": "array",
@@ -10884,6 +11039,10 @@
             "type": "string",
             "description": "Words that must each start a word of the name, an email address or\nthe company (case and accents ignored); empty or missing lists\nevery contact. At most 200 characters and 10 words."
           },
+          "show": {
+            "$ref": "#/components/schemas/ContactShowName",
+            "description": "People, lists or both (default `all`)."
+          },
           "sort": {
             "$ref": "#/components/schemas/ContactSortName",
             "description": "The order (default `first_name`)."
@@ -10931,6 +11090,15 @@
           }
         }
       },
+      "ContactShowName": {
+        "type": "string",
+        "description": "Which cards a contacts list shows.",
+        "enum": [
+          "all",
+          "people",
+          "lists"
+        ]
+      },
       "ContactSortName": {
         "type": "string",
         "description": "The order of a contacts list.",
@@ -10950,7 +11118,9 @@
           "listedName",
           "letter",
           "company",
-          "readOnly"
+          "readOnly",
+          "list",
+          "members"
         ],
         "properties": {
           "accountId": {
@@ -10980,9 +11150,19 @@
             "type": "string",
             "description": "The letter heading it is under (`A` to `Z`, or `#`)."
           },
+          "list": {
+            "type": "boolean",
+            "description": "A contact list (a vCard of kind `group`), not a person. Lists are\nread-only in this version."
+          },
           "listedName": {
             "type": "string",
             "description": "The name as listed in the order asked for (\"Okafor, Mira\" by last\nname)."
+          },
+          "members": {
+            "type": "integer",
+            "format": "int32",
+            "description": "A list's members (0 for a person).",
+            "minimum": 0
           },
           "name": {
             "type": "string",
@@ -11034,6 +11214,17 @@
               }
             ]
           },
+          "list": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ListView",
+                "description": "A list's members (`null` for a person)."
+              }
+            ]
+          },
           "lockedFields": {
             "type": "array",
             "items": {
@@ -11046,7 +11237,7 @@
               "string",
               "null"
             ],
-            "description": "Why not: `read_only_book`, `unreadable`, `old_version`,\n`undecodable`, `no_version`, `too_large` (more lines than WeMailIt\nchanges safely) or `not_kept` (saved on the mail server but not\nstored here yet: it shows after the next sync)."
+            "description": "Why not: `read_only_book`, `unreadable`, `old_version`,\n`undecodable`, `no_version`, `too_large` (more lines than WeMailIt\nchanges safely), `not_kept` (saved on the mail server but not\nstored here yet: it shows after the next sync) or `list` (lists are\nread-only in this version)."
           },
           "revision": {
             "type": [
@@ -13376,6 +13567,70 @@
         },
         "additionalProperties": false
       },
+      "ListMemberView": {
+        "type": "object",
+        "description": "A member of a list.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address used: the contact's first one (a `mailto:` member: the\nlist's address); `null` when the contact has none (it is left out\nwhen sending)."
+          },
+          "contactId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The member's contact id in the list's own address book; `null` for a\nplain address that is no contact (\"Not In This Address Book\"). A\n`mailto:` member is that contact when exactly one person of the book\nhas the address."
+          },
+          "name": {
+            "type": "string",
+            "description": "The contact's name (show as text only). For a plain address: empty,\nor the name a SOGo list saved for a member whose card is gone or\ncannot be read."
+          }
+        }
+      },
+      "ListView": {
+        "type": "object",
+        "description": "The members of a list, looked up in the list's own address book only.",
+        "required": [
+          "members",
+          "notFound",
+          "nested",
+          "more"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ListMemberView"
+            },
+            "description": "The members found and the plain addresses, in the list's order (at\nmost 1,000)."
+          },
+          "more": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Members past the first 1,000, not shown.",
+            "minimum": 0
+          },
+          "nested": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Members that are lists themselves (or the list itself): not\nexpanded, left out.",
+            "minimum": 0
+          },
+          "notFound": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Members not found in the address book (their card was probably\ndeleted, or the member is named by two cards there): left out.",
+            "minimum": 0
+          }
+        }
+      },
       "LocalAccountsMethod": {
         "type": "object",
         "description": "Local Accounts on the sign-in page.",
@@ -14763,6 +15018,90 @@
               "null"
             ],
             "description": "The name it was written with."
+          }
+        }
+      },
+      "RecipientView": {
+        "type": "object",
+        "description": "A recipient made from a contact or a list member.",
+        "required": [
+          "name",
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name (show as text only; empty: none)."
+          }
+        }
+      },
+      "RecipientsRequest": {
+        "type": "object",
+        "description": "Contacts and lists to write to.",
+        "required": [
+          "ids"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Contact and list ids, 1 to 500."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RecipientsView": {
+        "type": "object",
+        "description": "Contacts and lists as recipients.",
+        "required": [
+          "recipients",
+          "withoutAddress",
+          "notFound",
+          "nested",
+          "more",
+          "truncated"
+        ],
+        "properties": {
+          "more": {
+            "type": "integer",
+            "format": "int32",
+            "description": "List members left out because their list has more than 1,000 (only\nthe first 1,000 of a list are read).",
+            "minimum": 0
+          },
+          "nested": {
+            "type": "integer",
+            "format": "int32",
+            "description": "List members left out because they are lists themselves (never\nexpanded).",
+            "minimum": 0
+          },
+          "notFound": {
+            "type": "integer",
+            "format": "int32",
+            "description": "List members left out because they were not found in the list's\naddress book.",
+            "minimum": 0
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecipientView"
+            },
+            "description": "Each person's first address and every member of each list, each\naddress once, in the order asked (at most 1,000)."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Stopped early: 1,000 addresses reached, or 5,000 list members looked\nat in all; the contacts and lists after that point were left out."
+          },
+          "withoutAddress": {
+            "type": "integer",
+            "format": "int32",
+            "description": "People or members left out because they have no email address.",
+            "minimum": 0
           }
         }
       },

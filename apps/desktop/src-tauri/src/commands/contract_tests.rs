@@ -146,6 +146,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         200,
     ),
     (
+        "mail_contacts_recipients",
+        "post",
+        "/mail/contacts/recipients",
+        200,
+    ),
+    (
         "mail_contact_create",
         "post",
         "/mail/address-books/{bookId}/contacts",
@@ -854,6 +860,8 @@ fn contact_summary(full: bool) -> ct::ContactSummaryView {
         email: full.then(|| "mira@example.com".into()),
         company: String::new(),
         read_only: full,
+        list: full,
+        members: if full { 2 } else { 0 },
     }
 }
 
@@ -915,6 +923,23 @@ fn contact_view(full: bool) -> ct::ContactView {
         } else {
             Vec::new()
         },
+        list: full.then(|| ct::ListView {
+            members: vec![
+                ct::ListMemberView {
+                    contact_id: Some("22".into()),
+                    name: "Quinn".into(),
+                    address: None,
+                },
+                ct::ListMemberView {
+                    contact_id: None,
+                    name: String::new(),
+                    address: Some("team@example.org".into()),
+                },
+            ],
+            not_found: 1,
+            nested: 1,
+            more: 0,
+        }),
     }
 }
 
@@ -1225,6 +1250,12 @@ fn contacts_results() -> Vec<(&'static str, u16, Value, bool)> {
                         book_name: "Personal".into(),
                         last_sent_at: full.then_some(1_700_000_000),
                     }],
+                    lists: vec![ct::CompletionListView {
+                        contact_id: "23".into(),
+                        name: "Team".into(),
+                        members: 2,
+                        book_name: "Personal".into(),
+                    }],
                     recent: vec![ct::RecentAddressView {
                         address: "quinn@example.org".into(),
                         name: full.then(|| "Quinn".into()),
@@ -1258,6 +1289,22 @@ fn contacts_results() -> Vec<(&'static str, u16, Value, bool)> {
                 "mail_contacts_forget_recent",
                 200,
                 to_value(ct::ForgottenView { forgotten: 1 }),
+                full,
+            ),
+            (
+                "mail_contacts_recipients",
+                200,
+                to_value(ct::RecipientsView {
+                    recipients: vec![ct::RecipientView {
+                        name: "Mira Okafor".into(),
+                        address: "mira@example.com".into(),
+                    }],
+                    without_address: 1,
+                    not_found: 0,
+                    nested: 1,
+                    more: 2,
+                    truncated: full,
+                }),
                 full,
             ),
         ]);
@@ -1772,6 +1819,7 @@ fn contacts_arguments() -> Vec<(&'static str, Value)> {
             "mail_contacts_query",
             to_value(ct::QueryArgs {
                 request: ct::ContactQueryRequest {
+                    show: ct::ContactShowName::People,
                     q: "mira".into(),
                     account_id: Some(1),
                     book_id: Some(4),
@@ -1809,6 +1857,12 @@ fn contacts_arguments() -> Vec<(&'static str, Value)> {
                     address: Some("quinn@example.org".into()),
                     all: false,
                 },
+            }),
+        ),
+        (
+            "mail_contacts_recipients",
+            to_value(ct::RecipientsArgs {
+                request: ct::RecipientsRequest { ids: vec![21, 23] },
             }),
         ),
     ]
@@ -2321,6 +2375,46 @@ fn every_argument_matches_the_request_with_ids_as_strings() {
     }
 }
 
+/// The desktop's own parse of one of [`the_smallest_arguments_match_too`]'s arguments.
+fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
+    match command {
+        "mail_conversations" => serde_json::from_value::<ConversationsArgs>(args.clone()).map(drop),
+        "mail_search" => serde_json::from_value::<SearchArgs>(args.clone()).map(drop),
+        "mail_set_flags" => serde_json::from_value::<FlagsArgs>(args.clone()).map(drop),
+        "mail_move" => serde_json::from_value::<MoveArgs>(args.clone()).map(drop),
+        "mail_filters" => serde_json::from_value::<AccountArgs>(args.clone()).map(drop),
+        "mail_save_filters" => {
+            serde_json::from_value::<flt::SaveFiltersArgs>(args.clone()).map(drop)
+        }
+        "mail_apply_filter" => {
+            serde_json::from_value::<flt::ApplyFilterArgs>(args.clone()).map(drop)
+        }
+        "mail_contacts_query" => serde_json::from_value::<ct::QueryArgs>(args.clone()).map(drop),
+        "mail_contacts_complete" => {
+            serde_json::from_value::<ct::CompleteArgs>(args.clone()).map(drop)
+        }
+        "mail_contacts_senders" => {
+            serde_json::from_value::<ct::SendersArgs>(args.clone()).map(drop)
+        }
+        "mail_contacts_forget_recent" => {
+            serde_json::from_value::<ct::ForgetArgs>(args.clone()).map(drop)
+        }
+        "mail_contacts_recipients" => {
+            serde_json::from_value::<ct::RecipientsArgs>(args.clone()).map(drop)
+        }
+        "mail_contact_create" => {
+            serde_json::from_value::<cw::CreateContactRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_contact_update" => {
+            serde_json::from_value::<cw::UpdateContactRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_contacts_export" => {
+            serde_json::from_value::<cw::ExportRequest>(args["request"].clone()).map(drop)
+        }
+        _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
+    }
+}
+
 #[test]
 fn the_smallest_arguments_match_too() {
     let checker = Checker::new();
@@ -2359,6 +2453,10 @@ fn the_smallest_arguments_match_too() {
             json!({ "request": { "all": true } }),
         ),
         (
+            "mail_contacts_recipients",
+            json!({ "request": { "ids": [21] } }),
+        ),
+        (
             "mail_contact_create",
             json!({ "bookId": 4, "request": { "fields": {} } }),
         ),
@@ -2377,45 +2475,7 @@ fn the_smallest_arguments_match_too() {
     ];
     for (command, args) in minimal {
         // The desktop accepts them...
-        let parsed = match command {
-            "mail_conversations" => {
-                serde_json::from_value::<ConversationsArgs>(args.clone()).map(drop)
-            }
-            "mail_search" => serde_json::from_value::<SearchArgs>(args.clone()).map(drop),
-            "mail_set_flags" => serde_json::from_value::<FlagsArgs>(args.clone()).map(drop),
-            "mail_move" => serde_json::from_value::<MoveArgs>(args.clone()).map(drop),
-            "mail_filters" => serde_json::from_value::<AccountArgs>(args.clone()).map(drop),
-            "mail_save_filters" => {
-                serde_json::from_value::<flt::SaveFiltersArgs>(args.clone()).map(drop)
-            }
-            "mail_apply_filter" => {
-                serde_json::from_value::<flt::ApplyFilterArgs>(args.clone()).map(drop)
-            }
-            "mail_contacts_query" => {
-                serde_json::from_value::<ct::QueryArgs>(args.clone()).map(drop)
-            }
-            "mail_contacts_complete" => {
-                serde_json::from_value::<ct::CompleteArgs>(args.clone()).map(drop)
-            }
-            "mail_contacts_senders" => {
-                serde_json::from_value::<ct::SendersArgs>(args.clone()).map(drop)
-            }
-            "mail_contacts_forget_recent" => {
-                serde_json::from_value::<ct::ForgetArgs>(args.clone()).map(drop)
-            }
-            "mail_contact_create" => {
-                serde_json::from_value::<cw::CreateContactRequest>(args["request"].clone())
-                    .map(drop)
-            }
-            "mail_contact_update" => {
-                serde_json::from_value::<cw::UpdateContactRequest>(args["request"].clone())
-                    .map(drop)
-            }
-            "mail_contacts_export" => {
-                serde_json::from_value::<cw::ExportRequest>(args["request"].clone()).map(drop)
-            }
-            _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
-        };
+        let parsed = parse_minimal(command, &args);
         assert!(parsed.is_ok(), "{command}: {parsed:?}");
         // ...and so does the server.
         let mut args = args;

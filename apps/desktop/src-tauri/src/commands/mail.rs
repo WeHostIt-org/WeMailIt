@@ -94,6 +94,7 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_contacts_complete",
     "mail_contacts_senders",
     "mail_contacts_forget_recent",
+    "mail_contacts_recipients",
     "mail_contact_create",
     "mail_contact_update",
     "mail_contact_copy",
@@ -182,6 +183,7 @@ struct State {
     contacts_complete: Window,
     contacts_sync: Window,
     contacts_write: Window,
+    contacts_recipients: Window,
     calendar: Window,
     calendar_sync: Window,
     calendar_write: Window,
@@ -437,6 +439,12 @@ impl MailHost {
     /// Counts one contacts change or export, before anything is looked at.
     pub(super) fn hit_contacts_write(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.contacts_write, |p| p.contacts_write)
+    }
+
+    /// Counts one `mail_contacts_recipients` (lists expanded), before
+    /// anything is looked at.
+    pub(super) fn hit_contacts_recipients(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.contacts_recipients, |p| p.contacts_recipients)
     }
 
     /// Counts one calendar read or show/hide (every calendar command but

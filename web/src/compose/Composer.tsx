@@ -875,6 +875,7 @@ export function Composer({
           placeholder="Add Recipients"
           suggest={suggest}
           present={leaveOut}
+          mine={mine}
           completion={completion}
           tools={
             <span className="row-tools">
@@ -922,6 +923,7 @@ export function Composer({
             error={errorFor("cc")}
             suggest={suggest}
             present={leaveOut}
+            mine={mine}
             completion={completion}
             help={
               draft.kind === "reply" && draft.mode === "replyAll" && account ? (
@@ -945,6 +947,7 @@ export function Composer({
             error={errorFor("bcc")}
             suggest={suggest}
             present={leaveOut}
+            mine={mine}
             completion={completion}
             help={
               <p className="help">

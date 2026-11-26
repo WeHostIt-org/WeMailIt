@@ -134,6 +134,9 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/contacts/query"),
     ("GET", "/mail/contacts/{contactId}"),
     ("POST", "/mail/contacts/complete"),
+    // Contacts, round three: lists shown and used as recipients (read-only):
+    // contacts and lists turned into addresses, changing nothing.
+    ("POST", "/mail/contacts/recipients"),
     ("POST", "/mail/contacts/senders"),
     ("POST", "/mail/contacts/recent/forget"),
     // Contacts, round two: the first routes that write to an address book on
