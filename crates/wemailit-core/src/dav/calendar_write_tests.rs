@@ -135,6 +135,7 @@ async fn find(env: &Env, summary: &str) -> Vec<(CalendarEventId, i64)> {
             from: NOV.0,
             to: NOV.1,
             time_zone: "Europe/Berlin".into(),
+            show_declined: false,
         })
         .await
         .unwrap();
@@ -213,7 +214,11 @@ async fn a_new_event_is_written_only_where_nothing_is_and_read_back() {
     env.dav.clear_log();
     let editor = saved(
         env.handle
-            .create_calendar_event(c.work, new_fields())
+            .create_calendar_event(
+                c.work,
+                new_fields(),
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
             .await
             .unwrap(),
     );
@@ -240,7 +245,11 @@ async fn a_new_event_is_written_only_where_nothing_is_and_read_back() {
     env.dav.clear_log();
     assert_eq!(
         env.handle
-            .create_calendar_event(c.team, new_fields())
+            .create_calendar_event(
+                c.team,
+                new_fields(),
+                crate::calendar::meeting::SendGate::unlimited()
+            )
             .await
             .map(drop)
             .map_err(code),
@@ -250,7 +259,7 @@ async fn a_new_event_is_written_only_where_nothing_is_and_read_back() {
     let mut bad = new_fields();
     bad.summary = "x\r\nATTENDEE:mailto:evil@example.org".into();
     assert!(matches!(
-        env.handle.create_calendar_event(c.work, bad).await.unwrap(),
+        env.handle.create_calendar_event(c.work, bad, crate::calendar::meeting::SendGate::unlimited()).await.unwrap(),
         EventWrite::Invalid(p) if p.iter().any(|p| p.code == "control_characters")
     ));
     assert!(writes(&env).is_empty());
@@ -267,7 +276,14 @@ async fn an_edit_changes_only_its_lines_against_the_stored_version() {
     env.dav.clear_log();
     let editor = saved(
         env.handle
-            .update_calendar_event(series, None, revision.clone(), base.clone(), fields)
+            .update_calendar_event(
+                series,
+                None,
+                revision.clone(),
+                base.clone(),
+                fields,
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
             .await
             .unwrap(),
     );
@@ -284,7 +300,14 @@ async fn an_edit_changes_only_its_lines_against_the_stored_version() {
     env.dav.clear_log();
     let again = env
         .handle
-        .update_calendar_event(series, None, revision, base.clone(), base)
+        .update_calendar_event(
+            series,
+            None,
+            revision,
+            base.clone(),
+            base,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert!(matches!(again, EventWrite::Changed(Some(_))), "{again:?}");
@@ -309,7 +332,14 @@ async fn a_change_on_the_server_is_never_written_over() {
     mine.summary = "Mine".into();
     let answer = env
         .handle
-        .update_calendar_event(series, None, revision, base, mine)
+        .update_calendar_event(
+            series,
+            None,
+            revision,
+            base,
+            mine,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     let EventWrite::Changed(Some(current)) = answer else {
@@ -330,6 +360,7 @@ async fn a_change_on_the_server_is_never_written_over() {
                 current.revision.clone().unwrap(),
                 current.fields.clone().unwrap(),
                 mine,
+                crate::calendar::meeting::SendGate::unlimited(),
             )
             .await
             .unwrap(),
@@ -364,7 +395,14 @@ async fn one_occurrence_is_changed_or_left_out_and_the_series_kept() {
     fields.end_time = "11:15".into();
     let after = saved(
         env.handle
-            .update_calendar_event(series, Some(nov16), editor.revision.unwrap(), base, fields)
+            .update_calendar_event(
+                series,
+                Some(nov16),
+                editor.revision.unwrap(),
+                base,
+                fields,
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
             .await
             .unwrap(),
     );
@@ -377,7 +415,14 @@ async fn one_occurrence_is_changed_or_left_out_and_the_series_kept() {
     let (_, revision) = open(&env, series, None).await;
     assert_eq!(
         env.handle
-            .delete_calendar_event(series, Some(nov16 + 3600), false, revision)
+            .delete_calendar_event(
+                series,
+                Some(nov16 + 3600),
+                false,
+                revision,
+                true,
+                crate::calendar::meeting::SendGate::unlimited()
+            )
             .await
             .map(drop)
             .map_err(code)
@@ -390,7 +435,14 @@ async fn one_occurrence_is_changed_or_left_out_and_the_series_kept() {
     let (_, revision) = open(&env, series, None).await;
     let gone = env
         .handle
-        .delete_calendar_event(series, Some(nov23), false, revision)
+        .delete_calendar_event(
+            series,
+            Some(nov23),
+            false,
+            revision,
+            true,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -419,7 +471,14 @@ async fn deleting_a_whole_event_keeps_a_copy_first_and_restore_puts_it_back() {
     env.dav.clear_log();
     let answer = env
         .handle
-        .delete_calendar_event(series, None, true, revision)
+        .delete_calendar_event(
+            series,
+            None,
+            true,
+            revision,
+            true,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     let EventDelete::Deleted {
@@ -441,7 +500,7 @@ async fn deleting_a_whole_event_keeps_a_copy_first_and_restore_puts_it_back() {
     assert_eq!(listed[0].calendar_name, "Work");
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy])
+        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
         .await
         .unwrap();
     assert!(matches!(
@@ -483,18 +542,48 @@ async fn meetings_and_read_only_events_are_not_changed() {
     assert_eq!(editor.not_editable, Some(NotEditable::ReadOnlyCalendar));
     assert_eq!(editor.calendar, c.team);
     env.dav.clear_log();
+    // Round three: someone else's meeting can be deleted (whole), but
+    // never over a newer version; a read-only calendar never.
+    assert!(matches!(
+        env.handle
+            .delete_calendar_event(
+                meeting,
+                None,
+                true,
+                "\"r\"".into(),
+                true,
+                crate::calendar::meeting::SendGate::unlimited()
+            )
+            .await
+            .unwrap(),
+        EventDelete::Changed(_)
+    ));
+    assert_eq!(
+        env.handle
+            .delete_calendar_event(
+                holiday,
+                None,
+                true,
+                "\"r\"".into(),
+                true,
+                crate::calendar::meeting::SendGate::unlimited()
+            )
+            .await
+            .map(drop)
+            .map_err(code),
+        Err(ErrorCode::Refused)
+    );
     for id in [meeting, holiday] {
         assert_eq!(
             env.handle
-                .delete_calendar_event(id, None, true, "\"r\"".into())
-                .await
-                .map(drop)
-                .map_err(code),
-            Err(ErrorCode::Refused)
-        );
-        assert_eq!(
-            env.handle
-                .update_calendar_event(id, None, "\"r\"".into(), new_fields(), new_fields())
+                .update_calendar_event(
+                    id,
+                    None,
+                    "\"r\"".into(),
+                    new_fields(),
+                    new_fields(),
+                    crate::calendar::meeting::SendGate::unlimited()
+                )
                 .await
                 .map(drop)
                 .map_err(code)
@@ -702,7 +791,14 @@ async fn a_changed_day_is_edited_as_its_own_event() {
     env.dav.clear_log();
     let answer = env
         .handle
-        .update_calendar_event(series, Some(nov16), editor.revision.unwrap(), base, mine)
+        .update_calendar_event(
+            series,
+            Some(nov16),
+            editor.revision.unwrap(),
+            base,
+            mine,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     let EventWrite::Changed(Some(now_there)) = answer else {
@@ -720,7 +816,14 @@ async fn a_changed_day_is_edited_as_its_own_event() {
     let (_, revision) = open(&env, series, None).await;
     let again = env
         .handle
-        .delete_calendar_event(series, Some(nov16), false, revision)
+        .delete_calendar_event(
+            series,
+            Some(nov16),
+            false,
+            revision,
+            true,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert!(
@@ -738,7 +841,14 @@ async fn deleting_a_changed_day_keeps_it_to_restore_as_its_own_event() {
     env.dav.clear_log();
     let answer = env
         .handle
-        .delete_calendar_event(late, None, false, revision)
+        .delete_calendar_event(
+            late,
+            None,
+            false,
+            revision,
+            true,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     let EventDelete::Deleted {
@@ -762,7 +872,7 @@ async fn deleting_a_changed_day_keeps_it_to_restore_as_its_own_event() {
     env.dav.clear_log();
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy])
+        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
         .await
         .unwrap();
     assert!(
@@ -792,7 +902,14 @@ async fn delete_without_answer(env: &Env, late: CalendarEventId, series_path: &s
         .canned("PUT", series_path, crate::dav::fake::Canned::status(500));
     let answer = env
         .handle
-        .delete_calendar_event(late, None, false, revision)
+        .delete_calendar_event(
+            late,
+            None,
+            false,
+            revision,
+            true,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     env.dav.with(|s| s.canned.clear());
@@ -821,7 +938,7 @@ async fn a_changed_day_whose_delete_got_no_answer_is_never_put_back_twice() {
     env.dav.clear_log();
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy])
+        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
         .await
         .unwrap();
     assert!(
@@ -853,7 +970,7 @@ async fn a_changed_day_whose_delete_got_no_answer_is_never_put_back_twice() {
     env.dav.clear_log();
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy])
+        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
         .await
         .unwrap();
     assert!(
@@ -884,7 +1001,14 @@ END:VEVENT\r\nEND:VCALENDAR\r\n";
     env.dav.clear_log();
     let answer = env
         .handle
-        .delete_calendar_event(id, None, false, revision)
+        .delete_calendar_event(
+            id,
+            None,
+            false,
+            revision,
+            true,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert!(
@@ -914,7 +1038,14 @@ async fn a_copy_is_put_back_only_inside_its_own_calendar() {
         copy: Some(copy), ..
     } = env
         .handle
-        .delete_calendar_event(series, None, true, revision)
+        .delete_calendar_event(
+            series,
+            None,
+            true,
+            revision,
+            true,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap()
     else {
@@ -930,7 +1061,7 @@ async fn a_copy_is_put_back_only_inside_its_own_calendar() {
     env.dav.clear_log();
     let restored = env
         .handle
-        .restore_calendar_events(vec![copy])
+        .restore_calendar_events(vec![copy], crate::calendar::meeting::SendGate::unlimited())
         .await
         .unwrap();
     assert!(
@@ -950,7 +1081,14 @@ async fn a_save_that_changes_nothing_writes_nothing() {
     env.dav.clear_log();
     let answer = env
         .handle
-        .update_calendar_event(series, None, revision, base.clone(), base)
+        .update_calendar_event(
+            series,
+            None,
+            revision,
+            base.clone(),
+            base,
+            crate::calendar::meeting::SendGate::unlimited(),
+        )
         .await
         .unwrap();
     assert!(
@@ -1018,7 +1156,11 @@ async fn all_day_and_repeating_new_events() {
     };
     let editor = saved(
         env.handle
-            .create_calendar_event(c.work, all_day.clone())
+            .create_calendar_event(
+                c.work,
+                all_day.clone(),
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
             .await
             .unwrap(),
     );
@@ -1029,6 +1171,7 @@ async fn all_day_and_repeating_new_events() {
             from: NOV.0,
             to: NOV.1,
             time_zone: "America/New_York".into(),
+            show_declined: false,
         })
         .await
         .unwrap();
@@ -1042,3 +1185,6 @@ async fn all_day_and_repeating_new_events() {
     // The day after the last.
     assert_eq!(trip.end_date.as_deref(), Some("2026-11-30"));
 }
+
+#[path = "meeting_tests.rs"]
+mod meeting_tests;

@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-import type { CalendarMethods, MailClient } from "../api/types.ts";
+import type { CalendarMethods, InvitationMethods, MailClient } from "../api/types.ts";
 
 type ReadMethods =
   "calendars" | "syncCalendars" | "calendarSyncStatus" | "setCalendarShown" | "events" | "event";
@@ -27,7 +27,8 @@ export function calendarWriter(client: MailClient | null | undefined): CalendarW
     !client.calendarSettings ||
     !client.setCalendarSettings ||
     !client.reminders ||
-    !client.setReminderState
+    !client.setReminderState ||
+    !client.answerEvent
   )
     return null;
   return {
@@ -41,6 +42,7 @@ export function calendarWriter(client: MailClient | null | undefined): CalendarW
     setCalendarSettings: client.setCalendarSettings.bind(client),
     reminders: client.reminders.bind(client),
     setReminderState: client.setReminderState.bind(client),
+    answerEvent: client.answerEvent.bind(client),
   };
 }
 
@@ -75,4 +77,42 @@ export const CalendarClientContext = createContext<CalendarClient | null>(null);
 
 export function useCalendarClient(): CalendarClient | null {
   return useContext(CalendarClientContext);
+}
+
+/** Round three: the invitation card of a message in the reader. */
+export type InvitationClient = Required<InvitationMethods>;
+
+/** The round-three invitation methods of `client`, when it has them all. */
+export function invitationClient(client: MailClient | null | undefined): InvitationClient | null {
+  if (
+    !client?.messageInvitation ||
+    !client.answerInvitation ||
+    !client.updateInvitation ||
+    !client.removeInvitation
+  )
+    return null;
+  return {
+    messageInvitation: client.messageInvitation.bind(client),
+    answerInvitation: client.answerInvitation.bind(client),
+    updateInvitation: client.updateInvitation.bind(client),
+    removeInvitation: client.removeInvitation.bind(client),
+  };
+}
+
+/** The invitation methods of the mail shown in the window, or null. Provided once in `App`. */
+export const InvitationClientContext = createContext<InvitationClient | null>(null);
+
+export function useInvitationClient(): InvitationClient | null {
+  return useContext(InvitationClientContext);
+}
+
+/** Opens an event in the Calendar window (from an invitation card). Provided in the shell. */
+export interface CalendarNav {
+  openEvent: (eventId: string, start: number) => void;
+}
+
+export const CalendarNavContext = createContext<CalendarNav | null>(null);
+
+export function useCalendarNav(): CalendarNav | null {
+  return useContext(CalendarNavContext);
 }

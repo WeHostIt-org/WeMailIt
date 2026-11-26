@@ -41,6 +41,10 @@ pub(crate) struct WritableCalendar {
     pub href: String,
     pub name: String,
     pub read_only: bool,
+    /// Someone else's calendar shared with the account (its `DAV:owner` is
+    /// another principal): never where the account's own copy of a meeting
+    /// is looked for or answered.
+    pub shared: bool,
 }
 
 /// A stored event with what changing it on the server needs.
@@ -90,7 +94,7 @@ pub(crate) struct ReminderState {
     pub snoozed_until: Option<i64>,
 }
 
-fn calendar_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<WritableCalendar> {
+pub(super) fn calendar_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<WritableCalendar> {
     let name: Option<String> = r.get(at + 4)?;
     let href: String = r.get(at + 3)?;
     Ok(WritableCalendar {
@@ -100,6 +104,7 @@ fn calendar_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<WritableCal
         name: book_name(name.as_deref(), &href),
         href,
         read_only: r.get(at + 5)?,
+        shared: r.get(at + 6)?,
     })
 }
 
@@ -146,7 +151,8 @@ impl Store {
         Ok(self
             .conn
             .prepare(&format!(
-                "SELECT c.id, c.account_id, c.host, c.href, c.display_name, c.read_only \
+                "SELECT c.id, c.account_id, c.host, c.href, c.display_name, c.read_only, \
+                     c.shared \
                  FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
                  WHERE c.id = ? AND a.owner = ? AND c.shown = 1 AND {EVENT_CALENDAR} \
                      AND {clause}"
@@ -169,7 +175,8 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT c.id, c.account_id, c.host, c.href, c.display_name, c.read_only, \
-                     e.id, d.id, d.href, d.href_key, d.etag, d.raw, e.event_key, e.data \
+                     c.shared, e.id, d.id, d.href, d.href_key, d.etag, d.raw, e.event_key, \
+                     e.data \
                  FROM calendar_events e \
                  JOIN dav_items d ON d.id = e.item_id \
                  JOIN dav_collections c ON c.id = e.collection_id \
@@ -180,14 +187,14 @@ impl Store {
             .query_row(params_from_iter(values), |r| {
                 Ok(WritableEvent {
                     calendar: calendar_of(r, 0)?,
-                    id: CalendarEventId(r.get(6)?),
-                    item: DavItemId(r.get(7)?),
-                    href: r.get(8)?,
-                    href_key: r.get(9)?,
-                    etag: r.get(10)?,
-                    raw: r.get(11)?,
-                    event_key: r.get(12)?,
-                    data: r.get(13)?,
+                    id: CalendarEventId(r.get(7)?),
+                    item: DavItemId(r.get(8)?),
+                    href: r.get(9)?,
+                    href_key: r.get(10)?,
+                    etag: r.get(11)?,
+                    raw: r.get(12)?,
+                    event_key: r.get(13)?,
+                    data: r.get(14)?,
                 })
             })
             .optional()?)

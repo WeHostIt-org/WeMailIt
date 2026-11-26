@@ -1974,6 +1974,11 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_set_settings` | `{request: CalendarSettingsView}` | `CalendarSettingsView` | `PUT /mail/calendar-settings` |
 | `mail_calendar_reminders` | `{from, to, timeZone}` | `ReminderView[]` | `GET /mail/calendars/reminders` |
 | `mail_calendar_reminder_state` | `{request: ReminderStateRequest}` | `null` | `POST /mail/calendars/reminders/state` (204) |
+| `mail_calendar_event_answer` | `{eventId, request: EventAnswerRequest}` | `EventAnswerView` | `POST /mail/calendars/events/{id}/answer` |
+| `mail_message_invitation` | `{messageId}` | `MessageInvitationView` | `GET /mail/messages/{id}/invitation` |
+| `mail_message_invitation_answer` | `{messageId, request: InvitationAnswerRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/answer` |
+| `mail_message_invitation_update` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/update` |
+| `mail_message_invitation_remove` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/remove` |
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
@@ -4204,6 +4209,201 @@ one occurrence or the series, delete with confirmation and Recently Deleted,
 - **Not tried against a real SOGo server**: writing was tested only against the
   SOGo-shaped fake (`FakeContacts` in the engine, `fakeCalendar.ts` in the web
   client).
+
+### Calendar (Round Three)
+
+"Meetings" (`design/mockups/calendar.html`, round three): attendees in the editor,
+answers in the calendar, the invitation card in the mail reader (new, current, updated,
+cancelled, a reply to yours, in Junk). User docs: [Calendar](calendar.md#meetings).
+
+- **Who sends what.** Organizer side: the calendar server (SOGo, RFC 6638 implicit
+  scheduling) sends invitations, updates and cancellations; WeMailIt only writes
+  `ORGANIZER` / `ATTENDEE`. Attendee side: a copy the server put in the calendar gets
+  the account's `PARTSTAT` written and the server sends the answer
+  (`RepliesBy::Server`). An invitation added from a mail gets
+  `SCHEDULE-AGENT=CLIENT` on `ORGANIZER` (the server never also sends) and WeMailIt
+  sends an iMIP `METHOD:REPLY` itself (`RepliesBy::Wemailit`) through
+  `send_with_calendar` / `compose_with` (`CalendarPart`, multipart/alternative with
+  `text/calendar; method=REPLY`): the same draft and transport checks as any send, only
+  to the organizer. Unticking "Send A Reply" on a server copy sets the CLIENT marker
+  and sends nothing. Never both.
+- **Engine.**
+  - `calendar/edit.rs`: `EventFields.attendees` (mailto addresses, at most
+    `MAX_ATTENDEES` 100; `check_attendees` codes `not_editable`, `too_many`,
+    `invalid_address`, `own_address`, `duplicate`); locked for non-mailto attendees,
+    more than 100, or an occurrence. New attendees are written
+    `ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE`, `ORGANIZER` is added when
+    missing, and kept attendees are reset to `NEEDS-ACTION` when the times or the repeat
+    change. Only meetings organized by someone else are refused (`meeting`).
+    `meeting_of` gives the facts (organizer, invited, cancelled, answer, CLIENT marker).
+  - `calendar/itip.rs` reads `text/calendar` / `application/ics` parts of a mail (at
+    most `MAX_PARTS` 4 of `MAX_PART_BYTES` 512 KiB, inside `catch_unwind`):
+    `REQUEST`, `CANCEL`, `REPLY` (anything else, several UIDs, no `VEVENT`: not read).
+    `cleaned_item` makes the item stored from an invitation (one UID's `VEVENT`s and
+    `VTIMEZONE`s, `METHOD` dropped, `DTSTAMP`/`VERSION`/`PRODID` added, checked by the
+    indexer and the 1 MiB item cap). `with_answer`, `without_scheduling`
+    (`SCHEDULE-AGENT=NONE` on every other attendee), `reply` (built from scratch, never
+    from the invitation's lines; comment at most 500 characters) and `updated_item`
+    (keeps the answer unless the time moved, keeps the CLIENT marker). `is_newer`:
+    higher `SEQUENCE`, or the same with a later `DTSTAMP`.
+  - `calendar/meeting.rs` and `engine/calendar_meeting.rs`: `message_invitation`
+    (the card: kind, sender versus organizer, conflicts, tally, actions and the
+    reason), `answer_invitation`, `update_from_invitation`, `remove_from_invitation`,
+    `answer_calendar_event`. `decide` turns the facts into actions: nothing in Junk,
+    nothing when the sender is not the organizer (for a reply: not the attendee),
+    nothing for one day of a series unless new, updates only when newer, removal only
+    when the cancellation is not older than the copy. Every action reads the card again
+    and checks the revision before writing.
+  - Deletes gain `tell` (`WholeDelete`): your meeting, `false` → the item is first
+    written with `SCHEDULE-AGENT=NONE` on the attendees (`If-Match`), then deleted;
+    an invitation → whole only, `Schedule-Reply: T` (server copy) or a decline sent by
+    WeMailIt and `Schedule-Reply: F` (CLIENT copy); a cancelled event →
+    `Schedule-Reply: F` (`DavRequest::schedule_reply`, `DavSession::delete_with`).
+  - The range index (`Indexed`) gains the organizer (`o`), the answers (`pp`) and the
+    CLIENT marker (`sc`): ranges leave out declined meetings and carry `my_answer`,
+    reminders skip declined ones, details carry `role`, `my_answer`, `replies_by` and
+    `revision`. Migration 17 adds `calendar_events_key` and sets the
+    `calendar_reindex` meta key; `Store::reindex_calendar` indexes stored items again
+    on open (in batches, time-bounded), keeping event ids (reminder states survive).
+- **Server routes** (`crates/wemailit-server/src/api/calendar_meeting.rs`); order:
+  rate windows → path id (`404`) → body → body ids (`calendarId`, `404`) → refusals
+  (`422 mail_action_refused`) → field problems → revision (`changed`) → write.
+
+  | Route | Request → answer | Rate windows |
+  | --- | --- | --- |
+  | `POST /mail/calendars/events/{id}/answer` | `{answer, revision, sendReply}` → `EventAnswerView` (`reply`, `replyError`, `sent`) | calendar write; the engine checks the sending limits when WeMailIt sends |
+  | `GET /mail/messages/{id}/invitation?timeZone` | `MessageInvitationView` (never passive; changes nothing) | calendar |
+  | `POST /mail/messages/{id}/invitation/answer` | `{answer, sendReply, comment, calendarId, revision}` → `InvitationActionView` (`reply`, `replyError`, `added`) | calendar write; as above |
+  | `POST /mail/messages/{id}/invitation/update` | `{revision, confirmUnverified}` → `InvitationActionView` | calendar write |
+  | `POST /mail/messages/{id}/invitation/remove` | `{revision, confirmUnverified}` → `InvitationActionView` | calendar write |
+
+  `answer` is a string: anything but `accepted`, `tentative`, `declined` is
+  `422 validation_failed` on `answer` (server, desktop and fake alike), checked right
+  after the body. `DeleteEventRequest.tell` (default `true`). `EventFieldsView.attendees`,
+  `OccurrenceView.myAnswer` / `declined`, `EventView.role` / `myAnswer` / `declined` /
+  `repliesBy` / `revision`, `EventEditorView.sendsUpdates`, `MailMessageView.hasInvitation`
+  (from `BODYSTRUCTURE`, migration 18; left out for messages stored before), and
+  `?showDeclined=true|false` on the range (anything else: `422` on `showDeclined`). Audit:
+  `mail.calendar_event_answered`, `mail.invitation_answered`, `_updated`, `_removed`
+  with the account, the answer and the outcome, never text of the event or mail.
+  Tests: `tests/calendar_meeting.rs` (outside invitation, spoofed sender, answering in
+  the calendar, delete with `tell`), and every route in `tests/routes.rs`,
+  `tests/mail.rs` and `tests/mail_security.rs`.
+- **Desktop commands** (`commands/calendar_meeting.rs`): `mail_calendar_event_answer`,
+  `mail_message_invitation`, `mail_message_invitation_answer`,
+  `mail_message_invitation_update`, `mail_message_invitation_remove`, with the server's
+  shapes, checks and order (`limits.rs`: `calendar_write` and the sending limits).
+- **Web**: `calendar/AttendeeBox.tsx` (the chip box), the answer bar and the meeting
+  lines in the details (`CalendarParts.tsx`), the delete questions
+  (`CalendarWrite.tsx`), `mail/InvitationCard.tsx` in the reading pane. The fake
+  (`fakeCalendar.ts`) serves invitations as messages m20 to m26 with
+  `withInvitations`. Tests: `CalendarMeetings.test.tsx`, `InvitationCard.test.tsx`,
+  `fakeCalendar.test.ts` and the round-three contract tests.
+- **Fixes after review** (code review and security review of round three):
+  - **What a mail is trusted for** (`calendar/sender.rs`). A card acts only when the mail
+    has exactly one `From`, equal (case-insensitive address) to the organizer (a reply:
+    the attendee), and every changed day of an update names the same organizer.
+    `senderVerified` comes only from the **topmost** `Authentication-Results` header whose
+    authserv-id is the account's own IMAP or SMTP host: `dmarc=pass`, or `dkim=pass` with
+    a `header.d` aligned (relaxed) with the `From` domain. Every other header, and
+    anything a sender can add below it, is ignored. Unverified: the card says so, and
+    Update and Remove need `confirmUnverified: true` (else `422` on that field); answers
+    need no confirmation (they go to the organizer only). The display name, `Sender`,
+    `Reply-To` and the invitation's own text are never trusted for anything.
+  - **What is stored from an invitation.** The sender's `VALARM`s are dropped (from a new
+    invitation and from an update); an update keeps the person's own reminder from the
+    copy, and never takes an answer the sender wrote for the person: the stored answer
+    is the copy's, or `NEEDS-ACTION` when the time changed or the copy was unanswered.
+    Update My Calendar sends nothing and is offered only for copies WeMailIt answers
+    itself (`SCHEDULE-AGENT=CLIENT`): the calendar server updates its own copies.
+  - **Finding your copy.** Only the mail's account, only the person's own calendars
+    (`dav_collections.shared`, migration 18, from `DAV:owner`), hidden ones included,
+    ordered (writable first, then by id) so the same card always names the same copy.
+    When none is stored, the calendar server is asked by UID (`calendar-query`, at most
+    8 calendars, 4 items each, 10 s; a timeout is `mail_busy`) before the card says New;
+    a lookup error is an error, never New. A copy under Recently Deleted keeps an old
+    invitation from being New again (it shows with no actions and says why). An
+    invitation older than the copy is `kind: "current"` with `outdated: true`, nothing
+    offered. A cancellation applies when its `SEQUENCE` is higher, or equal with a later
+    or equal `DTSTAMP`. REPLY and CANCEL without `DTSTART` are read (`timesKnown: false`
+    when no copy gives the times). Answering in a calendar shared with you is refused.
+  - **One day of a series.** A new invitation for one day whose series you do not have
+    can be answered and is added as an event of its own. Every other one-day invitation
+    (an update, a cancellation, or one whose series you have) is shown only: answer it
+    in the calendar.
+  - **Attendees.** The `ATTENDEE` lines are rewritten only when the list changed
+    (otherwise kept byte for byte); more than 100 stay locked and intact; your own
+    answer is found by scanning every line (not only the first 100); attendee changes
+    reach the days changed on their own too. `SEQUENCE` goes up only for significant
+    changes (the times, the repeat or the place, RFC 5546 2.1.4), not for a
+    title, description, attendee list or reminder. `EventEditorView.sendsUpdates`: saving can send anything
+    (attendees, or attendees can be added).
+  - **Sending limits.** Every write that makes someone be told is checked against and
+    counted in the person's sending limits by the engine (`SendGate`, `SendBudget`; the
+    server's `RouteBudget` and the desktop's `HostBudget` keep the limit's own `429`):
+    create (each attendee), update (`people_told`: everyone invited plus those added, for
+    any change of a meeting with attendees; conservative, since SOGo decides itself
+    whether to send), delete with `tell` (your meeting: its attendees; an invitation
+    WeMailIt answers: one decline, counted on Deleted and on Gone), restore of your
+    meeting (its attendees) and every answer WeMailIt sends (one). An answer the calendar
+    server sends is not counted.
+  - **Outcomes.** `reply`: `sent`, `not_sent`, `failed` (`replyError`; the calendar was
+    still written), `by_server`; `sent` is kept (`reply` `sent` or `by_server`). A new
+    invitation declined without a reply is `not_added` (nothing added, nothing sent);
+    `added` says whether something was added. All-day conflicts are compared by the
+    viewer's local days (`timeZone` on the card's GET, else Settings → Calendar's zone,
+    else UTC); conflicts carry `startDate` / `endDate`.
+  - Tests: `calendar/itip_tests.rs`, `calendar/edit_tests.rs`, `calendar/sender.rs`,
+    `dav/meeting_tests.rs` (sender rules, copy lookup, shared calendars, Recently
+    Deleted, older cancellations, one-day, sending limits, outcomes),
+    `imap/session.rs` (`a_calendar_part_is_seen_in_the_structure`), server
+    `tests/calendar_meeting.rs` (string answers, `timeZone`, `hasInvitation`,
+    `showDeclined`, `confirmUnverified`), desktop `commands/calendar_meeting.rs`, and
+    `web/src/api/fakeCalendar.test.ts` for the fake's parity.
+- **Clippy allows in round three** (counted, each with its reason): 18 `clippy` allows
+  and one `dead_code`. `too_many_lines` 7 (`compose_with`, `delete_calendar_event` and
+  `delete_whole` in `engine/calendar_write.rs`, `invitation_context` and
+  `answer_invitation` in `engine/calendar_meeting.rs`, two scenario tests);
+  `struct_excessive_bools` 9 (`edit::Meeting`, the range facts in `event.rs`, the
+  actions and card structs in `meeting.rs`, the `decide` facts, and the server's and the
+  desktop's two views each); `needless_raw_string_hashes` 1 (`itip_tests.rs`, fixtures);
+  `missing_errors_doc` 1 (the server's `calendar_meeting.rs` routes, as its other route
+  modules); `dead_code` 1 (`InvitationQuery`, which only documents the query).
+
+#### Needs A Real SOGo Test
+
+Everything above was tested only against the SOGo-shaped fake (`dav/fake.rs`) and the
+fake mail servers. These are **assumptions**, marked in the code where they are made;
+check each against a real Mailcow (SOGo) with two mailboxes, A and B, on the same
+server, and a third address C outside it:
+
+1. **`SCHEDULE-AGENT=CLIENT` stops the server sending** (`itip.rs`, `cleaned_item`). C
+   invites A by mail; A accepts on the card. Check that C gets exactly one `REPLY`
+   (WeMailIt's), that B and C get nothing from SOGo, and that A's copy in SOGo's web UI
+   is the accepted one.
+2. **`SCHEDULE-AGENT=NONE` before a delete keeps the server quiet** (`edit.rs`,
+   `without_scheduling`; `delete_whole`). A invites B in WeMailIt, then deletes the
+   meeting with "Tell The Attendees" unticked. Check that B gets no cancellation and
+   that the item is gone in SOGo. Ticked: B gets one cancellation.
+3. **`Schedule-Reply: T` / `F` on DELETE** (`DavRequest::schedule_reply`). B, invited by A
+   (a server copy), deletes it in WeMailIt with "Tell The Organizer I Decline": A gets
+   one decline from SOGo and none from WeMailIt. Unticked: A gets nothing.
+4. **Insignificant changes.** A changes only the title or a reminder of a meeting with B:
+   check whether SOGo sends B an update anyway (WeMailIt counts everyone told for any
+   change of a meeting, so the sending limits stay on the safe side either way).
+5. **The server copy of an invitation.** A invites B; check that SOGo puts the copy in
+   B's calendar (WeMailIt then answers it there, `RepliesBy::Server`) and that B's
+   answer written there reaches A from SOGo.
+6. **The schedule inbox is not read.** WeMailIt never reads the CalDAV schedule inbox or
+   outbox (RFC 6638); invitations come only from mail and from the copies SOGo puts in
+   the calendar. Check that nothing SOGo keeps only in the schedule inbox is missed.
+7. **Authentication-Results.** Check the header rspamd (Mailcow) adds: its authserv-id
+   must be the account's IMAP or SMTP host name for `senderVerified` to be true, and it
+   must be the topmost one. If Mailcow uses another name, `senderVerified` is always
+   false (safe, but every Update and Remove asks for confirmation).
+8. **`DAV:owner`** marks calendars shared with A (`shared`, migration 18): share one of
+   B's calendars with A and check that WeMailIt neither looks for A's copies in it nor
+   answers there.
 
 ## API Contract
 

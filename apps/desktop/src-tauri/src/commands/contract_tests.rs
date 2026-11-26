@@ -27,6 +27,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use super::calendar as cal;
+use super::calendar_meeting as mtg;
 use super::calendar_write as cwr;
 use super::contacts as ct;
 use super::contacts_write as cw;
@@ -268,6 +269,36 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "post",
         "/mail/calendars/reminders/state",
         204,
+    ),
+    (
+        "mail_calendar_event_answer",
+        "post",
+        "/mail/calendars/events/{eventId}/answer",
+        200,
+    ),
+    (
+        "mail_message_invitation",
+        "get",
+        "/mail/messages/{messageId}/invitation",
+        200,
+    ),
+    (
+        "mail_message_invitation_answer",
+        "post",
+        "/mail/messages/{messageId}/invitation/answer",
+        200,
+    ),
+    (
+        "mail_message_invitation_update",
+        "post",
+        "/mail/messages/{messageId}/invitation/update",
+        200,
+    ),
+    (
+        "mail_message_invitation_remove",
+        "post",
+        "/mail/messages/{messageId}/invitation/remove",
+        200,
     ),
 ];
 
@@ -580,6 +611,7 @@ fn message(full: bool) -> MailMessageView {
             draft: false,
         },
         has_attachments: full,
+        has_invitation: full.then_some(true),
         snippet: full.then(|| "Hi".into()),
         size: 1234,
     }
@@ -1451,6 +1483,8 @@ fn calendar_results() -> Vec<(&'static str, u16, Value, bool)> {
                         changed: full,
                         rule_unsupported: full,
                         read_only: full,
+                        my_answer: full.then_some(cal::PartStatName::Tentative),
+                        declined: full,
                     }],
                     truncated: full,
                 }),
@@ -1496,6 +1530,15 @@ fn calendar_results() -> Vec<(&'static str, u16, Value, bool)> {
                     original_start: full.then_some(1_700_003_600),
                     start_local: full.then(|| "2023-11-14T09:00:00".into()),
                     original_start_local: full.then(|| "2023-11-14".into()),
+                    role: if full {
+                        cal::MeetingRoleName::Attendee
+                    } else {
+                        cal::MeetingRoleName::None
+                    },
+                    my_answer: full.then_some(cal::PartStatName::NeedsAction),
+                    declined: false,
+                    replies_by: full.then_some(cal::RepliesByName::Wemailit),
+                    revision: full.then(|| "\"1\"".into()),
                 }),
                 full,
             ),
@@ -1544,6 +1587,7 @@ fn calendar_arguments() -> Vec<(&'static str, Value)> {
                 from: 1_700_000_000,
                 to: 1_700_604_800,
                 time_zone: "Europe/Berlin".into(),
+                show_declined: true,
             }),
         ),
         (
@@ -1583,6 +1627,11 @@ fn event_fields(full: bool) -> cwr::EventFieldsView {
         },
         reminder: full.then_some(15),
         free: full,
+        attendees: if full {
+            vec!["bo@example.com".into()]
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -1611,6 +1660,7 @@ fn event_editor(full: bool) -> cwr::EventEditorView {
             Vec::new()
         },
         removed_days: 1,
+        sends_updates: full,
     }
 }
 
@@ -1765,6 +1815,7 @@ fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
                     occurrence: Some(1_700_003_600),
                     series: false,
                     revision: "\"1\"".into(),
+                    tell: false,
                 },
             }),
         ),
@@ -1788,6 +1839,7 @@ fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
                 from: 1_700_000_000,
                 to: 1_700_086_400,
                 time_zone: "Europe/Berlin".into(),
+                show_declined: false,
             }),
         ),
         (
@@ -1863,6 +1915,195 @@ fn contacts_arguments() -> Vec<(&'static str, Value)> {
             "mail_contacts_recipients",
             to_value(ct::RecipientsArgs {
                 request: ct::RecipientsRequest { ids: vec![21, 23] },
+            }),
+        ),
+    ]
+}
+
+fn invitation(full: bool) -> mtg::InvitationView {
+    mtg::InvitationView {
+        message_id: "55".into(),
+        account_id: "1".into(),
+        method: "request".into(),
+        kind: if full { "update" } else { "new" }.into(),
+        junk: full,
+        summary: "Design Review".into(),
+        location: "Room 4".into(),
+        start: 1_795_164_600,
+        end: 1_795_168_200,
+        all_day: full,
+        start_date: full.then(|| "2026-11-25".into()),
+        end_date: full.then(|| "2026-11-26".into()),
+        time_zone: full.then(|| "Europe/Berlin".into()),
+        repeats: full,
+        occurrence: full,
+        organizer: mtg::InvitationOrganizerView {
+            name: full.then(|| "Ana Silva".into()),
+            address: full.then(|| "ana@example.com".into()),
+        },
+        sender_address: full.then(|| "ana@example.com".into()),
+        sender_matches: full,
+        sender_verified: full,
+        outdated: !full,
+        times_known: full,
+        attendee_count: 4,
+        you_answer_as: full.then(|| "me@example.com".into()),
+        addressed_to_you: full,
+        your_answer: full.then_some(cal::PartStatName::Accepted),
+        event: full.then(|| mtg::InvitationEventView {
+            event_id: "9".into(),
+            calendar_id: "3".into(),
+            calendar_name: "Work".into(),
+            revision: Some("\"etag\"".into()),
+            cancelled: false,
+            read_only: false,
+        }),
+        changes: full.then(|| mtg::InvitationChangesView {
+            summary: "Old title".into(),
+            location: "Old room".into(),
+            start: 1_795_160_000,
+            end: 1_795_163_600,
+            all_day: false,
+            start_date: Some("2026-11-24".into()),
+            end_date: Some("2026-11-25".into()),
+            time_changed: true,
+        }),
+        conflicts: vec![mtg::ConflictView {
+            event_id: "7".into(),
+            summary: "Lunch".into(),
+            start: 1_795_164_600,
+            end: 1_795_166_400,
+            all_day: full,
+            start_date: full.then(|| "2026-11-25".into()),
+            end_date: full.then(|| "2026-11-26".into()),
+        }],
+        reply: full.then(|| mtg::InvitationReplyView {
+            name: Some("Bo".into()),
+            address: "bo@example.com".into(),
+            answer: cal::PartStatName::Declined,
+            recorded: true,
+            tally: mtg::TallyView {
+                accepted: 2,
+                tentative: 0,
+                declined: 1,
+                waiting: 1,
+            },
+        }),
+        calendars: vec![mtg::InvitationCalendarView {
+            id: "3".into(),
+            name: "Work".into(),
+        }],
+        reply_by: full.then_some(cal::RepliesByName::Server),
+        actions: mtg::InvitationActionsView {
+            answer: full,
+            update: full,
+            remove: full,
+        },
+        reason: full.then(|| "In Junk.".into()),
+    }
+}
+
+fn meeting_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let action = to_value(mtg::InvitationActionView {
+            outcome: if full { "deleted" } else { "not_added" }.into(),
+            reply: if full { "failed" } else { "not_sent" }.into(),
+            reply_error: full.then(|| "The mail server refused it.".into()),
+            added: full,
+            sent: false,
+            event_id: full.then(|| "9".into()),
+            deleted_id: full.then(|| "4".into()),
+            invitation: full.then(|| invitation(true)),
+        });
+        all.extend([
+            (
+                "mail_calendar_event_answer",
+                200,
+                to_value(mtg::EventAnswerView {
+                    outcome: "saved".into(),
+                    reply: if full { "by_server" } else { "not_sent" }.into(),
+                    reply_error: None,
+                    sent: full,
+                    event_id: full.then(|| "12".into()),
+                }),
+                full,
+            ),
+            (
+                "mail_message_invitation",
+                200,
+                to_value(mtg::MessageInvitationView {
+                    invitation: full.then(|| invitation(false)),
+                }),
+                full,
+            ),
+            (
+                "mail_message_invitation",
+                200,
+                to_value(mtg::MessageInvitationView {
+                    invitation: Some(invitation(full)),
+                }),
+                full,
+            ),
+            ("mail_message_invitation_answer", 200, action.clone(), full),
+            ("mail_message_invitation_update", 200, action.clone(), full),
+            ("mail_message_invitation_remove", 200, action, full),
+        ]);
+    }
+    all
+}
+
+fn meeting_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_calendar_event_answer",
+            to_value(cwr::EventRequestArgs {
+                event_id: 12,
+                request: mtg::EventAnswerRequest {
+                    answer: "tentative".into(),
+                    revision: "\"1\"".into(),
+                    send_reply: false,
+                },
+            }),
+        ),
+        (
+            "mail_message_invitation",
+            to_value(mtg::InvitationArgs {
+                message_id: 55,
+                time_zone: Some("Europe/Berlin".into()),
+            }),
+        ),
+        (
+            "mail_message_invitation_answer",
+            to_value(mtg::MessageRequestArgs {
+                message_id: 55,
+                request: mtg::InvitationAnswerRequest {
+                    answer: "accepted".into(),
+                    send_reply: true,
+                    comment: "See you".into(),
+                    calendar_id: Some(mtg::BodyId::Number(3)),
+                    revision: Some("\"etag\"".into()),
+                },
+            }),
+        ),
+        (
+            "mail_message_invitation_update",
+            to_value(mtg::MessageRequestArgs {
+                message_id: 55,
+                request: mtg::InvitationChangeRequest {
+                    revision: "\"etag\"".into(),
+                    confirm_unverified: true,
+                },
+            }),
+        ),
+        (
+            "mail_message_invitation_remove",
+            to_value(mtg::MessageRequestArgs {
+                message_id: 55,
+                request: mtg::InvitationChangeRequest {
+                    revision: "\"etag\"".into(),
+                    confirm_unverified: true,
+                },
             }),
         ),
     ]
@@ -2074,6 +2315,7 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     all.extend(contacts_write_results());
     all.extend(calendar_results());
     all.extend(calendar_write_results());
+    all.extend(meeting_results());
     all
 }
 
@@ -2209,6 +2451,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
     all.extend(contacts_write_arguments());
     all.extend(calendar_arguments());
     all.extend(calendar_write_arguments());
+    all.extend(meeting_arguments());
     all
 }
 
@@ -2262,6 +2505,16 @@ fn errors() -> Vec<CommandError> {
         all.push(flt::apply_error(&err));
         all.push(cw::write_error(&err));
         all.push(cwr::write_error(&err));
+    }
+    // The fields of meetings name themselves.
+    for field in ["tell", "answer", "comment", "calendarId", "attendees"] {
+        all.push(cwr::write_error(&MailError {
+            code: C::InvalidInput,
+            message: "x".into(),
+            field: Some(field),
+            rejected: Vec::new(),
+            auth: None,
+        }));
     }
     for field in ["folder", "filters.rule"] {
         all.push(flt::apply_error(&MailError {
@@ -2411,6 +2664,16 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_contacts_export" => {
             serde_json::from_value::<cw::ExportRequest>(args["request"].clone()).map(drop)
         }
+        "mail_calendar_event_delete" => {
+            serde_json::from_value::<cwr::DeleteEventRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_calendar_event_answer" => {
+            serde_json::from_value::<mtg::EventAnswerRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_message_invitation_answer" => {
+            serde_json::from_value::<mtg::InvitationAnswerRequest>(args["request"].clone())
+                .map(drop)
+        }
         _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
     }
 }
@@ -2471,6 +2734,22 @@ fn the_smallest_arguments_match_too() {
         (
             "mail_contacts_export",
             json!({ "request": { "bookId": 4 } }),
+        ),
+        (
+            "mail_calendar_event_delete",
+            json!({ "eventId": 12, "request": { "revision": "e" } }),
+        ),
+        (
+            "mail_calendar_event_answer",
+            json!({ "eventId": 12, "request": { "answer": "declined", "revision": "e" } }),
+        ),
+        (
+            "mail_message_invitation_answer",
+            json!({ "messageId": 55, "request": { "answer": "declined" } }),
+        ),
+        (
+            "mail_message_invitation_answer",
+            json!({ "messageId": 55, "request": { "answer": "accepted", "calendarId": "3" } }),
         ),
     ];
     for (command, args) in minimal {

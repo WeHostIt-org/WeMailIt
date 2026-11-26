@@ -20,8 +20,14 @@
 //! where the server's body carries one), and only then reads the `request`.
 //! The engine checks the rest: only writable calendars (as the last sync
 //! stored them), never over a newer version, line by line, meetings
-//! read-only, a copy kept under Recently Deleted before a delete. Titles,
-//! places and notes are never logged.
+//! organized by someone else read-only, a copy kept under Recently Deleted
+//! before a delete. Titles, places and notes are never logged.
+//!
+//! A create, update, delete or restore that tells people (the calendar
+//! server's invitations, updates and cancellations, or the decline WeMailIt
+//! sends itself) is checked against and counted in the sending limits by the
+//! engine through a [`SendGate`](wemailit_core::calendar::meeting::SendGate),
+//! as on the server ([`super::calendar_meeting::send_gate`]).
 //!
 //! `mail_calendar_reminder_state` answers `null` (the server's `204`).
 
@@ -32,6 +38,7 @@ use wemailit_core::calendar::write::{
     AllDayReminder, CalendarSettings, DeletedEvent, EventDelete, EventEditor, EventRestoreOutcome,
     EventWrite, OpenIn, Reminder, ReminderAction, WeekStart, MAX_RESTORE_EVENTS,
 };
+
 use wemailit_core::contacts::edit::FieldProblem;
 use wemailit_core::{CalendarEventId, DavCollectionId, ErrorCode as MailCode, MailError};
 
@@ -132,6 +139,10 @@ pub struct EventFieldsView {
     /// Show As Free.
     #[serde(default)]
     pub free: bool,
+    /// The people invited (`name@example.com`, no `mailto:`), in stored
+    /// order; the organizer (you) is never in the list. At most 100.
+    #[serde(default)]
+    pub attendees: Vec<String>,
 }
 
 fn repeat_problem() -> CommandError {
@@ -171,6 +182,7 @@ fn fields_of(v: EventFieldsView) -> Result<EventFields, CommandError> {
         repeat,
         reminder: v.reminder,
         free: v.free,
+        attendees: v.attendees,
     })
 }
 
@@ -208,6 +220,7 @@ fn fields_view(f: EventFields) -> EventFieldsView {
         repeat,
         reminder: f.reminder,
         free: f.free,
+        attendees: f.attendees,
     }
 }
 
@@ -253,6 +266,15 @@ pub struct DeleteEventRequest {
     pub series: bool,
     /// The revision read.
     pub revision: String,
+    /// Tell the people concerned (default `true`): your meeting, the
+    /// attendees get a cancellation; an invitation, a decline goes to the
+    /// organizer; a cancelled event, ignored.
+    #[serde(default = "told")]
+    pub tell: bool,
+}
+
+fn told() -> bool {
+    true
 }
 
 /// The server's `DeletedIdsRequest`.
@@ -363,6 +385,8 @@ pub struct EventEditorView {
     pub changed_days: Vec<String>,
     /// A series: how many days are left out.
     pub removed_days: u32,
+    /// Saving can send the people invited something (`false`: never).
+    pub sends_updates: bool,
 }
 
 /// The server's `editor_view`.
@@ -388,6 +412,7 @@ pub fn editor_view(e: EventEditor) -> EventEditorView {
         locked: e.locked.iter().map(|s| (*s).to_owned()).collect(),
         changed_days: e.changed_days,
         removed_days: e.removed_days,
+        sends_updates: e.sends_updates,
     }
 }
 
@@ -635,7 +660,27 @@ pub(super) fn write_error(err: &MailError) -> CommandError {
             CommandError::mail_busy("The calendar is being synced. Wait a moment and try again.")
         }
         MailCode::InvalidInput => {
-            CommandError::problem("request", "invalid", "Check the request and try again.")
+            // The fields of meetings name themselves; anything else is the
+            // request as a whole.
+            let (field, message) = match err.field {
+                Some("tell") => (
+                    "tell",
+                    "The attendees are always told when one day of your meeting is deleted.",
+                ),
+                Some("answer") => ("answer", "Answer accepted, tentative or declined."),
+                Some("comment") => (
+                    "comment",
+                    "A comment goes only with an answer WeMailIt sends, at most 500 characters.",
+                ),
+                Some("calendarId") => ("calendarId", "Choose a calendar to add it to."),
+                Some("confirmUnverified") => (
+                    "confirmUnverified",
+                    "The sender could not be verified. Confirm to go on.",
+                ),
+                Some("timeZone") => ("timeZone", "Give an IANA time zone, such as Europe/Berlin."),
+                _ => ("request", "Check the request and try again."),
+            };
+            CommandError::problem(field, "invalid", message)
         }
         _ => mail_error(err),
     }
@@ -655,7 +700,7 @@ pub(super) fn invalid(problems: Vec<FieldProblem>) -> CommandError {
     )
 }
 
-fn revision_ok(revision: &str) -> Result<(), CommandError> {
+pub(super) fn revision_ok(revision: &str) -> Result<(), CommandError> {
     if revision.is_empty() || revision.len() > 1024 {
         return Err(CommandError::problem(
             "revision",
@@ -762,10 +807,11 @@ async fn create(host: &MailHost, args: Value) -> Result<EventSaveView, CommandEr
         .map_err(|e| write_error(&e))?;
     let args: CalendarRequestArgs<CreateEventRequest> = parse(args)?;
     let fields = fields_of(args.request.fields)?;
+    let (budget, gate) = super::calendar_meeting::send_gate(host);
     let write = mail
-        .create_calendar_event(calendar, fields)
+        .create_calendar_event(calendar, fields, gate)
         .await
-        .map_err(|e| write_error(&e))?;
+        .map_err(|e| budget.error(&e))?;
     save_view(write)
 }
 
@@ -778,10 +824,18 @@ async fn update(host: &MailHost, args: Value) -> Result<EventSaveView, CommandEr
     revision_ok(&request.revision)?;
     let base = fields_of(request.base)?;
     let fields = fields_of(request.fields)?;
+    let (budget, gate) = super::calendar_meeting::send_gate(host);
     let write = mail
-        .update_calendar_event(event, request.occurrence, request.revision, base, fields)
+        .update_calendar_event(
+            event,
+            request.occurrence,
+            request.revision,
+            base,
+            fields,
+            gate,
+        )
         .await
-        .map_err(|e| write_error(&e))?;
+        .map_err(|e| budget.error(&e))?;
     save_view(write)
 }
 
@@ -792,10 +846,20 @@ async fn delete(host: &MailHost, args: Value) -> Result<EventDeleteView, Command
     let args: EventRequestArgs<DeleteEventRequest> = parse(args)?;
     let request = args.request;
     revision_ok(&request.revision)?;
+    // Whoever is told (a decline WeMailIt sends, or the server's
+    // cancellation to the attendees) is checked and counted by the engine.
+    let (budget, gate) = super::calendar_meeting::send_gate(host);
     let answer = mail
-        .delete_calendar_event(event, request.occurrence, request.series, request.revision)
+        .delete_calendar_event(
+            event,
+            request.occurrence,
+            request.series,
+            request.revision,
+            request.tell,
+            gate,
+        )
         .await
-        .map_err(|e| write_error(&e))?;
+        .map_err(|e| budget.error(&e))?;
     Ok(match answer {
         EventDelete::Deleted { copy, .. } => EventDeleteView {
             outcome: "deleted".into(),
@@ -871,10 +935,11 @@ async fn restore(host: &MailHost, args: Value) -> Result<EventRestoresView, Comm
         .iter()
         .map(|v| id(*v))
         .collect::<Result<Vec<i64>, _>>()?;
+    let (budget, gate) = super::calendar_meeting::send_gate(host);
     let results = mail
-        .restore_calendar_events(ids)
+        .restore_calendar_events(ids, gate)
         .await
-        .map_err(|e| write_error(&e))?;
+        .map_err(|e| budget.error(&e))?;
     Ok(EventRestoresView {
         results: results
             .into_iter()
@@ -923,7 +988,11 @@ async fn set_settings(host: &MailHost, args: Value) -> Result<CalendarSettingsVi
 async fn reminders(host: &MailHost, args: Value) -> Result<RemindersView, CommandError> {
     host.hit_calendar()?;
     let args: EventsArgs = parse(args)?;
-    let q = check_range(args)?;
+    // Reminders never include declined meetings.
+    let q = check_range(EventsArgs {
+        show_declined: false,
+        ..args
+    })?;
     let list = host
         .mail()?
         .calendar_reminders(q.from, q.to, q.time_zone)
@@ -1004,6 +1073,46 @@ mod tests {
             serde_json::to_value(back).unwrap(),
             serde_json::to_value(v).unwrap()
         );
+    }
+
+    #[test]
+    fn a_delete_tells_unless_asked_not_to() {
+        let told: DeleteEventRequest =
+            serde_json::from_value(serde_json::json!({ "revision": "\"1\"" })).unwrap();
+        assert!(told.tell && !told.series && told.occurrence.is_none());
+        let quiet: DeleteEventRequest =
+            serde_json::from_value(serde_json::json!({ "revision": "\"1\"", "tell": false }))
+                .unwrap();
+        assert!(!quiet.tell);
+        assert!(serde_json::from_value::<DeleteEventRequest>(
+            serde_json::json!({ "revision": "\"1\"", "tell": "no" })
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn invalid_input_of_a_meeting_names_its_field() {
+        let err = |field| MailError {
+            code: MailCode::InvalidInput,
+            message: "x".into(),
+            field,
+            rejected: Vec::new(),
+            auth: None,
+        };
+        for (field, wire) in [
+            (Some("tell"), "tell"),
+            (Some("answer"), "answer"),
+            (Some("comment"), "comment"),
+            (Some("calendarId"), "calendarId"),
+            (Some("confirmUnverified"), "confirmUnverified"),
+            (Some("timeZone"), "timeZone"),
+            (Some("folder"), "request"),
+            (None, "request"),
+        ] {
+            let e = write_error(&err(field));
+            assert_eq!(e.status, 422);
+            assert_eq!(e.fields.unwrap()[0].field, wire, "{field:?}");
+        }
     }
 
     #[test]

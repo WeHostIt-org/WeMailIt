@@ -16,7 +16,12 @@ import { SampleMailSource } from "./mail/sampleSource.ts";
 import { ServerMailSource } from "./mail/serverSource.ts";
 import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
-import { CalendarClientContext, calendarClient } from "./calendar/calendarClient.ts";
+import {
+  CalendarClientContext,
+  calendarClient,
+  InvitationClientContext,
+  invitationClient,
+} from "./calendar/calendarClient.ts";
 import { ContactsClientContext, contactsClient } from "./contacts/contactsClient.ts";
 import { FiltersClientContext } from "./settings/filtersClientContext.ts";
 import { filtersClient } from "./settings/filtersModel.ts";
@@ -254,6 +259,9 @@ export function App({
   const calendarOfClient = useMemo(() => calendarClient(mailClient), [mailClient]);
   const mailCalendar =
     source === serverSource && (runtime === "web" || localMail) ? calendarOfClient : null;
+  // Round three: the invitation card of a message (the same mail and calendars).
+  const invitationsOfClient = useMemo(() => invitationClient(mailClient), [mailClient]);
+  const mailInvitations = mailCalendar ? invitationsOfClient : null;
   const syncServerMail = useCallback(async () => {
     if (!serverSource) throw new Error("Nothing to sync.");
     const report = await serverSource.sync();
@@ -376,75 +384,77 @@ export function App({
           <FiltersClientContext value={mailFilters}>
             <ContactsClientContext value={mailContacts}>
               <CalendarClientContext value={mailCalendar}>
-                <AppShell
-                  prefs={prefs}
-                  engine={engine}
-                  onRetryEngine={retryEngine}
-                  account={
-                    start.user
-                      ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
-                      : undefined
-                  }
-                  onSync={source === serverSource ? syncServerMail : undefined}
-                  compose={composeServices}
-                  syncStatus={syncStatus}
-                  windowClose={runtime === "desktop" ? desktop?.windowClose : undefined}
-                  requestAttention={runtime === "desktop" ? desktop?.requestAttention : undefined}
-                  desktopAccounts={
-                    runtime === "desktop" && desktop && localMail && source === serverSource
-                      ? { client: desktop.accounts, toast: showToast }
-                      : undefined
-                  }
-                  settings={
-                    runtime === "desktop" && desktop
-                      ? ({ onBack, owner, onSyncSaved, onCalendarSaved }) => (
-                          <DesktopSettings
-                            client={desktop.accounts}
-                            prefs={prefs}
-                            toast={showToast}
-                            onBack={onBack}
-                            owner={owner}
-                            sync={localMail ? syncSettings : null}
-                            filters={localMail ? filterSettings : null}
-                            calendar={localMail ? (calendarOfClient?.write ?? null) : null}
-                            onCalendarSaved={onCalendarSaved}
-                            onSyncSaved={onSyncSaved}
-                            onAccountsChanged={(count) => {
-                              setStart(
-                                count > 0
-                                  ? { kind: "mail", user: null, local: true }
-                                  : { kind: "mail", user: null },
-                              );
-                              setSyncRevision((n) => n + 1);
-                            }}
-                          />
-                        )
-                      : runtime === "web" && start.user && syncSettings && source === serverSource
-                        ? ({ onBack, onSyncSaved, onCalendarSaved }) => (
-                            <WebSettings
-                              client={syncSettings}
-                              filters={filterSettings}
-                              calendar={
-                                // A single sign-on session cannot open calendars yet.
-                                start.user?.method === "single_sign_on"
-                                  ? null
-                                  : (calendarOfClient?.write ?? null)
-                              }
-                              onCalendarSaved={onCalendarSaved}
-                              session={start.user?.method}
+                <InvitationClientContext value={mailInvitations}>
+                  <AppShell
+                    prefs={prefs}
+                    engine={engine}
+                    onRetryEngine={retryEngine}
+                    account={
+                      start.user
+                        ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                        : undefined
+                    }
+                    onSync={source === serverSource ? syncServerMail : undefined}
+                    compose={composeServices}
+                    syncStatus={syncStatus}
+                    windowClose={runtime === "desktop" ? desktop?.windowClose : undefined}
+                    requestAttention={runtime === "desktop" ? desktop?.requestAttention : undefined}
+                    desktopAccounts={
+                      runtime === "desktop" && desktop && localMail && source === serverSource
+                        ? { client: desktop.accounts, toast: showToast }
+                        : undefined
+                    }
+                    settings={
+                      runtime === "desktop" && desktop
+                        ? ({ onBack, owner, onSyncSaved, onCalendarSaved }) => (
+                            <DesktopSettings
+                              client={desktop.accounts}
+                              prefs={prefs}
+                              toast={showToast}
                               onBack={onBack}
-                              account={
-                                start.user
-                                  ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
-                                  : undefined
-                              }
-                              onSaved={onSyncSaved}
+                              owner={owner}
+                              sync={localMail ? syncSettings : null}
+                              filters={localMail ? filterSettings : null}
+                              calendar={localMail ? (calendarOfClient?.write ?? null) : null}
+                              onCalendarSaved={onCalendarSaved}
+                              onSyncSaved={onSyncSaved}
+                              onAccountsChanged={(count) => {
+                                setStart(
+                                  count > 0
+                                    ? { kind: "mail", user: null, local: true }
+                                    : { kind: "mail", user: null },
+                                );
+                                setSyncRevision((n) => n + 1);
+                              }}
                             />
                           )
-                        : undefined
-                  }
-                  {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-                />
+                        : runtime === "web" && start.user && syncSettings && source === serverSource
+                          ? ({ onBack, onSyncSaved, onCalendarSaved }) => (
+                              <WebSettings
+                                client={syncSettings}
+                                filters={filterSettings}
+                                calendar={
+                                  // A single sign-on session cannot open calendars yet.
+                                  start.user?.method === "single_sign_on"
+                                    ? null
+                                    : (calendarOfClient?.write ?? null)
+                                }
+                                onCalendarSaved={onCalendarSaved}
+                                session={start.user?.method}
+                                onBack={onBack}
+                                account={
+                                  start.user
+                                    ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                                    : undefined
+                                }
+                                onSaved={onSyncSaved}
+                              />
+                            )
+                          : undefined
+                    }
+                    {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                  />
+                </InvitationClientContext>
               </CalendarClientContext>
             </ContactsClientContext>
           </FiltersClientContext>

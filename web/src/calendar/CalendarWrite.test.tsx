@@ -170,15 +170,21 @@ describe("Calendar round two: the editor", () => {
     expect(drafts.at(-1)).toBeNull();
   });
 
-  it("read-only calendars, meetings and cancelled events cannot be changed, with the reason", async () => {
+  it("an invitation cannot be edited (only answered or deleted); your meeting can", async () => {
     const { client, now } = await signedIn();
     show(client, now);
-    const pane = await openDetails("Budget Review");
-    await within(pane).findByText("Accepted");
+    let pane = await openDetails("Call With Supplier");
+    await within(pane).findByText("Your Answer");
     const edit = within(pane).getByRole("button", { name: "Edit" });
     expect(edit).toBeDisabled();
-    expect(edit).toHaveAccessibleDescription(/meeting with other people/);
-    expect(within(pane).getByRole("button", { name: "Delete" })).toBeDisabled();
+    expect(edit).toHaveAccessibleDescription(
+      "Only the organizer can change this event. You can change your answer.",
+    );
+    expect(within(pane).getByRole("button", { name: "Delete" })).toBeEnabled();
+    pane = await openDetails("Budget Review");
+    await within(pane).findByText("Accepted");
+    expect(within(pane).getByRole("button", { name: "Edit" })).toBeEnabled();
+    expect(within(pane).queryByText("Your Answer")).toBeNull();
   });
 
   it("offline: nothing can be changed", async () => {

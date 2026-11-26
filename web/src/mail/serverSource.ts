@@ -368,18 +368,23 @@ export class ServerMailSource implements MailSource {
     const conv = await this.client.conversation(conversationId, options);
     for (const m of conv.messages)
       for (const p of [...m.from, ...m.to, ...m.cc]) this.people?.add(p);
-    return conv.messages.map((m) => ({
-      id: m.id,
-      conversationId: conv.id,
-      from: person(m.from[0] ?? { address: "", name: "Unknown Sender" }),
-      to: m.to.map(person),
-      cc: m.cc.map(person),
-      date: fromSeconds(m.date),
-      unread: !m.flags.seen,
-      bodyText: null,
-      ...(m.snippet ? { snippet: m.snippet } : {}),
-      attachments: [],
-    }));
+    return conv.messages.map((m) => {
+      // Round three: read defensively until every server sends it.
+      const invitation: unknown = (m as { hasInvitation?: unknown }).hasInvitation;
+      return {
+        id: m.id,
+        conversationId: conv.id,
+        from: person(m.from[0] ?? { address: "", name: "Unknown Sender" }),
+        to: m.to.map(person),
+        cc: m.cc.map(person),
+        date: fromSeconds(m.date),
+        unread: !m.flags.seen,
+        bodyText: null,
+        ...(m.snippet ? { snippet: m.snippet } : {}),
+        attachments: [],
+        ...(typeof invitation === "boolean" ? { hasInvitation: invitation } : {}),
+      };
+    });
   }
 
   async getBody(messageId: string): Promise<MessageBody> {

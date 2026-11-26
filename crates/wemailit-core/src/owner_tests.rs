@@ -446,12 +446,20 @@ async fn attempt(
         ],
         Operation::CreateCalendarEvent => vec![
             handle
-                .create_calendar_event(ids.dav_collection, event_fields())
+                .create_calendar_event(
+                    ids.dav_collection,
+                    event_fields(),
+                    crate::calendar::meeting::SendGate::unlimited(),
+                )
                 .await
                 .map(drop),
             // An address book is not a calendar.
             handle
-                .create_calendar_event(ids.address_book, event_fields())
+                .create_calendar_event(
+                    ids.address_book,
+                    event_fields(),
+                    crate::calendar::meeting::SendGate::unlimited(),
+                )
                 .await
                 .map(drop),
         ],
@@ -462,21 +470,74 @@ async fn attempt(
                 "\"any\"".to_owned(),
                 event_fields(),
                 event_fields(),
+                crate::calendar::meeting::SendGate::unlimited(),
             )
             .await
             .map(drop)],
         Operation::DeleteCalendarEvent => vec![
             handle
-                .delete_calendar_event(ids.event, None, true, "\"any\"".to_owned())
+                .delete_calendar_event(
+                    ids.event,
+                    None,
+                    true,
+                    "\"any\"".to_owned(),
+                    true,
+                    crate::calendar::meeting::SendGate::unlimited(),
+                )
                 .await
                 .map(drop),
             handle
-                .delete_calendar_event(ids.event, Some(0), false, "\"any\"".to_owned())
+                .delete_calendar_event(
+                    ids.event,
+                    Some(0),
+                    false,
+                    "\"any\"".to_owned(),
+                    true,
+                    crate::calendar::meeting::SendGate::unlimited(),
+                )
                 .await
                 .map(drop),
         ],
+        Operation::AnswerCalendarEvent => vec![handle
+            .answer_calendar_event(
+                ids.event,
+                crate::calendar::PartStat::Accepted,
+                "\"any\"".to_owned(),
+                true,
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
+            .await
+            .map(drop)],
+        Operation::MessageInvitation => {
+            vec![handle.message_invitation(ids.message, None).await.map(drop)]
+        }
+        Operation::AnswerInvitation => vec![handle
+            .answer_invitation(
+                ids.message,
+                crate::calendar::meeting::InvitationAnswer {
+                    answer: crate::calendar::PartStat::Accepted,
+                    send_reply: true,
+                    comment: String::new(),
+                    calendar: Some(ids.dav_collection),
+                    revision: None,
+                },
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
+            .await
+            .map(drop)],
+        Operation::UpdateFromInvitation => vec![handle
+            .update_from_invitation(ids.message, "\"any\"".to_owned(), true)
+            .await
+            .map(drop)],
+        Operation::RemoveFromInvitation => vec![handle
+            .remove_from_invitation(ids.message, "\"any\"".to_owned(), true)
+            .await
+            .map(drop)],
         Operation::RestoreCalendarEvents => vec![handle
-            .restore_calendar_events(vec![ids.deleted_event])
+            .restore_calendar_events(
+                vec![ids.deleted_event],
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
             .await
             .map(drop)],
         Operation::SetReminderState => vec![handle
@@ -1048,6 +1109,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         from: 1_735_689_600, // 2025-01-01
         to: 1_735_689_600 + 31 * 86_400,
         time_zone: time_zone.to_owned(),
+        show_declined: false,
     };
     assert_eq!(
         bob.handle

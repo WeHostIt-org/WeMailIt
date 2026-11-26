@@ -290,7 +290,7 @@ async fn a_port_other_than_443_is_refused_without_the_test_hook() {
 // --------------------------------------------------------------- the fake
 
 struct Env {
-    _imap: FakeServer,
+    imap: FakeServer,
     dav: FakeDav,
     scope: Scope,
     handle: OwnerHandle,
@@ -341,7 +341,7 @@ async fn env_with(
         .await
         .unwrap();
     Env {
-        _imap: imap,
+        imap,
         dav,
         scope,
         handle,
@@ -1615,7 +1615,7 @@ async fn env_limits(state: DavState, limits: crate::EngineLimits) -> Env {
         .await
         .unwrap();
     Env {
-        _imap: imap,
+        imap,
         dav,
         scope,
         handle,
@@ -2218,7 +2218,7 @@ async fn contacts_sync_outcomes_are_states() {
         handle,
         account,
         scope,
-        _imap: imap,
+        imap,
     } = gone;
     drop(dav);
     let gone = Env {
@@ -2226,7 +2226,7 @@ async fn contacts_sync_outcomes_are_states() {
         handle,
         account,
         scope,
-        _imap: imap,
+        imap,
     };
     assert_ne!(gone.dav.port, port);
     assert_eq!(
@@ -2454,6 +2454,7 @@ fn week() -> crate::calendar::EventQuery {
         from: 1_736_121_600,
         to: 1_736_121_600 + 7 * 86_400,
         time_zone: "UTC".into(),
+        show_declined: false,
     }
 }
 
@@ -2643,10 +2644,12 @@ async fn an_events_query_is_bounded() {
         },
         crate::calendar::EventQuery {
             time_zone: "Mars/Olympus".into(),
+            show_declined: false,
             ..week()
         },
         crate::calendar::EventQuery {
             time_zone: "../../etc/passwd".into(),
+            show_declined: false,
             ..week()
         },
     ] {
@@ -2677,6 +2680,7 @@ async fn many_endless_series_fill_a_long_range_within_the_caps() {
             from,
             to: from + MAX_RANGE_SECONDS,
             time_zone: "UTC".into(),
+            show_declined: false,
         })
         .await
         .unwrap();

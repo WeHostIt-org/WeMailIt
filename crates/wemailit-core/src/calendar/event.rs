@@ -100,6 +100,7 @@ impl Moment {
 }
 
 /// What a range needs of one event (the `data` column).
+#[allow(clippy::struct_excessive_bools)] // one flag per fact the range shows
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Indexed {
     #[serde(rename = "s")]
@@ -154,6 +155,136 @@ pub(crate) struct Indexed {
     /// [`MAX_ALARMS`], sorted.
     #[serde(rename = "al", default, skip_serializing_if = "Vec::is_empty")]
     pub alarms: Vec<i64>,
+    /// A meeting: its organizer's address (lower case).
+    #[serde(rename = "o", default, skip_serializing_if = "Option::is_none")]
+    pub organizer: Option<String>,
+    /// A meeting: each invited person's address (lower case) and answer
+    /// (`a` accepted, `t` tentative, `d` declined, `n` not yet, `o`
+    /// other), at most [`MAX_ATTENDEES`].
+    #[serde(rename = "pp", default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<(String, char)>,
+    /// A meeting: the answers of the people invited after the first
+    /// [`MAX_ATTENDEES`], nine characters each (the first eight hex digits
+    /// of the SHA-256 of the address in lower case, then the answer code),
+    /// at most [`MAX_MORE_ANSWERS`]: the account's own answer is found
+    /// however far down the list it is.
+    #[serde(rename = "px", default, skip_serializing_if = "String::is_empty")]
+    pub more_answers: String,
+    /// More people are invited than the index keeps answers for.
+    #[serde(rename = "pm", default, skip_serializing_if = "std::ops::Not::not")]
+    pub answers_cut: bool,
+    /// Someone else's meeting whose answers WeMailIt sends (`SCHEDULE-AGENT=CLIENT`
+    /// on its organizer, RFC 6638), not the calendar server.
+    #[serde(rename = "sc", default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_replies: bool,
+}
+
+impl Indexed {
+    /// The answer of the account (one of `own`, lower case) to someone
+    /// else's meeting; `None` for its own events and meetings, and when it
+    /// is not among the people invited.
+    pub(crate) fn my_answer(&self, own: &[String]) -> Option<PartStat> {
+        let organizer = self.organizer.as_ref()?;
+        if own.iter().any(|o| o == organizer) {
+            return None;
+        }
+        let code = self
+            .answers
+            .iter()
+            .find(|(a, _)| own.contains(a))
+            .map(|(_, c)| *c)
+            .or_else(|| own.iter().find_map(|o| self.more_answer(o)))?;
+        Some(match code {
+            't' => PartStat::Tentative,
+            'd' => PartStat::Declined,
+            'n' => PartStat::NeedsAction,
+            _ => PartStat::Accepted,
+        })
+    }
+
+    /// What the event is to the account (one of `own`, lower case).
+    pub(crate) fn role(&self, own: &[String]) -> super::MeetingRole {
+        match &self.organizer {
+            Some(o) if own.contains(o) => {
+                if self.answers.iter().any(|(a, _)| !own.contains(a)) {
+                    super::MeetingRole::Organizer
+                } else {
+                    super::MeetingRole::None
+                }
+            }
+            Some(_) => super::MeetingRole::Attendee,
+            None => super::MeetingRole::None,
+        }
+    }
+
+    /// A meeting the account declined (left out of ranges and reminders
+    /// unless declined ones are asked for).
+    pub(crate) fn declined_by(&self, own: &[String]) -> bool {
+        self.my_answer(own) == Some(PartStat::Declined)
+    }
+
+    /// The answer code of `address` (lower case) among the people after the
+    /// first [`MAX_ATTENDEES`].
+    pub(crate) fn more_answer(&self, address: &str) -> Option<char> {
+        let tag = answer_tag(address);
+        self.more_answers
+            .as_bytes()
+            .chunks(9)
+            .find(|c| c.len() == 9 && c[..8] == *tag.as_bytes())
+            .map(|c| char::from(c[8]))
+    }
+
+    /// Every answer code the index keeps (the first people and the rest),
+    /// the organizer's left out.
+    pub(crate) fn answer_codes(&self) -> Vec<char> {
+        let organizer_tag = self.organizer.as_deref().map(answer_tag);
+        let mut out: Vec<char> = self
+            .answers
+            .iter()
+            .filter(|(a, _)| self.organizer.as_ref() != Some(a))
+            .map(|(_, c)| *c)
+            .collect();
+        out.extend(
+            self.more_answers
+                .as_bytes()
+                .chunks(9)
+                .filter(|c| {
+                    c.len() == 9 && organizer_tag.as_deref().map(str::as_bytes) != Some(&c[..8])
+                })
+                .map(|c| char::from(c[8])),
+        );
+        out
+    }
+}
+
+/// Most answers kept beyond the first [`MAX_ATTENDEES`] (about 22 KiB).
+pub(crate) const MAX_MORE_ANSWERS: usize = 2_500;
+
+/// The tag of an address in [`Indexed::more_answers`].
+fn answer_tag(address: &str) -> String {
+    use std::fmt::Write as _;
+    let digest = ring::digest::digest(&ring::digest::SHA256, address.as_bytes());
+    let mut out = String::with_capacity(8);
+    for b in digest.as_ref().iter().take(4) {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// The answer code of an `ATTENDEE` line.
+fn answer_code_of(p: &Property) -> char {
+    match p
+        .param("PARTSTAT")
+        .map_or("NEEDS-ACTION", str::trim)
+        .to_ascii_uppercase()
+        .as_str()
+    {
+        "ACCEPTED" => 'a',
+        "TENTATIVE" => 't',
+        "DECLINED" => 'd',
+        "NEEDS-ACTION" => 'n',
+        _ => 'o',
+    }
 }
 
 /// Most reminders of one event kept in the index.
@@ -461,6 +592,12 @@ pub(crate) fn index_rows(raw: &[u8]) -> Result<Vec<IndexRow>, Unreadable> {
             );
         }
         let mut data = serde_json::to_string(&indexed).map_err(|_| Unreadable::TooLarge)?;
+        if data.len() > MAX_ROW_DATA_BYTES && !indexed.more_answers.is_empty() {
+            // The answers of a very large meeting go first, never its dates.
+            indexed.more_answers = String::new();
+            indexed.answers_cut = true;
+            data = serde_json::to_string(&indexed).map_err(|_| Unreadable::TooLarge)?;
+        }
         if data.len() > MAX_ROW_DATA_BYTES {
             // Too many dates to keep: its first occurrence only.
             if indexed.rule.is_some() || !indexed.rdates.is_empty() {
@@ -725,6 +862,32 @@ fn read_event(v: &Component, zones: &Zones<'_>) -> Option<Event> {
         }
     }
     let exceptions = u32::try_from(ex.len()).unwrap_or(u32::MAX);
+    let organizer_address = v
+        .first("ORGANIZER")
+        .and_then(|p| person(p).address)
+        .map(|a| a.to_lowercase());
+    // Everyone's answers: the first people by address, the rest by tag
+    // (the account's own answer is found however far down it is).
+    let mut answers: Vec<(String, char)> = Vec::new();
+    let mut more_answers = String::new();
+    let mut answers_cut = false;
+    if organizer_address.is_some() {
+        for (n, p) in v.all("ATTENDEE").enumerate() {
+            let Some(a) = person(p).address.map(|a| a.to_lowercase()) else {
+                continue;
+            };
+            let code = answer_code_of(p);
+            if n < MAX_ATTENDEES {
+                answers.push((a, code));
+            } else if more_answers.len() / 9 < MAX_MORE_ANSWERS {
+                more_answers.push_str(&answer_tag(&a));
+                more_answers.push(code);
+            } else {
+                answers_cut = true;
+                break;
+            }
+        }
+    }
     let length = dur_days.saturating_mul(DAY).saturating_add(dur_secs);
     let alarms = alarms_of(
         v,
@@ -755,6 +918,14 @@ fn read_event(v: &Component, zones: &Zones<'_>) -> Option<Event> {
             repeats,
             recurrence_key: None,
             alarms,
+            organizer: organizer_address.clone(),
+            client_replies: v.first("ORGANIZER").is_some_and(|p| {
+                p.param("SCHEDULE-AGENT")
+                    .is_some_and(|a| a.trim().eq_ignore_ascii_case("CLIENT"))
+            }),
+            answers,
+            more_answers,
+            answers_cut,
         },
         details: Details {
             description: v.first("DESCRIPTION").map_or_else(String::new, |p| {

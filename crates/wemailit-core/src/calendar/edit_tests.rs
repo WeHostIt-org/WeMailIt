@@ -1,5 +1,7 @@
 #![allow(clippy::assert_is_empty, clippy::many_single_char_names)] // tests: plain asserts, short names for the fixture's times
 
+use std::fmt::Write as _;
+
 use super::*;
 
 const NOW: i64 = 1_795_000_000; // 2026-11-18
@@ -45,7 +47,7 @@ fn folded_ok(raw: &[u8]) {
 fn new_zoned_event_reads_back() {
     let f = fields("Planning");
     assert!(check(None, &f).is_empty());
-    let raw = new_event("abc-1", &f, NOW);
+    let raw = new_event("abc-1", &f, NOW, "me@example.com");
     let t = text(&raw);
     assert!(t.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:"));
     assert!(t.contains("BEGIN:VTIMEZONE\r\nTZID:Europe/Berlin\r\n"));
@@ -90,7 +92,7 @@ fn new_all_day_floating_and_utc_events() {
     }
     .normalized();
     assert!(check(None, &all_day).is_empty());
-    let raw = new_event("d", &all_day, NOW);
+    let raw = new_event("d", &all_day, NOW, "me@example.com");
     let t = text(&raw);
     assert!(t.contains("DTSTART;VALUE=DATE:20261224\r\n"));
     // Exclusive end.
@@ -101,14 +103,14 @@ fn new_all_day_floating_and_utc_events() {
     let mut floating = fields("Floating");
     floating.start_zone = None;
     floating.end_zone = None;
-    let raw = new_event("f", &floating, NOW);
+    let raw = new_event("f", &floating, NOW, "me@example.com");
     assert!(text(&raw).contains("DTSTART:20261125T100000\r\n"));
     assert_eq!(editor(&raw, &key("f"), "").unwrap().fields, floating);
 
     let mut utc = fields("Utc");
     utc.start_zone = Some("UTC".to_owned());
     utc.end_zone = Some("UTC".to_owned());
-    let raw = new_event("u", &utc, NOW);
+    let raw = new_event("u", &utc, NOW, "me@example.com");
     assert!(text(&raw).contains("DTSTART:20261125T100000Z\r\n"));
     assert_eq!(editor(&raw, &key("u"), "").unwrap().fields, utc);
 }
@@ -133,7 +135,7 @@ fn hostile_values_are_refused_or_escaped() {
     let mut f = fields("Ok; fine, \\ yes");
     f.description = "one\ntwo\nEND:VEVENT".to_owned();
     assert!(check(None, &f).is_empty());
-    let raw = new_event("h", &f, NOW);
+    let raw = new_event("h", &f, NOW, "me@example.com");
     let t = text(&raw);
     assert!(t.contains("SUMMARY:Ok\\; fine\\, \\\\ yes\r\n"));
     assert!(t.contains("DESCRIPTION:one\\ntwo\\nEND:VEVENT\r\n"));
@@ -141,7 +143,7 @@ fn hostile_values_are_refused_or_escaped() {
     // Even if one got past the check, it cannot start a line.
     let mut sneaky = fields("x\r\nATTENDEE:mailto:evil@example.com");
     sneaky.location = "y\u{2028}z".to_owned();
-    let raw = new_event("s", &sneaky, NOW);
+    let raw = new_event("s", &sneaky, NOW, "me@example.com");
     assert!(!text(&raw).contains("\r\nATTENDEE"));
     folded_ok(&raw);
 }
@@ -150,7 +152,7 @@ fn hostile_values_are_refused_or_escaped() {
 fn long_values_fold_on_character_boundaries() {
     let mut f = fields(&"ä€😀".repeat(60));
     f.description = "word ".repeat(400);
-    let raw = new_event("long", &f, NOW);
+    let raw = new_event("long", &f, NOW, "me@example.com");
     folded_ok(&raw);
     let e = editor(&raw, &key("long"), "").unwrap();
     assert_eq!(e.fields.summary, f.summary);
@@ -284,8 +286,10 @@ fn edit_keeps_everything_else_byte_for_byte() {
     ] {
         assert!(out.contains(kept), "{kept}");
     }
-    // Only the stamps were added or changed besides.
-    assert!(out.contains("SEQUENCE:1\r\n"));
+    // Only the stamps were added or changed besides; a new title is not a
+    // significant change (RFC 5546 2.1.4, CR 5): `SEQUENCE` stays.
+    assert!(!out.contains("SEQUENCE:"));
+    assert!(out.contains("LAST-MODIFIED:"));
     assert!(!out.contains("DTSTAMP:20260101T000000Z"));
     // The rest of the text before the event is identical.
     let head = KEPT.find("BEGIN:VEVENT").unwrap();
@@ -369,12 +373,33 @@ fn meetings_and_cancelled_events_are_refused() {
         editor(meeting.as_bytes(), &key("kept-1"), "me@example.com"),
         Err(NotEditable::Meeting)
     );
+    // Round three: someone else's meeting is deleted whole (who is told is
+    // the engine's choice), never edited.
+    assert_eq!(deletable(meeting.as_bytes(), &key("kept-1")), Ok(()));
+    let facts = meeting_of(meeting.as_bytes(), &key("kept-1"), "me@example.com").unwrap();
+    assert!(facts.invited && !facts.organizer && !facts.client_replies);
+    assert_eq!(facts.organizer_address.as_deref(), Some("boss@example.com"));
+    assert_eq!(facts.answer.as_deref(), Some("NEEDS-ACTION"));
+    // Attendees without an organizer: whose meeting is unknown, refused.
+    let nobody = KEPT.replace("CLASS:PRIVATE\r\n", "ATTENDEE:mailto:a@example.com\r\n");
     assert_eq!(
-        deletable(meeting.as_bytes(), &key("kept-1"), "me@example.com"),
+        editor(nobody.as_bytes(), &key("kept-1"), "me@example.com"),
         Err(NotEditable::Meeting)
     );
     let own = KEPT.replace("CLASS:PRIVATE\r\n", "ORGANIZER:mailto:Me@Example.com\r\n");
     assert!(editor(own.as_bytes(), &key("kept-1"), "me@example.com").is_ok());
+    // The account's own meeting is edited, its attendees read.
+    let mine = KEPT.replace(
+        "CLASS:PRIVATE\r\n",
+        "ORGANIZER:mailto:me@example.com\r\nATTENDEE;PARTSTAT=ACCEPTED:mailto:me@example.com\r\n\
+         ATTENDEE;CN=Ana;PARTSTAT=TENTATIVE:mailto:ana@example.com\r\n",
+    );
+    let e = editor(mine.as_bytes(), &key("kept-1"), "me@example.com").unwrap();
+    assert_eq!(e.fields.attendees, vec!["ana@example.com".to_owned()]);
+    assert!(!e.locked.contains(&"attendees"));
+    let facts = meeting_of(mine.as_bytes(), &key("kept-1"), "me@example.com").unwrap();
+    assert!(facts.organizer && !facts.invited);
+    assert_eq!(facts.attendees, 1);
     let cancelled = KEPT.replace("CLASS:PRIVATE\r\n", "STATUS:CANCELLED\r\n");
     assert_eq!(
         editor(cancelled.as_bytes(), &key("kept-1"), ""),
@@ -578,12 +603,12 @@ fn rules_made_elsewhere_are_kept() {
 
 #[test]
 fn whole_item_delete_needs_one_uid() {
-    assert!(deletable(SERIES.as_bytes(), &key("s-1"), "").is_ok());
+    assert!(deletable(SERIES.as_bytes(), &key("s-1")).is_ok());
     let two = SERIES.replace(
         "END:VCALENDAR",
         "BEGIN:VEVENT\r\nUID:other\r\nDTSTART:20261101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR",
     );
-    assert!(deletable(two.as_bytes(), &key("s-1"), "").is_err());
+    assert!(deletable(two.as_bytes(), &key("s-1")).is_err());
 }
 
 #[test]
@@ -889,7 +914,11 @@ fn new_properties_go_before_the_reminder() {
     let out = text(&changed(
         apply(KEPT.as_bytes(), &k, &e, &g, NOW, "").unwrap(),
     ));
-    assert!(out.find("SEQUENCE:").unwrap() < out.find("BEGIN:VALARM").unwrap());
+    assert!(out.find("LAST-MODIFIED:").unwrap() < out.find("BEGIN:VALARM").unwrap());
+    assert!(
+        !out.contains("SEQUENCE:"),
+        "a reminder is no significant change"
+    );
 }
 
 #[test]
@@ -913,7 +942,7 @@ fn zones_without_a_yearly_rule_have_every_change() {
     let mut f = fields("Casablanca");
     f.start_zone = Some("Africa/Casablanca".to_owned());
     f.end_zone = Some("Africa/Casablanca".to_owned());
-    let raw = new_event("c-1", &f, NOW);
+    let raw = new_event("c-1", &f, NOW, "me@example.com");
     assert_eq!(editor(&raw, &key("c-1"), "").unwrap().fields, f);
     // Berlin keeps its two rules.
     assert!(vtimezone("Europe/Berlin", 2027)
@@ -1083,4 +1112,201 @@ fn copies_and_new_changed_days_always_have_a_dtstamp() {
         "RECURRENCE-ID;TZID=Europe/Berlin:20261116T090000\r\n{stamp}"
     )));
     assert!(editor(&raw, &occ_key, "").is_ok());
+}
+
+#[test]
+fn a_new_meeting_names_the_account_as_organizer_and_asks_everyone() {
+    let mut f = fields("Design Review");
+    f.attendees = vec!["ana@example.com".to_owned(), "bo@example.org".to_owned()];
+    assert!(check_attendees(None, &f, "me@example.com").is_empty());
+    let raw = new_event("m-1", &f, NOW, "me@example.com");
+    let t = text(&raw).replace("\r\n ", "");
+    assert!(t.contains("ORGANIZER:mailto:me@example.com\r\n"));
+    assert!(t.contains(
+        "ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ana@example.com\r\n"
+    ));
+    folded_ok(&raw);
+    let e = editor(&raw, &key("m-1"), "me@example.com").unwrap();
+    assert_eq!(e.fields.attendees, f.attendees);
+    // Without attendees no organizer is written (not a meeting).
+    let plain = text(&new_event("p-1", &fields("Alone"), NOW, "me@example.com"));
+    assert!(!plain.contains("ORGANIZER"));
+}
+
+#[test]
+fn attendee_checks() {
+    let mut f = fields("x");
+    f.attendees = vec![
+        "not an address".to_owned(),
+        "ana@example.com".to_owned(),
+        "ANA@example.com".to_owned(),
+        "me@example.com".to_owned(),
+        "evil\u{202e}@example.com".to_owned(),
+        "a@b".to_owned(),
+    ];
+    let codes: Vec<&str> = check_attendees(None, &f, "Me@Example.com")
+        .iter()
+        .map(|p| p.code)
+        .collect();
+    assert_eq!(
+        codes,
+        vec![
+            "invalid_address",
+            "duplicate",
+            "own_address",
+            "invalid_address",
+            "invalid_address"
+        ]
+    );
+    f.attendees = (0..=crate::calendar::MAX_ATTENDEES)
+        .map(|n| format!("p{n}@example.com"))
+        .collect();
+    assert_eq!(
+        check_attendees(None, &f, "me@example.com")[0].code,
+        "too_many"
+    );
+}
+
+#[test]
+fn changing_attendees_writes_only_their_lines_and_moving_asks_again() {
+    let mut f = fields("Review");
+    f.attendees = vec!["ana@example.com".to_owned(), "bo@example.com".to_owned()];
+    let raw = new_event("m-2", &f, NOW, "me@example.com");
+    // Ana accepted meanwhile; an unknown parameter is kept.
+    let raw = text(&raw)
+        .replace("\r\n ", "")
+        .replace(
+            "PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ana@example.com",
+            "PARTSTAT=ACCEPTED;X-KEEP=1:mailto:ana@example.com",
+        )
+        .into_bytes();
+    let k = key("m-2");
+    let e = editor(&raw, &k, "me@example.com").unwrap();
+    // Bo removed, Cy added: Ana's line is kept as it is.
+    let mut g = e.fields.clone();
+    g.attendees = vec!["ana@example.com".to_owned(), "cy@example.com".to_owned()];
+    let out = text(&changed(
+        apply(&raw, &k, &e, &g, NOW, "me@example.com").unwrap(),
+    ))
+    .replace("\r\n ", "");
+    assert!(out.contains("PARTSTAT=ACCEPTED;X-KEEP=1:mailto:ana@example.com"));
+    assert!(!out.contains("bo@example.com"));
+    assert!(out.contains("RSVP=TRUE:mailto:cy@example.com"));
+    // Moved: everyone kept is asked again, other parameters kept.
+    let e2 = editor(out.as_bytes(), &k, "me@example.com").unwrap();
+    let mut h = e2.fields.clone();
+    h.start_time = "12:00".to_owned();
+    h.end_time = "13:00".to_owned();
+    let moved_raw = changed(apply(out.as_bytes(), &k, &e2, &h, NOW, "me@example.com").unwrap());
+    folded_ok(&moved_raw);
+    let moved = text(&moved_raw).replace("\r\n ", "");
+    let ana = moved
+        .lines()
+        .find(|l| l.contains("ana@example.com"))
+        .unwrap();
+    assert!(ana.contains("PARTSTAT=NEEDS-ACTION") && ana.contains("RSVP=TRUE"));
+    assert!(ana.contains("X-KEEP=1"));
+}
+
+#[test]
+fn attendees_made_elsewhere_that_cannot_be_written_are_locked() {
+    let odd = KEPT.replace(
+        "CLASS:PRIVATE\r\n",
+        "ORGANIZER:mailto:me@example.com\r\nATTENDEE:urn:uuid:room-4\r\n",
+    );
+    let e = editor(odd.as_bytes(), &key("kept-1"), "me@example.com").unwrap();
+    assert!(e.locked.contains(&"attendees"));
+    let mut f = e.fields.clone();
+    f.attendees.push("new@example.com".to_owned());
+    assert_eq!(
+        check_attendees(Some(&e), &f, "me@example.com")[0].code,
+        "not_editable"
+    );
+}
+
+#[test]
+fn sequence_goes_up_only_for_significant_changes() {
+    // CR 5: the time, the repeat and the place are significant.
+    let raw = KEPT.as_bytes();
+    let k = key("kept-1");
+    let e = editor(raw, &k, "").unwrap();
+    let mut moved = e.fields.clone();
+    moved.start_time = "11:00".into();
+    moved.end_time = "12:00".into();
+    let out = text(&changed(apply(raw, &k, &e, &moved, NOW, "").unwrap()));
+    assert!(out.contains("SEQUENCE:1\r\n"));
+    let mut placed = e.fields.clone();
+    placed.location = "Room 2".into();
+    let out = text(&changed(apply(raw, &k, &e, &placed, NOW, "").unwrap()));
+    assert!(out.contains("SEQUENCE:1\r\n"));
+    assert!(sends_updates(&e.fields, &moved));
+    assert!(sends_updates(&e.fields, &placed));
+    let mut titled = e.fields.clone();
+    titled.summary = "x".into();
+    assert!(!sends_updates(&e.fields, &titled));
+}
+
+/// A meeting organized by `me@example.org` with `n` attendees, a weekly
+/// series with one changed day carrying its own attendee list.
+fn big_meeting(n: usize) -> String {
+    let mut people = String::new();
+    for i in 0..n {
+        let _ = write!(
+            people,
+            "ATTENDEE;PARTSTAT=ACCEPTED:mailto:p{i}@example.org\r\n"
+        );
+    }
+    format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:big-1\r\n\
+         DTSTAMP:20260101T000000Z\r\nSUMMARY:All Hands\r\nDTSTART:20261125T100000Z\r\n\
+         DTEND:20261125T110000Z\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n\
+         ORGANIZER:mailto:me@example.org\r\n{people}END:VEVENT\r\nBEGIN:VEVENT\r\nUID:big-1\r\n\
+         DTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:20261202T100000Z\r\nSUMMARY:All Hands\r\n\
+         DTSTART:20261202T120000Z\r\nDTEND:20261202T130000Z\r\n\
+         ORGANIZER:mailto:me@example.org\r\n{people}END:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+}
+
+#[test]
+fn moving_a_big_meeting_keeps_every_attendee() {
+    // Sec 5: past 100 people the list is locked, and moving the meeting
+    // removes nobody (each is only asked again).
+    let raw = big_meeting(150);
+    let k = key("big-1");
+    let e = editor(raw.as_bytes(), &k, "me@example.org").unwrap();
+    assert!(e.locked.contains(&"attendees"));
+    let mut f = e.fields.clone();
+    f.start_time = "10:30".into();
+    f.end_time = "11:30".into();
+    let out = text(&changed(
+        apply(raw.as_bytes(), &k, &e, &f, NOW, "me@example.org").unwrap(),
+    ));
+    for i in [0, 99, 100, 149] {
+        assert_eq!(
+            out.matches(&format!("mailto:p{i}@example.org")).count(),
+            2,
+            "p{i} on the series and on the changed day"
+        );
+    }
+    assert_eq!(out.matches("PARTSTAT=NEEDS-ACTION").count(), 300);
+    assert_eq!(out.matches("PARTSTAT=ACCEPTED").count(), 0);
+}
+
+#[test]
+fn attendee_changes_reach_the_changed_days_too() {
+    // CR 6: Bob removed and Carol added on the series reach its moved day.
+    let raw = big_meeting(2).replace("p1@example.org", "bob@example.org");
+    let k = key("big-1");
+    let e = editor(raw.as_bytes(), &k, "me@example.org").unwrap();
+    let mut f = e.fields.clone();
+    f.attendees = vec!["p0@example.org".into(), "carol@example.org".into()];
+    let out = text(&changed(
+        apply(raw.as_bytes(), &k, &e, &f, NOW, "me@example.org").unwrap(),
+    ))
+    .replace("\r\n ", "");
+    assert!(!out.contains("bob@example.org"));
+    assert_eq!(out.matches("mailto:carol@example.org").count(), 2);
+    assert_eq!(out.matches("mailto:p0@example.org").count(), 2);
+    // Everyone told counts the people before and the one added.
+    assert_eq!(people_told(&e.fields, &f, 2), 3);
 }

@@ -290,6 +290,8 @@ pub(crate) struct Fetched {
     pub envelope: Option<EnvelopeData>,
     /// Derived from `BODYSTRUCTURE`.
     pub has_attachments: Option<bool>,
+    /// Derived from `BODYSTRUCTURE`: a calendar part is in it.
+    pub has_calendar: Option<bool>,
     /// `BODY[HEADER.FIELDS (...)]` or `BODY[HEADER]`.
     pub header: Option<Vec<u8>>,
     /// `BODY[TEXT]` (possibly partial).
@@ -1288,6 +1290,31 @@ pub(crate) fn has_attachments(body: &BodyStructure<'_>) -> bool {
     }
 }
 
+/// Whether a `BODYSTRUCTURE` holds a calendar part (`text/calendar`,
+/// `application/ics` or `application/calendar`, as
+/// [`crate::calendar::itip::calendar_parts`] reads), outside attached
+/// messages, at most 500 parts deep or wide.
+pub(crate) fn has_calendar(body: &BodyStructure<'_>) -> bool {
+    fn walk(body: &BodyStructure<'_>, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        match body {
+            BodyStructure::Multipart { bodies, .. } => bodies.iter().any(|b| walk(b, budget)),
+            BodyStructure::Text { common, .. } | BodyStructure::Basic { common, .. } => {
+                let (ty, sub) = (common.ty.ty.as_ref(), common.ty.subtype.as_ref());
+                (ty.eq_ignore_ascii_case("text") && sub.eq_ignore_ascii_case("calendar"))
+                    || (ty.eq_ignore_ascii_case("application")
+                        && (sub.eq_ignore_ascii_case("ics")
+                            || sub.eq_ignore_ascii_case("calendar")))
+            }
+            BodyStructure::Message { .. } => false,
+        }
+    }
+    walk(body, &mut 500)
+}
+
 /// The one `UID` of a parsed `FETCH` response: `None` if absent (or 0), `Err` if the
 /// response carries more than one. Every use of a response's UID goes through
 /// this, so the UID that passes a filter is the UID that is stored.
@@ -1377,7 +1404,10 @@ fn fetched_from_attrs(attrs: &[AttributeValue<'_>], uid: u32) -> Fetched {
             AttributeValue::Rfc822Size(s) => f.size = Some(*s),
             AttributeValue::InternalDate(d) => f.internal_date = Some(d.to_string()),
             AttributeValue::Envelope(env) => f.envelope = Some(envelope_data(env)),
-            AttributeValue::BodyStructure(b) => f.has_attachments = Some(has_attachments(b)),
+            AttributeValue::BodyStructure(b) => {
+                f.has_attachments = Some(has_attachments(b));
+                f.has_calendar = Some(has_calendar(b));
+            }
             AttributeValue::BodySection { section, data, .. } => {
                 let data = data.as_deref().map(<[u8]>::to_vec);
                 match section {
@@ -1865,5 +1895,42 @@ BODY[TEXT]<0> {5}\r\nHello)\r\n";
         assert_eq!(env.to.len(), 2, "group markers are skipped: {:?}", env.to);
         assert_eq!(env.in_reply_to.as_deref(), Some("<parent@example.org>"));
         assert_eq!(env.message_id.as_deref(), Some("<child@example.org>"));
+        assert_eq!(f.has_calendar, Some(false));
+    }
+
+    /// A calendar part anywhere (but inside an attached message) marks the
+    /// message as holding an invitation; nothing else does.
+    #[test]
+    fn a_calendar_part_is_seen_in_the_structure() {
+        let structure = |body: &str| {
+            let raw = format!("* 1 FETCH (UID 7 BODYSTRUCTURE {body})\r\n").into_bytes();
+            let (_, resp) = Response::parse(&raw).unwrap();
+            let Response::Fetch(_, attrs) = resp else {
+                panic!("not a fetch")
+            };
+            fetched_from_attrs(&attrs, 7).has_calendar
+        };
+        let text =
+            "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)";
+        let cal = "(\"TEXT\" \"CALENDAR\" (\"METHOD\" \"REQUEST\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)";
+        let ics = "(\"APPLICATION\" \"ICS\" NIL NIL NIL \"BASE64\" 10 NIL NIL NIL NIL)";
+        assert_eq!(structure(text), Some(false));
+        assert_eq!(
+            structure(&format!("({text}{cal} \"ALTERNATIVE\" NIL NIL NIL NIL)")),
+            Some(true)
+        );
+        assert_eq!(
+            structure(&format!("({text}{ics} \"MIXED\" NIL NIL NIL NIL)")),
+            Some(true)
+        );
+        // An invitation inside a forwarded message is that message's.
+        let forwarded = format!(
+            "(\"MESSAGE\" \"RFC822\" NIL NIL NIL \"7BIT\" 100 \
+             (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) {cal} 5 NIL NIL NIL NIL)"
+        );
+        assert_eq!(
+            structure(&format!("({text}{forwarded} \"MIXED\" NIL NIL NIL NIL)")),
+            Some(false)
+        );
     }
 }

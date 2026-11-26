@@ -267,6 +267,11 @@ pub struct MessageSummary {
     pub has_attachments: bool,
     /// Start of the text body, for previews.
     pub snippet: Option<String>,
+    /// Whether the message holds a calendar part (`text/calendar` or
+    /// `application/ics`, from `BODYSTRUCTURE`): only such messages can
+    /// carry an invitation. `None`: not known (stored before this was
+    /// recorded).
+    pub has_invitation: Option<bool>,
 }
 
 /// One conversation in a folder listing.

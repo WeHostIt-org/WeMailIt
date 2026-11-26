@@ -302,6 +302,9 @@ pub(crate) struct DavRequest {
     pub content_type: Option<&'static str>,
     pub accept: &'static str,
     pub condition: Option<Condition>,
+    /// `Schedule-Reply` (RFC 6638 8.1) of a `DELETE` of an attendee's copy:
+    /// whether the calendar server tells the organizer (`T`) or not (`F`).
+    pub schedule_reply: Option<bool>,
     /// The largest answer body accepted.
     pub cap: usize,
 }
@@ -317,6 +320,7 @@ impl DavRequest {
             content_type: Some("application/xml; charset=utf-8"),
             accept: "application/xml, text/xml",
             condition: None,
+            schedule_reply: None,
             cap,
         }
     }
@@ -339,6 +343,7 @@ impl DavRequest {
             content_type: None,
             accept,
             condition: None,
+            schedule_reply: None,
             cap,
         }
     }
@@ -752,6 +757,9 @@ impl DavSession {
             }
             None => {}
         }
+        if let Some(reply) = request.schedule_reply {
+            builder = builder.header("Schedule-Reply", if reply { "T" } else { "F" });
+        }
         builder
             .body(Full::new(Bytes::from(
                 request.body.clone().unwrap_or_default(),
@@ -843,6 +851,7 @@ impl DavSession {
                 content_type: Some(content_type),
                 accept: "*/*",
                 condition: Some(condition),
+                schedule_reply: None,
                 cap: super::MAX_SMALL_BYTES,
             })
             .await?;
@@ -853,6 +862,18 @@ impl DavSession {
     /// write; unused in round one).
     #[allow(dead_code)]
     pub(crate) async fn delete(&mut self, url: url::Url, etag: String) -> Result<WriteOutcome> {
+        self.delete_with(url, etag, None).await
+    }
+
+    /// [`Self::delete`] with `Schedule-Reply` (RFC 6638 8.1): whether the
+    /// calendar server tells the organizer that an attendee deleted their
+    /// copy (`None`: the header is not sent).
+    pub(crate) async fn delete_with(
+        &mut self,
+        url: url::Url,
+        etag: String,
+        schedule_reply: Option<bool>,
+    ) -> Result<WriteOutcome> {
         let response = self
             .send(DavRequest {
                 method: "DELETE",
@@ -862,6 +883,7 @@ impl DavSession {
                 content_type: None,
                 accept: "*/*",
                 condition: Some(Condition::IfMatch(etag)),
+                schedule_reply,
                 cap: super::MAX_SMALL_BYTES,
             })
             .await?;
@@ -881,6 +903,7 @@ impl DavSession {
                 content_type: None,
                 accept: "*/*",
                 condition: None,
+                schedule_reply: None,
                 cap: super::MAX_SMALL_BYTES,
             })
             .await?;

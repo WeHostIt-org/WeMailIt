@@ -87,6 +87,12 @@ export interface Message {
   /** Plain-text signature, shown muted under the body. */
   signature?: string;
   attachments: Attachment[];
+  /**
+   * Calendar round three: the message carries an invitation (a calendar part), as the
+   * server says. Undefined: not known (sample data, older servers): the reader asks anyway
+   * and shows nothing when that fails.
+   */
+  hasInvitation?: boolean;
 }
 
 /**

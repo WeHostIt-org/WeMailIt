@@ -34,8 +34,11 @@ import {
 import {
   ApiError,
   type CalendarSettingsWire,
+  type EventAnswerRequestWire,
   type EventChangeWire,
   type EventDeleteRequestWire,
+  type InvitationAnswerRequestWire,
+  type InvitationChangeRequestWire,
   type EventFieldsWire,
   type ContactFieldsWire,
   type ContactQueryWire,
@@ -397,6 +400,8 @@ export class TauriMailExchange implements MailExchange {
       from: range.from,
       to: range.to,
       timeZone: range.timeZone,
+      // Sent only when asked, as the server's query.
+      ...(range.showDeclined === true ? { showDeclined: true } : {}),
     }));
   }
 
@@ -437,7 +442,54 @@ export class TauriMailExchange implements MailExchange {
         occurrence: request.occurrence ?? null,
         series: request.series,
         revision: request.revision,
+        tell: request.tell ?? true,
       },
+    }));
+  }
+
+  answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_event_answer", () => ({
+      eventId: id(eventId),
+      request: {
+        answer: request.answer,
+        revision: request.revision,
+        sendReply: request.sendReply,
+      },
+    }));
+  }
+
+  messageInvitation(messageId: string, timeZone?: string): Promise<Reply> {
+    return this.call("mail_message_invitation", () => ({
+      messageId: id(messageId),
+      ...(timeZone === undefined ? {} : { timeZone }),
+    }));
+  }
+
+  answerInvitation(messageId: string, request: InvitationAnswerRequestWire): Promise<Reply> {
+    return this.call("mail_message_invitation_answer", () => ({
+      messageId: id(messageId),
+      request: {
+        answer: request.answer,
+        sendReply: request.sendReply,
+        comment: request.comment,
+        // Ids in a command's body are whole numbers too (as `restoreEvents`).
+        calendarId: request.calendarId === null ? null : id(request.calendarId),
+        revision: request.revision,
+      },
+    }));
+  }
+
+  updateInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply> {
+    return this.call("mail_message_invitation_update", () => ({
+      messageId: id(messageId),
+      request: changeRequest(request),
+    }));
+  }
+
+  removeInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply> {
+    return this.call("mail_message_invitation_remove", () => ({
+      messageId: id(messageId),
+      request: changeRequest(request),
     }));
   }
 
@@ -682,5 +734,16 @@ export function createDesktopHost(invoke: Invoke = tauriInvoke): DesktopHost {
         // The notice in the window is enough.
       }
     },
+  };
+}
+
+/** The body of Update My Calendar or Remove From Calendar (`confirmUnverified` only when set). */
+function changeRequest(request: InvitationChangeRequestWire): {
+  revision: string;
+  confirmUnverified?: boolean;
+} {
+  return {
+    revision: request.revision,
+    ...(request.confirmUnverified === true ? { confirmUnverified: true } : {}),
   };
 }

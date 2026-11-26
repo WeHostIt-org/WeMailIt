@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useRef,
   useState,
   type CSSProperties,
@@ -9,10 +10,12 @@ import {
 } from "react";
 
 import type {
+  AnswerChoice,
   CalendarSyncWire,
   CalendarWire,
   EventPersonWire,
   EventWire,
+  MyAnswer,
   OccurrenceWire,
 } from "../api/types.ts";
 import { withoutHidden } from "../contacts/names.ts";
@@ -36,6 +39,7 @@ import {
   DEFAULT_WORK_HOURS,
   hourLabel,
   inAllDayRow,
+  isDeclined,
   longDate,
   MONTH_CHIPS,
   MONTHS,
@@ -70,7 +74,13 @@ function Marks({ o }: { o: OccurrenceWire }) {
 }
 
 function looks(o: OccurrenceWire): string {
-  return o.status === "cancelled" ? " cancel" : o.status === "tentative" ? " tent" : "";
+  if (o.status === "cancelled") return " cancel";
+  // A declined meeting (Show Declined Meetings) looks like a cancelled one: grey, struck.
+  if (isDeclined(o)) return " cancel declined";
+  // Round three: an invitation you have not answered, or answered Tentative, is striped too.
+  return o.status === "tentative" || o.myAnswer === "tentative" || o.myAnswer === "needs_action"
+    ? " tent"
+    : "";
 }
 
 /** Props every event button needs: the roving tab stop, opening, the chosen one. */
@@ -963,6 +973,30 @@ function personName(p: EventPersonWire): { name: string; address: string } {
   return { name: name || address || "Someone", address };
 }
 
+/** Round three: "Your Answer" of an invitation in the details. */
+export interface DetailsAnswer {
+  value: MyAnswer | null;
+  busy: boolean;
+  /** Why the buttons are off (offline…), or null. */
+  disabled: string | null;
+  onAnswer: (answer: AnswerChoice) => void;
+}
+
+/** Round three: Remove From Calendar of an event its organizer cancelled. */
+export interface DetailsRemove {
+  asking: boolean;
+  busy: boolean;
+  onAsk: () => void;
+  onYes: () => void;
+  onNo: () => void;
+}
+
+const ANSWER_BUTTONS: readonly { answer: AnswerChoice; label: string; icon: IconName }[] = [
+  { answer: "accepted", label: "Accept", icon: "check" },
+  { answer: "tentative", label: "Tentative", icon: "helpCircle" },
+  { answer: "declined", label: "Decline", icon: "x" },
+];
+
 /** The details of an event: what, when, where, whose, who and the description. */
 export function EventDetails({
   occ,
@@ -978,6 +1012,8 @@ export function EventDetails({
   onClose,
   labelId,
   actions,
+  answer = null,
+  remove = null,
 }: {
   occ: OccurrenceWire;
   event: EventWire | null;
@@ -994,8 +1030,18 @@ export function EventDetails({
   labelId: string;
   /** Round two: Edit and Delete (and why they are off). */
   actions?: ReactNode;
+  /** Round three: the answer buttons of an invitation (null: none). */
+  answer?: DetailsAnswer | null;
+  /** Round three: Remove From Calendar of a cancelled event (null: not offered). */
+  remove?: DetailsRemove | null;
 }) {
   const title = titleOf(event ?? occ);
+  // Remove From Calendar asks in place: its Remove button takes the focus.
+  const removeYes = useRef<HTMLButtonElement>(null);
+  const removeAsking = remove?.asking ?? false;
+  useEffect(() => {
+    if (removeAsking) removeYes.current?.focus();
+  }, [removeAsking]);
   const readOnly = event?.readOnly ?? occ.readOnly;
   const status = event?.status ?? occ.status;
   const changed = event?.changed ?? occ.changed;
@@ -1035,6 +1081,48 @@ export function EventDetails({
   if (event?.organizer) people.push({ p: event.organizer, organizer: true });
   for (const p of event?.attendees ?? []) people.push({ p, organizer: false });
   const organizerName = event?.organizer ? personName(event.organizer).name : "";
+  const organizerWho = event?.organizer
+    ? clean(event.organizer.name) || clean(event.organizer.address) || "the organizer"
+    : "the organizer";
+  const answerGroup = answer ? (
+    <div className={phone ? "det-answer det-answer--bar" : "det-answer"}>
+      <span className="q" id={`${labelId}-ans`}>
+        Your Answer
+      </span>
+      <div className="answer" role="group" aria-labelledby={`${labelId}-ans`}>
+        {ANSWER_BUTTONS.map((b) => (
+          <button
+            key={b.answer}
+            type="button"
+            className="btn btn-secondary"
+            aria-pressed={answer.value === b.answer}
+            disabled={answer.busy || answer.disabled !== null}
+            aria-describedby={`${labelId}-ans-h`}
+            onClick={() => {
+              answer.onAnswer(b.answer);
+            }}
+          >
+            <Icon name={b.icon} size="sm" />
+            {b.label}
+          </button>
+        ))}
+      </div>
+      <span className="help" id={`${labelId}-ans-h`}>
+        {answer.disabled ?? (
+          <>
+            {event?.repliesBy === "wemailit" ? "WeMailIt" : "Your calendar server"} sends your
+            answer to <bdi>{organizerWho}</bdi>.
+            {/* An answer is for the whole invitation: every day of a series. */}
+            {changed
+              ? " Your answer is for the whole series, not only this changed day."
+              : event?.rule || occ.repeats
+                ? " Your answer is for every day of the series."
+                : ""}
+          </>
+        )}
+      </span>
+    </div>
+  ) : null;
 
   const head = (
     <div className="det-head">
@@ -1175,8 +1263,23 @@ export function EventDetails({
                 ) : (
                   "This event was cancelled."
                 )}{" "}
-                It stays in the calendar as long as the calendar on the server keeps it.
+                {remove
+                  ? "It stays in your calendar until you remove it."
+                  : "It stays in the calendar as long as the calendar on the server keeps it."}
               </p>
+              {remove && !remove.asking && (
+                <div className="acts-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={remove.busy}
+                    onClick={remove.onAsk}
+                  >
+                    <Icon name="trash" size="sm" />
+                    Remove From Calendar
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         ) : (
@@ -1193,7 +1296,49 @@ export function EventDetails({
             </div>
           )
         )}
+        {status === "cancelled" && remove?.asking && (
+          <div
+            className="det-confirm"
+            role="group"
+            aria-labelledby={`${labelId}-rm`}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape" || remove.busy) return;
+              e.preventDefault();
+              e.stopPropagation();
+              remove.onNo();
+            }}
+          >
+            <b id={`${labelId}-rm`}>
+              Remove <bdi>{title}</bdi> From <bdi>{calName || "The Calendar"}</bdi>?
+            </b>
+            <span>
+              Calendars have no Trash on the server; WeMailIt keeps a copy for 30 days under
+              Recently Deleted. The organizer already cancelled it, so nobody is told.
+            </span>
+            <div className="acts-row">
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={remove.busy}
+                ref={removeYes}
+                onClick={remove.onYes}
+              >
+                {remove.busy ? "Removing…" : "Remove"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={remove.busy}
+                onClick={remove.onNo}
+              >
+                Keep It
+              </button>
+            </div>
+          </div>
+        )}
+        {!phone && answerGroup}
       </div>
+      {phone && answerGroup}
     </aside>
   );
 }

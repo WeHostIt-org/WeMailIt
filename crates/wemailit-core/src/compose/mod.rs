@@ -407,23 +407,68 @@ fn threading_headers(out: &mut String, threading: &Threading) {
     }
 }
 
+/// An iCalendar part of an iMIP message (RFC 6047) the engine itself makes
+/// (an answer to an invitation): never from a client's draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CalendarPart {
+    /// The iTIP method (`REPLY`).
+    pub method: &'static str,
+    /// The `VCALENDAR` text (CRLF lines, folded).
+    pub text: String,
+}
+
 /// Builds the message. Validates every address and header value first.
+#[cfg(test)]
 pub(crate) fn compose(
     draft: &Draft,
     identity: &EmailAddress,
     threading: &Threading,
     env: &ComposeEnv,
 ) -> Result<Composed> {
+    compose_with(draft, identity, threading, env, None)
+}
+
+/// [`compose`], with an iMIP calendar part as the alternative of the text
+/// (`multipart/alternative` of `text/plain` and `text/calendar;
+/// method=…`), as RFC 6047 sends an answer to an invitation.
+#[allow(clippy::too_many_lines)] // the message, part by part, read top to bottom
+pub(crate) fn compose_with(
+    draft: &Draft,
+    identity: &EmailAddress,
+    threading: &Threading,
+    env: &ComposeEnv,
+    calendar: Option<&CalendarPart>,
+) -> Result<Composed> {
     let from = draft.from.as_ref().unwrap_or(identity);
     let recipients = validate(draft, from)?;
 
     // Body.
-    let mut body_node = match &draft.html {
-        Some(html) => Node::Multi {
+    let mut body_node = match (&draft.html, calendar) {
+        (_, Some(part)) => {
+            let Node::Leaf { headers, body } = text_leaf("plain", &part.text) else {
+                return Err(Error::Internal("a calendar part".into()));
+            };
+            let headers = headers.replacen(
+                "Content-Type: text/plain; charset=utf-8",
+                &format!(
+                    "Content-Type: text/calendar; charset=utf-8; method={}",
+                    part.method
+                ),
+                1,
+            );
+            Node::Multi {
+                subtype: "alternative",
+                parts: vec![
+                    text_leaf("plain", &draft.text),
+                    Node::Leaf { headers, body },
+                ],
+            }
+        }
+        (Some(html), None) => Node::Multi {
             subtype: "alternative",
             parts: vec![text_leaf("plain", &draft.text), text_leaf("html", html)],
         },
-        None => text_leaf("plain", &draft.text),
+        (None, None) => text_leaf("plain", &draft.text),
     };
     if !draft.attachments.is_empty() {
         let mut parts = vec![body_node];

@@ -37,6 +37,7 @@ import type { ActionNotice } from "./actionNotice.ts";
 import { keyName } from "./floating.ts";
 import type { Attachment, Conversation, Message, MessageHtml, Person, Tag } from "./model.ts";
 import { safeFileName, saveFile } from "./saveFile.ts";
+import { InvitationCard } from "./InvitationCard.tsx";
 import { LookAlikeNote, SenderLine } from "./SenderCard.tsx";
 import { givenName, useSenderFacts } from "./senderFacts.ts";
 import { useContactsNav } from "../contacts/contactsClient.ts";
@@ -418,6 +419,7 @@ export function ReadingPane({
             phone={phone}
             listedByItself={listedByItself}
             inJunk={actions?.notJunk ?? false}
+            onNotJunk={actions?.notJunk ? actions.onJunk : undefined}
           />
         )}
         {toast}
@@ -653,6 +655,7 @@ export function ReadingPane({
           tags={tags}
           listedByItself={listedByItself}
           inJunk={actions?.notJunk ?? false}
+          onNotJunk={actions?.notJunk ? actions.onJunk : undefined}
         />
       ) : (
         <div className="reader-scroll">
@@ -677,12 +680,15 @@ function Thread({
   phone,
   listedByItself = false,
   inJunk = false,
+  onNotJunk,
 }: {
   conversation: Conversation;
   owner: Person;
   tags: Tag[];
   /** The conversation is in Junk: remote images are never loaded (Load Images). */
   inJunk?: boolean | undefined;
+  /** Not Junk (in Junk only): an invitation card offers it too. */
+  onNotJunk?: (() => void) | undefined;
   /** The phone: only the newest message open, and the Reply bar (decisions 13, 14). */
   phone?: PhoneReader | undefined;
   /** The row comes from a list loaded by itself (see `ReadingPaneProps`). */
@@ -833,6 +839,7 @@ function Thread({
                 isNew={isNew(m)}
                 expanded={isExpanded(m)}
                 inJunk={inJunk}
+                onNotJunk={onNotJunk}
                 onToggle={() => {
                   toggle(m.id);
                 }}
@@ -967,6 +974,8 @@ interface MessageCardProps {
   onToggle: () => void;
   /** In Junk: remote images are never loaded. */
   inJunk?: boolean;
+  /** Not Junk (in Junk only), offered on an invitation card too. */
+  onNotJunk?: (() => void) | undefined;
 }
 
 function firstLineOf(text: string): string {
@@ -983,6 +992,7 @@ function MessageCard({
   expanded,
   onToggle,
   inJunk = false,
+  onNotJunk,
 }: MessageCardProps) {
   const bodyId = `body-${m.id}`;
   const firstLine = m.bodyText === null ? (m.snippet ?? "") : firstLineOf(m.bodyText);
@@ -1066,6 +1076,17 @@ function MessageCard({
                 }
               : null
           }
+        />
+      )}
+
+      {/* Round three: an invitation in the message (read only; answers on a press). */}
+      {expanded && (
+        <InvitationCard
+          key={m.id}
+          messageId={m.id}
+          inJunk={inJunk}
+          hasInvitation={m.hasInvitation}
+          onNotJunk={onNotJunk}
         />
       )}
 

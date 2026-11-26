@@ -37,7 +37,7 @@ import {
   type Exchange,
 } from "./fake.ts";
 import { mondayOf } from "./fakeCalendar.ts";
-import type { FilterRuleWire, MailServerInput } from "./types.ts";
+import { FieldsError, type FilterRuleWire, type MailServerInput } from "./types.ts";
 
 type Schema = Record<string, unknown>;
 
@@ -253,6 +253,11 @@ describe("contract with api/openapi.json", () => {
       "/mail/calendars/events/{eventId}",
       "/mail/calendars/events/{eventId}/editor",
       "/mail/calendars/events/{eventId}/delete",
+      "/mail/calendars/events/{eventId}/answer",
+      "/mail/messages/{messageId}/invitation",
+      "/mail/messages/{messageId}/invitation/answer",
+      "/mail/messages/{messageId}/invitation/update",
+      "/mail/messages/{messageId}/invitation/remove",
       "/mail/calendars/{calendarId}/events",
       "/mail/calendars/deleted",
       "/mail/calendars/deleted/restore",
@@ -312,7 +317,9 @@ describe("contract with api/openapi.json", () => {
     // Calendar (round one): the calendar sync changes only WeMailIt's own copy, and
     // show/hide is WeMailIt's own choice. Calendar round two writes events: create,
     // change, delete (with a copy kept first) and restore; the settings and a reminder's
-    // Snooze or Dismiss are WeMailIt's own.
+    // Snooze or Dismiss are WeMailIt's own. Calendar round three answers invitations (in the
+    // calendar and from a message), brings an updated one into the calendar and removes a
+    // cancelled one; each only on a button press, never when a message is opened.
     expect(mail.sort()).toEqual([
       "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
@@ -321,6 +328,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/accounts/{accountId}/sync",
       "POST /mail/address-books/{bookId}/contacts",
       "POST /mail/calendars/deleted/restore",
+      "POST /mail/calendars/events/{eventId}/answer",
       "POST /mail/calendars/events/{eventId}/delete",
       "POST /mail/calendars/reminders/state",
       "POST /mail/calendars/{calendarId}/events",
@@ -338,6 +346,9 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/folders/{folderId}/move",
       "POST /mail/folders/{folderId}/sync",
       "POST /mail/messages/{messageId}/images",
+      "POST /mail/messages/{messageId}/invitation/answer",
+      "POST /mail/messages/{messageId}/invitation/remove",
+      "POST /mail/messages/{messageId}/invitation/update",
       "POST /mail/search",
       "PUT /mail/accounts/{accountId}/filters",
       "PUT /mail/calendar-settings",
@@ -1640,7 +1651,12 @@ describe("contract with api/openapi.json", () => {
       editable: false,
       notEditable: "read_only_calendar",
     });
-    expect(await mail.eventEditor?.("e5")).toMatchObject({ editable: false });
+    // Round three: your meeting is editable; someone else's is not ("meeting").
+    expect(await mail.eventEditor?.("e5")).toMatchObject({ editable: true });
+    expect(await mail.eventEditor?.("e6")).toMatchObject({
+      editable: false,
+      notEditable: "meeting",
+    });
     await expect(mail.eventEditor?.("not-mine")).rejects.toMatchObject({ status: 404 });
     // A new event, then Delete (a copy kept first), Recently Deleted and Put Back.
     const made = await mail.createEvent?.("k1", { ...fields, summary: "Planning Lunch" });
@@ -1742,6 +1758,173 @@ describe("contract with api/openapi.json", () => {
     expect(await mail.deletedEvents?.()).toEqual([]);
   });
 
+  it("calendar round three: attendees, answers, delete with tell and invitations match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    fake.calendar.withInvitations = true;
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncAccount("a1");
+    await mail.syncCalendars?.("a1");
+    // Your meeting is editable, with its attendees (you are never among them).
+    const budget = await mail.eventEditor?.("e5");
+    expect(budget).toMatchObject({ editable: true });
+    expect(budget?.fields?.attendees).toEqual([
+      "lee.chen@example.test",
+      "priya.shah@example.test",
+      "finance@example.test",
+    ]);
+    const fields = budget?.fields;
+    if (!fields) throw new Error("the editor");
+    const meeting = { ...fields, summary: "Planning", repeat: { kind: "none" as const } };
+    expect(
+      await mail.createEvent?.("k1", { ...meeting, attendees: ["ana.silva@example.test"] }),
+    ).toMatchObject({ outcome: "saved", kept: true });
+    // Attendee problems name the field and the address.
+    for (const [attendees, code] of [
+      [["not an address"], "invalid_address"],
+      [["a@example.test", "A@example.test"], "duplicate"],
+      [[FAKE_MAILBOX.email], "own_address"],
+    ] as const) {
+      const failure: unknown = await mail
+        .createEvent?.("k1", { ...meeting, attendees: [...attendees] })
+        .catch((e: unknown) => e);
+      expect(failure).toBeInstanceOf(FieldsError);
+      expect((failure as FieldsError).fields[0]).toMatchObject({ field: "attendees", code });
+    }
+    // The details say what you are to an event.
+    expect(await mail.event?.("e5")).toMatchObject({ role: "organizer", myAnswer: null });
+    const call = await mail.event?.("e6");
+    expect(call).toMatchObject({ role: "attendee", myAnswer: "tentative", repliesBy: "server" });
+    // Answering in the calendar: saved and sent; an old revision is "changed".
+    expect(
+      await mail.answerEvent?.("e6", {
+        answer: "accepted",
+        revision: call?.revision ?? "",
+        sendReply: true,
+      }),
+    ).toMatchObject({ outcome: "saved", sent: true, eventId: "e6" });
+    expect(fake.calendar.sent.at(-1)).toMatchObject({ kind: "answer", answer: "accepted" });
+    expect(
+      await mail.answerEvent?.("e6", {
+        answer: "declined",
+        revision: call?.revision ?? "",
+        sendReply: true,
+      }),
+    ).toMatchObject({ outcome: "changed", sent: false });
+    // Your own meeting has nothing to answer: refused with the reason.
+    await expect(
+      mail.answerEvent?.("e5", { answer: "accepted", revision: '"1"', sendReply: true }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.answerEvent?.("not-mine", { answer: "accepted", revision: '"1"', sendReply: true }),
+    ).rejects.toMatchObject({ status: 404 });
+    // Deleting an invitation with "Tell The Organizer I Decline".
+    const demo = await mail.event?.("e15");
+    expect(
+      await mail.deleteEvent?.("e15", { series: true, revision: demo?.revision ?? "", tell: true }),
+    ).toMatchObject({ outcome: "deleted" });
+    expect(fake.calendar.sent.at(-1)).toMatchObject({ kind: "decline", eventId: "e15" });
+    // Invitations in mail: reading changes nothing and sends nothing.
+    const sentBefore = fake.calendar.sent.length;
+    const kinds: Record<string, string> = {};
+    for (const id of ["m20", "m21", "m22", "m23", "m24", "m25", "m26"]) {
+      const inv = await mail.messageInvitation?.(id);
+      kinds[id] =
+        `${inv?.kind ?? "none"}${inv?.junk ? " junk" : ""}${inv?.senderMatches === false ? " flagged" : ""}`;
+    }
+    expect(kinds).toEqual({
+      m20: "new",
+      m21: "current",
+      m22: "new",
+      m23: "cancel",
+      m24: "reply",
+      m25: "new junk",
+      m26: "new flagged",
+    });
+    expect(await mail.messageInvitation?.("m1")).toBeNull();
+    await expect(mail.messageInvitation?.("not-mine")).rejects.toMatchObject({ status: 404 });
+    expect(fake.calendar.sent.length).toBe(sentBefore);
+    // From outside: Accept adds it to the chosen calendar and sends the answer.
+    const outside = await mail.messageInvitation?.("m20");
+    expect(outside).toMatchObject({ replyBy: "wemailit", youAnswerAs: FAKE_MAILBOX.email });
+    expect(outside?.conflicts.map((c) => c.summary)).toContain("Lunch With Alex");
+    const added = await mail.answerInvitation?.("m20", {
+      answer: "accepted",
+      sendReply: true,
+      comment: "See you there.",
+      calendarId: outside?.calendars[0]?.id ?? null,
+      revision: null,
+    });
+    expect(added).toMatchObject({ outcome: "saved", sent: true, invitation: { kind: "current" } });
+    expect(fake.calendar.sent.at(-1)).toMatchObject({ kind: "answer", comment: "See you there." });
+    // Junk and a look-alike sender are refused; nothing is sent.
+    for (const id of ["m25", "m26"])
+      await expect(
+        mail.answerInvitation?.(id, {
+          answer: "accepted",
+          sendReply: true,
+          comment: "",
+          calendarId: "k1",
+          revision: null,
+        }),
+      ).rejects.toMatchObject({ status: 422 });
+    // Remove From Calendar of a cancellation: nobody is told.
+    const cancelled = await mail.messageInvitation?.("m23");
+    expect(cancelled?.actions).toEqual({ answer: false, update: false, remove: true });
+    const sentNow = fake.calendar.sent.length;
+    expect(
+      await mail.removeInvitation?.("m23", { revision: cancelled?.event?.revision ?? "" }),
+    ).toMatchObject({ outcome: "deleted", sent: false });
+    expect(fake.calendar.sent.length).toBe(sentNow);
+    expectContract(fake);
+  });
+
+  it("calendar round three: an updated invitation is brought in without sending", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    fake.calendar.withInvitations = true;
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncAccount("a1");
+    await mail.syncCalendars?.("a1");
+    const updated = await mail.messageInvitation?.("m22");
+    expect(updated).toMatchObject({
+      kind: "update",
+      changes: { location: "Room 4", timeChanged: true },
+      actions: { answer: false, update: true, remove: false },
+    });
+    expect(updated).toMatchObject({ senderVerified: true, outdated: false, timesKnown: true });
+    const result = await mail.updateInvitation?.("m22", {
+      revision: updated?.event?.revision ?? "",
+    });
+    expect(result).toMatchObject({
+      outcome: "saved",
+      reply: "not_sent",
+      added: false,
+      sent: false,
+      invitation: { kind: "current", yourAnswer: "needs_action" },
+    });
+    expect(fake.calendar.eventOf(FAKE_MAILBOX.email, "e15")?.location).toBe("Room 5");
+    expect(fake.calendar.sent).toEqual([]);
+    // A declined meeting is in the range only when asked for, marked declined.
+    const call = await mail.event?.("e6");
+    const answered = await mail.answerEvent?.("e6", {
+      answer: "declined",
+      revision: call?.revision ?? "",
+      sendReply: false,
+    });
+    expect(answered).toMatchObject({ outcome: "saved", reply: "not_sent", sent: false });
+    const range = {
+      from: (call?.start ?? 0) - 86_400,
+      to: (call?.start ?? 0) + 86_400,
+      timeZone: "UTC",
+    };
+    const plain = await mail.events?.(range);
+    expect(plain?.occurrences.some((o) => o.eventId === "e6")).toBe(false);
+    const all = await mail.events?.({ ...range, showDeclined: true });
+    expect(all?.occurrences.find((o) => o.eventId === "e6")?.declined).toBe(true);
+    expect((await mail.event?.("e6"))?.declined).toBe(true);
+    expectContract(fake);
+  });
   it("contacts: one person never sees another's contacts or recents", async () => {
     const fake = new FakeServer({ start: "signedOut" });
     const { auth, mail } = fake;

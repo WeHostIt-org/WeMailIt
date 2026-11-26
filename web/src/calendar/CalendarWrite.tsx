@@ -22,11 +22,13 @@ import {
   type EventRepeatWire,
   type EventRestoreWire,
   type EventSaveWire,
+  type MyAnswer,
 } from "../api/types.ts";
 import { DiscardDialog } from "../contacts/ContactDialogs.tsx";
 import { trapTab } from "../ui/focusTrap.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
+import { AttendeeBox } from "./AttendeeBox.tsx";
 import type { CalendarWriter } from "./calendarClient.ts";
 import { clean, colorClass, plural } from "./calendarModel.ts";
 import {
@@ -34,7 +36,9 @@ import {
   customText,
   dateWords,
   editProblems,
+  isAttendeeAddress,
   knownZone,
+  MAX_ATTENDEES,
   moveStart,
   presetOf,
   presetRepeat,
@@ -42,6 +46,7 @@ import {
   repeatFollowingStart,
   repeatPresets,
   sameFields,
+  updatesSent,
   withAllDay,
   withoutControls,
   type RepeatPreset,
@@ -270,7 +275,45 @@ export function EventEditor({
     void save();
   };
 
-  const saveOff = busy || !online || gone;
+  // Round three: a meeting (attendees) is sent out by the calendar server when saved.
+  const attendees = fields.attendees;
+  const badAttendee = attendees.find((a) => !isAttendeeAddress(a));
+  const wasMeeting = !isNew && (base?.attendees ?? []).length > 0;
+  // An existing meeting sends updates only for a change the attendees see (title, place,
+  // times, repeat, who is invited), and only when the editor does not say otherwise
+  // (`sendsUpdates`, read defensively: older servers leave it out).
+  const serverSends: unknown = (stored as { sendsUpdates?: unknown } | null)?.sendsUpdates;
+  const sendsUpdates =
+    wasMeeting &&
+    base !== null &&
+    updatesSent(base, fields, typeof serverSends === "boolean" ? serverSends : null);
+  const removedAll = wasMeeting && attendees.length === 0;
+  const saveLabel =
+    attendees.length === 0 && !removedAll
+      ? "Save"
+      : wasMeeting
+        ? sendsUpdates
+          ? "Save And Send Updates"
+          : "Save"
+        : "Save And Send Invitations";
+  const people = plural(attendees.length, "person", "people");
+  const sendHelp = removedAll
+    ? sendsUpdates
+      ? "Your calendar server tells the people you removed that they are no longer invited when you save (the calendar server does this, not WeMailIt)."
+      : null
+    : attendees.length === 0
+      ? null
+      : !wasMeeting
+        ? `Your calendar server sends the invitations to ${people} when you save (the calendar server does this, not WeMailIt).`
+        : sendsUpdates
+          ? `Your calendar server sends the updates to ${people} when you save (the calendar server does this, not WeMailIt).`
+          : `Nothing is sent to the ${people} invited for this change: only a change of title, place, time, repeat or attendees sends them an update.`;
+  const attendeeProblem =
+    problems.attendees ??
+    (badAttendee !== undefined
+      ? `Correct or remove ${badAttendee}: it is not an email address.`
+      : undefined);
+  const saveOff = busy || !online || gone || badAttendee !== undefined;
   const saveWhy = !online ? "Needs A Connection" : undefined;
   const problem = (key: string) =>
     problems[key] ? (
@@ -717,9 +760,48 @@ export function EventEditor({
         {problem("location")}
         {lockedHelp("location")}
       </div>
+      <div className="field">
+        {/* Locked, there is no text box: the label points at nothing (the list is named). */}
+        <label htmlFor={isLocked("attendees") ? undefined : f("people")}>Attendees</label>
+        <AttendeeBox
+          inputId={f("people")}
+          value={attendees}
+          own={calendar?.email ?? ""}
+          disabled={isLocked("attendees")}
+          invalid={attendeeProblem !== undefined}
+          describedBy={
+            [attendeeProblem ? f("people-e") : "", sendHelp ? f("people-h") : ""]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
+          onChange={(list) => {
+            set({ attendees: list });
+          }}
+        />
+        {attendeeProblem && (
+          <p className="error" id={f("people-e")}>
+            {attendeeProblem}
+          </p>
+        )}
+        {sendHelp && (
+          <p className="help" id={f("people-h")}>
+            {sendHelp}
+          </p>
+        )}
+        {isLocked("attendees") && (
+          <p className="help">
+            WeMailIt cannot change who is invited to this event here
+            {scope === "occurrence"
+              ? ": change the whole series to invite people."
+              : attendees.length >= MAX_ATTENDEES
+                ? `: it invites more than ${String(MAX_ATTENDEES)} people. Change them in SOGo.`
+                : ": someone is invited by something other than an email address. Change them in SOGo."}
+          </p>
+        )}
+      </div>
       <div className="ev-row">
         <div className="field">
-          <label htmlFor={f("rem")}>Reminder</label>
+          <label htmlFor={f("rem")}>Reminder</label>{" "}
           <select
             id={f("rem")}
             className="select"
@@ -802,7 +884,7 @@ export function EventEditor({
           </button>
           <button type="submit" className="btn btn-primary" disabled={saveOff} title={saveWhy}>
             <Icon name={busy ? "loader" : "check"} size="sm" />
-            {busy ? "Saving…" : "Save"}
+            {busy ? "Saving…" : saveLabel}
           </button>
         </div>
       )}
@@ -898,7 +980,7 @@ export function EventEditor({
               void save();
             }}
           >
-            {busy ? "Saving…" : "Save"}
+            {busy ? "Saving…" : saveLabel}
           </button>
         </header>
         <div className="ev-scroll">{form}</div>
@@ -962,6 +1044,7 @@ export function RepeatQuestion({
   name,
   calendarName = "",
   changedDay,
+  attendees = 0,
   busy,
   onCancel,
   onChoose,
@@ -972,12 +1055,16 @@ export function RepeatQuestion({
   calendarName?: string;
   /** The occurrence was already changed on its own. */
   changedDay: boolean;
+  /** Round three: deleting your meeting: how many people it invites. */
+  attendees?: number;
   busy: boolean;
   onCancel: () => void;
-  onChoose: (series: boolean) => void;
+  /** `tell`: the attendees are told (always for one day of your meeting). */
+  onChoose: (series: boolean, tell: boolean) => void;
 }) {
   const id = useId();
   const [series, setSeries] = useState(false);
+  const [tell, setTell] = useState(true);
   const del = action === "delete";
   return (
     <Modal titleId={`${id}-t`} onClose={onCancel} role="alertdialog">
@@ -1041,6 +1128,22 @@ export function RepeatQuestion({
           </span>
         </label>
       </div>
+      {del && attendees > 0 && (
+        <TellBox
+          id={`${id}-tell`}
+          label={`Tell The ${plural(attendees, "Attendee", "Attendees")} It Is Cancelled`}
+          checked={series ? tell : true}
+          disabled={busy || !series}
+          help={
+            series
+              ? tell
+                ? "Your calendar server sends them a cancellation."
+                : "Nobody is told: the attendees still have it in their calendars."
+              : "Your calendar server tells them this day is cancelled. One day of a meeting cannot be deleted without telling them."
+          }
+          onChange={setTell}
+        />
+      )}
       <div className="acts">
         <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>
           Cancel
@@ -1050,7 +1153,7 @@ export function RepeatQuestion({
           className={del ? "btn btn-danger" : "btn btn-primary"}
           disabled={busy}
           onClick={() => {
-            onChoose(series);
+            onChoose(series, series ? tell : true);
           }}
         >
           {busy ? (del ? "Deleting…" : "Opening…") : del ? "Delete" : "Continue"}
@@ -1060,31 +1163,131 @@ export function RepeatQuestion({
   );
 }
 
-/** "Delete X?" for an event that does not repeat. */
+/** Round three: who a delete may tell (your meeting's attendees, or an invitation's organizer). */
+export type DeleteMeeting =
+  | { role: "organizer"; attendees: number }
+  | { role: "attendee"; organizer: string; answer: MyAnswer | null };
+
+const ANSWER_WORDS: Record<MyAnswer, string> = {
+  accepted: "accepted",
+  tentative: "tentative",
+  declined: "declined",
+  needs_action: "not answered yet",
+};
+
+/** A "Tell …" tick box of the delete questions, with what it means under it. */
+function TellBox({
+  id,
+  label,
+  checked,
+  disabled,
+  help,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  checked: boolean;
+  disabled: boolean;
+  help: string;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <div className="ev-tell">
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={disabled}
+          aria-describedby={`${id}-h`}
+          onChange={(e) => {
+            onChange(e.target.checked);
+          }}
+        />
+        <span>{label}</span>
+      </label>
+      <p className="help" id={`${id}-h`}>
+        {help}
+      </p>
+    </div>
+  );
+}
+
+/** "Delete X?" for an event that does not repeat (and "Delete An Invitation"). */
 export function DeleteEventDialog({
   name,
   calendarName,
+  meeting = null,
   busy,
   onCancel,
   onDelete,
 }: {
   name: string;
   calendarName: string;
+  /** Round three: your meeting, or an invitation; null: an event of your own. */
+  meeting?: DeleteMeeting | null;
   busy: boolean;
   onCancel: () => void;
-  onDelete: () => void;
+  /** `tell`: the tick box (true when there is none). */
+  onDelete: (tell: boolean) => void;
 }) {
   const id = useId();
+  const [tell, setTell] = useState(true);
+  const invited = meeting?.role === "attendee";
   return (
     <Modal titleId={`${id}-t`} onClose={onCancel} role="alertdialog">
       <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
-        Delete <bdi>{name || "No Title"}</bdi>?
+        {invited ? (
+          "Delete An Invitation"
+        ) : (
+          <>
+            Delete <bdi>{name || "No Title"}</bdi>?
+          </>
+        )}
       </h2>
-      <p className="dlg-text">
-        The event is deleted from <b>{calendarName || "its calendar"}</b> on the mail server, so it
-        is gone from your other devices too. Calendars have no Trash on the server; WeMailIt keeps a
-        copy for 30 days under Recently Deleted.
-      </p>
+      {invited ? (
+        <p className="dlg-text">
+          <b>
+            <bdi>{name || "No Title"}</bdi>
+          </b>{" "}
+          is deleted from <b>{calendarName || "its calendar"}</b>. You were invited by{" "}
+          <bdi>{meeting.organizer}</bdi>, who could send it again. WeMailIt keeps a copy for 30 days
+          under Recently Deleted.
+        </p>
+      ) : (
+        <p className="dlg-text">
+          The event is deleted from <b>{calendarName || "its calendar"}</b> on the mail server, so
+          it is gone from your other devices too. Calendars have no Trash on the server; WeMailIt
+          keeps a copy for 30 days under Recently Deleted.
+        </p>
+      )}
+      {meeting?.role === "organizer" && meeting.attendees > 0 && (
+        <TellBox
+          id={`${id}-tell`}
+          label={`Tell The ${plural(meeting.attendees, "Attendee", "Attendees")} It Is Cancelled`}
+          checked={tell}
+          disabled={busy}
+          help={
+            tell
+              ? "Your calendar server sends them a cancellation."
+              : "Nobody is told: the attendees still have it in their calendars."
+          }
+          onChange={setTell}
+        />
+      )}
+      {meeting?.role === "attendee" && (
+        <TellBox
+          id={`${id}-tell`}
+          label="Tell The Organizer I Decline"
+          checked={tell}
+          disabled={busy}
+          help={
+            tell
+              ? "A decline is sent to the organizer."
+              : `Unticked, the organizer still counts you as ${ANSWER_WORDS[meeting.answer ?? "needs_action"]}.`
+          }
+          onChange={setTell}
+        />
+      )}
       <div className="acts">
         <button
           type="button"
@@ -1095,7 +1298,14 @@ export function DeleteEventDialog({
         >
           Cancel
         </button>
-        <button type="button" className="btn btn-danger" onClick={onDelete} disabled={busy}>
+        <button
+          type="button"
+          className="btn btn-danger"
+          onClick={() => {
+            onDelete(meeting ? tell : true);
+          }}
+          disabled={busy}
+        >
           {busy ? "Deleting…" : "Delete Event"}
         </button>
       </div>

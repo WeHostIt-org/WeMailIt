@@ -154,6 +154,7 @@ pub(crate) fn to_new_message(f: &Fetched) -> NewMessage {
         size: f.size.unwrap_or(0),
         has_attachments: f.has_attachments.unwrap_or(false),
         snippet: partial.snippet,
+        has_invitation: f.has_calendar,
     }
 }
 

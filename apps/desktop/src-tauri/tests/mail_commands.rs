@@ -646,6 +646,204 @@ async fn the_limits_refuse_a_runaway_loop() {
     assert!(f.mail.in_flight().wait_idle(Duration::from_secs(5)).await);
 }
 
+/// A mail from Mira with a `text/calendar` invitation to "Launch".
+fn invitation_mail() -> Vec<u8> {
+    let calendar = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:REQUEST\r\n\
+                    BEGIN:VEVENT\r\nUID:launch\r\nDTSTAMP:20261120T080000Z\r\nSEQUENCE:0\r\n\
+                    SUMMARY:Launch\r\nDTSTART:20261125T150000Z\r\nDTEND:20261125T160000Z\r\n\
+                    ORGANIZER;CN=Mira:mailto:mira@example.com\r\n\
+                    ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ada@example.com\r\n\
+                    END:VEVENT\r\nEND:VCALENDAR";
+    format!(
+        "From: Mira <mira@example.com>\r\nTo: {ADA}\r\nSubject: Invitation: Launch\r\n\
+         Message-ID: <inv1@example.com>\r\nDate: Mon, 23 Nov 2026 09:00:00 +0000\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nYou are invited.\r\n\
+         --b\r\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\r\n\r\n\
+         {calendar}\r\n--b--\r\n"
+    )
+    .into_bytes()
+}
+
+/// Calendar round three through the desktop commands: the invitation card
+/// of a mail, its answer (sent through the sending limits, to the organizer
+/// only), and the order of the checks: the windows, then the id (a missing
+/// one answers exactly like a foreign one), then the request, then a
+/// calendar named in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn an_invitation_is_read_and_answered_through_the_commands() {
+    let mut policy = Policy::desktop();
+    policy.sends = WindowLimit {
+        max: 1,
+        window: Duration::from_secs(600),
+    };
+    let f = fixture_with(&policy, FakeSmtpOptions::default()).await;
+    f.imap.add_raw_message("INBOX", &invitation_mail());
+    f.synced().await;
+    let inbox = f.folder("inbox").await;
+    let page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let message_of = |subject: &str| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["subject"] == subject)
+            .unwrap_or_else(|| panic!("{subject} in {page}"))["id"]
+            .clone()
+    };
+    let (launch, plain) = (
+        message_of("Invitation: Launch"),
+        message_of("Quarterly invoice"),
+    );
+    let mut ids = Vec::new();
+    for conversation in [launch, plain] {
+        let c = f
+            .call(
+                "mail_conversation",
+                json!({ "conversationId": num(&conversation) }),
+            )
+            .await;
+        ids.push(num(&c["messages"][0]["id"]));
+    }
+    let (message, plain) = (ids[0], ids[1]);
+
+    // Reading changes and sends nothing.
+    let card = f
+        .call("mail_message_invitation", json!({ "messageId": message }))
+        .await["invitation"]
+        .clone();
+    assert_eq!(card["kind"], "new", "{card}");
+    assert_eq!(card["method"], "request");
+    assert_eq!(card["summary"], "Launch");
+    assert_eq!(card["messageId"], message.to_string());
+    assert_eq!(card["organizer"]["address"], "mira@example.com");
+    assert_eq!(card["senderMatches"], true);
+    assert_eq!(card["replyBy"], "wemailit");
+    assert_eq!(card["actions"]["answer"], true);
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent");
+    // A plain mail has no card.
+    let none = f
+        .call("mail_message_invitation", json!({ "messageId": plain }))
+        .await;
+    assert_eq!(none["invitation"], Value::Null);
+
+    // A missing message is not found before its request is read, for
+    // every command; a malformed request of a real one is not a request.
+    for name in [
+        "mail_message_invitation_answer",
+        "mail_message_invitation_update",
+        "mail_message_invitation_remove",
+    ] {
+        for missing in [json!(987_654_321), json!(0), json!("1")] {
+            let e = f
+                .fail(name, json!({ "messageId": missing, "request": { "x": 1 } }))
+                .await;
+            assert_eq!(e, CommandError::not_found(), "{name} {missing}");
+        }
+        let e = f
+            .fail(name, json!({ "messageId": message, "request": { "x": 1 } }))
+            .await;
+        assert_eq!(code(&e), "invalid_body", "{name}");
+    }
+    let e = f
+        .fail(
+            "mail_message_invitation",
+            json!({ "messageId": 987_654_321 }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+    // An event that is not one of Ada's, for an answer and a delete that
+    // would tell the organizer.
+    let e = f
+        .fail(
+            "mail_calendar_event_answer",
+            json!({ "eventId": 987_654_321, "request": { "x": 1 } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+    let e = f
+        .fail(
+            "mail_calendar_event_delete",
+            json!({ "eventId": 987_654_321, "request": { "revision": "\"1\"" } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+
+    // A calendar that is not Ada's is not found, as a number or a string.
+    for calendar in [json!(987_654_321), json!("987654321"), json!("x")] {
+        let e = f
+            .fail(
+                "mail_message_invitation_answer",
+                json!({
+                    "messageId": message,
+                    "request": { "answer": "accepted", "calendarId": calendar }
+                }),
+            )
+            .await;
+        assert_eq!(e, CommandError::not_found(), "{calendar}");
+    }
+    // Another answer than the three is refused on its field.
+    let e = f
+        .fail(
+            "mail_message_invitation_answer",
+            json!({ "messageId": message, "request": { "answer": "delegated" } }),
+        )
+        .await;
+    assert_eq!(code(&e), "validation_failed");
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent");
+
+    // Declined: nothing added, the answer sent to Mira only.
+    let done = f
+        .call(
+            "mail_message_invitation_answer",
+            json!({ "messageId": message, "request": { "answer": "declined" } }),
+        )
+        .await;
+    assert_eq!(done["outcome"], "sent", "{done}");
+    assert_eq!(done["sent"], true);
+    assert_eq!(done["eventId"], Value::Null);
+    let sent = f.smtp.messages();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].recipients, vec!["mira@example.com".to_owned()]);
+    let data = String::from_utf8_lossy(&sent[0].data);
+    assert!(data.contains("METHOD:REPLY"), "{data}");
+
+    // That answer counted as a send: the next one waits, before anything.
+    let e = f
+        .fail(
+            "mail_message_invitation_answer",
+            json!({ "messageId": message, "request": { "answer": "declined" } }),
+        )
+        .await;
+    assert_eq!((code(&e), e.status), ("rate_limited", 429));
+    // The engine checks the limits only for an answer it would send: an
+    // event that is not Ada's is still not found.
+    let e = f
+        .fail(
+            "mail_calendar_event_answer",
+            json!({ "eventId": 987_654_321, "request": { "answer": "accepted" } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+    assert_eq!(f.smtp.messages().len(), 1);
+    // A delete checks the sending limits only for a decline it would send:
+    // an event that is not Ada's is still not found.
+    let e = f
+        .fail(
+            "mail_calendar_event_delete",
+            json!({ "eventId": 987_654_321, "request": { "revision": "\"1\"", "tell": true } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+    // Reading the card is not a send.
+    f.call("mail_message_invitation", json!({ "messageId": message }))
+        .await;
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(5)).await);
+}
+
 /// Load Images has a rate window like the server's `mail_images`: every
 /// request counts before anything is looked at, also one for no message.
 #[tokio::test]

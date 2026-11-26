@@ -15,6 +15,7 @@
 //!   contacts syncs, in the same slot, only once the person asked for
 //!   calendars and when due (the contacts waits).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -28,9 +29,9 @@ use crate::calendar::rrule::{Budget, RANGE_WORK};
 use crate::calendar::tz;
 use crate::calendar::{
     AccountCalendars, Calendar, CalendarBackground, CalendarList, CalendarOutcome, CalendarSync,
-    CalendarSyncState, EventDetails, EventQuery, EventRange, Occurrence, MAX_OCCURRENCES,
-    MAX_OCCURRENCES_PER_EVENT, MAX_RANGE_BYTES, MAX_RANGE_EVENTS, MAX_RANGE_SECONDS,
-    MAX_ZONE_CHARS,
+    CalendarSyncState, EventDetails, EventQuery, EventRange, MeetingRole, Occurrence, RepliesBy,
+    MAX_OCCURRENCES, MAX_OCCURRENCES_PER_EVENT, MAX_RANGE_BYTES, MAX_RANGE_EVENTS,
+    MAX_RANGE_SECONDS, MAX_ZONE_CHARS,
 };
 use crate::contacts::{CONTACTS_BACKGROUND_INTERVAL, CONTACTS_BACKGROUND_RETRY};
 use crate::dav::{
@@ -680,12 +681,13 @@ impl Scope {
             return Err(Error::invalid_config("to", "the range is too long"));
         }
         let viewer = viewer_zone(&query.time_zone)?;
+        let own = self.own_addresses().await?;
         let visible = self.calendar_visible().await?;
         // A turn of the owner's few and the engine's few (S2): the rows and
         // their expansion are held only while it lasts.
         let _turn = RangeTurn::take(&self.engine.inner, &self.owner).await?;
         let owner = self.owner.clone();
-        let (from, to) = (query.from, query.to);
+        let (from, to, show_declined) = (query.from, query.to, query.show_declined);
         let rows = self
             .db()
             .read(move |s| {
@@ -700,9 +702,20 @@ impl Scope {
             })
             .await?;
         // Expanding is bounded work on the index rows, off the runtime.
-        tokio::task::spawn_blocking(move || expand(&rows, from, to, &viewer))
+        tokio::task::spawn_blocking(move || expand(&rows, from, to, &viewer, &own, show_declined))
             .await
             .map_err(|_| Error::Internal("reading events stopped".into()))
+    }
+
+    /// The address of each account the scope sees (lower case): the
+    /// account's own events and answers.
+    pub(crate) async fn own_addresses(&self) -> Result<HashMap<AccountId, String>> {
+        Ok(self
+            .accounts()
+            .await?
+            .into_iter()
+            .map(|a| (a.id, a.config.email.trim().to_lowercase()))
+            .collect())
     }
 
     /// [`OwnerHandle::calendar_event`](crate::OwnerHandle::calendar_event).
@@ -746,7 +759,18 @@ impl Scope {
             1,
         );
         let first = occ.first();
+        let mine = [own.to_lowercase()];
+        let role = indexed.role(&mine);
         Ok(EventDetails {
+            role,
+            my_answer: indexed.my_answer(&mine),
+            declined: indexed.declined_by(&mine),
+            replies_by: (role == MeetingRole::Attendee).then_some(if indexed.client_replies {
+                RepliesBy::Wemailit
+            } else {
+                RepliesBy::Server
+            }),
+            revision: row.etag.clone(),
             id: row.id,
             calendar: row.calendar,
             account: row.account,
@@ -791,6 +815,8 @@ fn expand(
     from: i64,
     to: i64,
     viewer: &jiff::tz::TimeZone,
+    own: &HashMap<AccountId, String>,
+    show_declined: bool,
 ) -> EventRange {
     let budget = Budget::new(RANGE_WORK);
     let mut truncated = rows.truncated;
@@ -799,6 +825,13 @@ fn expand(
         let Ok(ev) = serde_json::from_str::<Indexed>(&row.data) else {
             continue;
         };
+        // Meetings the account declined are shown only when asked for.
+        let mine: Vec<String> = own.get(&row.account).cloned().into_iter().collect();
+        let declined = ev.declined_by(&mine);
+        if declined && !show_declined {
+            continue;
+        }
+        let my_answer = ev.my_answer(&mine);
         let (occs, capped) =
             occurrences_within(&ev, from, to, viewer, MAX_OCCURRENCES_PER_EVENT, &budget);
         truncated |= capped || budget.spent();
@@ -827,6 +860,8 @@ fn expand(
                 changed: ev.recurrence_key.is_some(),
                 rule_unsupported: ev.rule_unsupported,
                 read_only: row.read_only,
+                my_answer,
+                declined,
             });
         }
         if out.len() >= MAX_OCCURRENCES {

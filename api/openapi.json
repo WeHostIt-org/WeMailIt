@@ -4976,7 +4976,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "description": "`rate_limited` (60 calendar changes a minute, or the sending limits for the people the calendar server tells) or `mail_busy`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5029,6 +5029,15 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "showDeclined",
+            "in": "query",
+            "description": "Also the meetings you declined (`true`; default `false`): they come\nwith `declined`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -5276,7 +5285,145 @@
             }
           },
           "429": {
-            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "description": "`rate_limited` (60 calendar changes a minute, or the sending limits for the people the calendar server tells) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/events/{eventId}/answer": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Answers an invitation in your calendar (Accept / Tentative / Decline),\nonly over the version `revision`. The answer goes to the organizer only:\nby the calendar server when it put the event there, else by WeMailIt\nthrough the normal send path. After a decline the event is hidden from\nthe calendar views.",
+        "operationId": "answer_calendar_event",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "description": "Event id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventAnswerView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such event of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`answer`, `revision`); or `mail_action_refused`: not an invitation to you, cancelled, in a calendar shared with you, or a read-only calendar",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute, or the sending limits) or `mail_busy`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5319,7 +5466,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "Deletes an event (`series`: every occurrence; a copy is kept under\nRecently Deleted for 30 days first) or one occurrence of a series (the\nseries is changed to leave that day out), only if it was not changed on\nthe mail server since it was read.",
+        "summary": "Deletes an event (`series`: every occurrence; a copy is kept under\nRecently Deleted for 30 days first) or one occurrence of a series (the\nseries is changed to leave that day out), only if it was not changed on\nthe mail server since it was read. `tell`: your meeting, the server\nsends the attendees a cancellation (`false`, whole event only: nobody is\ntold); an invitation, a decline goes to the organizer (whole event only;\ncounts towards the sending limits when WeMailIt sends it).",
         "operationId": "delete_calendar_event",
         "parameters": [
           {
@@ -5404,7 +5551,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (`revision`); or `mail_action_refused` (as for a change)",
+            "description": "`validation_failed` (`revision`; `tell`: false for one day of your meeting); or `mail_action_refused` (as for a change; one day of an invitation)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5414,7 +5561,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "description": "`rate_limited` (60 calendar changes a minute, or the sending limits for the people told) or `mail_busy`",
             "content": {
               "application/json": {
                 "schema": {
@@ -5560,7 +5707,7 @@
           {
             "name": "from",
             "in": "query",
-            "description": "Start of the range (Unix seconds).",
+            "description": "Start of the window (Unix seconds)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -5570,7 +5717,7 @@
           {
             "name": "to",
             "in": "query",
-            "description": "End of the range (Unix seconds, exclusive; at most 62 days after\n`from`).",
+            "description": "End of the window (Unix seconds, exclusive; at most eight days after `from`)",
             "required": true,
             "schema": {
               "type": "integer",
@@ -5580,7 +5727,7 @@
           {
             "name": "timeZone",
             "in": "query",
-            "description": "The viewer's IANA time zone (`Europe/Berlin`): floating and all-day\nevents are placed in it.",
+            "description": "The viewer's IANA time zone (`Europe/Berlin`)",
             "required": true,
             "schema": {
               "type": "string"
@@ -5856,7 +6003,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "description": "`rate_limited` (60 calendar changes a minute, or the sending limits for the people the calendar server tells) or `mail_busy`",
             "content": {
               "application/json": {
                 "schema": {
@@ -8637,6 +8784,536 @@
         ]
       }
     },
+    "/mail/messages/{messageId}/invitation": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The invitation card of a mail: what the `text/calendar` part says, how\nit stands against your calendar and what can be done. Reading never\nchanges, adds or sends anything.",
+        "operationId": "message_invitation",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "timeZone",
+            "in": "query",
+            "description": "The viewer's IANA zone: all-day conflicts are the days there\n(default: Settings → Calendar's zone, else UTC).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The card, or `null`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageInvitationView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`timeZone`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute) or `mail_busy` (also while your own copy is looked for on the calendar server)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/invitation/answer": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Answers the invitation in a mail. A new one accepted or tentative is\nadded to `calendarId` and the answer sent by WeMailIt; declined, nothing\nis added and only the answer is sent. One in your calendar has your\nanswer changed there. Nothing is ever sent to anyone but the organizer.",
+        "operationId": "answer_message_invitation",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationActionView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message, or no such calendar, of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`answer`, `comment`, `calendarId`, `revision`); or `mail_action_refused`: in Junk, no invitation, not sent by the organizer, read-only, or not answerable now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute, or the sending limits) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/invitation/remove": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Remove From Calendar: deletes a cancelled event (a copy is kept under\nRecently Deleted; nobody is told), only from the organizer's\ncancellation and only over `revision`.",
+        "operationId": "remove_from_invitation",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationActionView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`revision`, `confirmUnverified`); or `mail_action_refused`: in Junk, no cancellation, not sent by the organizer, older than your copy, or read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/invitation/update": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Update My Calendar: replaces your copy of the event with the newer\nversion in the mail (only from the organizer, only the same event, only\nover `revision`). Nothing is sent.",
+        "operationId": "update_from_invitation",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationChangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationActionView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`revision`, `confirmUnverified`); or `mail_action_refused`: in Junk, no update, not sent by the organizer, a copy the calendar server updates, or read-only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/search": {
       "post": {
         "tags": [
@@ -10794,6 +11471,55 @@
           }
         }
       },
+      "ConflictView": {
+        "type": "object",
+        "description": "An event of your day at the same time.",
+        "required": [
+          "eventId",
+          "summary",
+          "start",
+          "end",
+          "allDay"
+        ],
+        "properties": {
+          "allDay": {
+            "type": "boolean",
+            "description": "All day."
+          },
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End."
+          },
+          "endDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the day after the last."
+          },
+          "eventId": {
+            "type": "string",
+            "description": "Event id."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Start (Unix seconds)."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the first day (`YYYY-MM-DD`; show this, not `start`)."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Its title (show as text only)."
+          }
+        }
+      },
       "ContactFieldsRequest": {
         "type": "object",
         "description": "The fields of the contact editor. A field left out is empty.",
@@ -11631,6 +12357,10 @@
           "series": {
             "type": "boolean",
             "description": "The whole event, every occurrence (\"All Events In The Series\")."
+          },
+          "tell": {
+            "type": "boolean",
+            "description": "Tell the people concerned (default `true`). Your meeting: the\nserver sends the attendees a cancellation (`false`, whole event\nonly: nobody is told). An invitation: \"Tell The Organizer I\nDecline\". A cancelled event: ignored (nobody is told)."
           }
         },
         "additionalProperties": false
@@ -11970,6 +12700,66 @@
           "internal"
         ]
       },
+      "EventAnswerRequest": {
+        "type": "object",
+        "description": "Your answer to an invitation in your calendar.",
+        "required": [
+          "answer",
+          "revision"
+        ],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "Your answer: `accepted`, `tentative` or `declined` (another value\nis `422`)."
+          },
+          "revision": {
+            "type": "string",
+            "description": "The event's `revision` as read."
+          },
+          "sendReply": {
+            "type": "boolean",
+            "description": "Tell the organizer (default `true`). `false`: saved, nobody told."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EventAnswerView": {
+        "type": "object",
+        "description": "How answering an event ended.",
+        "required": [
+          "outcome",
+          "reply",
+          "sent"
+        ],
+        "properties": {
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The event."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`saved`; `changed` (changed elsewhere since `revision`: nothing\nwritten or sent; reload); `gone` (no longer on the server)."
+          },
+          "reply": {
+            "type": "string",
+            "description": "What became of your answer: `sent` (WeMailIt sent it), `not_sent`\n(nobody told), `failed` (WeMailIt could not send it: `replyError`;\nthe calendar was still written), `by_server` (the calendar server\ntells the organizer)."
+          },
+          "replyError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why sending failed (`reply` `failed`; show as text only)."
+          },
+          "sent": {
+            "type": "boolean",
+            "description": "An answer goes to the organizer (`reply` `sent` or `by_server`)."
+          }
+        }
+      },
       "EventDeleteView": {
         "type": "object",
         "description": "How deleting ended.",
@@ -12013,7 +12803,8 @@
           "editable",
           "locked",
           "changedDays",
-          "removedDays"
+          "removedDays",
+          "sendsUpdates"
         ],
         "properties": {
           "accountId": {
@@ -12100,6 +12891,10 @@
             "type": "string",
             "description": "`single`, `series` or `occurrence`."
           },
+          "sendsUpdates": {
+            "type": "boolean",
+            "description": "Saving can tell the people invited (the event has attendees, or\nthey can be added). `false`: nothing is ever sent for this save (do\nnot say \"Send Updates\"); `true`: sent only when the times, repeat,\nplace or attendees change (`SEQUENCE` goes up only for the times,\nrepeat and place)."
+          },
           "seriesEventId": {
             "type": [
               "string",
@@ -12116,6 +12911,13 @@
           "allDay": {
             "type": "boolean",
             "description": "An all-day event (no times or zones)."
+          },
+          "attendees": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The people invited (`name@example.com`, no `mailto:`), in stored\norder; the organizer (you) is never in the list. At most 100. The\ncalendar server sends them the invitations, updates and\ncancellations (not WeMailIt)."
           },
           "description": {
             "type": "string",
@@ -12323,7 +13125,9 @@
           "attendeesMore",
           "ruleUnsupported",
           "exceptions",
-          "changed"
+          "changed",
+          "role",
+          "declined"
         ],
         "properties": {
           "accountId": {
@@ -12359,6 +13163,10 @@
             "type": "boolean",
             "description": "A changed occurrence of a series."
           },
+          "declined": {
+            "type": "boolean",
+            "description": "Someone else's meeting you declined (only in a range asked with\n`showDeclined`, and in its details)."
+          },
           "description": {
             "type": "string",
             "description": "Description as plain text (show as text only; HTML from other\nprograms is not turned into markup), at most 16 000 characters."
@@ -12393,6 +13201,17 @@
             "type": "string",
             "description": "Location (show as text only; a link only when it is a valid `http`\nor `https` address)."
           },
+          "myAnswer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PartStatName",
+                "description": "Your answer (attendee only)."
+              }
+            ]
+          },
           "organizer": {
             "oneOf": [
               {
@@ -12422,6 +13241,28 @@
           "readOnly": {
             "type": "boolean",
             "description": "The calendar is read-only."
+          },
+          "repliesBy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RepliesByName",
+                "description": "Who sends your answer (attendee only)."
+              }
+            ]
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version to answer against."
+          },
+          "role": {
+            "$ref": "#/components/schemas/MeetingRoleName",
+            "description": "`organizer`: your meeting; `attendee`: someone else's meeting you are\ninvited to; `none`: no attendees."
           },
           "rule": {
             "oneOf": [
@@ -13495,6 +14336,535 @@
           "ok"
         ]
       },
+      "InvitationActionView": {
+        "type": "object",
+        "description": "How an invitation action ended.",
+        "required": [
+          "outcome",
+          "reply",
+          "added",
+          "sent"
+        ],
+        "properties": {
+          "added": {
+            "type": "boolean",
+            "description": "Something was added to your calendar."
+          },
+          "deletedId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Removed: the copy under Recently Deleted."
+          },
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The event in your calendar now."
+          },
+          "invitation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InvitationView",
+                "description": "The card as it reads now."
+              }
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`saved` (the calendar was written), `sent` (nothing written, the\nanswer mail was sent: a new invitation declined), `changed` (your\ncopy changed since `revision`: nothing done), `gone`, `deleted`,\n`unavailable`, `copy_not_kept` (as for an event delete), `not_added`\n(a new invitation declined with no answer sent: nothing added,\nnothing sent)."
+          },
+          "reply": {
+            "type": "string",
+            "description": "What became of your answer (as for an event answer)."
+          },
+          "replyError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why sending failed (`reply` `failed`; show as text only)."
+          },
+          "sent": {
+            "type": "boolean",
+            "description": "An answer goes to the organizer (`reply` `sent` or `by_server`)."
+          }
+        }
+      },
+      "InvitationActionsView": {
+        "type": "object",
+        "description": "What can be done with the invitation now.",
+        "required": [
+          "answer",
+          "update",
+          "remove"
+        ],
+        "properties": {
+          "answer": {
+            "type": "boolean",
+            "description": "Accept / Tentative / Decline."
+          },
+          "remove": {
+            "type": "boolean",
+            "description": "Remove From Calendar."
+          },
+          "update": {
+            "type": "boolean",
+            "description": "Update My Calendar."
+          }
+        }
+      },
+      "InvitationAnswerRequest": {
+        "type": "object",
+        "description": "Your answer to the invitation in a mail.",
+        "required": [
+          "answer"
+        ],
+        "properties": {
+          "answer": {
+            "type": "string",
+            "description": "Your answer: `accepted`, `tentative` or `declined` (another value\nis `422`)."
+          },
+          "calendarId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new invitation accepted or tentative: the calendar to add it to\n(one of `calendars`)."
+          },
+          "comment": {
+            "type": "string",
+            "description": "Add A Comment: only when WeMailIt sends the reply (`replyBy`\n`wemailit`), at most 500 characters, no control characters other\nthan line breaks; otherwise empty."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The `event.revision` of the card (an invitation in your calendar)."
+          },
+          "sendReply": {
+            "type": "boolean",
+            "description": "Send A Reply To the organizer (default `true`)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "InvitationCalendarView": {
+        "type": "object",
+        "description": "A calendar a new invitation can be added to.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Calendar id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name (show as text only)."
+          }
+        }
+      },
+      "InvitationChangeRequest": {
+        "type": "object",
+        "description": "Update My Calendar or Remove From Calendar.",
+        "required": [
+          "revision"
+        ],
+        "properties": {
+          "confirmUnverified": {
+            "type": "boolean",
+            "description": "The person confirmed acting on a mail whose sender was not verified\n(`senderVerified` false): needed then, else `422` on\n`confirmUnverified`."
+          },
+          "revision": {
+            "type": "string",
+            "description": "The `event.revision` of the card."
+          }
+        },
+        "additionalProperties": false
+      },
+      "InvitationChangesView": {
+        "type": "object",
+        "description": "An update: the event in your calendar before (the invitation has the new\nvalues).",
+        "required": [
+          "summary",
+          "location",
+          "start",
+          "end",
+          "allDay",
+          "timeChanged"
+        ],
+        "properties": {
+          "allDay": {
+            "type": "boolean",
+            "description": "All day before."
+          },
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The end before."
+          },
+          "endDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the day after the last before."
+          },
+          "location": {
+            "type": "string",
+            "description": "The place before."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The start before (Unix seconds)."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the first day before."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The title before."
+          },
+          "timeChanged": {
+            "type": "boolean",
+            "description": "The time changed: your earlier answer no longer holds."
+          }
+        }
+      },
+      "InvitationEventView": {
+        "type": "object",
+        "description": "The event an invitation is about, in your calendar.",
+        "required": [
+          "eventId",
+          "calendarId",
+          "calendarName",
+          "cancelled",
+          "readOnly"
+        ],
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "Calendar id."
+          },
+          "calendarName": {
+            "type": "string",
+            "description": "The calendar's name (show as text only)."
+          },
+          "cancelled": {
+            "type": "boolean",
+            "description": "Cancelled already."
+          },
+          "eventId": {
+            "type": "string",
+            "description": "Event id."
+          },
+          "readOnly": {
+            "type": "boolean",
+            "description": "Its calendar is read-only."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version to act against."
+          }
+        }
+      },
+      "InvitationOrganizerView": {
+        "type": "object",
+        "description": "The organizer of an invitation (show as text only).",
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Their address."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Their name."
+          }
+        }
+      },
+      "InvitationReplyView": {
+        "type": "object",
+        "description": "An answer to your invitation.",
+        "required": [
+          "address",
+          "answer",
+          "recorded",
+          "tally"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Their address."
+          },
+          "answer": {
+            "$ref": "#/components/schemas/PartStatName",
+            "description": "Their answer."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who answered (show as text only)."
+          },
+          "recorded": {
+            "type": "boolean",
+            "description": "Your calendar shows this answer already."
+          },
+          "tally": {
+            "$ref": "#/components/schemas/TallyView",
+            "description": "Everyone's answers."
+          }
+        }
+      },
+      "InvitationView": {
+        "type": "object",
+        "description": "The invitation card of a mail. All text is the sender's: show it as\ntext only, never as HTML or a link.",
+        "required": [
+          "messageId",
+          "accountId",
+          "method",
+          "kind",
+          "junk",
+          "summary",
+          "location",
+          "start",
+          "end",
+          "allDay",
+          "repeats",
+          "occurrence",
+          "organizer",
+          "senderMatches",
+          "senderVerified",
+          "outdated",
+          "timesKnown",
+          "attendeeCount",
+          "addressedToYou",
+          "conflicts",
+          "calendars",
+          "actions"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "The account it arrived in."
+          },
+          "actions": {
+            "$ref": "#/components/schemas/InvitationActionsView",
+            "description": "What can be done now."
+          },
+          "addressedToYou": {
+            "type": "boolean",
+            "description": "Your address is among the people invited."
+          },
+          "allDay": {
+            "type": "boolean",
+            "description": "All day."
+          },
+          "attendeeCount": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many people are invited.",
+            "minimum": 0
+          },
+          "calendars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InvitationCalendarView"
+            },
+            "description": "A new invitation: the calendars it can be added to."
+          },
+          "changes": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InvitationChangesView",
+                "description": "An update: the values before; `outdated`: your calendar's newer\nvalues."
+              }
+            ]
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConflictView"
+            },
+            "description": "Events of your day at the same time (at most 3)."
+          },
+          "end": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End."
+          },
+          "endDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the day after the last."
+          },
+          "event": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InvitationEventView",
+                "description": "The event in your calendar."
+              }
+            ]
+          },
+          "junk": {
+            "type": "boolean",
+            "description": "The mail is in Junk: details only, no actions."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`new` (not in your calendar), `current` (in your calendar, as new),\n`update` (newer than your copy), `cancel`, `reply` (an answer to\nyour invitation)."
+          },
+          "location": {
+            "type": "string",
+            "description": "Place."
+          },
+          "messageId": {
+            "type": "string",
+            "description": "Message id."
+          },
+          "method": {
+            "type": "string",
+            "description": "`request`, `cancel` or `reply`."
+          },
+          "occurrence": {
+            "type": "boolean",
+            "description": "About one day of a series only (shown; no actions unless `new`)."
+          },
+          "organizer": {
+            "$ref": "#/components/schemas/InvitationOrganizerView",
+            "description": "The organizer."
+          },
+          "outdated": {
+            "type": "boolean",
+            "description": "Older than the event in your calendar (`kind` `current`): changed\nsince, nothing offered; `changes` holds your calendar's newer values."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why nothing (or less) can be done."
+          },
+          "repeats": {
+            "type": "boolean",
+            "description": "A series."
+          },
+          "reply": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InvitationReplyView",
+                "description": "A reply: who answered what."
+              }
+            ]
+          },
+          "replyBy": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RepliesByName",
+                "description": "Who sends your answer."
+              }
+            ]
+          },
+          "senderAddress": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The mail's sender."
+          },
+          "senderMatches": {
+            "type": "boolean",
+            "description": "The sender is the organizer (a reply: the person answering). False:\nflag it, \"Sent by <senderAddress>, not by the organizer\"."
+          },
+          "senderVerified": {
+            "type": "boolean",
+            "description": "The person's own mail server verified the sender's domain (its\ntopmost `Authentication-Results` says DMARC, or an aligned DKIM,\npassed). False: say so; Update and Remove then need\n`confirmUnverified`."
+          },
+          "start": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Start (Unix seconds)."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "All day: the first day (`YYYY-MM-DD`)."
+          },
+          "summary": {
+            "type": "string",
+            "description": "Title."
+          },
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The organizer's zone, when made in one."
+          },
+          "timesKnown": {
+            "type": "boolean",
+            "description": "The times are known (a reply or cancellation without them, and no\ncopy: `start` and `end` are 0)."
+          },
+          "youAnswerAs": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "You answer as this address (\"You Answer As\")."
+          },
+          "yourAnswer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PartStatName",
+                "description": "Your answer."
+              }
+            ]
+          }
+        }
+      },
       "LabelRequest": {
         "type": "object",
         "description": "The label of an email address, phone number or postal address.",
@@ -14050,6 +15420,13 @@
             "type": "boolean",
             "description": "Has attachments."
           },
+          "hasInvitation": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Holds a calendar invitation (a `text/calendar` part, as the mail\nserver's structure of the message says). Left out when not known yet\n(a message stored before this was read): ask the invitation route."
+          },
           "id": {
             "type": "string",
             "description": "Message id."
@@ -14339,6 +15716,15 @@
           "custom"
         ]
       },
+      "MeetingRoleName": {
+        "type": "string",
+        "description": "Your part in a meeting.",
+        "enum": [
+          "none",
+          "organizer",
+          "attendee"
+        ]
+      },
       "MessageBodyView": {
         "type": "object",
         "description": "The text of a message.",
@@ -14423,6 +15809,23 @@
           "status": {
             "$ref": "#/components/schemas/MessageHtmlStatus",
             "description": "`ready`: the frame document shows the sanitised HTML. Otherwise it\nshows the plain text with a notice, because the HTML is `too_large`,\n`too_complex`, `timed_out` (took too long to sanitise) or `unsafe`\n(could not be made safe), or the server was `busy` preparing other\nmessages (the frame document tries again, and shows the text if the\nserver is still busy)."
+          }
+        }
+      },
+      "MessageInvitationView": {
+        "type": "object",
+        "description": "The invitation of a mail, if it has one WeMailIt reads.",
+        "properties": {
+          "invitation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/InvitationView",
+                "description": "`null`: no readable `text/calendar` part."
+              }
+            ]
           }
         }
       },
@@ -14560,7 +15963,8 @@
           "repeats",
           "changed",
           "ruleUnsupported",
-          "readOnly"
+          "readOnly",
+          "declined"
         ],
         "properties": {
           "accountId": {
@@ -14578,6 +15982,10 @@
           "changed": {
             "type": "boolean",
             "description": "One changed occurrence of a series."
+          },
+          "declined": {
+            "type": "boolean",
+            "description": "Someone else's meeting you declined (only in a range asked with\n`showDeclined`, and in its details)."
           },
           "end": {
             "type": "integer",
@@ -14606,6 +16014,17 @@
           "location": {
             "type": "string",
             "description": "Location (show as text only)."
+          },
+          "myAnswer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PartStatName",
+                "description": "Your answer when you are invited (null otherwise). Declined ones are\nreturned only with `showDeclined`. `tentative` and `needs_action` are drawn tentative."
+              }
+            ]
           },
           "readOnly": {
             "type": "boolean",
@@ -15475,6 +16894,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "RepliesByName": {
+        "type": "string",
+        "description": "Who sends your answer to the organizer.",
+        "enum": [
+          "server",
+          "wemailit"
+        ]
       },
       "RequiredFor": {
         "type": "string",
@@ -17291,6 +18718,42 @@
           "running": {
             "type": "boolean",
             "description": "A background sync of one of their accounts runs now."
+          }
+        }
+      },
+      "TallyView": {
+        "type": "object",
+        "description": "Everyone's answers to your meeting, from your calendar.",
+        "required": [
+          "accepted",
+          "tentative",
+          "declined",
+          "waiting"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Accepted.",
+            "minimum": 0
+          },
+          "declined": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Declined.",
+            "minimum": 0
+          },
+          "tentative": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Tentative.",
+            "minimum": 0
+          },
+          "waiting": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Not answered yet.",
+            "minimum": 0
           }
         }
       },

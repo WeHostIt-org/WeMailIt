@@ -48,6 +48,12 @@ pub struct EventEditor {
     pub locked: Vec<&'static str>,
     pub changed_days: Vec<String>,
     pub removed_days: u32,
+    /// Saving can send the people invited something: the event has
+    /// attendees, or attendees can be added. `false`: nothing is ever sent
+    /// for this event's save (the web then never says "Send Updates"); when
+    /// `true`, it is sent only when the times, repeat, place or attendees
+    /// change ([`crate::calendar::edit::UPDATE_FIELDS`]).
+    pub sends_updates: bool,
 }
 
 /// The calendar of an event or a new event, as looked up before a change

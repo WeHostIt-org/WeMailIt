@@ -325,6 +325,65 @@ pub(crate) async fn calendar_query(
     Ok(found)
 }
 
+/// The members of the calendar at `path` holding an event with `UID` `uid`
+/// (`calendar-query`, RFC 4791 7.8), with their data: at most `limit`, each
+/// within [`MAX_ITEM_BYTES`]. A server without the report answers none.
+pub(crate) async fn events_with_uid(
+    session: &mut DavSession,
+    path: &str,
+    uid: &str,
+    limit: usize,
+) -> Result<Vec<Fetched>> {
+    let url = session.endpoint().url(path)?;
+    let response = session
+        .send(DavRequest::report(
+            url.clone(),
+            "1",
+            xml::uid_query(uid),
+            MAX_MULTIGET_BYTES,
+        ))
+        .await?;
+    match response.status {
+        207 if !response.redirect_refused => {}
+        401 | 403 => return Err(super::sign_in_refused()),
+        400 | 405 | 415 | 422 | 501 => return Ok(Vec::new()),
+        _ => return Err(refused("REPORT", &response)),
+    }
+    let answered = response.url;
+    let collection_key = path_key(url.path());
+    let multistatus = xml::multistatus_owned(response.body).await?;
+    let mut out = Vec::new();
+    for mut entry in multistatus.responses {
+        if out.len() >= limit {
+            break;
+        }
+        let Some((href, key)) = entry
+            .hrefs
+            .iter()
+            .find_map(|h| member(session, &answered, &collection_key, h))
+        else {
+            continue;
+        };
+        if out.iter().any(|f: &Fetched| f.key == key) {
+            continue;
+        }
+        let etag = entry
+            .prop(Ns::Dav, "getetag")
+            .and_then(|e| opaque(e.trimmed(), MAX_ETAG_BYTES));
+        if let Some(data) = entry.take_prop(Ns::CalDav, "calendar-data") {
+            if data.text.len() <= MAX_ITEM_BYTES {
+                out.push(Fetched {
+                    href,
+                    key,
+                    etag,
+                    body: data.text.into_bytes(),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// What one `multiget` gave.
 enum Multi {
     Done(Batch),

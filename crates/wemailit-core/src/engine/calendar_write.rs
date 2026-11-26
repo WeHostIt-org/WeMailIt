@@ -33,12 +33,14 @@ use super::contacts::unix_now;
 use super::Scope;
 use crate::calendar::edit::{self, Applied, EditScope, EventFields, NotEditable, Repeat};
 use crate::calendar::event::{occurrences, occurrences_within, Indexed, MAX_ALARM_OFFSET};
+use crate::calendar::meeting::{over_sending_limits, SendGate};
 use crate::calendar::rrule::{Budget, RANGE_WORK};
 use crate::calendar::write::{
     CalendarSettings, DeletedEvent, EventDelete, EventEditor, EventRestoreOutcome,
     EventRestoreResult, EventTarget, EventWrite, Reminder, ReminderAction, MAX_EVENT_ITEM_BYTES,
     MAX_REMINDERS, MAX_REMINDER_WINDOW, MAX_RESTORE_EVENTS, MAX_SNOOZE,
 };
+use crate::calendar::PartStat;
 use crate::calendar::{MAX_RANGE_BYTES, MAX_RANGE_EVENTS};
 use crate::contacts::edit::FieldProblem;
 use crate::dav::client::{Condition, DavSession, WriteOutcome};
@@ -53,11 +55,11 @@ use crate::store::{
 /// The content type of an item written.
 const ICALENDAR: &str = "text/calendar; charset=utf-8";
 
-fn refused(why: NotEditable) -> Error {
+pub(super) fn refused(why: NotEditable) -> Error {
     Error::Refused(why.reason().to_owned())
 }
 
-fn event_not_found(id: CalendarEventId) -> Error {
+pub(super) fn event_not_found(id: CalendarEventId) -> Error {
     Error::NotFound {
         what: "event",
         id: id.0,
@@ -72,7 +74,9 @@ fn calendar_not_found(id: DavCollectionId) -> Error {
 }
 
 /// Runs `f` on the blocking pool; a panic in it is an internal error.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+pub(super) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
     tokio::task::spawn_blocking(move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)))
         .await
         .map_err(|_| Error::Internal("writing an event stopped".into()))?
@@ -80,7 +84,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 /// What a `PUT` of an item did.
-enum Put {
+pub(super) enum Put {
     Done {
         fetched: Option<Fetched>,
         etag: Option<String>,
@@ -91,7 +95,11 @@ enum Put {
 
 /// Fetches the item at `href` of calendar `calendar_href` (only that very
 /// item).
-async fn fetch_one(session: &mut DavSession, calendar_href: &str, href: &str) -> Option<Fetched> {
+pub(super) async fn fetch_one(
+    session: &mut DavSession,
+    calendar_href: &str,
+    href: &str,
+) -> Option<Fetched> {
     let key = path_key(href);
     sync::fetch(
         session,
@@ -110,7 +118,7 @@ async fn fetch_one(session: &mut DavSession, calendar_href: &str, href: &str) ->
 }
 
 /// The path of a new item named `uid` in the calendar at `calendar`.
-fn member_href(calendar: &str, uid: &str) -> String {
+pub(super) fn member_href(calendar: &str, uid: &str) -> String {
     if calendar.ends_with('/') {
         format!("{calendar}{uid}.ics")
     } else {
@@ -208,11 +216,14 @@ fn build_editor(
         locked: Vec::new(),
         changed_days: Vec::new(),
         removed_days: 0,
+        sends_updates: false,
     };
     let read = target_of(e, occurrence, now).and_then(|(raw, key)| edit::editor(&raw, &key, own));
     match read {
         Ok(editor) => {
             view.scope = editor.scope;
+            view.sends_updates =
+                !editor.fields.attendees.is_empty() || !editor.locked.contains(&"attendees");
             view.fields = Some(editor.fields);
             view.locked = editor.locked;
             view.changed_days = editor.changed_days;
@@ -237,7 +248,7 @@ fn build_editor(
 impl Scope {
     /// Event `id` looked up for a change (404 for anything not the owner's
     /// in the accounts the scope sees).
-    async fn writable_event(&self, id: CalendarEventId) -> Result<WritableEvent> {
+    pub(super) async fn writable_event(&self, id: CalendarEventId) -> Result<WritableEvent> {
         let visible = self.visible().await?;
         let owner = self.owner.clone();
         self.db()
@@ -248,7 +259,7 @@ impl Scope {
 
     /// Calendar `id` of the owner (shown, on an account the scope sees, on
     /// its current host).
-    async fn writable_cal(&self, id: DavCollectionId) -> Result<WritableCalendar> {
+    pub(super) async fn writable_cal(&self, id: DavCollectionId) -> Result<WritableCalendar> {
         let visible = self.visible().await?;
         let owner = self.owner.clone();
         self.db()
@@ -258,7 +269,7 @@ impl Scope {
     }
 
     /// The address of account `account` (its own events are not meetings).
-    async fn own_address(&self, account: crate::model::AccountId) -> Result<String> {
+    pub(super) async fn own_address(&self, account: crate::model::AccountId) -> Result<String> {
         Ok(self
             .accounts()
             .await?
@@ -383,7 +394,7 @@ impl Scope {
 
     /// The editor of the event stored now at `href_key` with `event_key`
     /// in `cal` (after a write or a newer version fetched).
-    async fn editor_by_key(
+    pub(super) async fn editor_by_key(
         &self,
         cal: DavCollectionId,
         href_key: String,
@@ -415,7 +426,7 @@ impl Scope {
 
     /// `PUT`s `body` at `href` of `cal` under `condition`, then fetches the
     /// item again.
-    async fn put_item(
+    pub(super) async fn put_item(
         &self,
         cal: &WritableCalendar,
         href: &str,
@@ -439,7 +450,7 @@ impl Scope {
 
     /// Stores `item` (fetched from `cal`) with its index; whether it was
     /// kept (the storage caps may leave it out).
-    async fn store_item(&self, cal: &WritableCalendar, item: Fetched) -> Result<bool> {
+    pub(super) async fn store_item(&self, cal: &WritableCalendar, item: Fetched) -> Result<bool> {
         let (item, index) = blocking(move || {
             let index = ItemIndex::of(DavKind::Calendar, &item.body);
             (item, index)
@@ -469,7 +480,7 @@ impl Scope {
     }
 
     /// Removes the stored item at `href_key` of `cal` (gone from the server).
-    async fn forget_item(&self, cal: &WritableCalendar, href_key: &str) -> Result<()> {
+    pub(super) async fn forget_item(&self, cal: &WritableCalendar, href_key: &str) -> Result<()> {
         let owner = self.owner.clone();
         let (account, id, host, key) = (cal.account, cal.id, cal.host.clone(), href_key.to_owned());
         self.db()
@@ -569,25 +580,33 @@ impl Scope {
         &self,
         calendar: DavCollectionId,
         fields: EventFields,
+        gate: SendGate,
     ) -> Result<EventWrite> {
         let cal = self.writable_cal(calendar).await?;
         if cal.read_only {
             return Err(refused(NotEditable::ReadOnlyCalendar));
         }
         let fields = fields.normalized();
-        let problems = edit::check(None, &fields);
+        let own = self.own_address(cal.account).await?;
+        let mut problems = edit::check(None, &fields);
+        problems.extend(edit::check_attendees(None, &fields, &own));
         if !problems.is_empty() {
             return Ok(EventWrite::Invalid(problems));
         }
         let scope = new_scope(&fields);
+        // The calendar server invites everyone listed.
+        let told = u32::try_from(fields.attendees.len()).unwrap_or(u32::MAX);
         let now = unix_now();
         let uid = crate::contacts::edit::new_uid()?;
         let item_uid = uid.clone();
-        let body = blocking(move || edit::new_event(&item_uid, &fields, now)).await?;
+        let body = blocking(move || edit::new_event(&item_uid, &fields, now, &own)).await?;
         if body.len() > MAX_EVENT_ITEM_BYTES {
             return Ok(EventWrite::Invalid(vec![too_large()]));
         }
         let href = member_href(&cal.href, &uid);
+        if !gate.check(told) {
+            return Err(over_sending_limits());
+        }
         let put = self
             .put_item(&cal, &href, body.clone(), Condition::IfNoneMatchAny)
             .await?;
@@ -596,6 +615,9 @@ impl Scope {
             return Err(Error::Busy(
                 "Saving the event did not work; try again".into(),
             ));
+        }
+        if matches!(put, Put::Done { .. }) {
+            gate.count(told);
         }
         let key = crate::calendar::event::event_key(Some(&uid), None);
         self.written(&cal, &href, key, None, put, body, scope).await
@@ -630,6 +652,7 @@ impl Scope {
         revision: String,
         base: EventFields,
         fields: EventFields,
+        gate: SendGate,
     ) -> Result<EventWrite> {
         let e = self.writable_event(id).await?;
         let etag = self.refuse_early(&e).await?;
@@ -648,15 +671,20 @@ impl Scope {
         let own = self.own_address(e.calendar.account).await?;
         let now = unix_now();
         let target = e.clone();
-        let (raw, key, stored) = blocking(move || {
+        let own_read = own.clone();
+        let (raw, key, stored, everyone) = blocking(move || {
             let (raw, key) = target_of(&target, occurrence, now)?;
-            let stored = edit::editor(&raw, &key, &own)?;
-            Ok::<_, NotEditable>((raw, key, stored))
+            let stored = edit::editor(&raw, &key, &own_read)?;
+            let everyone = edit::meeting_of(&raw, &key, &own_read)
+                .filter(|m| m.organizer)
+                .map_or(0, |m| m.attendees);
+            Ok::<_, NotEditable>((raw, key, stored, everyone))
         })
         .await?
         .map_err(refused)?;
         let fields = fields.normalized();
-        let problems = edit::check(Some(&stored), &fields);
+        let mut problems = edit::check(Some(&stored), &fields);
+        problems.extend(edit::check_attendees(Some(&stored), &fields, &own));
         if !problems.is_empty() {
             return Ok(EventWrite::Invalid(problems));
         }
@@ -667,7 +695,7 @@ impl Scope {
             ))));
         }
         let scope = stored.scope;
-        let own = self.own_address(e.calendar.account).await?;
+        let told = edit::people_told(&stored.fields, &fields, everyone);
         let (apply_raw, apply_key) = (raw.clone(), key.clone());
         let applied =
             blocking(move || edit::apply(&apply_raw, &apply_key, &stored, &fields, now, &own))
@@ -690,9 +718,15 @@ impl Scope {
         if body.len() > MAX_EVENT_ITEM_BYTES {
             return Ok(EventWrite::Invalid(vec![too_large()]));
         }
+        if !gate.check(told) {
+            return Err(over_sending_limits());
+        }
         let put = self
             .put_item(&e.calendar, &e.href, body.clone(), Condition::IfMatch(etag))
             .await?;
+        if matches!(put, Put::Done { .. }) {
+            gate.count(told);
+        }
         // After a write the occurrence is the changed occurrence's own
         // event (its key); on a conflict the same day again (its own event
         // if another app changed it on its own meanwhile).
@@ -721,15 +755,58 @@ impl Scope {
     /// a series (`occurrence`, or the changed occurrence `id`) or the one
     /// event `id`. A changed day stored without its series (an invitation to
     /// one day of someone's series) is deleted as an event of its own.
+    ///
+    /// Meetings (round three), `tell`: the account's meeting, whole, tells
+    /// the attendees (the calendar server sends the cancellation) or, not
+    /// told, has its attendees marked `SCHEDULE-AGENT=NONE` first so the
+    /// server sends nothing; one day of it is always told. Someone else's
+    /// meeting is deleted whole only: told, the organizer gets a decline
+    /// (from the server, `Schedule-Reply: T`, or from WeMailIt when it
+    /// answers for this event); not told, `Schedule-Reply: F`. A cancelled
+    /// event is removed and nobody is told.
+    #[allow(clippy::too_many_lines)] // each kind of event and who is told
     pub(crate) async fn delete_calendar_event(
         &self,
         id: CalendarEventId,
         occurrence: Option<i64>,
         series: bool,
         revision: String,
+        tell: bool,
+        gate: SendGate,
     ) -> Result<EventDelete> {
         let e = self.writable_event(id).await?;
-        let etag = self.refuse_early(&e).await?;
+        if e.calendar.read_only {
+            return Err(refused(NotEditable::ReadOnlyCalendar));
+        }
+        let Some(etag) = e.etag.clone() else {
+            return Err(refused(NotEditable::NoVersion));
+        };
+        let own = self.own_address(e.calendar.account).await?;
+        let (raw, key, own_text) = (e.raw.clone(), e.event_key.clone(), own.clone());
+        let meeting = blocking(move || edit::meeting_of(&raw, &key, &own_text))
+            .await?
+            .ok_or_else(|| refused(NotEditable::Unreadable))?;
+        let changed_day = is_changed_occurrence(&e.data);
+        let lone = if changed_day && !series && occurrence.is_none() {
+            let (raw, key) = (e.raw.clone(), e.event_key.clone());
+            blocking(move || edit::series_key(&raw, &key).is_none()).await?
+        } else {
+            false
+        };
+        let whole = series || lone || (occurrence.is_none() && !changed_day);
+        if (meeting.invited || meeting.cancelled) && !whole {
+            return Err(Error::Refused(
+                "Someone else's meeting, or a cancelled one, is removed as a whole here. \
+                 Nothing was changed"
+                    .into(),
+            ));
+        }
+        if meeting.organizer && !meeting.cancelled && !whole && !tell {
+            return Err(Error::invalid_config(
+                "tell",
+                "one day of a meeting is deleted with the attendees told",
+            ));
+        }
         if etag != revision {
             return Ok(EventDelete::Changed(Some(Box::new(
                 self.editor_for(e, occurrence).await?,
@@ -740,26 +817,78 @@ impl Scope {
                 return Ok(EventDelete::Changed(Some(Box::new(day))));
             }
         }
-        let own = self.own_address(e.calendar.account).await?;
-        let changed_day = is_changed_occurrence(&e.data);
-        let lone = if changed_day && !series && occurrence.is_none() {
-            let (raw, key) = (e.raw.clone(), e.event_key.clone());
-            blocking(move || edit::series_key(&raw, &key).is_none()).await?
+        // Who is told: the account's meeting, everyone invited (a
+        // cancellation); someone else's, its organizer (a decline).
+        let told = if meeting.cancelled || !tell {
+            0
+        } else if meeting.organizer {
+            u32::try_from(meeting.attendees).unwrap_or(u32::MAX)
         } else {
-            false
+            u32::from(meeting.invited)
         };
-        let whole = series || lone || (occurrence.is_none() && !changed_day);
-        if whole {
-            self.delete_whole(e, etag, &own).await
-        } else {
-            self.delete_occurrence(e, occurrence, etag, &own).await
+        if !gate.check(told) {
+            return Err(over_sending_limits());
         }
+        if !whole {
+            let answer = self.delete_occurrence(e, occurrence, etag, &own).await?;
+            if matches!(answer, EventDelete::Deleted { .. }) {
+                gate.count(told);
+            }
+            return Ok(answer);
+        }
+        let how = if meeting.cancelled {
+            WholeDelete::told(Some(false))
+        } else if meeting.invited {
+            WholeDelete::told(Some(tell && !meeting.client_replies))
+        } else if meeting.organizer && !tell {
+            WholeDelete {
+                schedule_reply: None,
+                silence: true,
+            }
+        } else {
+            WholeDelete::told(None)
+        };
+        let decline = meeting.invited && !meeting.cancelled && tell && meeting.client_replies;
+        let reply_from = decline.then(|| e.raw.clone());
+        let account = e.calendar.account;
+        let answer = self.delete_whole(e, etag, &own, how).await?;
+        if reply_from.is_none() && matches!(answer, EventDelete::Deleted { .. }) {
+            // The calendar server told them.
+            gate.count(told);
+        }
+        if let (Some(raw), EventDelete::Deleted { .. } | EventDelete::Gone { .. }) =
+            (reply_from, &answer)
+        {
+            // Deleted: WeMailIt tells the organizer (it answers for this
+            // event), on the same condition it is counted; a failure to
+            // send is logged, the delete stands.
+            gate.count(told);
+            if let Err(err) = self
+                .send_answer(account, raw, &own, PartStat::Declined, None)
+                .await
+            {
+                tracing::info!(
+                    owner = %self.owner,
+                    account = %account,
+                    error = %err,
+                    "a decline could not be sent"
+                );
+            }
+        }
+        Ok(answer)
     }
 
-    async fn delete_whole(&self, e: WritableEvent, etag: String, own: &str) -> Result<EventDelete> {
-        let (raw, key, own_text) = (e.raw.clone(), e.event_key.clone(), own.to_owned());
+    #[allow(clippy::too_many_lines)] // copy, silence, delete and their outcomes in order
+    pub(super) async fn delete_whole(
+        &self,
+        e: WritableEvent,
+        etag: String,
+        own: &str,
+        how: WholeDelete,
+    ) -> Result<EventDelete> {
+        let (raw, key) = (e.raw.clone(), e.event_key.clone());
         let facts = blocking(move || {
-            edit::deletable(&raw, &key, &own_text)?;
+            edit::deletable(&raw, &key)?;
             let (summary, start, all_day, start_date) = edit::summary_of(&raw);
             Ok::<_, NotEditable>(DeletedEventFacts {
                 summary,
@@ -770,6 +899,18 @@ impl Scope {
         })
         .await?
         .map_err(refused)?;
+        // Nobody told: the attendees are marked first (the copy kept is
+        // the event as it was, so Put Back invites them again).
+        let silenced = if how.silence {
+            let (raw, own_text) = (e.raw.clone(), own.to_owned());
+            Some(
+                blocking(move || crate::calendar::itip::without_scheduling(&raw, &own_text))
+                    .await?
+                    .map_err(refused)?,
+            )
+        } else {
+            None
+        };
         let cal = e.calendar.clone();
         let href = e.href.clone();
         self.in_session(cal.account, &cal.host, async |session: &mut DavSession| {
@@ -784,7 +925,62 @@ impl Scope {
             let KeptCopy::Kept(copy) = kept else {
                 return Ok(EventDelete::CopyNotKept);
             };
-            let answer = match session.delete(url, etag).await {
+            let mut etag = etag;
+            if let Some(body) = silenced {
+                let marked = session
+                    .put(
+                        url.clone(),
+                        body,
+                        ICALENDAR,
+                        Condition::IfMatch(etag.clone()),
+                    )
+                    .await;
+                let next = match marked {
+                    Ok(WriteOutcome::Done { etag: Some(tag) }) => Some(tag),
+                    Ok(WriteOutcome::Done { etag: None }) => fetch_one(session, &cal.href, &href)
+                        .await
+                        .and_then(|f| f.etag),
+                    Ok(WriteOutcome::Changed) => {
+                        let account = cal.account;
+                        self.db()
+                            .call(move |s| s.remove_deleted_event(account, copy))
+                            .await?;
+                        let fetched = fetch_one(session, &cal.href, &e.href).await;
+                        return Ok(EventDelete::Changed(
+                            self.newer(
+                                &cal,
+                                fetched,
+                                e.href_key.clone(),
+                                e.event_key.clone(),
+                                None,
+                            )
+                            .await?
+                            .map(Box::new),
+                        ));
+                    }
+                    Ok(WriteOutcome::Gone) => {
+                        self.forget_item(&cal, &e.href_key).await?;
+                        return Ok(EventDelete::Gone {
+                            copy: Some(copy),
+                            whole: true,
+                        });
+                    }
+                    Err(_) => None,
+                };
+                let Some(tag) = next else {
+                    tracing::info!(
+                        owner = %self.owner,
+                        account = %cal.account,
+                        "a meeting could not be marked before deleting it; its copy is kept"
+                    );
+                    return Ok(EventDelete::Unavailable {
+                        copy: Some(copy),
+                        whole: true,
+                    });
+                };
+                etag = tag;
+            }
+            let answer = match session.delete_with(url, etag, how.schedule_reply).await {
                 Ok(answer) => answer,
                 Err(err) => {
                     tracing::info!(
@@ -1027,6 +1223,7 @@ impl Scope {
     pub(crate) async fn restore_calendar_events(
         &self,
         ids: Vec<i64>,
+        gate: SendGate,
     ) -> Result<Vec<EventRestoreResult>> {
         if ids.is_empty() || ids.len() > MAX_RESTORE_EVENTS {
             return Err(Error::invalid_config(
@@ -1060,9 +1257,11 @@ impl Scope {
             let outcome = if failed {
                 EventRestoreOutcome::NotTried
             } else {
-                match self.restore_event(&copy).await {
+                match self.restore_event(&copy, &gate).await {
                     Ok(outcome) => outcome,
-                    Err(e @ (Error::Busy(_) | Error::NotFound { .. })) if out.is_empty() => {
+                    Err(e @ (Error::Busy(_) | Error::NotFound { .. } | Error::TooMany(_)))
+                        if out.is_empty() =>
+                    {
                         return Err(e)
                     }
                     Err(e) => {
@@ -1087,7 +1286,11 @@ impl Scope {
         Ok(out)
     }
 
-    async fn restore_event(&self, copy: &crate::store::DeletedCopy) -> Result<EventRestoreOutcome> {
+    async fn restore_event(
+        &self,
+        copy: &crate::store::DeletedCopy,
+        gate: &SendGate,
+    ) -> Result<EventRestoreOutcome> {
         // The copy's own calendar, on its account and host, and its place
         // inside that calendar.
         let cal = match self.writable_cal(copy.book).await {
@@ -1124,6 +1327,20 @@ impl Scope {
                 None => return Ok(EventRestoreOutcome::Unavailable),
             }
         }
+        // The account's meeting put back: the calendar server invites
+        // everyone again.
+        let own = self.own_address(cal.account).await?;
+        let raw = copy.raw.clone();
+        let told = blocking(move || {
+            edit::main_key(&raw)
+                .and_then(|key| edit::meeting_of(&raw, &key, &own))
+                .filter(|m| m.organizer && !m.cancelled)
+                .map_or(0, |m| u32::try_from(m.attendees).unwrap_or(u32::MAX))
+        })
+        .await?;
+        if !gate.check(told) {
+            return Err(over_sending_limits());
+        }
         let put = self
             .put_item(
                 &cal,
@@ -1134,6 +1351,7 @@ impl Scope {
             .await?;
         match put {
             Put::Done { fetched, etag } => {
+                gate.count(told);
                 // Put back on the server: everything after is best effort,
                 // so the answer is always `Restored` (and audited).
                 let item = fetched.unwrap_or_else(|| Fetched {
@@ -1285,6 +1503,7 @@ impl Scope {
             return Err(Error::invalid_config("to", "the window is too long"));
         }
         let viewer = viewer_zone(&time_zone)?;
+        let own = self.own_addresses().await?;
         let visible = self.visible().await?;
         // Read-only calendars are left out: they are someone else's (shared with this
         // account), so their events do not remind anyone here.
@@ -1324,6 +1543,7 @@ impl Scope {
                 &rows.rows,
                 &states,
                 &names,
+                &own,
                 (from, to),
                 (now, RANGE_WORK),
                 &viewer,
@@ -1376,6 +1596,26 @@ impl Scope {
     }
 }
 
+/// How a whole event is deleted: who is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WholeDelete {
+    /// `Schedule-Reply` (RFC 6638 8.1) on the `DELETE`, for an event
+    /// the account is invited to.
+    pub schedule_reply: Option<bool>,
+    /// The account's meeting, nobody told: its attendees are marked
+    /// `SCHEDULE-AGENT=NONE` first.
+    pub silence: bool,
+}
+
+impl WholeDelete {
+    pub(super) fn told(schedule_reply: Option<bool>) -> Self {
+        Self {
+            schedule_reply,
+            silence: false,
+        }
+    }
+}
+
 /// How deleting one day of a series ended on the mail server.
 enum DayAnswer {
     CopyNotKept,
@@ -1412,6 +1652,7 @@ fn reminders_due(
     rows: &[crate::store::RangeRow],
     states: &HashMap<(i64, i64), ReminderState>,
     names: &HashMap<DavCollectionId, String>,
+    own: &HashMap<crate::model::AccountId, String>,
     (from, to): (i64, i64),
     (now, work): (i64, u64),
     viewer: &jiff::tz::TimeZone,
@@ -1423,6 +1664,11 @@ fn reminders_due(
         .filter_map(|row| {
             let name = names.get(&row.calendar)?;
             let ev = serde_json::from_str::<Indexed>(&row.data).ok()?;
+            // A meeting the account declined does not remind (round three).
+            let mine: Vec<String> = own.get(&row.account).cloned().into_iter().collect();
+            if ev.declined_by(&mine) {
+                return None;
+            }
             let has_state = with_state.contains(&row.id.0);
             (!ev.alarms.is_empty() || has_state).then_some((row, name, ev, has_state))
         })
@@ -1556,6 +1802,7 @@ mod reminder_share_tests {
                 &rows,
                 &HashMap::new(),
                 &names,
+                &HashMap::new(),
                 (T, T + 3600),
                 (T, work),
                 &utc,

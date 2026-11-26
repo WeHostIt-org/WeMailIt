@@ -24,7 +24,11 @@ import {
 import { DiscardDialog } from "../contacts/ContactDialogs.tsx";
 import { ContactsWindow } from "../contacts/ContactsWindow.tsx";
 import type { ReminderWire } from "../api/types.ts";
-import { useCalendarClient } from "../calendar/calendarClient.ts";
+import {
+  CalendarNavContext,
+  useCalendarClient,
+  type CalendarNav,
+} from "../calendar/calendarClient.ts";
 import { hour12Of, viewerZone } from "../calendar/calendarModel.ts";
 import { CalendarView } from "../calendar/CalendarView.tsx";
 import { Reminders } from "../calendar/Reminders.tsx";
@@ -303,6 +307,19 @@ export function AppShell({
     }));
     setModuleState("calendar");
   }, []);
+  // Round three: Open In Calendar from an invitation card.
+  const calendarNav = useMemo<CalendarNav | null>(
+    () =>
+      calendarClient
+        ? {
+            openEvent: (eventId: string, start: number) => {
+              setCalendarShow((s) => ({ eventId, occurrence: start, start, n: (s?.n ?? 0) + 1 }));
+              setModuleState("calendar");
+            },
+          }
+        : null,
+    [calendarClient],
+  );
   const runSync = useCallback(() => {
     if (!onSync) return;
     setSyncState({ kind: "syncing" });
@@ -506,215 +523,217 @@ export function AppShell({
   return (
     <LayoutContext value={layout}>
       <ContactsNavContext value={contactsNav}>
-        <AccountMarksContext value={marks}>
-          <ComposeProvider services={compose} accounts={overview?.accounts ?? NO_ACCOUNTS}>
-            <PopOut>
-              {module === "settings" && settings ? (
-                <div className="app app--settings" data-layout={layout.mode}>
-                  {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
-                  {!narrow && (
-                    <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-                  )}
-                  {settings({
-                    onBack: () => {
-                      setModule("mail");
-                    },
-                    owner: overview?.owner,
-                    onSyncSaved: refreshBackground,
-                    onCalendarSaved,
-                  })}
-                </div>
-              ) : (
-                <div
-                  className="app"
-                  data-layout={layout.mode}
-                  data-keyboard={layout.keyboard ? "open" : undefined}
-                >
-                  {!narrow && (
-                    <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
-                  )}
-                  {!phone && (
-                    <TopBar
-                      overview={overview}
-                      prefs={prefs}
-                      searchRef={searchRef}
-                      search={searchBox}
-                      account={guardedAccount}
-                      sync={sync}
-                      password={password}
-                      drawer={
-                        narrow
-                          ? module === "contacts"
-                            ? { ...drawerButton, label: "Address Books" }
-                            : module === "calendar" && calendarClient
-                              ? { ...drawerButton, label: "Calendars" }
-                              : module === "mail"
-                                ? drawerButton
-                                : { ...drawerButton, label: "Menu" }
-                          : undefined
-                      }
-                    />
-                  )}
-
-                  {module === "mail" ? (
-                    overview ? (
-                      <MailView
+        <CalendarNavContext value={calendarNav}>
+          <AccountMarksContext value={marks}>
+            <ComposeProvider services={compose} accounts={overview?.accounts ?? NO_ACCOUNTS}>
+              <PopOut>
+                {module === "settings" && settings ? (
+                  <div className="app app--settings" data-layout={layout.mode}>
+                    {/* Narrower than 1100 px the page's own Back To Mail is the way back. */}
+                    {!narrow && (
+                      <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+                    )}
+                    {settings({
+                      onBack: () => {
+                        setModule("mail");
+                      },
+                      owner: overview?.owner,
+                      onSyncSaved: refreshBackground,
+                      onCalendarSaved,
+                    })}
+                  </div>
+                ) : (
+                  <div
+                    className="app"
+                    data-layout={layout.mode}
+                    data-keyboard={layout.keyboard ? "open" : undefined}
+                  >
+                    {!narrow && (
+                      <ModuleRail active={module} onSelect={setModule} mailUnread={mailUnread} />
+                    )}
+                    {!phone && (
+                      <TopBar
                         overview={overview}
-                        listReload={backgroundReload}
-                        onListInfo={setListInfo}
-                        search={searchBox ? searchQuery : ""}
-                        onClearSearch={clearSearch}
-                        {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-                        folderSlot={narrow ? folderSlot : null}
-                        onFolderChosen={closeDrawer}
-                        phone={phoneChrome}
+                        prefs={prefs}
+                        searchRef={searchRef}
+                        search={searchBox}
+                        account={guardedAccount}
+                        sync={sync}
+                        password={password}
+                        drawer={
+                          narrow
+                            ? module === "contacts"
+                              ? { ...drawerButton, label: "Address Books" }
+                              : module === "calendar" && calendarClient
+                                ? { ...drawerButton, label: "Calendars" }
+                                : module === "mail"
+                                  ? drawerButton
+                                  : { ...drawerButton, label: "Menu" }
+                            : undefined
+                        }
                       />
-                    ) : (
+                    )}
+
+                    {module === "mail" ? (
+                      overview ? (
+                        <MailView
+                          overview={overview}
+                          listReload={backgroundReload}
+                          onListInfo={setListInfo}
+                          search={searchBox ? searchQuery : ""}
+                          onClearSearch={clearSearch}
+                          {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                          folderSlot={narrow ? folderSlot : null}
+                          onFolderChosen={closeDrawer}
+                          phone={phoneChrome}
+                        />
+                      ) : (
+                        <main className="workspace-message" id="main">
+                          {kept.error !== null ? (
+                            <p role="alert">Cannot load mail: {kept.error}</p>
+                          ) : (
+                            <p role="status">Loading Mail…</p>
+                          )}
+                        </main>
+                      )
+                    ) : (module === "contacts" && contactsClient) ||
+                      (module === "calendar" && calendarClient) ? null : (
                       <main className="workspace-message" id="main">
-                        {kept.error !== null ? (
-                          <p role="alert">Cannot load mail: {kept.error}</p>
-                        ) : (
-                          <p role="status">Loading Mail…</p>
+                        {phone && (
+                          <header className="appbar module-appbar">
+                            <button
+                              type="button"
+                              className="icon-btn tap"
+                              aria-label="Folders"
+                              aria-haspopup="dialog"
+                              aria-expanded={drawerOpen}
+                              onClick={drawerButton.onOpen}
+                            >
+                              <Icon name="menu" size="lg" />
+                            </button>
+                            <div className="appbar-title">
+                              <span className="appbar-name">{activeModule?.label}</span>
+                            </div>
+                          </header>
+                        )}
+                        {activeModule && (
+                          <ModuleEmptyState
+                            module={activeModule}
+                            {...(module === "settings" ? { engine, onRetryEngine } : {})}
+                          />
                         )}
                       </main>
-                    )
-                  ) : (module === "contacts" && contactsClient) ||
-                    (module === "calendar" && calendarClient) ? null : (
-                    <main className="workspace-message" id="main">
-                      {phone && (
-                        <header className="appbar module-appbar">
-                          <button
-                            type="button"
-                            className="icon-btn tap"
-                            aria-label="Folders"
-                            aria-haspopup="dialog"
-                            aria-expanded={drawerOpen}
-                            onClick={drawerButton.onOpen}
-                          >
-                            <Icon name="menu" size="lg" />
-                          </button>
-                          <div className="appbar-title">
-                            <span className="appbar-name">{activeModule?.label}</span>
-                          </div>
-                        </header>
-                      )}
-                      {activeModule && (
-                        <ModuleEmptyState
-                          module={activeModule}
-                          {...(module === "settings" ? { engine, onRetryEngine } : {})}
-                        />
-                      )}
-                    </main>
-                  )}
+                    )}
 
-                  {contactsClient && contactsOpened && (
-                    <ContactsWindow
-                      client={contactsClient}
-                      phone={phone}
-                      drawer={phone ? drawerButton : undefined}
-                      folderSlot={narrow ? folderSlot : null}
-                      onBookChosen={closeDrawer}
-                      show={contactShow}
-                      create={contactCreate}
-                      online={online}
-                      visible={module === "contacts"}
-                      recentlyUsed={recentlyUsed}
-                      onShowMail={showMail}
-                      onDraft={setContactsDraft}
-                      discard={contactsDiscard}
-                    />
-                  )}
+                    {contactsClient && contactsOpened && (
+                      <ContactsWindow
+                        client={contactsClient}
+                        phone={phone}
+                        drawer={phone ? drawerButton : undefined}
+                        folderSlot={narrow ? folderSlot : null}
+                        onBookChosen={closeDrawer}
+                        show={contactShow}
+                        create={contactCreate}
+                        online={online}
+                        visible={module === "contacts"}
+                        recentlyUsed={recentlyUsed}
+                        onShowMail={showMail}
+                        onDraft={setContactsDraft}
+                        discard={contactsDiscard}
+                      />
+                    )}
 
-                  {calendarClient && calendarOpened && (
-                    <CalendarView
-                      client={calendarClient}
-                      phone={phone}
-                      drawer={phone ? drawerButton : undefined}
-                      folderSlot={narrow ? folderSlot : null}
-                      onPaneChosen={closeDrawer}
-                      online={online}
-                      visible={module === "calendar"}
-                      recentlyUsed={recentlyUsed}
-                      onStatus={setCalendarStatus}
-                      onDraft={setCalendarDraft}
-                      discard={calendarDiscard}
-                      show={calendarShow}
-                      settingsRev={calendarSettingsRev}
-                    />
-                  )}
+                    {calendarClient && calendarOpened && (
+                      <CalendarView
+                        client={calendarClient}
+                        phone={phone}
+                        drawer={phone ? drawerButton : undefined}
+                        folderSlot={narrow ? folderSlot : null}
+                        onPaneChosen={closeDrawer}
+                        online={online}
+                        visible={module === "calendar"}
+                        recentlyUsed={recentlyUsed}
+                        onStatus={setCalendarStatus}
+                        onDraft={setCalendarDraft}
+                        discard={calendarDiscard}
+                        show={calendarShow}
+                        settingsRev={calendarSettingsRev}
+                      />
+                    )}
 
-                  {!narrow && (
-                    <StatusBar
-                      overview={overview}
-                      listInfo={module === "mail" ? listInfo : null}
-                      engine={engine}
-                      nextSync={sync ? background.status?.next : null}
-                      calendar={module === "calendar" ? calendarStatus : null}
-                    />
-                  )}
-                  {narrow && (
-                    <Drawer
-                      open={drawerOpen}
-                      onClose={closeDrawer}
-                      overview={overview}
-                      prefs={prefs}
-                      account={guardedAccount}
-                      module={module}
-                      onModule={setModule}
-                      engine={engine}
-                      folderSlot={setFolderSlot}
-                    />
-                  )}
-                </div>
-              )}
-              {leaving && (
-                <DiscardDialog
-                  name={leaving.name}
-                  fallback={leaving.fallback}
-                  onKeep={() => {
-                    setLeaving(null);
-                  }}
-                  onDiscard={() => {
-                    const go = leaving.go;
-                    setLeaving(null);
-                    setContactsDraft(null);
-                    setContactsDiscard((n) => n + 1);
-                    setCalendarDraft(null);
-                    setCalendarDiscard((n) => n + 1);
-                    go();
-                  }}
-                />
-              )}
-              {calendarWriter && (
-                <Reminders
-                  writer={calendarWriter}
-                  online={online}
-                  onOpen={openReminder}
-                  settingsRev={calendarSettingsRev}
-                  hour12={calendarHour12}
-                  zone={calendarZone}
-                  requestAttention={requestAttention}
-                />
-              )}
-              {changingPassword && desktopAccounts && (
-                <ChangePasswordDialog
-                  client={desktopAccounts.client}
-                  account={changingPassword}
-                  onClose={() => {
-                    setChangingPassword(null);
-                  }}
-                  onSaved={(saved) => {
-                    setChangingPassword(null);
-                    setAccountsRevision((n) => n + 1);
-                    desktopAccounts.toast(
-                      `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
-                    );
-                  }}
-                />
-              )}
-            </PopOut>
-          </ComposeProvider>
-        </AccountMarksContext>
+                    {!narrow && (
+                      <StatusBar
+                        overview={overview}
+                        listInfo={module === "mail" ? listInfo : null}
+                        engine={engine}
+                        nextSync={sync ? background.status?.next : null}
+                        calendar={module === "calendar" ? calendarStatus : null}
+                      />
+                    )}
+                    {narrow && (
+                      <Drawer
+                        open={drawerOpen}
+                        onClose={closeDrawer}
+                        overview={overview}
+                        prefs={prefs}
+                        account={guardedAccount}
+                        module={module}
+                        onModule={setModule}
+                        engine={engine}
+                        folderSlot={setFolderSlot}
+                      />
+                    )}
+                  </div>
+                )}
+                {leaving && (
+                  <DiscardDialog
+                    name={leaving.name}
+                    fallback={leaving.fallback}
+                    onKeep={() => {
+                      setLeaving(null);
+                    }}
+                    onDiscard={() => {
+                      const go = leaving.go;
+                      setLeaving(null);
+                      setContactsDraft(null);
+                      setContactsDiscard((n) => n + 1);
+                      setCalendarDraft(null);
+                      setCalendarDiscard((n) => n + 1);
+                      go();
+                    }}
+                  />
+                )}
+                {calendarWriter && (
+                  <Reminders
+                    writer={calendarWriter}
+                    online={online}
+                    onOpen={openReminder}
+                    settingsRev={calendarSettingsRev}
+                    hour12={calendarHour12}
+                    zone={calendarZone}
+                    requestAttention={requestAttention}
+                  />
+                )}
+                {changingPassword && desktopAccounts && (
+                  <ChangePasswordDialog
+                    client={desktopAccounts.client}
+                    account={changingPassword}
+                    onClose={() => {
+                      setChangingPassword(null);
+                    }}
+                    onSaved={(saved) => {
+                      setChangingPassword(null);
+                      setAccountsRevision((n) => n + 1);
+                      desktopAccounts.toast(
+                        `Password saved for ${saved.email}. Press Sync in the mail window to download new mail.`,
+                      );
+                    }}
+                  />
+                )}
+              </PopOut>
+            </ComposeProvider>
+          </AccountMarksContext>
+        </CalendarNavContext>
       </ContactsNavContext>
     </LayoutContext>
   );

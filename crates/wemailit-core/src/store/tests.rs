@@ -1267,3 +1267,69 @@ fn send_keys_record_outcomes_and_expire() {
     assert!(store.delete_account(&l(), account).unwrap());
     assert_eq!(count(&store), 0);
 }
+
+/// Migration 17: the stored events are indexed again when the store opens,
+/// keeping their ids (so reminder states stay), with the meeting facts.
+#[test]
+fn events_are_indexed_again_keeping_their_ids() {
+    let dir = std::env::temp_dir().join(format!("wemailit-reindex-cal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("v16.sqlite3");
+    let _ = std::fs::remove_file(&path);
+    let mut conn = Connection::open(&path).unwrap();
+    migrations::migrate_to(&mut conn, 16).unwrap();
+    let config = to_json(&AccountConfig::mailcow(
+        "Ada",
+        "ada@example.org",
+        "mail.example.org",
+    ))
+    .unwrap();
+    let meeting = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:m-1\r\n\
+                   DTSTAMP:20261101T000000Z\r\nSUMMARY:Review\r\nDTSTART:20261125T140000Z\r\n\
+                   DTEND:20261125T150000Z\r\nORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:Boss@Example.org\r\n\
+                   ATTENDEE;PARTSTAT=DECLINED:mailto:ada@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let key = crate::calendar::event::event_key(Some("m-1"), None);
+    conn.execute_batch(&format!(
+        "INSERT INTO accounts (id, config_json, created_at, owner) VALUES (1, '{config}', 0, 'local');
+         INSERT INTO dav_collections (id, account_id, kind, host, href, href_key, home, \
+             discovered_at, sync_token, ctag, last_synced_at) \
+           VALUES (2, 1, 'calendar', 'mail.example.org', '/c/', '/c/', '/', 0, 't', 'c', 5);"
+    ))
+    .unwrap();
+    conn.execute(
+        "INSERT INTO dav_items (id, collection_id, account_id, href, href_key, size, last_seen, raw) \
+         VALUES (7, 2, 1, '/c/m.ics', '/c/m.ics', 1, 0, ?1)",
+        [meeting.as_bytes()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO calendar_events (id, item_id, collection_id, account_id, span_start, span_end, \
+             data, details, event_key) VALUES (42, 7, 2, 1, 0, 0, '{}', '{}', ?1)",
+        [&key],
+    )
+    .unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    let (id, data): (i64, String) = store
+        .conn
+        .query_row("SELECT id, data FROM calendar_events", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(id, 42);
+    let ev: crate::calendar::event::Indexed = serde_json::from_str(&data).unwrap();
+    assert_eq!(ev.organizer.as_deref(), Some("boss@example.org"));
+    assert!(ev.client_replies);
+    assert!(ev.declined_by(&["ada@example.org".to_owned()]));
+    let pending: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM meta WHERE key = 'calendar_reindex'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pending, 0);
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}

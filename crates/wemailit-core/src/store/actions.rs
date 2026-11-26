@@ -176,7 +176,8 @@ impl Store {
                 .query_row(
                     "SELECT id, seen, answered, flagged, deleted, draft, keywords_json, date, \
                        internal_date, subject, from_json, to_json, cc_json, message_id_header, \
-                       in_reply_to_json, references_json, size, has_attachments, snippet \
+                       in_reply_to_json, references_json, size, has_attachments, snippet, \
+                       has_invitation \
                      FROM messages WHERE folder_id = ?1 AND uid = ?2",
                     params![source.0, m.uid],
                     |r| {
@@ -204,6 +205,7 @@ impl Store {
                                 size: u32_col(r, 16)?,
                                 has_attachments: r.get(17)?,
                                 snippet: r.get(18)?,
+                                has_invitation: r.get(19)?,
                             },
                         ))
                     },
@@ -314,9 +316,9 @@ fn insert_copy(
         "INSERT INTO messages (account_id, folder_id, conversation_id, uid, modseq, \
            seen, answered, flagged, deleted, draft, keywords_json, date, internal_date, \
            subject, from_json, to_json, cc_json, message_id_header, in_reply_to_json, \
-           references_json, size, has_attachments, snippet) \
+           references_json, size, has_attachments, snippet, has_invitation) \
          VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-           ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+           ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
         params![
             account.0,
             target.0,
@@ -340,6 +342,7 @@ fn insert_copy(
             m.size,
             m.has_attachments,
             m.snippet,
+            m.has_invitation,
         ],
     )?;
     let id = tx.last_insert_rowid();

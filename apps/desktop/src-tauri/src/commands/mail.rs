@@ -118,6 +118,11 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_calendar_set_settings",
     "mail_calendar_reminders",
     "mail_calendar_reminder_state",
+    "mail_calendar_event_answer",
+    "mail_message_invitation",
+    "mail_message_invitation_answer",
+    "mail_message_invitation_update",
+    "mail_message_invitation_remove",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -714,6 +719,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::calendar_write::CALENDAR_WRITE_COMMANDS.contains(&name) => {
             super::calendar_write::dispatch(host, name, args).await
+        }
+        name if super::calendar_meeting::CALENDAR_MEETING_COMMANDS.contains(&name) => {
+            super::calendar_meeting::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }
@@ -1769,7 +1777,7 @@ impl MailHost {
 
     /// Checks that one more message to `recipients` recipients fits, without
     /// counting it.
-    fn check_send_budget(&self, recipients: u32) -> Result<(), CommandError> {
+    pub(super) fn check_send_budget(&self, recipients: u32) -> Result<(), CommandError> {
         let policy = self.inner.policy;
         let mut state = self.inner.lock_state();
         let now = Instant::now();
@@ -1785,7 +1793,7 @@ impl MailHost {
     }
 
     /// Counts a message that went out (or whose outcome is unknown).
-    fn count_send(&self, recipients: u32) {
+    pub(super) fn count_send(&self, recipients: u32) {
         let policy = self.inner.policy;
         let mut state = self.inner.lock_state();
         let now = Instant::now();

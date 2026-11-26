@@ -733,6 +733,12 @@ export interface MailMessageWire {
   cc: MailAddressWire[];
   flags: { seen: boolean; answered: boolean; flagged: boolean; draft: boolean };
   hasAttachments: boolean;
+  /**
+   * Round three: the message holds a calendar invitation (a `text/calendar` part, from the
+   * mail server's structure of it). Missing: not known yet (a message stored before this was
+   * read); ask `messageInvitation`.
+   */
+  hasInvitation?: boolean;
   snippet?: string | null;
   size: number;
 }
@@ -1238,7 +1244,7 @@ export interface ReadOptions {
  * Reading the signed-in person's mail. Failures other than the sync and send outcomes
  * above throw an `ApiError` whose message can be shown as it is.
  */
-export interface MailClient extends ContactsMethods, CalendarMethods {
+export interface MailClient extends ContactsMethods, CalendarMethods, InvitationMethods {
   limits(): Promise<MailLimits>;
   /** Never throws: a network failure is `{ kind: "ambiguous" }`. */
   send(accountId: string, request: SendRequestWire): Promise<SendResult>;
@@ -1816,6 +1822,14 @@ export interface OccurrenceWire {
   /** A rule WeMailIt cannot expand: only the first occurrence is shown. */
   ruleUnsupported: boolean;
   readOnly: boolean;
+  /**
+   * Round three: your answer when you are invited (null: not an invitation, e.g. your own
+   * events). Declined occurrences are in the range only when asked with `showDeclined`
+   * (then `declined: true`). `tentative` and `needs_action` are drawn tentative.
+   */
+  myAnswer?: "accepted" | "tentative" | "needs_action" | "declined" | null;
+  /** Someone else's meeting you declined (only in a range asked with `showDeclined`). */
+  declined?: boolean;
 }
 
 /** Wire: `EventRangeView`. */
@@ -1893,6 +1907,56 @@ export interface EventWire {
    * `originalStart` in the viewer's zone).
    */
   originalStartLocal?: string | null;
+  /**
+   * Round three: `organizer`: your meeting (it has attendees); `attendee`: someone else's
+   * meeting you are invited to; `none`: no attendees. Missing from older servers: `none`.
+   */
+  role?: EventRole;
+  /** Your answer (attendee only). */
+  myAnswer?: MyAnswer | null;
+  /** Someone else's meeting you declined. */
+  declined?: boolean;
+  /** Who sends your answer to the organizer (attendee only). */
+  repliesBy?: "server" | "wemailit" | null;
+  /** The version to answer against. */
+  revision?: string | null;
+}
+
+/** Round three: what you are to an event. */
+export type EventRole = "none" | "organizer" | "attendee";
+
+/** Round three: your answer to an invitation. */
+export type MyAnswer = "accepted" | "tentative" | "declined" | "needs_action";
+
+/** Round three: an answer you can give. */
+export type AnswerChoice = "accepted" | "tentative" | "declined";
+
+/** Body of `answerEvent` (`EventAnswerRequest`). */
+export interface EventAnswerRequestWire {
+  answer: AnswerChoice;
+  revision: string;
+  /** False: the answer is saved and nobody is told. */
+  sendReply: boolean;
+}
+
+/**
+ * What became of your answer: `sent` (WeMailIt sent it), `not_sent` (nobody told),
+ * `failed` (WeMailIt could not send it: `replyError`; the calendar was still written),
+ * `by_server` (the calendar server tells the organizer).
+ */
+export type ReplyState = "sent" | "not_sent" | "failed" | "by_server";
+
+/** Wire: `EventAnswerView`. */
+export interface EventAnswerWire {
+  /** `changed`: changed elsewhere since `revision`; nothing written or sent. */
+  outcome: "saved" | "changed" | "gone";
+  /** What became of your answer (missing from older servers: read `sent`). */
+  reply?: ReplyState;
+  /** Why sending failed (`reply: "failed"`; show as text only). */
+  replyError?: string | null;
+  /** An answer goes to the organizer (`reply` `sent` or `by_server`). */
+  sent: boolean;
+  eventId?: string | null;
 }
 
 /** The range of `CalendarMethods.events`. */
@@ -1900,6 +1964,8 @@ export interface EventRangeRequest {
   from: number;
   to: number;
   timeZone: string;
+  /** Also the meetings you declined (`declined: true` on them); sent only when true. */
+  showDeclined?: boolean;
 }
 
 /** Calendar, round one. Optional on `MailClient`: clients without them have no Calendar. */
@@ -1942,6 +2008,187 @@ export interface CalendarMethods {
     action: "dismiss" | "snooze",
     until?: number | null,
   ): Promise<void>;
+  // Round three: meetings.
+  /** Answers an invitation in the calendar (Accept, Tentative, Decline). */
+  answerEvent?(eventId: string, request: EventAnswerRequestWire): Promise<EventAnswerWire>;
+}
+
+/**
+ * Round three: invitations in mail. Optional on `MailClient`: clients without them show no
+ * invitation card. Reading never changes anything; the others run only on a button press.
+ */
+export interface InvitationMethods {
+  /**
+   * The invitation a message carries (null: none readable). `timeZone`: the viewer's IANA
+   * zone, so all-day conflicts are the viewer's own days (default: Settings → Calendar's
+   * zone, else UTC).
+   */
+  messageInvitation?(messageId: string, timeZone?: string): Promise<InvitationWire | null>;
+  /** Accept, Tentative or Decline from the card. */
+  answerInvitation?(
+    messageId: string,
+    request: InvitationAnswerRequestWire,
+  ): Promise<InvitationActionWire>;
+  /** Update My Calendar (nothing is sent). */
+  updateInvitation?(
+    messageId: string,
+    request: InvitationChangeRequestWire,
+  ): Promise<InvitationActionWire>;
+  /** Remove From Calendar of a cancellation (nobody is told). */
+  removeInvitation?(
+    messageId: string,
+    request: InvitationChangeRequestWire,
+  ): Promise<InvitationActionWire>;
+}
+
+/** Wire: the organizer of an invitation. */
+export interface InvitationPersonWire {
+  name?: string | null;
+  address?: string | null;
+}
+
+/** Wire: `InvitationView`: what a `text/calendar` part of a message says. */
+export interface InvitationWire {
+  messageId: string;
+  accountId: string;
+  method: "request" | "cancel" | "reply";
+  /** The mockup's cases (junk is `junk: true` on top of one of them). */
+  kind: "new" | "current" | "update" | "cancel" | "reply";
+  junk: boolean;
+  summary: string;
+  location: string;
+  start: number;
+  end: number;
+  allDay: boolean;
+  startDate?: string | null;
+  endDate?: string | null;
+  /** The organizer's zone, when it gave one. */
+  timeZone?: string | null;
+  repeats: boolean;
+  /** About one day of a series. */
+  occurrence: boolean;
+  organizer: InvitationPersonWire;
+  senderAddress?: string | null;
+  /** False: sent by someone other than the organizer (flagged; actions off). */
+  senderMatches: boolean;
+  /**
+   * The person's own mail server verified the sender's domain (its topmost
+   * Authentication-Results: DMARC, or an aligned DKIM, passed). False: say so; Update and
+   * Remove then need `confirmUnverified`. Missing (an older server): treat as verified.
+   */
+  senderVerified?: boolean;
+  /**
+   * Older than the event in your calendar (`kind: "current"`): changed since, nothing
+   * offered; `changes` holds your calendar's newer values.
+   */
+  outdated?: boolean;
+  /** The times are known (a reply or cancellation without them and no copy: 0). */
+  timesKnown?: boolean;
+  attendeeCount: number;
+  /** Set when you are not among the attendees by the address the mail went to. */
+  youAnswerAs?: string | null;
+  addressedToYou: boolean;
+  yourAnswer?: MyAnswer | null;
+  event?: {
+    eventId: string;
+    calendarId: string;
+    calendarName: string;
+    revision?: string | null;
+    cancelled: boolean;
+    readOnly: boolean;
+  } | null;
+  /** `update`: the OLD values (the invitation's own fields are the new ones). */
+  changes?: {
+    summary: string;
+    location: string;
+    start: number;
+    end: number;
+    allDay: boolean;
+    startDate?: string | null;
+    endDate?: string | null;
+    timeChanged: boolean;
+  } | null;
+  /** Up to three of your events at the same time (all-day ones: show `startDate`). */
+  conflicts: {
+    eventId: string;
+    summary: string;
+    start: number;
+    end: number;
+    allDay: boolean;
+    startDate?: string | null;
+    endDate?: string | null;
+  }[];
+  /** `reply`: who answered what, and the tally of your copy. */
+  reply?: {
+    name?: string | null;
+    address: string;
+    answer: MyAnswer;
+    recorded: boolean;
+    tally: { accepted: number; tentative: number; declined: number; waiting: number };
+  } | null;
+  /** `new`: the writable calendars of the receiving account (Add To). */
+  calendars: { id: string; name: string }[];
+  /** Who sends your answer. */
+  replyBy?: "server" | "wemailit" | null;
+  actions: { answer: boolean; update: boolean; remove: boolean };
+  /** The engine's text when actions are off. */
+  reason?: string | null;
+}
+
+/** Wire: `MessageInvitationView`. */
+export interface MessageInvitationWire {
+  invitation: InvitationWire | null;
+}
+
+/** Body of `answerInvitation`. */
+export interface InvitationAnswerRequestWire {
+  answer: AnswerChoice;
+  sendReply: boolean;
+  /** Only when WeMailIt sends the reply (`replyBy: "wemailit"`); else empty. */
+  comment: string;
+  /** `new` with accepted/tentative: one of `calendars`. */
+  calendarId: string | null;
+  /** `event.revision` for `current`. */
+  revision: string | null;
+}
+
+/** Body of `updateInvitation` and `removeInvitation`. */
+export interface InvitationChangeRequestWire {
+  revision: string;
+  /**
+   * The person confirmed acting on a mail whose sender was not verified
+   * (`senderVerified: false`): needed then, else 422 on `confirmUnverified`.
+   */
+  confirmUnverified?: boolean;
+}
+
+/** Wire: `InvitationActionView`. */
+export interface InvitationActionWire {
+  /**
+   * `not_added`: a new invitation declined with no answer sent (nothing added, nothing
+   * sent); `sent`: a new invitation declined, only the answer sent.
+   */
+  outcome:
+    | "saved"
+    | "sent"
+    | "changed"
+    | "gone"
+    | "deleted"
+    | "unavailable"
+    | "copy_not_kept"
+    | "not_added";
+  /** What became of your answer (missing from older servers: read `sent`). */
+  reply?: ReplyState;
+  /** Why sending failed (`reply: "failed"`; show as text only). */
+  replyError?: string | null;
+  /** Something was added to your calendar. */
+  added?: boolean;
+  /** An answer goes to the organizer (`reply` `sent` or `by_server`). */
+  sent: boolean;
+  eventId?: string | null;
+  deletedId?: string | null;
+  /** The card as it reads now. */
+  invitation?: InvitationWire | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1984,6 +2231,11 @@ export interface EventFieldsWire {
   reminder: number | null;
   /** Show As Free. */
   free: boolean;
+  /**
+   * Round three: the invited people's addresses (no `mailto:`), in stored order. The
+   * organizer (you) is never in the list. Older servers leave it out: read as `[]`.
+   */
+  attendees: string[];
 }
 
 /** Why an event cannot be changed here. */
@@ -2008,7 +2260,8 @@ export type EventLockedField =
   | "allDay"
   | "repeat"
   | "reminder"
-  | "calendar";
+  | "calendar"
+  | "attendees";
 
 /** Wire: `EventEditorView`. */
 export interface EventEditorWire {
@@ -2033,6 +2286,12 @@ export interface EventEditorWire {
   changedDays: string[];
   /** A series: how many days are left out. */
   removedDays: number;
+  /**
+   * Saving can send the people invited something. False: nothing is ever sent for this save
+   * (never say "Send Updates"); true: sent only when the times, repeat, place or attendees
+   * change. Missing (an older server): decide from the change.
+   */
+  sendsUpdates?: boolean;
 }
 
 /** A change sent to `updateEvent`. */
@@ -2059,6 +2318,12 @@ export interface EventDeleteRequestWire {
   occurrence?: number | null;
   series: boolean;
   revision: string;
+  /**
+   * Round three (default true): your meeting: the attendees get a cancellation (one
+   * occurrence: must be true); an invitation: a decline goes to the organizer. A
+   * cancelled event: ignored (nobody is told).
+   */
+  tell?: boolean;
 }
 
 /** Wire: `EventDeleteView`. */

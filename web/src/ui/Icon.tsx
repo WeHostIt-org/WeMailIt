@@ -340,6 +340,12 @@ const PATHS = {
       <path d="m9 9 6 6M15 9l-6 6" />
     </>
   ),
+  helpCircle: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M9.6 9.5a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.1-2.4 3.6M12 16.9v.1" />
+    </>
+  ),
   italic: <path d="M10.5 4.5h8M5.5 19.5h8M14.5 4.5l-5 15" />,
   underline: <path d="M7 4.5v6a5 5 0 0 0 10 0v-6M5.5 20h13" />,
   list: (

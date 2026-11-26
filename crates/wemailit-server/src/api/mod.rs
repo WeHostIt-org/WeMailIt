@@ -45,6 +45,7 @@ pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod calendar;
+pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_write;
@@ -796,6 +797,34 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/calendars/reminders/state",
             calendar_write::set_reminder_state,
         )
+        // Calendars, round three (see `calendar_meeting`): answers to
+        // meetings, invitations in mail.
+        .mail(
+            Method::POST,
+            "/mail/calendars/events/{eventId}/answer",
+            calendar_meeting::event_answer,
+        )
+        // Opened with its message (like its body): never passive.
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/invitation",
+            calendar_meeting::message_invitation,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/invitation/answer",
+            calendar_meeting::invitation_answer,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/invitation/update",
+            calendar_meeting::invitation_update,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/invitation/remove",
+            calendar_meeting::invitation_remove,
+        )
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
         .mail(
             Method::GET,
@@ -1212,6 +1241,11 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         calendar_write::set_calendar_settings,
         calendar_write::reminders,
         calendar_write::set_reminder_state,
+        calendar_meeting::event_answer,
+        calendar_meeting::message_invitation,
+        calendar_meeting::invitation_answer,
+        calendar_meeting::invitation_update,
+        calendar_meeting::invitation_remove,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),

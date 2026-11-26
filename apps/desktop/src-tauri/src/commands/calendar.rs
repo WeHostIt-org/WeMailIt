@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wemailit_core::calendar::{
     AccountCalendars, Calendar, CalendarList, CalendarOutcome, CalendarSync, CalendarSyncState,
-    EventDetails, EventQuery, EventRange, EventStatus, Frequency, Occurrence, PartStat, Person,
-    Role, RuleSummary, MAX_RANGE_SECONDS,
+    EventDetails, EventQuery, EventRange, EventStatus, Frequency, MeetingRole, Occurrence,
+    PartStat, Person, RepliesBy, Role, RuleSummary, MAX_RANGE_SECONDS,
 };
 use wemailit_core::{AccountId, CalendarEventId, DavCollectionId};
 
@@ -382,6 +382,13 @@ pub struct OccurrenceView {
     pub rule_unsupported: bool,
     /// Its calendar is read-only.
     pub read_only: bool,
+    /// Your answer when you are invited (null otherwise). Declined ones are
+    /// returned only with `showDeclined`. `tentative` and `needs_action` are
+    /// drawn tentative.
+    pub my_answer: Option<PartStatName>,
+    /// Someone else's meeting you declined (only in a range asked with
+    /// `showDeclined`, and in its details).
+    pub declined: bool,
 }
 
 fn occurrence_view(o: Occurrence) -> OccurrenceView {
@@ -404,6 +411,8 @@ fn occurrence_view(o: Occurrence) -> OccurrenceView {
         changed: o.changed,
         rule_unsupported: o.rule_unsupported,
         read_only: o.read_only,
+        my_answer: o.my_answer.map(part_stat_name),
+        declined: o.declined,
     }
 }
 
@@ -451,6 +460,47 @@ pub enum PartStatName {
     Delegated,
 }
 
+/// The wire name of an answer (the server's `part_stat_name`).
+pub(super) fn part_stat_name(s: PartStat) -> PartStatName {
+    match s {
+        PartStat::Accepted => PartStatName::Accepted,
+        PartStat::Declined => PartStatName::Declined,
+        PartStat::Tentative => PartStatName::Tentative,
+        PartStat::NeedsAction => PartStatName::NeedsAction,
+        PartStat::Delegated => PartStatName::Delegated,
+    }
+}
+
+/// Your part in a meeting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingRoleName {
+    /// No attendees.
+    None,
+    /// Your meeting.
+    Organizer,
+    /// Someone else's meeting you are invited to.
+    Attendee,
+}
+
+/// Who sends your answer to the organizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepliesByName {
+    /// The calendar server.
+    Server,
+    /// WeMailIt (an answer mail through the normal send path).
+    Wemailit,
+}
+
+/// The server's `replies_by_name`.
+pub(super) fn replies_by_name(r: RepliesBy) -> RepliesByName {
+    match r {
+        RepliesBy::Server => RepliesByName::Server,
+        RepliesBy::Wemailit => RepliesByName::Wemailit,
+    }
+}
+
 /// An attendee's role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -486,13 +536,7 @@ fn person_view(p: Person) -> PersonView {
         name: p.name,
         address: p.address,
         you: p.you,
-        status: p.status.map(|s| match s {
-            PartStat::Accepted => PartStatName::Accepted,
-            PartStat::Declined => PartStatName::Declined,
-            PartStat::Tentative => PartStatName::Tentative,
-            PartStat::NeedsAction => PartStatName::NeedsAction,
-            PartStat::Delegated => PartStatName::Delegated,
-        }),
+        status: p.status.map(part_stat_name),
         role: p.role.map(|r| match r {
             Role::Chair => RoleName::Chair,
             Role::Required => RoleName::Required,
@@ -621,6 +665,17 @@ pub struct EventView {
     /// A changed occurrence of a floating series (`YYYY-MM-DDTHH:MM:SS`) or
     /// of an all-day series (`YYYY-MM-DD`): when it was to start.
     pub original_start_local: Option<String>,
+    /// `organizer`: your meeting; `attendee`: someone else's meeting you are
+    /// invited to; `none`: no attendees.
+    pub role: MeetingRoleName,
+    /// Your answer (attendee only).
+    pub my_answer: Option<PartStatName>,
+    /// Someone else's meeting you declined.
+    pub declined: bool,
+    /// Who sends your answer (attendee only).
+    pub replies_by: Option<RepliesByName>,
+    /// The version to answer against.
+    pub revision: Option<String>,
 }
 
 fn event_view(e: EventDetails) -> EventView {
@@ -651,6 +706,15 @@ fn event_view(e: EventDetails) -> EventView {
         original_start: e.original_start,
         start_local: e.start_local,
         original_start_local: e.original_start_local,
+        role: match e.role {
+            MeetingRole::None => MeetingRoleName::None,
+            MeetingRole::Organizer => MeetingRoleName::Organizer,
+            MeetingRole::Attendee => MeetingRoleName::Attendee,
+        },
+        my_answer: e.my_answer.map(part_stat_name),
+        declined: e.declined,
+        replies_by: e.replies_by.map(replies_by_name),
+        revision: e.revision,
     }
 }
 
@@ -674,7 +738,8 @@ pub struct ShownArgs {
     pub request: ShownRequest,
 }
 
-/// `{ from, to, timeZone }` of `mail_calendar_events` (the server's query).
+/// `{ from, to, timeZone, showDeclined? }` of `mail_calendar_events` (the
+/// server's query).
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -685,6 +750,11 @@ pub struct EventsArgs {
     pub to: i64,
     /// The viewer's IANA time zone.
     pub time_zone: String,
+    /// Also the meetings you declined (`declined` set on them). Only
+    /// `mail_calendar_events` reads it; reminders never include them.
+    #[serde(default)]
+    #[cfg_attr(test, serde(skip_serializing_if = "std::ops::Not::not"))]
+    pub show_declined: bool,
 }
 
 /// `{ eventId }` of `mail_calendar_event`.
@@ -729,6 +799,7 @@ pub(super) fn check_range(args: EventsArgs) -> Result<EventQuery, CommandError> 
             from: args.from,
             to: args.to,
             time_zone: args.time_zone,
+            show_declined: args.show_declined,
         })
     } else {
         Err(CommandError::validation(errors))

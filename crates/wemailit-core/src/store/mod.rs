@@ -104,6 +104,8 @@ pub(crate) struct NewMessage {
     pub size: u32,
     pub has_attachments: bool,
     pub snippet: Option<String>,
+    /// Holds a calendar part (from `BODYSTRUCTURE`); `None`: not known.
+    pub has_invitation: Option<bool>,
 }
 
 /// What a folder's message lookup needs to fetch a body from the server. Also the
@@ -224,7 +226,7 @@ const MESSAGE_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.conversation_i
      m.seen, m.answered, m.flagged, m.deleted, m.draft, m.keywords_json, \
      COALESCE(m.date, m.internal_date), m.subject, m.from_json, m.to_json, m.cc_json, \
      m.message_id_header, m.in_reply_to_json, m.references_json, m.size, \
-     m.has_attachments, m.snippet";
+     m.has_attachments, m.snippet, m.has_invitation";
 
 fn now() -> i64 {
     SystemTime::now()
@@ -320,6 +322,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
         size: u32_col(row, 19)?,
         has_attachments: row.get(20)?,
         snippet: row.get(21)?,
+        has_invitation: row.get(22)?,
     })
 }
 
@@ -445,6 +448,9 @@ impl Store {
         // index still answers meanwhile.
         if let Err(err) = store.reindex_contacts(contacts::REINDEX_TIME) {
             tracing::warn!(error = %err, "indexing the stored contacts again failed");
+        }
+        if let Err(err) = store.reindex_calendar(calendar::REINDEX_TIME) {
+            tracing::warn!(error = %err, "indexing the stored events again failed");
         }
         Ok(store)
     }
@@ -1036,9 +1042,9 @@ impl Store {
                 "INSERT INTO messages (account_id, folder_id, conversation_id, uid, modseq, \
                    seen, answered, flagged, deleted, draft, keywords_json, date, internal_date, \
                    subject, from_json, to_json, cc_json, message_id_header, in_reply_to_json, \
-                   references_json, size, has_attachments, snippet) \
+                   references_json, size, has_attachments, snippet, has_invitation) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                   ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                   ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                 params![
                     account.0,
                     folder.0,
@@ -1063,6 +1069,7 @@ impl Store {
                     m.size,
                     m.has_attachments,
                     m.snippet,
+                    m.has_invitation,
                 ],
             )?;
             let message_id = tx.last_insert_rowid();

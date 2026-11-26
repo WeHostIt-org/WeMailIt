@@ -130,6 +130,16 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/calendars/events/{eventId}/delete" {
         return Some(json!({ "revision": "\"1\"", "series": true }));
     }
+    // The meeting answers and invitation actions: valid ones.
+    if path == "/mail/calendars/events/{eventId}/answer" {
+        return Some(json!({ "answer": "accepted", "revision": "\"1\"" }));
+    }
+    if path == "/mail/messages/{messageId}/invitation/answer" {
+        return Some(json!({ "answer": "accepted", "revision": "\"1\"" }));
+    }
+    if path.starts_with("/mail/messages/{messageId}/invitation/") {
+        return Some(json!({ "revision": "\"1\"" }));
+    }
     let targets = json!({
         "messageIds": [ids["messageId"]],
         "conversationIds": [ids["conversationId"]],
@@ -372,6 +382,11 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/calendars/reminders",
         "/mail/calendars/reminders/state",
         "/mail/calendar-settings",
+        "/mail/calendars/events/{eventId}/answer",
+        "/mail/messages/{messageId}/invitation",
+        "/mail/messages/{messageId}/invitation/answer",
+        "/mail/messages/{messageId}/invitation/update",
+        "/mail/messages/{messageId}/invitation/remove",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }

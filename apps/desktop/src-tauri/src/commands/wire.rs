@@ -241,6 +241,9 @@ pub struct MailMessageView {
     pub flags: MailFlagsView,
     /// Has attachments.
     pub has_attachments: bool,
+    /// Holds a calendar invitation (left out when not known yet).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_invitation: Option<bool>,
     /// Start of the text.
     pub snippet: Option<String>,
     /// Size in bytes.
@@ -282,6 +285,7 @@ impl From<wemailit_core::Conversation> for ConversationView {
                         draft: m.flags.draft,
                     },
                     has_attachments: m.has_attachments,
+                    has_invitation: m.has_invitation,
                     snippet: m.snippet,
                     size: m.size,
                 })

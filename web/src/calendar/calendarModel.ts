@@ -942,13 +942,24 @@ export function whenText(o: OccurrenceWire, hour12: boolean): string {
   return timeRangeText(o.start, o.end, hour12);
 }
 
+/**
+ * Round three: a meeting you declined (shown only with Show Declined Meetings). Read
+ * defensively: `declined` (or `myAnswer: "declined"`) comes from newer servers only.
+ */
+export function isDeclined(o: OccurrenceWire): boolean {
+  const x = o as { declined?: unknown; myAnswer?: unknown };
+  return x.declined === true || x.myAnswer === "declined";
+}
+
 /** The accessible name of an event's button. */
 export function eventLabel(o: OccurrenceWire, info: CalInfo | undefined, hour12: boolean): string {
   return [
     titleOf(o),
     whenText(o, hour12),
     info ? clean(info.cal.name) : "",
-    o.status === "tentative" ? "Tentative" : "",
+    isDeclined(o) ? "Declined" : "",
+    o.status === "tentative" || o.myAnswer === "tentative" ? "Tentative" : "",
+    o.myAnswer === "needs_action" ? "Not Answered Yet" : "",
     o.status === "cancelled" ? "Cancelled" : "",
     o.changed ? "Changed Occurrence" : o.repeats ? "Repeats" : "",
     o.readOnly ? "Read Only" : "",

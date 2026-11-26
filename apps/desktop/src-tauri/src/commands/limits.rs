@@ -104,16 +104,20 @@ pub struct Policy {
     pub contacts_write: WindowLimit,
     /// Calendar reads and show/hide (`mail_calendars`,
     /// `mail_calendar_sync_status`, `mail_calendar_set_shown`,
-    /// `mail_calendar_events`, `mail_calendar_event`), counted before
-    /// anything is looked at. Server: 300 per minute (`mail_calendar`).
+    /// `mail_calendar_events`, `mail_calendar_event`,
+    /// `mail_message_invitation`), counted before anything is looked at. Server: 300 per minute (`mail_calendar`).
     pub calendar: WindowLimit,
     /// Calendar syncs started (`mail_calendar_sync`). Server: 20 in 5
     /// minutes (`mail_calendar_sync`).
     pub calendar_sync: WindowLimit,
     /// Calendar changes (`mail_calendar_event_create`, `_update`, `_delete`,
     /// `mail_calendar_restore`, `mail_calendar_set_settings`,
-    /// `mail_calendar_reminder_state`), counted before anything is looked
-    /// at. Server: 60 per minute (`mail_calendar_write`).
+    /// `mail_calendar_reminder_state`, `mail_calendar_event_answer`,
+    /// `mail_message_invitation_answer`, `_update`, `_remove`), counted
+    /// before anything is looked at. Server: 60 per minute
+    /// (`mail_calendar_write`). The answers (and a delete that sends a
+    /// decline) also check `sends` and `send_recipients` first and count one
+    /// send when an answer went out.
     pub calendar_write: WindowLimit,
 }
 

@@ -20,10 +20,56 @@ import {
   repeatFollowingStart,
   repeatPresets,
   sameFields,
+  splitTyped,
+  updatesSent,
   wallText,
   withAllDay,
   withoutControls,
+  addAttendees,
+  attendeeAddresses,
 } from "./eventEdit.ts";
+
+describe("calendar round three fixes: attendees and updates", () => {
+  it("reads a pasted To line as addresses", () => {
+    expect(
+      attendeeAddresses('Dana Reyes <dana@example.com>, "Reyes, Sam" <sam@example.com>'),
+    ).toEqual(["dana@example.com", "sam@example.com"]);
+    expect(attendeeAddresses("a@example.com b@example.com;c@example.com")).toEqual([
+      "a@example.com",
+      "b@example.com",
+      "c@example.com",
+    ]);
+    // A name without an address stays whole (and is marked as not an address).
+    expect(attendeeAddresses("Dana Reyes")).toEqual(["Dana Reyes"]);
+    expect(
+      addAttendees(["dana@example.com"], "DANA@example.com, Me <me@example.com>", "me@example.com"),
+    ).toEqual(["dana@example.com"]);
+  });
+
+  it("keeps the piece still being typed, a comma inside quotes or brackets included", () => {
+    expect(splitTyped('"Reyes, Dana" <dana@ex')).toEqual({
+      done: "",
+      rest: '"Reyes, Dana" <dana@ex',
+    });
+    expect(splitTyped("a@example.com, b@exa")).toEqual({ done: "a@example.com", rest: "b@exa" });
+    expect(splitTyped("a@example.com;")).toEqual({ done: "a@example.com", rest: "" });
+  });
+
+  it("sends updates only for changes the attendees see", () => {
+    const base = fields({ attendees: ["a@example.com"] });
+    expect(updatesSent(base, base)).toBe(false);
+    expect(updatesSent(base, { ...base, reminder: null, free: true, description: "x" })).toBe(
+      false,
+    );
+    expect(updatesSent(base, { ...base, location: "Room 9" })).toBe(true);
+    expect(updatesSent(base, { ...base, startTime: "10:30", endTime: "11:30" })).toBe(true);
+    expect(updatesSent(base, { ...base, attendees: ["A@example.com"] })).toBe(false);
+    expect(updatesSent(base, { ...base, attendees: [] })).toBe(true);
+    expect(updatesSent(base, { ...base, repeat: presetRepeat("day", base.startDate) })).toBe(true);
+    // The editor's own say wins when it says nothing is sent.
+    expect(updatesSent(base, { ...base, location: "Room 9" }, false)).toBe(false);
+  });
+});
 
 const at = (y: number, mo: number, d: number, h: number, mi = 0) =>
   Date.UTC(y, mo - 1, d, h, mi) / 1000;
@@ -42,6 +88,7 @@ const fields = (over: Partial<EventFieldsWire> = {}): EventFieldsWire => ({
   startZone: BERLIN,
   endZone: BERLIN,
   repeat: { kind: "none" },
+  attendees: [],
   reminder: 15,
   free: false,
   ...over,

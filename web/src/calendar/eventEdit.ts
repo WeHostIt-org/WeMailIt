@@ -11,6 +11,7 @@ import type {
   EventRepeatWire,
   OccurrenceWire,
 } from "../api/types.ts";
+import { parseRecipient, splitRecipients } from "../compose/addresses.ts";
 import { fromDayKey, MONTHS, ordinalNumber, ruleText, WEEKDAYS } from "./calendarModel.ts";
 
 // ------------------------------------------------------------------------ zones
@@ -169,6 +170,7 @@ export function newEventFields(
         ? settings.timedReminder
         : 15,
     free: allDay,
+    attendees: [],
   };
 }
 
@@ -428,6 +430,77 @@ export function reminderWords(minutes: number): string {
   return m === 0 ? "At The Start" : `${text} ${after ? "After" : "Before"}`;
 }
 
+// ------------------------------------------------------------------------ attendees
+
+/** The most people one meeting invites (the server's limit). */
+export const MAX_ATTENDEES = 100;
+
+/** Whether `a` reads as one email address (the server checks again). */
+export function isAttendeeAddress(a: string): boolean {
+  return /^[^\s@<>()",;:]+@[^\s@<>()",;:]+\.[^\s@<>()",;:.]+$/.test(a);
+}
+
+/**
+ * The addresses of one piece of typed or pasted text: split at commas, semicolons and line
+ * breaks outside quotes and angle brackets (as the composer does), so `Dana Reyes
+ * <dana@example.com>, "Lee, Sam" <sam@example.com>` gives two addresses. A piece without
+ * angle brackets may hold several addresses split by spaces; its words that are no
+ * address are left out when it has any address, else the piece stays whole (and is
+ * marked as not an address).
+ */
+export function attendeeAddresses(text: string): string[] {
+  const out: string[] = [];
+  for (const part of splitRecipients(text)) {
+    if (part.includes("<")) {
+      const r = parseRecipient(part);
+      if (r && r.address !== "") out.push(r.address);
+      continue;
+    }
+    const words = part.split(/\s+/).filter((w) => w !== "");
+    const addresses = words.filter((w) => isAttendeeAddress(w));
+    if (addresses.length > 0) out.push(...addresses);
+    else out.push(part);
+  }
+  return out;
+}
+
+/**
+ * What the attendee box holds while typing: the pieces finished by a comma or semicolon
+ * outside quotes and angle brackets (`done`), and the piece still being typed (`rest`).
+ */
+export function splitTyped(text: string): { done: string; rest: string } {
+  let quoted = false;
+  let angled = false;
+  let cut = -1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') quoted = !quoted;
+    else if (ch === "<" && !quoted) angled = true;
+    else if (ch === ">" && !quoted) angled = false;
+    else if (!quoted && !angled && (ch === "," || ch === ";" || ch === "\n")) cut = i;
+  }
+  return cut < 0
+    ? { done: "", rest: text }
+    : { done: text.slice(0, cut), rest: text.slice(cut + 1).trimStart() };
+}
+
+/**
+ * The addresses typed into the attendee box (see `attendeeAddresses`) added to `list`:
+ * duplicates (any case) and `own` are left out.
+ */
+export function addAttendees(list: readonly string[], text: string, own = ""): string[] {
+  const out = [...list];
+  for (const raw of attendeeAddresses(text)) {
+    const a = raw.trim().replace(/^<|>$/g, "");
+    if (a === "") continue;
+    const low = a.toLowerCase();
+    if (low === own.toLowerCase()) continue;
+    if (out.some((x) => x.toLowerCase() === low)) continue;
+    out.push(a);
+  }
+  return out;
+}
+
 // ------------------------------------------------------------------------ checks
 
 /** A problem of one field, named as the server names it (`startTime`, `endDate`, …). */
@@ -474,6 +547,14 @@ export function editProblems(
     stored.startDate === f.startDate &&
     JSON.stringify(normalised(stored).repeat) === JSON.stringify(normalised(f).repeat);
   if (!repeatSame) repeatProblems(f, push);
+  const before = stored ? stored.attendees : [];
+  if (JSON.stringify(f.attendees) !== JSON.stringify(before)) {
+    const bad = f.attendees.find((a) => !isAttendeeAddress(a));
+    if (bad !== undefined)
+      push("attendees", "invalid_address", `Correct or remove ${bad}: it is not an email address.`);
+    else if (f.attendees.length > MAX_ATTENDEES)
+      push("attendees", "too_many", `Invite at most ${String(MAX_ATTENDEES)} people.`);
+  }
   return out;
 }
 
@@ -525,6 +606,30 @@ export function sameFields(a: EventFieldsWire, b: EventFieldsWire): boolean {
   return JSON.stringify(normalised(a)) === JSON.stringify(normalised(b));
 }
 
+/**
+ * Round three: whether saving `fields` over `base` sends the attendees anything: only a
+ * change they see does (title, place, times, repeat, who is invited), never one of your
+ * reminder, Show As or notes alone (RFC 5546: only significant changes raise SEQUENCE).
+ * `server` is the editor's own say when it gives one (`sendsUpdates`): false sends nothing.
+ */
+export function updatesSent(
+  base: EventFieldsWire,
+  fields: EventFieldsWire,
+  server: boolean | null = null,
+): boolean {
+  if (server === false) return false;
+  const a = normalised(base);
+  const b = normalised(fields);
+  const low = (l: string[]) => l.map((x) => x.toLowerCase()).sort();
+  return (
+    a.summary !== b.summary ||
+    a.location !== b.location ||
+    !sameTimes(a, b) ||
+    JSON.stringify(a.repeat) !== JSON.stringify(b.repeat) ||
+    JSON.stringify(low(a.attendees)) !== JSON.stringify(low(b.attendees))
+  );
+}
+
 function normalised(f: EventFieldsWire): EventFieldsWire {
   return {
     ...f,
@@ -543,6 +648,7 @@ function normalised(f: EventFieldsWire): EventFieldsWire {
     startZone: f.startZone ?? null,
     endZone: f.endZone ?? null,
     reminder: f.reminder ?? null,
+    attendees: f.attendees,
   };
 }
 
@@ -602,6 +708,7 @@ export function conflictRows(server: EventFieldsWire, mine: EventFieldsWire): Co
     row("Reminder", rem(server), rem(mine)),
     row("Show As", server.free ? "Free" : "Busy", mine.free ? "Free" : "Busy"),
     row("Description", server.description, mine.description),
+    row("Attendees", server.attendees.join(", "), mine.attendees.join(", ")),
   ];
 }
 

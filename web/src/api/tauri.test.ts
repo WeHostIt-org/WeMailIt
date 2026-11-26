@@ -109,6 +109,118 @@ describe("TauriMailClient", () => {
     ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
   });
 
+  it("calendar round three: answers and invitations with integer ids, bodies under request", async () => {
+    const invitation = {
+      messageId: "20",
+      accountId: "1",
+      method: "request",
+      kind: "new",
+      junk: false,
+      summary: "Review",
+      location: "",
+      start: 0,
+      end: 3600,
+      allDay: false,
+      repeats: false,
+      occurrence: false,
+      organizer: { name: "Jo", address: "jo@example.org" },
+      senderAddress: "jo@example.org",
+      senderMatches: true,
+      attendeeCount: 2,
+      addressedToYou: true,
+      conflicts: [],
+      calendars: [{ id: "3", name: "Work" }],
+      replyBy: "wemailit",
+      actions: { answer: true, update: false, remove: false },
+      reason: null,
+    };
+    const action = { outcome: "saved", sent: true, eventId: "9", deletedId: null, invitation };
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_event_answer: {
+        outcome: "saved",
+        reply: "by_server",
+        sent: true,
+        eventId: "12",
+      },
+      mail_calendar_event_delete: { outcome: "deleted", deletedId: "4" },
+      mail_message_invitation: { invitation },
+      mail_message_invitation_answer: action,
+      mail_message_invitation_update: action,
+      mail_message_invitation_remove: { ...action, outcome: "deleted", sent: false },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.answerEvent("12", { answer: "tentative", revision: '"e"', sendReply: false }),
+    ).toEqual({
+      outcome: "saved",
+      reply: "by_server",
+      replyError: null,
+      sent: true,
+      eventId: "12",
+    });
+    await mail.deleteEvent("12", { series: true, revision: '"e"', tell: false });
+    expect(await mail.messageInvitation("20")).toMatchObject({
+      kind: "new",
+      replyBy: "wemailit",
+      // Missing from the answer: verified, not outdated.
+      senderVerified: true,
+      outdated: false,
+    });
+    await mail.messageInvitation("20", "Europe/Berlin");
+    expect(
+      await mail.answerInvitation("20", {
+        answer: "accepted",
+        sendReply: true,
+        comment: "Yes",
+        calendarId: "3",
+        revision: null,
+      }),
+    ).toMatchObject({ outcome: "saved", eventId: "9" });
+    await mail.updateInvitation("20", { revision: '"e"', confirmUnverified: true });
+    expect(await mail.removeInvitation("20", { revision: '"e"' })).toMatchObject({
+      outcome: "deleted",
+      sent: false,
+    });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_event_answer",
+        args: { eventId: 12, request: { answer: "tentative", revision: '"e"', sendReply: false } },
+      },
+      {
+        command: "mail_calendar_event_delete",
+        args: {
+          eventId: 12,
+          request: { occurrence: null, series: true, revision: '"e"', tell: false },
+        },
+      },
+      { command: "mail_message_invitation", args: { messageId: 20 } },
+      { command: "mail_message_invitation", args: { messageId: 20, timeZone: "Europe/Berlin" } },
+      {
+        command: "mail_message_invitation_answer",
+        args: {
+          messageId: 20,
+          request: {
+            answer: "accepted",
+            sendReply: true,
+            comment: "Yes",
+            calendarId: 3,
+            revision: null,
+          },
+        },
+      },
+      {
+        command: "mail_message_invitation_update",
+        args: { messageId: 20, request: { revision: '"e"', confirmUnverified: true } },
+      },
+      {
+        command: "mail_message_invitation_remove",
+        args: { messageId: 20, request: { revision: '"e"' } },
+      },
+    ]);
+    // A message id that is not one is a 404 without a call.
+    await expect(mail.messageInvitation("not-a-number")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(7);
+  });
   it("calls one command per method, with integer ids", async () => {
     const { invoke, calls } = fakeInvoke({
       mail_accounts: [{ id: "1", email: "ada@example.com", displayName: "Ada" }],

@@ -14,9 +14,11 @@
 //!   the same way.
 //! - **Only writable calendars.** Read-only is the mail server's answer
 //!   stored at the last sync, never the client's word: a read-only calendar
-//!   is `422 mail_action_refused`, and so are meetings (attendees, or an
-//!   organizer other than the account), cancelled events and series WeMailIt
-//!   cannot work out.
+//!   is `422 mail_action_refused`, and so are changes to meetings organized
+//!   by someone else, cancelled events and series WeMailIt cannot work out.
+//!   Meetings the account organizes are written with their attendees; the
+//!   calendar server sends the invitations, updates and cancellations
+//!   (RFC 6638), never WeMailIt.
 //! - **Never over a newer version.** A change and a delete carry the
 //!   `revision` they were made on; the mail server is asked to write only
 //!   over that version, a new event only where nothing is. Changed elsewhere
@@ -61,7 +63,7 @@ use super::mail::{mail_error, parse_id, MailAccess};
 /// Largest body of a new or changed event (`fields`, and `base` too).
 pub const MAX_EVENT_BODY_BYTES: usize = 256 * 1024;
 /// Largest body of the other changes.
-const MAX_SMALL_BODY_BYTES: usize = 8 * 1024;
+pub(super) const MAX_SMALL_BODY_BYTES: usize = 8 * 1024;
 
 // ---------------------------------------------------------------------------
 // Fields
@@ -138,6 +140,12 @@ pub struct EventFieldsView {
     /// Show As Free.
     #[serde(default)]
     pub free: bool,
+    /// The people invited (`name@example.com`, no `mailto:`), in stored
+    /// order; the organizer (you) is never in the list. At most 100. The
+    /// calendar server sends them the invitations, updates and
+    /// cancellations (not WeMailIt).
+    #[serde(default)]
+    pub attendees: Vec<String>,
 }
 
 /// A repeat that is not one of the kinds, as a field problem.
@@ -180,6 +188,7 @@ fn fields_of(v: EventFieldsView) -> ApiResult<EventFields> {
         repeat,
         reminder: v.reminder,
         free: v.free,
+        attendees: v.attendees,
     })
 }
 
@@ -218,6 +227,7 @@ pub fn fields_view(f: EventFields) -> EventFieldsView {
         repeat,
         reminder: f.reminder,
         free: f.free,
+        attendees: f.attendees,
     }
 }
 
@@ -262,6 +272,16 @@ pub struct DeleteEventRequest {
     pub series: bool,
     /// The `revision` as read.
     pub revision: String,
+    /// Tell the people concerned (default `true`). Your meeting: the
+    /// server sends the attendees a cancellation (`false`, whole event
+    /// only: nobody is told). An invitation: "Tell The Organizer I
+    /// Decline". A cancelled event: ignored (nobody is told).
+    #[serde(default = "told")]
+    pub tell: bool,
+}
+
+fn told() -> bool {
+    true
 }
 
 /// Copies under Recently Deleted, by id.
@@ -330,6 +350,12 @@ pub struct EventEditorView {
     pub changed_days: Vec<String>,
     /// A series: how many days are left out.
     pub removed_days: u32,
+    /// Saving can tell the people invited (the event has attendees, or
+    /// they can be added). `false`: nothing is ever sent for this save (do
+    /// not say "Send Updates"); `true`: sent only when the times, repeat,
+    /// place or attendees change (`SEQUENCE` goes up only for the times,
+    /// repeat and place).
+    pub sends_updates: bool,
 }
 
 /// The view of an editor.
@@ -350,6 +376,7 @@ pub fn editor_view(e: EventEditor) -> EventEditorView {
         locked: e.locked.iter().map(|s| (*s).to_owned()).collect(),
         changed_days: e.changed_days,
         removed_days: e.removed_days,
+        sends_updates: e.sends_updates,
     }
 }
 
@@ -593,7 +620,7 @@ fn reminder_view(r: Reminder) -> ReminderView {
 /// An engine error of a calendar change: a refusal is
 /// `422 mail_action_refused` (the engine's fixed text), a running sync
 /// `429 mail_busy`, a wrong window or occurrence `422 validation_failed`.
-fn write_error(err: &MailError) -> AppError {
+pub(super) fn write_error(err: &MailError) -> AppError {
     match err.code {
         MailCode::Refused => AppError::Api {
             status: StatusCode::UNPROCESSABLE_ENTITY,
@@ -609,7 +636,27 @@ fn write_error(err: &MailError) -> AppError {
         }
         MailCode::InvalidInput => {
             let mut e = crate::settings::Errors::default();
-            e.add("request", "invalid", "Check the request and try again.");
+            // The fields of meetings name themselves; anything else is the
+            // request as a whole.
+            let (field, message) = match err.field {
+                Some("tell") => (
+                    "tell",
+                    "The attendees are always told when one day of your meeting is deleted.",
+                ),
+                Some("answer") => ("answer", "Answer accepted, tentative or declined."),
+                Some("comment") => (
+                    "comment",
+                    "A comment goes only with an answer WeMailIt sends, at most 500 characters.",
+                ),
+                Some("calendarId") => ("calendarId", "Choose a calendar to add it to."),
+                Some("confirmUnverified") => (
+                    "confirmUnverified",
+                    "The sender could not be verified. Confirm to go on.",
+                ),
+                Some("timeZone") => ("timeZone", "Give an IANA time zone, such as Europe/Berlin."),
+                _ => ("request", "Check the request and try again."),
+            };
+            e.add(field, "invalid", message);
             AppError::validation(e.into_vec())
         }
         _ => mail_error(err),
@@ -624,7 +671,7 @@ fn invalid(problems: Vec<wemailit_core::contacts::edit::FieldProblem>) -> AppErr
     AppError::validation(e.into_vec())
 }
 
-fn revision_ok(revision: &str) -> ApiResult<()> {
+pub(super) fn revision_ok(revision: &str) -> ApiResult<()> {
     if revision.is_empty() || revision.len() > 1024 {
         let mut e = crate::settings::Errors::default();
         e.add("revision", "revision", "Open the event again, then save.");
@@ -792,7 +839,7 @@ pub async fn event_editor(
         (status = 413, description = "`payload_too_large`: a body over 256 KiB", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
         (status = 422, description = "`validation_failed`: field problems (`required`, `end_before_start`, `date`, `time`, `time_zone`, `skipped_time`, `too_long`, `control_characters`, `repeat`, `reminder`, `item_too_large`); or `mail_action_refused`: the calendar is read-only", body = ApiError),
-        (status = 429, description = "`rate_limited` (60 calendar changes a minute) or `mail_busy`", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 calendar changes a minute, or the sending limits for the people the calendar server tells) or `mail_busy`", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
     )
@@ -814,11 +861,14 @@ pub async fn create_event(
         Err(res) => return Ok(res),
     };
     let fields = fields_of(request.fields)?;
+    // The invitations the calendar server sends count towards the sending
+    // limits (checked by the engine before the write).
+    let (budget, gate) = super::calendar_meeting::send_gate(&mail);
     let write = mail
         .mail()
-        .create_calendar_event(calendar, fields)
+        .create_calendar_event(calendar, fields, gate)
         .await
-        .map_err(|e| write_error(&e))?;
+        .map_err(|e| budget.error(&e))?;
     Ok(
         save_view(&mail, write, "mail.calendar_event_created", target)
             .await?
@@ -847,7 +897,7 @@ pub async fn create_event(
         (status = 413, description = "`payload_too_large`: a body over 256 KiB", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
         (status = 422, description = "`validation_failed`: field problems (as for a new event, and `not_editable`: a locked field changed; `series_exceptions`: All Day or the repeat of a series with days changed on their own; `revision`); or `mail_action_refused`: a read-only calendar, a meeting, a cancelled event, a series WeMailIt cannot work out, a day not of the series", body = ApiError),
-        (status = 429, description = "`rate_limited` (60 calendar changes a minute) or `mail_busy`", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 calendar changes a minute, or the sending limits for the people the calendar server tells) or `mail_busy`", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
     )
@@ -871,11 +921,14 @@ pub async fn update_event(
     revision_ok(&request.revision)?;
     let base = fields_of(request.base)?;
     let fields = fields_of(request.fields)?;
+    // Everyone the calendar server may tell counts towards the sending
+    // limits.
+    let (budget, gate) = super::calendar_meeting::send_gate(&mail);
     let write = mail
         .mail()
-        .update_calendar_event(id, request.occurrence, request.revision, base, fields)
+        .update_calendar_event(id, request.occurrence, request.revision, base, fields, gate)
         .await
-        .map_err(|e| write_error(&e))?;
+        .map_err(|e| budget.error(&e))?;
     Ok(
         save_view(&mail, write, "mail.calendar_event_changed", target)
             .await?
@@ -886,7 +939,10 @@ pub async fn update_event(
 /// Deletes an event (`series`: every occurrence; a copy is kept under
 /// Recently Deleted for 30 days first) or one occurrence of a series (the
 /// series is changed to leave that day out), only if it was not changed on
-/// the mail server since it was read.
+/// the mail server since it was read. `tell`: your meeting, the server
+/// sends the attendees a cancellation (`false`, whole event only: nobody is
+/// told); an invitation, a decline goes to the organizer (whole event only;
+/// counts towards the sending limits when WeMailIt sends it).
 #[utoipa::path(
     post,
     path = "/mail/calendars/events/{eventId}/delete",
@@ -902,8 +958,8 @@ pub async fn update_event(
         (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such event of yours", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed` (`revision`); or `mail_action_refused` (as for a change)", body = ApiError),
-        (status = 429, description = "`rate_limited` (60 calendar changes a minute) or `mail_busy`", body = ApiError),
+        (status = 422, description = "`validation_failed` (`revision`; `tell`: false for one day of your meeting); or `mail_action_refused` (as for a change; one day of an invitation)", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 calendar changes a minute, or the sending limits for the people told) or `mail_busy`", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
     )
@@ -927,11 +983,23 @@ pub async fn delete_event(
         Err(res) => return Ok(res),
     };
     revision_ok(&request.revision)?;
+    // Who is told (everyone invited to your meeting; the organizer of an
+    // invitation) counts towards the sending limits: the engine checks it
+    // from the event it deletes, and counts it on the same condition it
+    // tells them.
+    let (budget, gate) = super::calendar_meeting::send_gate(&mail);
     let answer = mail
         .mail()
-        .delete_calendar_event(id, request.occurrence, request.series, request.revision)
+        .delete_calendar_event(
+            id,
+            request.occurrence,
+            request.series,
+            request.revision,
+            request.tell,
+            gate,
+        )
         .await
-        .map_err(|e| write_error(&e))?;
+        .map_err(|e| budget.error(&e))?;
     // A whole event deleted is `deleted`; one day of a series left out is a
     // change of the series. No answer (`unavailable`) may have happened, so
     // it is recorded as such; `gone` wrote nothing.
@@ -1041,7 +1109,7 @@ pub async fn deleted_events(mail: MailAccess) -> ApiResult<Json<DeletedEventsVie
         (status = 404, description = "`not_found`: a copy is not yours", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
         (status = 422, description = "`validation_failed`: no ids or more than 50 (`ids`)", body = ApiError),
-        (status = 429, description = "`rate_limited` (60 calendar changes a minute) or `mail_busy`", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 calendar changes a minute, or the sending limits for the people the calendar server tells) or `mail_busy`", body = ApiError),
     )
 )]
 pub async fn restore_events(mail: MailAccess, req: Request) -> ApiResult<Response> {
@@ -1068,11 +1136,13 @@ pub async fn restore_events(mail: MailAccess, req: Request) -> ApiResult<Respons
         .iter()
         .map(|id| parse_id(id))
         .collect::<ApiResult<Vec<i64>>>()?;
+    // Your meeting put back invites everyone again: counted.
+    let (budget, gate) = super::calendar_meeting::send_gate(&mail);
     let results = mail
         .mail()
-        .restore_calendar_events(ids)
+        .restore_calendar_events(ids, gate)
         .await
-        .map_err(|e| write_error(&e))?;
+        .map_err(|e| budget.error(&e))?;
     let mut restored: Vec<(wemailit_core::AccountId, DavCollectionId)> = Vec::new();
     let view = EventRestoresView {
         results: results
@@ -1176,7 +1246,11 @@ pub async fn set_calendar_settings(mail: MailAccess, req: Request) -> ApiResult<
     operation_id = "calendar_reminders",
     tag = "mail",
     security(("session" = [])),
-    params(super::calendar::RangeParams),
+    params(
+        ("from" = i64, Query, description = "Start of the window (Unix seconds)"),
+        ("to" = i64, Query, description = "End of the window (Unix seconds, exclusive; at most eight days after `from`)"),
+        ("timeZone" = String, Query, description = "The viewer's IANA time zone (`Europe/Berlin`)"),
+    ),
     responses(
         (status = 200, description = "The reminders", body = RemindersView),
         (status = 401, description = "`unauthenticated`", body = ApiError),

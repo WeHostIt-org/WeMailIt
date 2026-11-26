@@ -42,7 +42,10 @@
 pub mod edit;
 pub(crate) mod event;
 pub(crate) mod ical;
+pub mod itip;
+pub mod meeting;
 pub(crate) mod rrule;
+pub(crate) mod sender;
 pub(crate) mod time;
 pub(crate) mod tz;
 pub mod write;
@@ -372,6 +375,12 @@ pub struct Occurrence {
     pub rule_unsupported: bool,
     /// Its calendar is read-only.
     pub read_only: bool,
+    /// Someone else's meeting: the account's answer (`Declined` only in a
+    /// range asked with `show_declined`).
+    pub my_answer: Option<PartStat>,
+    /// Someone else's meeting the account declined (shown only when asked
+    /// for: [`EventQuery::show_declined`]).
+    pub declined: bool,
 }
 
 /// The occurrences of a range.
@@ -394,6 +403,9 @@ pub struct EventQuery {
     pub to: i64,
     /// The viewer's IANA zone: floating and all-day events are placed in it.
     pub time_zone: String,
+    /// Also the meetings the account declined (left out by default; they
+    /// come with `declined`). Reminders never include them.
+    pub show_declined: bool,
 }
 
 /// An attendee's answer.
@@ -537,4 +549,36 @@ pub struct EventDetails {
     /// or of an all-day one (`YYYY-MM-DD`): when it was to start, as
     /// written.
     pub original_start_local: Option<String>,
+    /// What the event is to the account.
+    pub role: MeetingRole,
+    /// Someone else's meeting: the account's answer.
+    pub my_answer: Option<PartStat>,
+    /// Someone else's meeting the account declined.
+    pub declined: bool,
+    /// Someone else's meeting: who sends the account's answer.
+    pub replies_by: Option<RepliesBy>,
+    /// The version to answer or change against.
+    pub revision: Option<String>,
+}
+
+/// What an event is to the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingRole {
+    /// No one invited.
+    None,
+    /// The account's meeting.
+    Organizer,
+    /// Someone else's meeting the account is invited to.
+    Attendee,
+}
+
+/// Who sends an answer to the organizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepliesBy {
+    /// The calendar server (RFC 6638 implicit scheduling).
+    Server,
+    /// WeMailIt, as a mail (iMIP, RFC 6047).
+    Wemailit,
 }

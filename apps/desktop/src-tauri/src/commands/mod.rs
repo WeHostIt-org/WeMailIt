@@ -18,7 +18,9 @@
 //!   changes, Settings → Calendar and reminders (`mail_calendar_event_editor`,
 //!   `_create`, `_update`, `_delete`, `mail_calendar_deleted`, `_restore`,
 //!   `_settings`, `_set_settings`, `_reminders`, `_reminder_state`) in
-//!   [`calendar_write`].
+//!   [`calendar_write`], and meetings (`mail_calendar_event_answer`,
+//!   `mail_message_invitation`, `_answer`, `_update`, `_remove`) in
+//!   [`calendar_meeting`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -35,6 +37,7 @@
 pub mod accounts;
 pub mod attachments;
 pub mod calendar;
+pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_write;
@@ -114,6 +117,11 @@ pub const COMMANDS: &[&str] = &[
     "mail_calendar_set_settings",
     "mail_calendar_reminders",
     "mail_calendar_reminder_state",
+    "mail_calendar_event_answer",
+    "mail_message_invitation",
+    "mail_message_invitation_answer",
+    "mail_message_invitation_update",
+    "mail_message_invitation_remove",
     "account_list",
     "account_detect",
     "account_add",
@@ -243,6 +251,11 @@ mail_commands!(
     mail_calendar_set_settings,
     mail_calendar_reminders,
     mail_calendar_reminder_state,
+    mail_calendar_event_answer,
+    mail_message_invitation,
+    mail_message_invitation_answer,
+    mail_message_invitation_update,
+    mail_message_invitation_remove,
 );
 
 /// One Tauri command per account command, each a thin wrapper over

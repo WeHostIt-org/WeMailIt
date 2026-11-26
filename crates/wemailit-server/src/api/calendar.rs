@@ -37,8 +37,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use wemailit_core::calendar::{
     AccountCalendars, Calendar, CalendarList, CalendarOutcome, CalendarSync, CalendarSyncState,
-    EventDetails, EventQuery, EventRange, EventStatus, Frequency, Occurrence, PartStat, Person,
-    Role, RuleSummary, MAX_RANGE_SECONDS,
+    EventDetails, EventQuery, EventRange, EventStatus, Frequency, MeetingRole, Occurrence,
+    PartStat, Person, RepliesBy, Role, RuleSummary, MAX_RANGE_SECONDS,
 };
 use wemailit_core::{AccountId, CalendarEventId, DavCollectionId};
 
@@ -387,6 +387,12 @@ pub struct OccurrenceView {
     pub rule_unsupported: bool,
     /// Its calendar is read-only.
     pub read_only: bool,
+    /// Your answer when you are invited (null otherwise). Declined ones are
+    /// returned only with `showDeclined`. `tentative` and `needs_action` are drawn tentative.
+    pub my_answer: Option<PartStatName>,
+    /// Someone else's meeting you declined (only in a range asked with
+    /// `showDeclined`, and in its details).
+    pub declined: bool,
 }
 
 fn occurrence_view(o: Occurrence) -> OccurrenceView {
@@ -409,6 +415,8 @@ fn occurrence_view(o: Occurrence) -> OccurrenceView {
         changed: o.changed,
         rule_unsupported: o.rule_unsupported,
         read_only: o.read_only,
+        my_answer: o.my_answer.map(part_stat_name),
+        declined: o.declined,
     }
 }
 
@@ -456,6 +464,46 @@ pub enum PartStatName {
     Delegated,
 }
 
+/// The wire name of an answer.
+pub(super) fn part_stat_name(s: PartStat) -> PartStatName {
+    match s {
+        PartStat::Accepted => PartStatName::Accepted,
+        PartStat::Declined => PartStatName::Declined,
+        PartStat::Tentative => PartStatName::Tentative,
+        PartStat::NeedsAction => PartStatName::NeedsAction,
+        PartStat::Delegated => PartStatName::Delegated,
+    }
+}
+
+/// Your part in a meeting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingRoleName {
+    /// No attendees.
+    None,
+    /// Your meeting.
+    Organizer,
+    /// Someone else's meeting you are invited to.
+    Attendee,
+}
+
+/// Who sends your answer to the organizer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RepliesByName {
+    /// The calendar server.
+    Server,
+    /// WeMailIt (an answer mail through the normal send path).
+    Wemailit,
+}
+
+pub(super) fn replies_by_name(r: RepliesBy) -> RepliesByName {
+    match r {
+        RepliesBy::Server => RepliesByName::Server,
+        RepliesBy::Wemailit => RepliesByName::Wemailit,
+    }
+}
+
 /// An attendee's role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -491,13 +539,7 @@ fn person_view(p: Person) -> PersonView {
         name: p.name,
         address: p.address,
         you: p.you,
-        status: p.status.map(|s| match s {
-            PartStat::Accepted => PartStatName::Accepted,
-            PartStat::Declined => PartStatName::Declined,
-            PartStat::Tentative => PartStatName::Tentative,
-            PartStat::NeedsAction => PartStatName::NeedsAction,
-            PartStat::Delegated => PartStatName::Delegated,
-        }),
+        status: p.status.map(part_stat_name),
         role: p.role.map(|r| match r {
             Role::Chair => RoleName::Chair,
             Role::Required => RoleName::Required,
@@ -630,6 +672,18 @@ pub struct EventView {
     /// (show as it is). Null otherwise: show `originalStart` in the
     /// viewer's zone.
     pub original_start_local: Option<String>,
+    /// `organizer`: your meeting; `attendee`: someone else's meeting you are
+    /// invited to; `none`: no attendees.
+    pub role: MeetingRoleName,
+    /// Your answer (attendee only).
+    pub my_answer: Option<PartStatName>,
+    /// Someone else's meeting you declined (only in a range asked with
+    /// `showDeclined`, and in its details).
+    pub declined: bool,
+    /// Who sends your answer (attendee only).
+    pub replies_by: Option<RepliesByName>,
+    /// The version to answer against.
+    pub revision: Option<String>,
 }
 
 fn event_view(e: EventDetails) -> EventView {
@@ -660,6 +714,15 @@ fn event_view(e: EventDetails) -> EventView {
         changed: e.changed,
         original_start: e.original_start,
         original_start_local: e.original_start_local,
+        role: match e.role {
+            MeetingRole::None => MeetingRoleName::None,
+            MeetingRole::Organizer => MeetingRoleName::Organizer,
+            MeetingRole::Attendee => MeetingRoleName::Attendee,
+        },
+        my_answer: e.my_answer.map(part_stat_name),
+        declined: e.declined,
+        replies_by: e.replies_by.map(replies_by_name),
+        revision: e.revision,
     }
 }
 
@@ -685,6 +748,10 @@ pub struct RangeParams {
     /// events are placed in it.
     #[param(rename = "timeZone")]
     time_zone: String,
+    /// Also the meetings you declined (`true`; default `false`): they come
+    /// with `declined`.
+    #[param(rename = "showDeclined")]
+    show_declined: Option<bool>,
 }
 
 /// Reads and checks the range of an events query (the same checks as the
@@ -735,13 +802,14 @@ pub fn check_range(
             from,
             to,
             time_zone: z.to_owned(),
+            show_declined: false,
         }),
         _ => Err(e),
     }
 }
 
 pub(super) fn range_query(query: Option<&str>) -> ApiResult<EventQuery> {
-    let (mut from, mut to, mut zone) = (None, None, None);
+    let (mut from, mut to, mut zone, mut declined) = (None, None, None, false);
     let mut bad: Vec<&'static str> = Vec::new();
     for (k, v) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         match k.as_ref() {
@@ -754,23 +822,37 @@ pub(super) fn range_query(query: Option<&str>) -> ApiResult<EventQuery> {
                 Err(_) => bad.push("to"),
             },
             "timeZone" => zone = Some(v.into_owned()),
+            "showDeclined" => match v.as_ref() {
+                "true" => declined = true,
+                "false" => declined = false,
+                _ => bad.push("showDeclined"),
+            },
             _ => {}
         }
     }
     let mut errors = crate::settings::Errors::default();
     for field in &bad {
-        errors.add(*field, "invalid", "Use whole Unix seconds.");
+        if *field == "showDeclined" {
+            errors.add(*field, "invalid", "Use true or false.");
+        } else {
+            errors.add(*field, "invalid", "Use whole Unix seconds.");
+        }
     }
     if !errors.is_empty() {
         return Err(AppError::validation(errors.into_vec()));
     }
-    check_range(from, to, zone.as_deref()).map_err(|list| {
-        let mut errors = crate::settings::Errors::default();
-        for (field, code, message) in list {
-            errors.add(field, code, message);
-        }
-        AppError::validation(errors.into_vec())
-    })
+    check_range(from, to, zone.as_deref())
+        .map(|q| EventQuery {
+            show_declined: declined,
+            ..q
+        })
+        .map_err(|list| {
+            let mut errors = crate::settings::Errors::default();
+            for (field, code, message) in list {
+                errors.add(field, code, message);
+            }
+            AppError::validation(errors.into_vec())
+        })
 }
 
 // ---------------------------------------------------------------------------

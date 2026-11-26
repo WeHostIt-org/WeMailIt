@@ -77,6 +77,13 @@ import {
   type EventFieldsWire,
   type EventRestoreWire,
   type EventSaveWire,
+  type EventAnswerRequestWire,
+  type EventAnswerWire,
+  type InvitationActionWire,
+  type InvitationAnswerRequestWire,
+  type InvitationChangeRequestWire,
+  type InvitationWire,
+  type MyAnswer,
   type ReminderWire,
   type CompletionListWire,
   type CompletionWire,
@@ -123,6 +130,7 @@ import {
   type MessageHtmlWire,
   type PictureFailureWire,
   type RemoteImagesWire,
+  type ReplyState,
   type SearchPageWire,
   type SearchParamsWire,
   type MethodAvailability,
@@ -1503,6 +1511,11 @@ export interface MailExchange {
   setCalendarSettings(request: CalendarSettingsWire): Promise<Reply>;
   reminders(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
   setReminderState(request: ReminderStateRequestWire): Promise<Reply>;
+  answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply>;
+  messageInvitation(messageId: string, timeZone?: string): Promise<Reply>;
+  answerInvitation(messageId: string, request: InvitationAnswerRequestWire): Promise<Reply>;
+  updateInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply>;
+  removeInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply>;
 }
 
 /** The body of a reminder dismissed or snoozed. */
@@ -1791,6 +1804,8 @@ class HttpMailExchange implements MailExchange {
       to: String(range.to),
       timeZone: range.timeZone,
     });
+    // Sent only when asked: the server's default leaves declined meetings out.
+    if (range.showDeclined === true) query.set("showDeclined", "true");
     return this.http.request(
       "GET",
       `/mail/calendars/events?${query.toString()}`,
@@ -1879,6 +1894,51 @@ class HttpMailExchange implements MailExchange {
 
   setReminderState(request: ReminderStateRequestWire): Promise<Reply> {
     return this.http.request("POST", "/mail/calendars/reminders/state", "session", request);
+  }
+
+  answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}/answer`,
+      "session",
+      request,
+    );
+  }
+
+  messageInvitation(messageId: string, timeZone?: string): Promise<Reply> {
+    const query = timeZone === undefined ? "" : `?${new URLSearchParams({ timeZone }).toString()}`;
+    return this.http.request(
+      "GET",
+      `/mail/messages/${encodeURIComponent(messageId)}/invitation${query}`,
+      "none",
+    );
+  }
+
+  answerInvitation(messageId: string, request: InvitationAnswerRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/invitation/answer`,
+      "session",
+      request,
+    );
+  }
+
+  updateInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/invitation/update`,
+      "session",
+      request,
+    );
+  }
+
+  removeInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/invitation/remove`,
+      "session",
+      request,
+    );
   }
 }
 
@@ -2923,6 +2983,288 @@ export class ReplyMailClient implements MailClient {
     if (reply.status !== 204 && reply.status !== 200)
       throw eventWriteFailure(reply, "Saving the reminder", this.texts, "event");
   }
+
+  /** POST /mail/calendars/events/{id}/answer `{ answer, revision, sendReply }` → 200. */
+  async answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<EventAnswerWire> {
+    const reply = await this.exchange.answerEvent(eventId, request);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Saving your answer", this.texts, "event");
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !["saved", "changed", "gone"].includes(body.outcome as string) ||
+      typeof body.sent !== "boolean" ||
+      !isOptionalString(body.eventId) ||
+      !isOptionalReply(body.reply) ||
+      !isOptionalString(body.replyError)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return {
+      outcome: body.outcome as EventAnswerWire["outcome"],
+      ...(isReplyState(body.reply) ? { reply: body.reply } : {}),
+      replyError: strOrNull(body.replyError),
+      sent: body.sent,
+      eventId: typeof body.eventId === "string" ? body.eventId : null,
+    };
+  }
+
+  /**
+   * GET /mail/messages/{id}/invitation?timeZone → 200 `{ invitation }` (null: none).
+   * `timeZone`: the viewer's zone (all-day conflicts are the viewer's own days).
+   */
+  async messageInvitation(messageId: string, timeZone?: string): Promise<InvitationWire | null> {
+    const reply = await this.exchange.messageInvitation(messageId, timeZone);
+    if (reply.status !== 200) throw invitationFailure(reply, "Reading the invitation", this.texts);
+    if (!isObject(reply.body)) throw new ApiError("Unexpected invitation from the server", 200);
+    const inv = reply.body.invitation;
+    if (inv === null || inv === undefined) return null;
+    return invitationOf(inv);
+  }
+
+  /** POST /mail/messages/{id}/invitation/answer → 200 `InvitationActionView`. */
+  async answerInvitation(
+    messageId: string,
+    request: InvitationAnswerRequestWire,
+  ): Promise<InvitationActionWire> {
+    const reply = await this.exchange.answerInvitation(messageId, request);
+    if (reply.status !== 200) throw invitationFailure(reply, "Sending your answer", this.texts);
+    return invitationActionOf(reply.body);
+  }
+
+  /** POST /mail/messages/{id}/invitation/update `{ revision }` → 200. */
+  async updateInvitation(
+    messageId: string,
+    request: InvitationChangeRequestWire,
+  ): Promise<InvitationActionWire> {
+    const reply = await this.exchange.updateInvitation(messageId, request);
+    if (reply.status !== 200) throw invitationFailure(reply, "Updating your calendar", this.texts);
+    return invitationActionOf(reply.body);
+  }
+
+  /** POST /mail/messages/{id}/invitation/remove `{ revision }` → 200. */
+  async removeInvitation(
+    messageId: string,
+    request: InvitationChangeRequestWire,
+  ): Promise<InvitationActionWire> {
+    const reply = await this.exchange.removeInvitation(messageId, request);
+    if (reply.status !== 200)
+      throw invitationFailure(reply, "Removing the event from your calendar", this.texts);
+    return invitationActionOf(reply.body);
+  }
+}
+
+const INVITATION_KINDS = ["new", "current", "update", "cancel", "reply"];
+const INVITATION_METHODS = ["request", "cancel", "reply"];
+const MY_ANSWERS = ["accepted", "tentative", "declined", "needs_action"];
+const INVITATION_OUTCOMES = [
+  "saved",
+  "sent",
+  "changed",
+  "gone",
+  "deleted",
+  "unavailable",
+  "copy_not_kept",
+  "not_added",
+];
+const REPLY_STATES = ["sent", "not_sent", "failed", "by_server"];
+
+const isReplyState = (v: unknown): v is ReplyState => REPLY_STATES.includes(v as string);
+const isOptionalReply = (v: unknown) => v === undefined || v === null || isReplyState(v);
+const optionalNumber = (v: unknown) => v === undefined || v === null || typeof v === "number";
+const str0 = (v: unknown): string => (typeof v === "string" ? v : "");
+const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/** An `InvitationView`, checked on its shape (optional parts filled in); throws otherwise. */
+export function invitationOf(body: unknown): InvitationWire {
+  const bad = () => new ApiError("Unexpected invitation from the server", 200);
+  if (
+    !isObject(body) ||
+    typeof body.messageId !== "string" ||
+    !INVITATION_METHODS.includes(body.method as string) ||
+    !INVITATION_KINDS.includes(body.kind as string) ||
+    typeof body.junk !== "boolean" ||
+    typeof body.start !== "number" ||
+    typeof body.end !== "number" ||
+    typeof body.allDay !== "boolean" ||
+    typeof body.senderMatches !== "boolean" ||
+    !isObject(body.organizer) ||
+    !isObject(body.actions) ||
+    typeof body.actions.answer !== "boolean" ||
+    typeof body.actions.update !== "boolean" ||
+    typeof body.actions.remove !== "boolean"
+  )
+    throw bad();
+  const ev = body.event;
+  if (ev !== undefined && ev !== null && (!isObject(ev) || typeof ev.eventId !== "string"))
+    throw bad();
+  const ch = body.changes;
+  if (
+    ch !== undefined &&
+    ch !== null &&
+    (!isObject(ch) || !optionalNumber(ch.start) || !optionalNumber(ch.end))
+  )
+    throw bad();
+  const rp = body.reply;
+  if (
+    rp !== undefined &&
+    rp !== null &&
+    (!isObject(rp) ||
+      typeof rp.address !== "string" ||
+      !MY_ANSWERS.includes(rp.answer as string) ||
+      !isObject(rp.tally))
+  )
+    throw bad();
+  const conflicts = objects(body.conflicts ?? []);
+  const calendars = objects(body.calendars ?? []);
+  if (
+    !conflicts?.every((c) => typeof c.eventId === "string" && typeof c.start === "number") ||
+    !calendars?.every((c) => typeof c.id === "string" && typeof c.name === "string")
+  )
+    throw bad();
+  const count = (v: unknown) => (typeof v === "number" && v >= 0 ? v : 0);
+  const answer = (v: unknown): MyAnswer | null =>
+    MY_ANSWERS.includes(v as string) ? (v as MyAnswer) : null;
+  return {
+    messageId: body.messageId,
+    accountId: str0(body.accountId),
+    method: body.method as InvitationWire["method"],
+    kind: body.kind as InvitationWire["kind"],
+    junk: body.junk,
+    summary: str0(body.summary),
+    location: str0(body.location),
+    start: body.start,
+    end: body.end,
+    allDay: body.allDay,
+    startDate: strOrNull(body.startDate),
+    endDate: strOrNull(body.endDate),
+    timeZone: strOrNull(body.timeZone),
+    repeats: body.repeats === true,
+    occurrence: body.occurrence === true,
+    organizer: { name: strOrNull(body.organizer.name), address: strOrNull(body.organizer.address) },
+    senderAddress: strOrNull(body.senderAddress),
+    senderMatches: body.senderMatches,
+    // Missing (an older server): verified, as before.
+    senderVerified: body.senderVerified !== false,
+    outdated: body.outdated === true,
+    timesKnown: body.timesKnown !== false,
+    attendeeCount: count(body.attendeeCount),
+    youAnswerAs: strOrNull(body.youAnswerAs),
+    addressedToYou: body.addressedToYou !== false,
+    yourAnswer: answer(body.yourAnswer),
+    event:
+      isObject(ev) && typeof ev.eventId === "string"
+        ? {
+            eventId: ev.eventId,
+            calendarId: str0(ev.calendarId),
+            calendarName: str0(ev.calendarName),
+            revision: strOrNull(ev.revision),
+            cancelled: ev.cancelled === true,
+            readOnly: ev.readOnly === true,
+          }
+        : null,
+    changes: isObject(ch)
+      ? {
+          summary: str0(ch.summary),
+          location: str0(ch.location),
+          start: typeof ch.start === "number" ? ch.start : 0,
+          end: typeof ch.end === "number" ? ch.end : 0,
+          allDay: ch.allDay === true,
+          startDate: strOrNull(ch.startDate),
+          endDate: strOrNull(ch.endDate),
+          timeChanged: ch.timeChanged === true,
+        }
+      : null,
+    conflicts: conflicts.map((c) => ({
+      eventId: c.eventId as string,
+      summary: str0(c.summary),
+      start: c.start as number,
+      end: typeof c.end === "number" ? c.end : (c.start as number),
+      allDay: c.allDay === true,
+      startDate: strOrNull(c.startDate),
+      endDate: strOrNull(c.endDate),
+    })),
+    reply:
+      isObject(rp) && isObject(rp.tally)
+        ? {
+            name: strOrNull(rp.name),
+            address: rp.address as string,
+            answer: rp.answer as NonNullable<InvitationWire["reply"]>["answer"],
+            recorded: rp.recorded === true,
+            tally: {
+              accepted: count(rp.tally.accepted),
+              tentative: count(rp.tally.tentative),
+              declined: count(rp.tally.declined),
+              waiting: count(rp.tally.waiting),
+            },
+          }
+        : null,
+    calendars: calendars.map((c) => ({ id: c.id as string, name: c.name as string })),
+    replyBy: body.replyBy === "server" || body.replyBy === "wemailit" ? body.replyBy : null,
+    actions: {
+      answer: body.actions.answer,
+      update: body.actions.update,
+      remove: body.actions.remove,
+    },
+    reason: strOrNull(body.reason),
+  };
+}
+
+function invitationActionOf(body: unknown): InvitationActionWire {
+  if (
+    !isObject(body) ||
+    !INVITATION_OUTCOMES.includes(body.outcome as string) ||
+    typeof body.sent !== "boolean" ||
+    !isOptionalString(body.eventId) ||
+    !isOptionalString(body.deletedId) ||
+    !isOptionalReply(body.reply) ||
+    !isOptionalString(body.replyError)
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return {
+    outcome: body.outcome as InvitationActionWire["outcome"],
+    ...(isReplyState(body.reply) ? { reply: body.reply } : {}),
+    replyError: strOrNull(body.replyError),
+    ...(typeof body.added === "boolean" ? { added: body.added } : {}),
+    sent: body.sent,
+    eventId: strOrNull(body.eventId),
+    deletedId: strOrNull(body.deletedId),
+    invitation: isObject(body.invitation) ? invitationOf(body.invitation) : null,
+  };
+}
+
+/** A failed invitation reply as an `ApiError` whose message can be shown as it is. */
+function invitationFailure(reply: Reply, action: string, texts: MailTexts): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "validation_failed")
+    return new FieldsError(
+      "Some fields need attention. Nothing was sent.",
+      422,
+      code,
+      errorFields(reply.body),
+    );
+  if (reply.status === 422 && code === "mail_action_refused") {
+    // WeMailIt's own fixed text (never the sender's).
+    const message =
+      isObject(reply.body) && typeof reply.body.message === "string"
+        ? reply.body.message
+        : "WeMailIt cannot answer this invitation safely. Nothing was sent.";
+    return new ApiError(message, 422, code);
+  }
+  if (reply.status === 404)
+    return new ApiError(
+      "This message or its calendar is no longer here. Sync your mail and calendars, then try again.",
+      404,
+      code,
+    );
+  if (reply.status === 429 && code === "rate_limited")
+    return new ApiError(
+      "Many answers or calendar changes were made in a short while. Wait a moment and try again.",
+      429,
+      code,
+    );
+  if (reply.status === 429)
+    return new ApiError("The calendar is being synced. Wait a moment and try again.", 429, code);
+  return calendarFailure(reply, action, texts);
 }
 
 const EVENT_DELETE_OUTCOMES = ["deleted", "changed", "gone", "unavailable", "copy_not_kept"];
@@ -2949,7 +3291,9 @@ function isEventFields(f: unknown): boolean {
     isObject(f.repeat) &&
     ["none", "kept", "rule"].includes(f.repeat.kind as string) &&
     (f.reminder === null || f.reminder === undefined || typeof f.reminder === "number") &&
-    typeof f.free === "boolean"
+    typeof f.free === "boolean" &&
+    (f.attendees === undefined ||
+      (Array.isArray(f.attendees) && f.attendees.every((a) => typeof a === "string")))
   );
 }
 
@@ -2975,6 +3319,7 @@ function editorOf(body: unknown): EventEditorWire {
           startZone: e.fields.startZone ?? null,
           endZone: e.fields.endZone ?? null,
           reminder: e.fields.reminder ?? null,
+          attendees: Array.isArray(e.fields.attendees) ? e.fields.attendees : [],
         }
       : null,
     occurrence: typeof e.occurrence === "number" ? e.occurrence : null,

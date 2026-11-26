@@ -42,7 +42,9 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock, Semaphore};
 use tokio::time::Instant;
 
-use crate::compose::{compose, ComposeEnv, Composed, Draft, DraftLink, Threading};
+use crate::compose::{
+    compose_with, CalendarPart, ComposeEnv, Composed, Draft, DraftLink, Threading,
+};
 use crate::config::{AccountConfig, ServerEndpoint};
 use crate::error::{Error, ErrorCode, MailError, Result};
 use crate::html::{HtmlLimits, HtmlProblem};
@@ -55,6 +57,7 @@ use crate::mime::{
 };
 mod actions;
 mod calendar;
+mod calendar_meeting;
 mod calendar_write;
 mod contacts;
 mod contacts_write;
@@ -4570,7 +4573,35 @@ impl Scope {
         let (tx, rx) = oneshot::channel();
         let scope = self.clone();
         tokio::spawn(async move {
-            let _ = tx.send(scope.send_detached(access, draft, key).await);
+            let _ = tx.send(scope.send_detached(access, draft, key, None).await);
+        });
+        rx.await
+            .map_err(|_| Error::Internal("the send task stopped".into()))?
+    }
+
+    /// Sends an answer to an invitation (iMIP, RFC 6047) that the engine
+    /// made itself ([`crate::calendar::itip`]): the same checks, limits and
+    /// path as [`Self::send_message`], with the calendar part beside the
+    /// text. Never with a client's draft.
+    pub(crate) async fn send_with_calendar(
+        &self,
+        account: AccountId,
+        draft: Draft,
+        calendar: CalendarPart,
+    ) -> Result<SendOutcome> {
+        check_draft(&draft, &self.inner().limits)?;
+        let access = self.access(account, Access::Uninterruptible).await?;
+        self.inner()
+            .smtp
+            .check_transport(&access.account.config.smtp)?;
+        let (tx, rx) = oneshot::channel();
+        let scope = self.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(
+                scope
+                    .send_detached(access, draft, None, Some(calendar))
+                    .await,
+            );
         });
         rx.await
             .map_err(|_| Error::Internal("the send task stopped".into()))?
@@ -4581,6 +4612,7 @@ impl Scope {
         access: AccountAccess,
         draft: Draft,
         key: Option<IdempotencyKey>,
+        calendar: Option<CalendarPart>,
     ) -> Result<SendOutcome> {
         let account_id = access.account.id;
         let claim = match &key {
@@ -4606,7 +4638,7 @@ impl Scope {
                 (a.address.clone(), name)
             })
             .collect();
-        let result = Box::pin(self.submit(access, draft)).await;
+        let result = Box::pin(self.submit(access, draft, calendar)).await;
         if let Some(key) = &key {
             self.record_send(account_id, key, &result).await;
         }
@@ -4786,7 +4818,12 @@ impl Scope {
 
     /// Composes and submits the message. Consumes the account access, which keeps
     /// the account from being removed until the SMTP session ends.
-    async fn submit(&self, access: AccountAccess, draft: Draft) -> Result<(SendReport, Composed)> {
+    async fn submit(
+        &self,
+        access: AccountAccess,
+        draft: Draft,
+        calendar: Option<CalendarPart>,
+    ) -> Result<(SendReport, Composed)> {
         let account = &access.account;
         let account_id = account.id;
         let threading = self.threading_for(account_id, draft.link).await?;
@@ -4795,7 +4832,9 @@ impl Scope {
             address: account.config.email.clone(),
         };
         let env = ComposeEnv::now()?;
-        let composed = blocking(move || compose(&draft, &identity, &threading, &env)).await?;
+        let composed =
+            blocking(move || compose_with(&draft, &identity, &threading, &env, calendar.as_ref()))
+                .await?;
         let password = match self
             .secret_get(account_id, SecretKind::SmtpPassword)
             .await?
@@ -5886,14 +5925,18 @@ owner_operations! {
     CalendarEventEditor => fn calendar_event_editor(event: CalendarEventId, occurrence: Option<i64>) -> crate::calendar::write::EventEditor;
 
     /// Saves a new event in `calendar` on its mail server
-    /// (`If-None-Match: *`), then fetches and stores it.
+    /// (`If-None-Match: *`), then fetches and stores it. The people the
+    /// calendar server then tells are checked against `gate` first and
+    /// counted in it (so are update, delete with `tell`, restore, and every
+    /// answer WeMailIt sends); too many is [`ErrorCode::TooLarge`] and
+    /// nothing is written.
     ///
     /// # Errors
     ///
     /// [`ErrorCode::NotFound`] for an unknown or foreign calendar,
     /// [`ErrorCode::Refused`] for a read-only one, [`ErrorCode::Busy`],
     /// DAV errors. Field problems are [`crate::calendar::write::EventWrite::Invalid`].
-    CreateCalendarEvent => fn create_calendar_event(calendar: DavCollectionId, fields: crate::calendar::edit::EventFields) -> crate::calendar::write::EventWrite;
+    CreateCalendarEvent => fn create_calendar_event(calendar: DavCollectionId, fields: crate::calendar::edit::EventFields, gate: crate::calendar::meeting::SendGate) -> crate::calendar::write::EventWrite;
 
     /// Changes `event` (or one `occurrence` of its series) from `base` (what
     /// the editor read) to `fields`, against `revision`: only the edited
@@ -5903,7 +5946,7 @@ owner_operations! {
     ///
     /// As [`OwnerHandle::create_calendar_event`]; meetings and other events
     /// WeMailIt does not change are [`ErrorCode::Refused`].
-    UpdateCalendarEvent => fn update_calendar_event(event: CalendarEventId, occurrence: Option<i64>, revision: String, base: crate::calendar::edit::EventFields, fields: crate::calendar::edit::EventFields) -> crate::calendar::write::EventWrite;
+    UpdateCalendarEvent => fn update_calendar_event(event: CalendarEventId, occurrence: Option<i64>, revision: String, base: crate::calendar::edit::EventFields, fields: crate::calendar::edit::EventFields, gate: crate::calendar::meeting::SendGate) -> crate::calendar::write::EventWrite;
 
     /// Deletes `event` (`series`: the whole event, kept under Recently
     /// Deleted first) or one occurrence of its series (an `EXDATE`).
@@ -5911,7 +5954,57 @@ owner_operations! {
     /// # Errors
     ///
     /// As [`OwnerHandle::update_calendar_event`].
-    DeleteCalendarEvent => fn delete_calendar_event(event: CalendarEventId, occurrence: Option<i64>, series: bool, revision: String) -> crate::calendar::write::EventDelete;
+    DeleteCalendarEvent => fn delete_calendar_event(event: CalendarEventId, occurrence: Option<i64>, series: bool, revision: String, tell: bool, gate: crate::calendar::meeting::SendGate) -> crate::calendar::write::EventDelete;
+
+    /// Answers `event`, someone else's meeting in the account's calendar
+    /// (accepted, tentative or declined): written into the event, and told
+    /// to the organizer when `send_reply` (by the calendar server, or by
+    /// WeMailIt for an event it answers for).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an event not the owner's;
+    /// [`ErrorCode::Refused`] for an event that is not an invitation, a
+    /// cancelled one or a read-only calendar.
+    AnswerCalendarEvent => fn answer_calendar_event(event: CalendarEventId, answer: crate::calendar::PartStat, revision: String, send_reply: bool, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::EventAnswer;
+
+    /// The invitation in `message` (its first calendar part WeMailIt
+    /// reads), with what the account has of it; `None` without one;
+    /// conflicts placed in `time_zone` (the viewer's; else the calendar
+    /// settings' zone, else UTC). Reads only: nothing is changed or sent (the
+    /// account's own copy may be fetched from its calendar server and
+    /// stored).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a message not the owner's.
+    MessageInvitation => fn message_invitation(message: MessageId, time_zone: Option<String>) -> Option<crate::calendar::meeting::InvitationCard>;
+
+    /// Answers the invitation in `message`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a message or calendar not the owner's;
+    /// [`ErrorCode::Refused`] when it cannot be answered (Junk, not sent by
+    /// its organizer, …).
+    AnswerInvitation => fn answer_invitation(message: MessageId, answer: crate::calendar::meeting::InvitationAnswer, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::InvitationAction;
+
+    /// Updates the account's event from the newer invitation in `message`
+    /// (nothing is sent). An unverified sender needs `confirm_unverified`.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::answer_invitation`].
+    UpdateFromInvitation => fn update_from_invitation(message: MessageId, revision: String, confirm_unverified: bool) -> crate::calendar::meeting::InvitationAction;
+
+    /// Removes the event cancelled by `message` from the account's
+    /// calendar (kept under Recently Deleted; nobody is told). An unverified
+    /// sender needs `confirm_unverified`.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::answer_invitation`].
+    RemoveFromInvitation => fn remove_from_invitation(message: MessageId, revision: String, confirm_unverified: bool) -> crate::calendar::meeting::InvitationAction;
 
     /// Events under Recently Deleted (30 days), newest first.
     ///
@@ -5926,7 +6019,7 @@ owner_operations! {
     ///
     /// [`ErrorCode::InvalidInput`] for no or too many, [`ErrorCode::NotFound`]
     /// when any copy is unknown (nothing is restored).
-    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>) -> Vec<crate::calendar::write::EventRestoreResult>;
+    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>, gate: crate::calendar::meeting::SendGate) -> Vec<crate::calendar::write::EventRestoreResult>;
 
     /// Settings → Calendar of the person (defaults until saved).
     ///

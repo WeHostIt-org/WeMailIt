@@ -56,6 +56,8 @@ pub(crate) struct EventRow {
     pub read_only: bool,
     pub data: String,
     pub details: String,
+    /// The stored version of its item (`ETag`).
+    pub etag: Option<String>,
 }
 
 /// The SQL condition of an event calendar: it says it holds events, or
@@ -416,8 +418,9 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT e.id, e.collection_id, e.account_id, c.display_name, c.href, \
-                     c.read_only, e.data, e.details \
+                     c.read_only, e.data, e.details, d.etag \
                  FROM calendar_events e \
+                 JOIN dav_items d ON d.id = e.item_id \
                  JOIN dav_collections c ON c.id = e.collection_id \
                  JOIN accounts a ON a.id = c.account_id \
                  WHERE e.id = ? AND a.owner = ? AND c.shown = 1 AND {EVENT_CALENDAR} \
@@ -434,9 +437,227 @@ impl Store {
                     read_only: r.get(5)?,
                     data: r.get(6)?,
                     details: r.get(7)?,
+                    etag: r.get(8)?,
                 })
             })
             .optional()?)
+    }
+}
+
+/// The `meta` key set by a migration that changed the calendar index: the
+/// stored items are indexed again when the store opens
+/// ([`Store::reindex_calendar`]).
+pub(super) const REINDEX_KEY: &str = "calendar_reindex";
+/// How long indexing the stored events again may take when the store
+/// opens; the items not reached by then are dropped and fetched again.
+pub(super) const REINDEX_TIME: std::time::Duration = std::time::Duration::from_secs(120);
+/// Most stored items read for one step of indexing again.
+const REINDEX_BATCH: i64 = 100;
+/// Most bytes of stored items read for one step.
+const REINDEX_BATCH_BYTES: usize = 8 * 1024 * 1024;
+
+/// A stored calendar item read for indexing again.
+struct StoredItem {
+    id: i64,
+    collection: i64,
+    account: i64,
+    raw: Vec<u8>,
+}
+
+impl Store {
+    /// Indexes every stored calendar item again from its stored text, once,
+    /// after a migration asked for it ([`REINDEX_KEY`]), as
+    /// [`Store::reindex_contacts`] does for cards: rows keep their ids (by
+    /// their event key), so reminder states and open views stay; each step's
+    /// items are read ([`crate::calendar::event::index_rows_guarded`]:
+    /// capped, a panic makes an item unreadable) before its write
+    /// transaction opens; each item's size is counted again with its new
+    /// rows. Past `budget`, the items not reached are dropped and their
+    /// calendars' sync state reset, so the next sync fetches them again.
+    pub(super) fn reindex_calendar(&mut self, budget: std::time::Duration) -> Result<()> {
+        let pending: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
+            [REINDEX_KEY],
+            |r| r.get(0),
+        )?;
+        if !pending {
+            return Ok(());
+        }
+        let started = std::time::Instant::now();
+        let mut after = 0i64;
+        let mut done = 0u64;
+        loop {
+            if started.elapsed() >= budget {
+                let tx = self.conn.transaction()?;
+                tx.execute(
+                    "UPDATE dav_collections \
+                        SET sync_token = NULL, ctag = NULL, full_pending = 0, \
+                            last_synced_at = NULL \
+                      WHERE id IN (SELECT DISTINCT d.collection_id FROM dav_items d \
+                          JOIN dav_collections c ON c.id = d.collection_id \
+                          WHERE c.kind = 'calendar' AND d.id > ?1)",
+                    [after],
+                )?;
+                let dropped = tx.execute(
+                    "DELETE FROM dav_items WHERE id > ?1 AND collection_id IN \
+                         (SELECT id FROM dav_collections WHERE kind = 'calendar')",
+                    [after],
+                )?;
+                tx.commit()?;
+                tracing::warn!(
+                    indexed = done,
+                    dropped,
+                    "indexing the stored events again took too long; the rest are fetched again"
+                );
+                break;
+            }
+            let batch = self.calendar_reindex_batch(after)?;
+            let Some(last) = batch.last().map(|b| b.id) else {
+                break;
+            };
+            // Read outside the write transaction.
+            let rows: Vec<Vec<IndexRow>> = batch
+                .iter()
+                .map(|b| crate::calendar::event::index_rows_guarded(&b.raw).unwrap_or_default())
+                .collect();
+            let tx = self.conn.transaction()?;
+            for (b, rows) in batch.iter().zip(&rows) {
+                index_item(&tx, b.id, b.collection, b.account, rows)?;
+                let size = b.raw.len() + rows.iter().map(IndexRow::stored_bytes).sum::<usize>();
+                tx.prepare_cached("UPDATE dav_items SET size = ?2 WHERE id = ?1")?
+                    .execute(params![b.id, i64::try_from(size).unwrap_or(i64::MAX)])?;
+            }
+            tx.commit()?;
+            done += u64::try_from(batch.len()).unwrap_or(0);
+            after = last;
+        }
+        self.conn
+            .execute("DELETE FROM meta WHERE key = ?1", [REINDEX_KEY])?;
+        if done > 0 {
+            tracing::info!(items = done, "indexed the stored events again");
+        }
+        Ok(())
+    }
+
+    /// The next stored calendar items after item `after`, in id order,
+    /// within [`REINDEX_BATCH`] and [`REINDEX_BATCH_BYTES`] (always at least
+    /// one).
+    fn calendar_reindex_batch(&self, after: i64) -> Result<Vec<StoredItem>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT d.id, d.collection_id, d.account_id, d.raw FROM dav_items d \
+             JOIN dav_collections c ON c.id = d.collection_id \
+             WHERE c.kind = 'calendar' AND d.id > ?1 ORDER BY d.id LIMIT ?2",
+        )?;
+        let mut rows = stmt.query(params![after, REINDEX_BATCH])?;
+        let mut out: Vec<StoredItem> = Vec::new();
+        let mut bytes = 0usize;
+        while let Some(r) = rows.next()? {
+            let item = StoredItem {
+                id: r.get(0)?,
+                collection: r.get(1)?,
+                account: r.get(2)?,
+                raw: r.get(3)?,
+            };
+            bytes = bytes.saturating_add(item.raw.len());
+            out.push(item);
+            if bytes >= REINDEX_BATCH_BYTES {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The events of `owner` with key `event_key` (an invitation's `UID`
+    /// and `RECURRENCE-ID`) in the account's own event calendars (never one
+    /// shared with it, never another account's) of the `visible` accounts:
+    /// at most `limit`, writable calendars first, then oldest first (the
+    /// same pick every time). Hidden calendars keep no events, so they are
+    /// looked for on the server instead.
+    pub(crate) fn calendar_events_with_key(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        account: AccountId,
+        event_key: &str,
+        limit: usize,
+    ) -> Result<Vec<CalendarEventId>> {
+        let mut values = vec![
+            Value::Text(event_key.to_owned()),
+            Value::Text(owner.as_str().to_owned()),
+            Value::Integer(account.0),
+        ];
+        let clause = visible_clause("c", visible, &mut values);
+        values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT e.id FROM calendar_events e \
+             JOIN dav_collections c ON c.id = e.collection_id \
+             JOIN accounts a ON a.id = c.account_id \
+             WHERE e.event_key = ? AND a.owner = ? AND c.account_id = ? AND c.shown = 1 \
+                 AND c.shared = 0 AND {EVENT_CALENDAR} AND {clause} \
+             ORDER BY c.read_only, e.id LIMIT ?"
+        ))?;
+        let found = stmt.query_map(params_from_iter(values), |r| Ok(CalendarEventId(r.get(0)?)))?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The account's own event calendars (not shared with it), hidden ones
+    /// too, of `owner` in the `visible` accounts: each with whether it is
+    /// shown; writable first, then by id, at most `limit`.
+    pub(crate) fn own_event_calendars(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        account: AccountId,
+        limit: usize,
+    ) -> Result<Vec<(crate::store::WritableCalendar, bool)>> {
+        let mut values = vec![
+            Value::Text(owner.as_str().to_owned()),
+            Value::Integer(account.0),
+        ];
+        let clause = visible_clause("c", visible, &mut values);
+        values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT c.id, c.account_id, c.host, c.href, c.display_name, c.read_only, \
+                 c.shared, c.shown \
+             FROM dav_collections c JOIN accounts a ON a.id = c.account_id \
+             WHERE a.owner = ? AND c.account_id = ? AND c.shared = 0 AND {EVENT_CALENDAR} \
+                 AND {clause} \
+             ORDER BY c.read_only, c.id LIMIT ?"
+        ))?;
+        let found = stmt.query_map(params_from_iter(values), |r| {
+            Ok((
+                super::calendar_write::calendar_of(r, 0)?,
+                r.get::<_, bool>(7)?,
+            ))
+        })?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The items under Recently Deleted of `owner`'s account `account` that
+    /// hold the text `needle` (an invitation's `UID` line): at most `limit`,
+    /// newest first.
+    pub(crate) fn deleted_events_holding(
+        &self,
+        owner: &OwnerId,
+        account: AccountId,
+        needle: &[u8],
+        limit: usize,
+    ) -> Result<Vec<Vec<u8>>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT d.raw FROM calendar_deleted d JOIN accounts a ON a.id = d.account_id \
+             WHERE d.account_id = ?1 AND a.owner = ?2 AND instr(d.raw, ?3) > 0 \
+             ORDER BY d.deleted_at DESC, d.id DESC LIMIT ?4",
+        )?;
+        let found = stmt.query_map(
+            rusqlite::params![
+                account.0,
+                owner.as_str(),
+                needle,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
+            |r| r.get::<_, Vec<u8>>(0),
+        )?;
+        Ok(found.collect::<rusqlite::Result<_>>()?)
     }
 }
 

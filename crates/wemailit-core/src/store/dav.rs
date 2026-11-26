@@ -346,14 +346,14 @@ impl Store {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO dav_collections (account_id, kind, host, href, href_key, home, \
                      display_name, color, components, read_only, sync_supported, discovered_at, \
-                     shown) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+                     shown, shared) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) \
                  ON CONFLICT (account_id, kind, href_key) DO UPDATE SET \
                      host = excluded.host, href = excluded.href, home = excluded.home, \
                      display_name = excluded.display_name, color = excluded.color, \
                      components = excluded.components, read_only = excluded.read_only, \
                      sync_supported = excluded.sync_supported, \
-                     discovered_at = excluded.discovered_at",
+                     discovered_at = excluded.discovered_at, shared = excluded.shared",
             )?;
             for c in found {
                 upsert.execute(params![
@@ -372,7 +372,8 @@ impl Store {
                     // A new calendar shared read-only starts hidden (own
                     // ones and address books start shown); a calendar found
                     // before keeps its choice.
-                    !(kind == DavKind::Calendar && c.read_only)
+                    !(kind == DavKind::Calendar && c.read_only),
+                    c.shared
                 ])?;
             }
         }

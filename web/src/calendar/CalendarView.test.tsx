@@ -466,7 +466,8 @@ describe("Calendar window: details", () => {
     fireEvent.click(ev("Design Review"));
     pane = await screen.findByRole("complementary", { name: "Design Review" });
     expect(await within(pane).findByText("Cancelled By The Organizer")).toBeTruthy();
-    expect(within(pane).queryByRole("button", { name: /Remove/ })).toBeNull();
+    // Round three: Remove From Calendar is offered (it asks first).
+    expect(within(pane).getByRole("button", { name: "Remove From Calendar" })).toBeTruthy();
     fireEvent.click(ev("Office Closed"));
     pane = await screen.findByRole("complementary", { name: "Office Closed" });
     expect(within(pane).getByText(/You can look at its events but not change them/)).toBeTruthy();

@@ -174,6 +174,9 @@ pub struct EventFields {
     pub reminder: Option<i32>,
     /// Show As Free (`TRANSP:TRANSPARENT`).
     pub free: bool,
+    /// The invited people's addresses (no `mailto:`), as stored; the
+    /// organizer (the account) is never one of them.
+    pub attendees: Vec<String>,
 }
 
 impl EventFields {
@@ -193,6 +196,10 @@ impl EventFields {
                 *d = d.trim().to_ascii_uppercase();
             }
         }
+        for a in &mut self.attendees {
+            *a = a.trim().to_owned();
+        }
+        self.attendees.retain(|a| !a.is_empty());
         self
     }
 }
@@ -208,6 +215,7 @@ pub const LOCKABLE: &[&str] = &[
     "repeat",
     "reminder",
     "calendar",
+    "attendees",
 ];
 
 /// Which event the editor changes.
@@ -253,7 +261,7 @@ pub struct Editor {
 pub enum NotEditable {
     /// Its calendar is read-only for the account.
     ReadOnlyCalendar,
-    /// A meeting: changing it would need invitations or cancellations sent.
+    /// A meeting organized by someone else: only the organizer changes it.
     Meeting,
     /// Cancelled by its organizer.
     Cancelled,
@@ -295,8 +303,8 @@ impl NotEditable {
                  Nothing was changed"
             }
             Self::Meeting => {
-                "This is a meeting with other people. Changing or deleting it means telling them, \
-                 which WeMailIt does not do yet; change it in SOGo for now. Nothing was changed"
+                "Only the organizer can change this event. You can change your answer. Nothing \
+                 was changed"
             }
             Self::Cancelled => "A cancelled event cannot be changed. Nothing was changed",
             Self::RuleUnsupported => {
@@ -329,7 +337,7 @@ impl NotEditable {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Edit {
+pub(super) enum Edit {
     Keep,
     Replace(String),
     Remove,
@@ -338,13 +346,13 @@ enum Edit {
 /// Text written next to a line: a new line (folded when written), or bytes
 /// copied as they are.
 #[derive(Debug, Clone)]
-enum Written {
+pub(super) enum Written {
     Line(String),
     Raw(Vec<u8>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub(super) enum Role {
     Begin(usize),
     End(usize),
     Prop(usize),
@@ -352,31 +360,31 @@ enum Role {
 }
 
 #[derive(Debug, Clone)]
-struct Line {
-    start: usize,
-    end: usize,
-    prop: Option<Property>,
-    role: Role,
-    edit: Edit,
-    before: Vec<Written>,
-    after: Vec<Written>,
+pub(super) struct Line {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) prop: Option<Property>,
+    pub(super) role: Role,
+    pub(super) edit: Edit,
+    pub(super) before: Vec<Written>,
+    pub(super) after: Vec<Written>,
 }
 
 #[derive(Debug, Clone)]
-struct Comp {
-    name: String,
-    begin: usize,
-    end: usize,
-    parent: Option<usize>,
+pub(super) struct Comp {
+    pub(super) name: String,
+    pub(super) begin: usize,
+    pub(super) end: usize,
+    pub(super) parent: Option<usize>,
 }
 
 /// An item's text as lines and components (the first `VCALENDAR` only).
 #[derive(Debug, Clone)]
-struct Doc<'a> {
-    raw: &'a [u8],
-    lines: Vec<Line>,
-    comps: Vec<Comp>,
-    eol: &'static str,
+pub(super) struct Doc<'a> {
+    pub(super) raw: &'a [u8],
+    pub(super) lines: Vec<Line>,
+    pub(super) comps: Vec<Comp>,
+    pub(super) eol: &'static str,
 }
 
 impl<'a> Doc<'a> {
@@ -434,7 +442,7 @@ impl<'a> Doc<'a> {
         Ok((lines, texts))
     }
 
-    fn parse(raw: &'a [u8]) -> Result<Self, NotEditable> {
+    pub(super) fn parse(raw: &'a [u8]) -> Result<Self, NotEditable> {
         let (mut lines, texts) = Self::physical_lines(raw)?;
         let mut comps: Vec<Comp> = Vec::new();
         let mut stack: Vec<usize> = Vec::new();
@@ -501,7 +509,7 @@ impl<'a> Doc<'a> {
     }
 
     /// The `VEVENT`s directly in the `VCALENDAR`.
-    fn events(&self) -> Vec<usize> {
+    pub(super) fn events(&self) -> Vec<usize> {
         (0..self.comps.len())
             .filter(|c| {
                 self.comps
@@ -512,7 +520,7 @@ impl<'a> Doc<'a> {
     }
 
     /// The property lines of component `c` named `name` (not removed).
-    fn props(&self, c: usize, name: &str) -> Vec<usize> {
+    pub(super) fn props(&self, c: usize, name: &str) -> Vec<usize> {
         let Some(comp) = self.comps.get(c) else {
             return Vec::new();
         };
@@ -527,16 +535,16 @@ impl<'a> Doc<'a> {
             .collect()
     }
 
-    fn prop(&self, i: usize) -> Option<&Property> {
+    pub(super) fn prop(&self, i: usize) -> Option<&Property> {
         self.lines.get(i).and_then(|l| l.prop.as_ref())
     }
 
-    fn first(&self, c: usize, name: &str) -> Option<usize> {
+    pub(super) fn first(&self, c: usize, name: &str) -> Option<usize> {
         self.props(c, name).first().copied()
     }
 
     /// The child components of `c` named `name`.
-    fn children(&self, c: usize, name: &str) -> Vec<usize> {
+    pub(super) fn children(&self, c: usize, name: &str) -> Vec<usize> {
         (0..self.comps.len())
             .filter(|x| {
                 self.comps
@@ -547,7 +555,7 @@ impl<'a> Doc<'a> {
     }
 
     /// Component `c` read as the readers read it (properties and children).
-    fn component(&self, c: usize) -> Component {
+    pub(super) fn component(&self, c: usize) -> Component {
         let mut out = Component {
             name: self.comps.get(c).map_or_default(|x| x.name.clone()),
             ..Component::default()
@@ -573,7 +581,7 @@ impl<'a> Doc<'a> {
         out
     }
 
-    fn line_bytes(&self, i: usize) -> Vec<u8> {
+    pub(super) fn line_bytes(&self, i: usize) -> Vec<u8> {
         let Some(l) = self.lines.get(i) else {
             return Vec::new();
         };
@@ -584,25 +592,25 @@ impl<'a> Doc<'a> {
         out
     }
 
-    fn set(&mut self, i: usize, edit: Edit) {
+    pub(super) fn set(&mut self, i: usize, edit: Edit) {
         if let Some(l) = self.lines.get_mut(i) {
             l.edit = edit;
         }
     }
 
-    fn insert_before(&mut self, i: usize, w: Written) {
+    pub(super) fn insert_before(&mut self, i: usize, w: Written) {
         if let Some(l) = self.lines.get_mut(i) {
             l.before.push(w);
         }
     }
 
-    fn insert_after(&mut self, i: usize, w: Written) {
+    pub(super) fn insert_after(&mut self, i: usize, w: Written) {
         if let Some(l) = self.lines.get_mut(i) {
             l.after.push(w);
         }
     }
 
-    fn remove_comp(&mut self, c: usize) {
+    pub(super) fn remove_comp(&mut self, c: usize) {
         if let Some(comp) = self.comps.get(c).cloned() {
             for i in comp.begin..=comp.end {
                 self.set(i, Edit::Remove);
@@ -612,7 +620,7 @@ impl<'a> Doc<'a> {
 
     /// Line `i` with its value replaced by `value` (already escaped), its
     /// name and parameters kept as written.
-    fn with_value(&self, i: usize, value: &str) -> Option<String> {
+    pub(super) fn with_value(&self, i: usize, value: &str) -> Option<String> {
         let l = self.lines.get(i)?;
         let text = std::str::from_utf8(self.raw.get(l.start..l.end)?).ok()?;
         // The unfolded text: drop the folds.
@@ -636,7 +644,7 @@ impl<'a> Doc<'a> {
     /// Where a new property of component `c` goes: before its first child
     /// component (RFC 5545 puts a component's properties before its
     /// `VALARM`s), else before its end.
-    fn property_slot(&self, c: usize) -> Option<usize> {
+    pub(super) fn property_slot(&self, c: usize) -> Option<usize> {
         let comp = self.comps.get(c)?;
         let child = (comp.begin + 1..comp.end).find(|i| {
             self.lines.get(*i).is_some_and(|l| match l.role {
@@ -649,7 +657,7 @@ impl<'a> Doc<'a> {
 
     /// Sets the value of the first `name` of `c`, or adds the line `name:value`
     /// with its properties (before any child component).
-    fn set_or_add(&mut self, c: usize, name: &str, value: &str) {
+    pub(super) fn set_or_add(&mut self, c: usize, name: &str, value: &str) {
         if let Some(i) = self.first(c, name) {
             if let Some(text) = self.with_value(i, value) {
                 self.set(i, Edit::Replace(text));
@@ -659,7 +667,7 @@ impl<'a> Doc<'a> {
         }
     }
 
-    fn render(&self) -> Vec<u8> {
+    pub(super) fn render(&self) -> Vec<u8> {
         let mut out: Vec<u8> = Vec::with_capacity(self.raw.len() + 512);
         let eol = self.eol;
         let push = |out: &mut Vec<u8>, w: &Written| {
@@ -695,7 +703,7 @@ impl<'a> Doc<'a> {
 
 /// Where the name and parameters of a line end (its first colon outside
 /// double quotes).
-fn head_end(text: &str) -> Option<usize> {
+pub(super) fn head_end(text: &str) -> Option<usize> {
     let mut quoted = false;
     for (i, c) in text.char_indices() {
         if c == '"' {
@@ -715,7 +723,7 @@ fn breaks_line(c: char) -> bool {
 /// `line` folded at [`FOLD_OCTETS`] octets on character boundaries, each
 /// part ended with `eol`; any control or line-separator character left is
 /// made a space, so a value can never start a line of its own.
-fn fold(line: &str, eol: &str) -> String {
+pub(super) fn fold(line: &str, eol: &str) -> String {
     let mut out = String::with_capacity(line.len() + line.len() / 70 * 3 + 2);
     let mut used = 0usize;
     for c in line.chars() {
@@ -734,7 +742,7 @@ fn fold(line: &str, eol: &str) -> String {
 }
 
 /// A `TEXT` value escaped (RFC 5545 3.3.11).
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for c in text.chars() {
         match c {
@@ -986,7 +994,7 @@ fn find_target(doc: &Doc<'_>, key: &str) -> Result<Target, NotEditable> {
 }
 
 /// The overrides (changed occurrences) of the series `master`.
-fn overrides_of(doc: &Doc<'_>, master: usize) -> Vec<usize> {
+pub(super) fn overrides_of(doc: &Doc<'_>, master: usize) -> Vec<usize> {
     let uid = doc
         .first(master, "UID")
         .and_then(|i| doc.prop(i))
@@ -1005,7 +1013,7 @@ fn overrides_of(doc: &Doc<'_>, master: usize) -> Vec<usize> {
         .collect()
 }
 
-fn vtimezones(doc: &Doc<'_>) -> Vec<Component> {
+pub(super) fn vtimezones(doc: &Doc<'_>) -> Vec<Component> {
     doc.children(0, "VTIMEZONE")
         .into_iter()
         .take(50)
@@ -1087,7 +1095,7 @@ fn text_field(c: &Component, name: &str, max: usize, lines: bool) -> (String, bo
 }
 
 /// The address of an `ORGANIZER` or `ATTENDEE` (`mailto:` removed).
-fn address(p: &Property) -> String {
+pub(super) fn address(p: &Property) -> String {
     let v = p.value.trim();
     v.get(..7)
         .filter(|s| s.eq_ignore_ascii_case("mailto:"))
@@ -1097,13 +1105,28 @@ fn address(p: &Property) -> String {
         .to_owned()
 }
 
-/// Why the event `c` is not changed by WeMailIt: a meeting (attendees, or
-/// an organizer other than `own`) or cancelled.
+/// Whether `p` (an `ORGANIZER` or `ATTENDEE`) is the address `own`.
+pub(super) fn is_own(p: &Property, own: &str) -> bool {
+    let own = own.trim();
+    !own.is_empty() && address(p).eq_ignore_ascii_case(own)
+}
+
+/// Whether `p`'s value is a `mailto:` address.
+fn is_mailto(p: &Property) -> bool {
+    p.value
+        .trim()
+        .get(..7)
+        .is_some_and(|s| s.eq_ignore_ascii_case("mailto:"))
+}
+
+/// Why the event `c` is not changed by WeMailIt: a meeting organized by
+/// someone else (an organizer other than `own`, or attendees without an
+/// organizer), or cancelled. Meetings `own` organizes are changed here (the
+/// calendar server sends the invitations and updates, RFC 6638).
 fn refused(c: &Component, own: &str) -> Option<NotEditable> {
-    if c.first("ATTENDEE").is_some()
-        || c.all("ORGANIZER")
-            .any(|p| !address(p).eq_ignore_ascii_case(own.trim()))
-    {
+    let organizers: Vec<&Property> = c.all("ORGANIZER").collect();
+    let foreign = organizers.iter().any(|p| !is_own(p, own));
+    if foreign || (organizers.is_empty() && c.first("ATTENDEE").is_some()) {
         return Some(NotEditable::Meeting);
     }
     if c.first("STATUS")
@@ -1495,6 +1518,25 @@ fn read_event(
     let free = comp
         .first("TRANSP")
         .is_some_and(|p| p.value.trim().eq_ignore_ascii_case("TRANSPARENT"));
+    // The invited people (the organizer, if listed as one, left out). Ones
+    // WeMailIt cannot write back (not an address, too many) lock the field,
+    // and so does one day of a series (its people are the series').
+    let people: Vec<&Property> = comp.all("ATTENDEE").filter(|p| !is_own(p, own)).collect();
+    if people.len() > super::MAX_ATTENDEES
+        || people.iter().any(|p| {
+            let a = address(p);
+            !is_mailto(p) || a.is_empty() || clean_line(&a, 254) != a
+        })
+        || scope == EditScope::Occurrence
+        || comp.first("RECURRENCE-ID").is_some()
+    {
+        lock(&mut locked, "attendees");
+    }
+    let attendees: Vec<String> = people
+        .iter()
+        .take(super::MAX_ATTENDEES)
+        .map(|p| clean_line(&address(p), 254))
+        .collect();
     let fields = EventFields {
         summary,
         location,
@@ -1509,6 +1551,7 @@ fn read_event(
         repeat,
         reminder,
         free,
+        attendees,
     }
     .normalized();
     Ok(Read {
@@ -1927,6 +1970,96 @@ pub fn check(stored: Option<&Editor>, fields: &EventFields) -> Vec<FieldProblem>
                 "not_editable",
                 "The repeat is set for the whole series.",
             ));
+        }
+    }
+    out
+}
+
+/// Whether `text` reads as an address WeMailIt invites: `local@domain`,
+/// no spaces, quotes, brackets or control characters, at most 254 octets.
+pub fn attendee_address_ok(text: &str) -> bool {
+    const SPECIALS: &[char] = &['<', '>', '(', ')', '[', ']', '\\', ',', ';', ':', '"', '@'];
+    if text.is_empty() || text.len() > 254 || text.chars().any(|c| refused_char(c, false)) {
+        return false;
+    }
+    let Some((local, domain)) = text.rsplit_once('@') else {
+        return false;
+    };
+    let atom = |s: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && !s.ends_with('.')
+            && !s.contains("..")
+            && !s
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || SPECIALS.contains(&c))
+    };
+    atom(local)
+        && atom(domain)
+        && domain.contains('.')
+        && domain
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '.')
+}
+
+/// What is wrong with the attendees of `fields` (normalized) for a new
+/// event (`stored` `None`) or a change of `stored`; `own` is the organizer
+/// (the account), never an attendee. Only checked when they changed.
+pub fn check_attendees(
+    stored: Option<&Editor>,
+    fields: &EventFields,
+    own: &str,
+) -> Vec<FieldProblem> {
+    let mut out = Vec::new();
+    let base = stored.map(|s| &s.fields);
+    if base.is_some_and(|b| b.attendees == fields.attendees) {
+        return out;
+    }
+    if stored.is_some_and(|s| s.locked.contains(&"attendees")) {
+        out.push(problem(
+            "attendees",
+            "not_editable",
+            "WeMailIt cannot change the people invited to this event.",
+        ));
+        return out;
+    }
+    if fields.attendees.len() > super::MAX_ATTENDEES {
+        out.push(problem(
+            "attendees",
+            "too_many",
+            &format!(
+                "Invite at most {} people from WeMailIt.",
+                super::MAX_ATTENDEES
+            ),
+        ));
+        return out;
+    }
+    let mut seen: Vec<String> = Vec::with_capacity(fields.attendees.len());
+    for a in &fields.attendees {
+        let shown = clean_line(a, 254);
+        if !attendee_address_ok(a) {
+            out.push(problem(
+                "attendees",
+                "invalid_address",
+                &format!("Correct or remove {shown}: it is not an email address."),
+            ));
+            continue;
+        }
+        let lower = a.to_lowercase();
+        if !own.trim().is_empty() && lower == own.trim().to_lowercase() {
+            out.push(problem(
+                "attendees",
+                "own_address",
+                &format!("Remove {shown}: you are the organizer."),
+            ));
+        } else if seen.contains(&lower) {
+            out.push(problem(
+                "attendees",
+                "duplicate",
+                &format!("{shown} is invited twice."),
+            ));
+        } else {
+            seen.push(lower);
         }
     }
     out
@@ -2471,11 +2604,16 @@ fn move_exceptions(
     }
 }
 
-/// Bumps `SEQUENCE` and sets `DTSTAMP` and `LAST-MODIFIED` of `c` to `now`.
-fn stamp(doc: &mut Doc<'_>, c: usize, now: i64) {
+/// Sets `DTSTAMP` and `LAST-MODIFIED` of `c` to `now`, and bumps its
+/// `SEQUENCE` for a `significant` change only (RFC 5546 2.1.4: the times,
+/// the repeat, the place; [`sends_updates`]).
+fn stamp(doc: &mut Doc<'_>, c: usize, now: i64, significant: bool) {
     let utc = crate::dav::xml::ical_utc(now);
     doc.set_or_add(c, "DTSTAMP", &utc);
     doc.set_or_add(c, "LAST-MODIFIED", &utc);
+    if !significant {
+        return;
+    }
     let next = doc
         .first(c, "SEQUENCE")
         .and_then(|i| doc.prop(i))
@@ -2682,8 +2820,42 @@ pub fn apply(
             }
         }
     }
+    // The people invited: the calendar server sends the invitations,
+    // updates and cancellations from this (RFC 6638). The whole series'
+    // events get the change (each changed day keeps its own list), one day
+    // only its own; a list not changed in the editor loses no line.
+    let significant = start_changed || end_changed || rule_changed || b.location != fields.location;
+    let list_changed = b.attendees != fields.attendees;
+    let ask_again = !b.attendees.is_empty() && (start_changed || end_changed || rule_changed);
+    let targets: Vec<usize> = if t.rid.is_none() {
+        doc.events()
+            .into_iter()
+            .filter(|e| {
+                doc.first(*e, "UID")
+                    .and_then(|i| doc.prop(i))
+                    .map(|p| p.value.trim().to_owned())
+                    == t.uid
+            })
+            .collect()
+    } else {
+        vec![c]
+    };
+    if list_changed || ask_again {
+        for &x in &targets {
+            write_attendees(
+                &mut doc,
+                x,
+                (&b.attendees, &fields.attendees),
+                (list_changed, ask_again),
+                own,
+            );
+            if x != c {
+                stamp(&mut doc, x, now, significant);
+            }
+        }
+    }
     // The stamps, before a new reminder so they stay with the properties.
-    stamp(&mut doc, c, now);
+    stamp(&mut doc, c, now, significant);
     // The reminder.
     if b.reminder != fields.reminder {
         let alarms = doc.children(c, "VALARM");
@@ -2775,7 +2947,8 @@ pub fn remove_occurrence(
         .or_else(|| doc.first(master, "DTSTART"))
         .ok_or(NotEditable::Unreadable)?;
     doc.insert_after(at, Written::Line(line));
-    stamp(&mut doc, master, now);
+    // A day removed changes the repeat: significant (RFC 5546 2.1.4).
+    stamp(&mut doc, master, now, true);
     Ok(doc.render())
 }
 
@@ -2853,12 +3026,14 @@ pub fn detached_occurrence(
 }
 
 /// Whether the whole item `raw` may be deleted for the event with key
-/// `key`: one `UID` in it, not a meeting, not cancelled.
+/// `key`: one `UID` in it. Meetings (organized here or elsewhere) and
+/// cancelled events are deleted whole (Calendar round three); who is told
+/// is the caller's choice ([`Meeting`]).
 ///
 /// # Errors
 ///
 /// Why not.
-pub fn deletable(raw: &[u8], key: &str, own: &str) -> Result<(), NotEditable> {
+pub fn deletable(raw: &[u8], key: &str) -> Result<(), NotEditable> {
     let doc = Doc::parse(raw)?;
     let t = find_target(&doc, key)?;
     let uid = t.uid.clone();
@@ -2867,16 +3042,223 @@ pub fn deletable(raw: &[u8], key: &str, own: &str) -> Result<(), NotEditable> {
         if comp.first("UID").map(|p| p.value.trim().to_owned()) != uid {
             return Err(NotEditable::Unreadable);
         }
-        if let Some(why) = refused(&comp, own) {
-            return Err(why);
-        }
     }
     Ok(())
 }
 
+/// What an event is to the account, for deleting and answering.
+#[allow(clippy::struct_excessive_bools)] // one flag per fact of the item
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Meeting {
+    /// The account organizes it and has invited people.
+    pub organizer: bool,
+    /// Someone else organizes it and invited the account.
+    pub invited: bool,
+    /// Cancelled by its organizer.
+    pub cancelled: bool,
+    /// How many people are invited (the account left out).
+    pub attendees: usize,
+    /// The organizer's address (`invited`).
+    pub organizer_address: Option<String>,
+    /// The account's answer (`invited`), upper case (`ACCEPTED` …).
+    pub answer: Option<String>,
+    /// WeMailIt sends the answers (`SCHEDULE-AGENT=CLIENT` on the organizer).
+    pub client_replies: bool,
+}
+
+/// What the event with key `key` of `raw` is to `own` (`None` when it
+/// cannot be read).
+pub fn meeting_of(raw: &[u8], key: &str, own: &str) -> Option<Meeting> {
+    let doc = Doc::parse(raw).ok()?;
+    let t = find_target(&doc, key).ok()?;
+    let comp = doc.component(t.master.unwrap_or(t.comp));
+    let own_comp = doc.component(t.comp);
+    let organizer = comp.first("ORGANIZER");
+    let attendees = comp.all("ATTENDEE").filter(|p| !is_own(p, own)).count();
+    let mine = own_comp.all("ATTENDEE").find(|p| is_own(p, own));
+    let cancelled = own_comp
+        .first("STATUS")
+        .is_some_and(|p| p.value.trim().eq_ignore_ascii_case("CANCELLED"));
+    let invited = organizer.is_some_and(|o| !is_own(o, own));
+    Some(Meeting {
+        organizer: organizer.is_none_or(|o| is_own(o, own)) && attendees > 0,
+        invited,
+        cancelled,
+        attendees,
+        organizer_address: organizer
+            .filter(|_| invited)
+            .map(|o| clean_line(&address(o), 254)),
+        answer: mine.map(|p| {
+            p.param("PARTSTAT")
+                .unwrap_or("NEEDS-ACTION")
+                .trim()
+                .to_ascii_uppercase()
+        }),
+        client_replies: organizer.is_some_and(|o| {
+            o.param("SCHEDULE-AGENT")
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case("CLIENT"))
+        }),
+    })
+}
+
+/// A parameter value as written: quoted when it holds `:`, `;` or `,`
+/// (it never holds a quote or a control character: those were read away).
+fn param_value(v: &str) -> String {
+    let v: String = v.chars().filter(|c| *c != '"' && !c.is_control()).collect();
+    if v.contains([':', ';', ',']) {
+        format!("\"{v}\"")
+    } else {
+        v
+    }
+}
+
+/// The content line of `p` (its value as it is, not escaped again).
+pub(super) fn property_line(p: &Property) -> String {
+    let mut out = p.name.clone();
+    for param in &p.params {
+        out.push(';');
+        out.push_str(&param.name);
+        out.push('=');
+        out.push_str(
+            &param
+                .values
+                .iter()
+                .map(|v| param_value(v))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    out.push(':');
+    out.push_str(&p.value);
+    out
+}
+
+/// `p` with the parameters `set` set (added or replaced) and `drop`
+/// removed; every other parameter kept.
+pub(super) fn with_params(p: &Property, set: &[(&str, &str)], drop: &[&str]) -> Property {
+    let mut out = p.clone();
+    out.params
+        .retain(|x| !drop.contains(&x.name.as_str()) && !set.iter().any(|(n, _)| *n == x.name));
+    for (n, v) in set {
+        out.params.push(ical::Param {
+            name: (*n).to_owned(),
+            values: vec![(*v).to_owned()],
+        });
+    }
+    out
+}
+
+/// The `ORGANIZER` line of a meeting the account organizes.
+fn organizer_line(own: &str) -> String {
+    format!("ORGANIZER:mailto:{}", own.trim())
+}
+
+/// The `ATTENDEE` line of a person newly invited.
+fn attendee_line(address: &str) -> String {
+    format!("ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{address}")
+}
+
+/// Writes the change of the attendees from `old` to `new` into event `c`
+/// (the account's own line, if listed, untouched). Only when the list was
+/// `changed` in the editor: the people the person removed lose their line
+/// (no other line is ever removed: one beyond what the editor shows, or one
+/// it shows cleaned, stays), and the people added get one when `c` has none
+/// for them. When the times changed (`ask_again`) everyone kept is asked
+/// again (`PARTSTAT=NEEDS-ACTION;RSVP=TRUE`, RFC 5546 3.2.2): every line, when
+/// the list itself was not changed. The account becomes the `ORGANIZER`
+/// when there is none.
+fn write_attendees(
+    doc: &mut Doc<'_>,
+    c: usize,
+    (old, new): (&[String], &[String]),
+    (changed, ask_again): (bool, bool),
+    own: &str,
+) {
+    let has = |list: &[String], a: &str| list.iter().any(|x| x.eq_ignore_ascii_case(a));
+    let mut present: Vec<String> = Vec::new();
+    for i in doc.props(c, "ATTENDEE") {
+        let Some(p) = doc.prop(i).cloned() else {
+            continue;
+        };
+        if is_own(&p, own) {
+            continue;
+        }
+        let a = address(&p);
+        if changed && has(old, &a) && !has(new, &a) {
+            doc.set(i, Edit::Remove);
+            continue;
+        }
+        present.push(a.clone());
+        if ask_again && (!changed || has(old, &a)) {
+            let line = property_line(&with_params(
+                &p,
+                &[("PARTSTAT", "NEEDS-ACTION"), ("RSVP", "TRUE")],
+                &[],
+            ));
+            doc.set(i, Edit::Replace(line));
+        }
+    }
+    if !changed {
+        return;
+    }
+    let added: Vec<&String> = new
+        .iter()
+        .filter(|a| !has(old, a) && !has(&present, a))
+        .collect();
+    if doc.first(c, "ORGANIZER").is_none() && !new.is_empty() {
+        if let Some(at) = doc.property_slot(c) {
+            doc.insert_before(at, Written::Line(organizer_line(own)));
+        }
+    }
+    if let Some(at) = doc.property_slot(c) {
+        for a in added {
+            doc.insert_before(at, Written::Line(attendee_line(a)));
+        }
+    }
+}
+
+/// The editor fields whose change sends the attendees an update (or, for
+/// `attendees`, invitations and cancellations to the people added and
+/// removed): what saving a meeting with `attendees` already invited tells
+/// people about.
+pub const UPDATE_FIELDS: &[&str] = &[
+    "allDay",
+    "startDate",
+    "startTime",
+    "endDate",
+    "endTime",
+    "startZone",
+    "endZone",
+    "repeat",
+    "location",
+    "attendees",
+];
+
+/// Whether the change from `b` to `f` is significant (RFC 5546 2.1.4: the
+/// times, the repeat, the place): `SEQUENCE` goes up and everyone invited
+/// is sent the update.
+pub fn sends_updates(b: &EventFields, f: &EventFields) -> bool {
+    !same_times(b, f) || b.repeat != f.repeat || b.location != f.location
+}
+
+/// How many people the calendar server may tell when the event `b` (with
+/// `everyone` people invited in all, the account left out) is saved as `f`:
+/// everyone invited before (each may get an update, or a cancellation when
+/// removed) and the people added. Counted so for any change of a meeting,
+/// significant or not: whether SOGo also sends for a change that does not
+/// raise `SEQUENCE` is not known (`docs/development.md`, "Needs A Real SOGo
+/// Test"), and the sending limits must not count less than may be sent.
+pub fn people_told(b: &EventFields, f: &EventFields, everyone: usize) -> u32 {
+    let has = |list: &[String], a: &str| list.iter().any(|x| x.eq_ignore_ascii_case(a));
+    let added = f.attendees.iter().filter(|a| !has(&b.attendees, a)).count();
+    u32::try_from(everyone.saturating_add(added)).unwrap_or(u32::MAX)
+}
+
 /// A new item (`VCALENDAR` 2.0) of one event with `uid` and `fields`
-/// (normalized and checked), made at `now`.
-pub fn new_event(uid: &str, fields: &EventFields, now: i64) -> Vec<u8> {
+/// (normalized and checked), made at `now`; with attendees, `own` (the
+/// account) is its `ORGANIZER` and the calendar server sends the
+/// invitations (RFC 6638).
+pub fn new_event(uid: &str, fields: &EventFields, now: i64, own: &str) -> Vec<u8> {
     let eol = "\r\n";
     let utc = crate::dav::xml::ical_utc(now);
     let span = span_of(fields);
@@ -2928,6 +3310,10 @@ pub fn new_event(uid: &str, fields: &EventFields, now: i64) -> Vec<u8> {
         "TRANSP:{}",
         if fields.free { "TRANSPARENT" } else { "OPAQUE" }
     ));
+    if !fields.attendees.is_empty() {
+        lines.push(organizer_line(own));
+        lines.extend(fields.attendees.iter().map(|a| attendee_line(a)));
+    }
     if let Some(before) = fields.reminder {
         lines.extend(alarm_lines(before));
     }

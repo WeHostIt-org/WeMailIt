@@ -530,6 +530,16 @@ pub(crate) fn calendar_query(start: &str, end: &str) -> Vec<u8> {
     .into_bytes()
 }
 
+/// A `calendar-query` REPORT body for the events with `UID` `uid` (an
+/// exact match), asking for the `ETag` and the item data.
+pub(crate) fn uid_query(uid: &str) -> Vec<u8> {
+    format!(
+        r#"<?xml version="1.0" encoding="utf-8"?><c:calendar-query {DECLARATIONS}><d:prop><d:getetag/><c:calendar-data/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VEVENT"><c:prop-filter name="UID"><c:text-match collation="i;octet">{}</c:text-match></c:prop-filter></c:comp-filter></c:comp-filter></c:filter></c:calendar-query>"#,
+        escape(uid)
+    )
+    .into_bytes()
+}
+
 /// `unix` seconds as an `iCalendar` UTC date-time (`YYYYMMDDTHHMMSSZ`).
 pub(crate) fn ical_utc(unix: i64) -> String {
     let days = unix.div_euclid(86_400);

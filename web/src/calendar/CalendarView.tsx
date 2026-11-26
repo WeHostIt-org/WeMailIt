@@ -14,11 +14,13 @@ import { createPortal } from "react-dom";
 
 import {
   ApiError,
+  type AnswerChoice,
   type CalendarSettingsWire,
   type CalendarSyncWire,
   type CalendarWire,
   type EventEditorWire,
   type EventFieldsWire,
+  type EventRangeRequest,
   type EventRangeWire,
   type EventWire,
   type OccurrenceWire,
@@ -29,9 +31,11 @@ import {
   NoticeDialog,
   RecentlyDeletedDialog,
   RepeatQuestion,
+  type DeleteMeeting,
   type WritableCalendar,
 } from "./CalendarWrite.tsx";
 import { writeErrorText } from "./writeHelpers.ts";
+import { replyStateOf, replyText } from "./meetingWords.ts";
 import { defaultStart, knownZone, newEventFields, occurrenceNumber } from "./eventEdit.ts";
 import { realOf, shownDate, shownOccurrences } from "./shownZone.ts";
 import { isTauri } from "../engine.ts";
@@ -50,6 +54,7 @@ import {
   fromDayKey,
   hour12Of,
   inAllDayRow,
+  isDeclined,
   isPartial,
   longDate,
   OPEN_AT_HOUR,
@@ -106,6 +111,8 @@ export const GIVE_UP_MS = 5 * 60_000;
 /** Where the last view is remembered (a convenience of this browser only). */
 export const VIEW_KEY = "wemailit.calendar.view";
 export const PHONE_VIEW_KEY = "wemailit.calendar.phoneView";
+/** Round three: Show Declined Meetings ("on" or "off"), remembered on this device. */
+export const DECLINED_KEY = "wemailit.calendar.showDeclined";
 
 export interface CalendarViewProps {
   client: CalendarClient;
@@ -185,7 +192,7 @@ interface Open {
 /** Round two: where making, changing or deleting an event stands. */
 type WriteStep =
   /** "Change (or Delete) A Repeating Event": this day or the series. */
-  | { kind: "ask"; action: "change" | "delete"; occ: OccurrenceWire }
+  | { kind: "ask"; action: "change" | "delete"; occ: OccurrenceWire; attendees?: number }
   /** The editor: an event read for editing, or a new one (`editor` null). */
   | {
       kind: "edit";
@@ -195,7 +202,14 @@ type WriteStep =
       n: number;
     }
   /** "Delete X?" for an event that does not repeat. */
-  | { kind: "delete"; occ: OccurrenceWire; editor: EventEditorWire }
+  | {
+      kind: "delete";
+      occ: OccurrenceWire;
+      /** Null: an invitation (deleted by the details' id and revision, as a whole). */
+      editor: EventEditorWire | null;
+      direct?: { eventId: string; revision: string; calendarName: string };
+      meeting: DeleteMeeting | null;
+    }
   | { kind: "notice"; title: string; text: string }
   | { kind: "deleted" };
 
@@ -266,10 +280,14 @@ function useEvents(
   rev: { n: number; byItself: boolean },
   /** The zone shown when it is not this device's: the range's days are its days. */
   shown: string | null = null,
+  /** Round three: declined meetings too (Show Declined Meetings). */
+  showDeclined = false,
 ): Events & { loading: boolean } {
   const from = range ? realOf(range.from, shown) : 0;
   const to = range ? realOf(range.to, shown) : 0;
-  const rangeKey = range ? `${String(from)}-${String(to)}-${zone}` : "";
+  const rangeKey = range
+    ? `${String(from)}-${String(to)}-${zone}${showDeclined ? "-declined" : ""}`
+    : "";
   const [state, setState] = useState<Events>({ rangeKey: "", data: null, error: null });
   const [answered, setAnswered] = useState("");
   const wanted = useRef("");
@@ -278,7 +296,14 @@ function useEvents(
   useEffect(() => {
     if (!rangeKey) return;
     wanted.current = reqKey;
-    client.events({ from, to, timeZone: zone }, byItself ? { byItself: true } : undefined).then(
+    // `showDeclined` is sent only when on (older servers do not know it).
+    const request: EventRangeRequest & { showDeclined?: boolean } = {
+      from,
+      to,
+      timeZone: zone,
+      ...(showDeclined ? { showDeclined: true } : {}),
+    };
+    client.events(request, byItself ? { byItself: true } : undefined).then(
       (data) => {
         if (wanted.current !== reqKey) return;
         setState({ rangeKey, data, error: null });
@@ -294,7 +319,7 @@ function useEvents(
         setAnswered(reqKey);
       },
     );
-  }, [client, rangeKey, reqKey, from, to, zone, byItself]);
+  }, [client, rangeKey, reqKey, from, to, zone, byItself, showDeclined]);
   const mine = state.rangeKey === rangeKey;
   return {
     rangeKey,
@@ -414,6 +439,13 @@ export function CalendarView({
   const [anchor, setAnchorState] = useState<Date>(() => fromDayKey(memory.anchor) ?? today);
   const [miniMonth, setMiniMonth] = useState<Date>(anchor);
   const [rev, setRev] = useState({ n: 0, byItself: false });
+  const [showDeclined, setShowDeclinedState] = useState(
+    () => stored(DECLINED_KEY, ["on", "off"] as const, "off") === "on",
+  );
+  const setShowDeclined = (on: boolean) => {
+    setShowDeclinedState(on);
+    store(DECLINED_KEY, on ? "on" : "off");
+  };
   const [open, setOpenState] = useState<Open | null>(memory.open);
   const [details, setDetails] = useState<{
     id: string;
@@ -832,7 +864,7 @@ export function CalendarView({
     [current, anchor, weekStart, workDays],
   );
   const anyCalendars = calendars.length > 0;
-  const events = useEvents(client, anyCalendars ? range : null, zone, rev, shown);
+  const events = useEvents(client, anyCalendars ? range : null, zone, rev, shown, showDeclined);
   // The server is busy with other range questions (429): what is shown stays, and the
   // days are asked for again a little later (by itself).
   const rangeError = events.error;
@@ -846,14 +878,17 @@ export function CalendarView({
     };
   }, [rangeError, visible]);
 
-  // A calendar unticked leaves at once, before the days are read again.
+  // A calendar unticked leaves at once, before the days are read again; so does a declined
+  // meeting while Show Declined Meetings is off.
   const occs = useMemo(
     () =>
       shownOccurrences(
-        (events.data?.occurrences ?? []).filter((o) => cals.get(o.calendarId)?.cal.shown !== false),
+        (events.data?.occurrences ?? []).filter(
+          (o) => cals.get(o.calendarId)?.cal.shown !== false && (showDeclined || !isDeclined(o)),
+        ),
         shown,
       ),
-    [events.data, cals, shown],
+    [events.data, cals, shown, showDeclined],
   );
 
   // The month picker's dots: from the range shown when it covers the picker's month,
@@ -866,6 +901,7 @@ export function CalendarView({
     zone,
     rev,
     shown,
+    showDeclined,
   );
   const busyDays = useMemo(() => {
     const data = miniCovered ? events.data : miniEvents.data;
@@ -1010,7 +1046,12 @@ export function CalendarView({
 
   const [writeStep, setStep] = useState<WriteStep | null>(null);
   const [stepBusy, setStepBusy] = useState(false);
-  const [toast, setToast] = useState<{ text: string; deleted: boolean } | null>(null);
+  const [toast, setToast] = useState<{
+    text: string;
+    deleted: boolean;
+    /** Round three: Undo of a decline (or Show Declined Meetings). */
+    undo?: { label: string; run: () => void } | undefined;
+  } | null>(null);
   const [draft, setDraftState] = useState<string | null>(null);
   const setDraft = useCallback((name: string | null) => {
     setDraftState(name);
@@ -1048,9 +1089,9 @@ export function CalendarView({
   const reload = () => {
     setRev((r) => ({ n: r.n + 1, byItself: false }));
   };
-  const say = (text: string, deleted = false) => {
+  const say = (text: string, deleted = false, undo?: { label: string; run: () => void }) => {
     setLive(text);
-    setToast({ text, deleted });
+    setToast({ text, deleted, undo });
   };
 
   /** The editor of `occ`: the series (`series`) or this day only. */
@@ -1133,7 +1174,30 @@ export function CalendarView({
     }
     setStep({ kind: "ask", action: "change", occ });
   };
-  const startDelete = async (occ: OccurrenceWire) => {
+  const startDelete = async (occ: OccurrenceWire, event: EventWire | null) => {
+    const role = roleOf(event);
+    // An invitation is deleted as a whole (one day of it cannot be), with "Tell The
+    // Organizer I Decline"; the editor (only the organizer's) is not needed.
+    if (role === "attendee" && event) {
+      setStep({
+        kind: "delete",
+        occ,
+        editor: null,
+        direct: {
+          eventId: event.id,
+          revision: event.revision ?? "",
+          calendarName: clean(event.calendarName),
+        },
+        meeting: {
+          role: "attendee",
+          organizer: organizerWho(event),
+          answer: event.myAnswer ?? null,
+        },
+      });
+      return;
+    }
+    const attendees = role === "organizer" && event ? attendeeCount(event) : 0;
+    const meeting: DeleteMeeting | null = attendees > 0 ? { role: "organizer", attendees } : null;
     let lone: EventEditorWire | null = null;
     if (occ.changed) {
       setStepBusy(true);
@@ -1147,7 +1211,7 @@ export function CalendarView({
       }
     }
     if (repeating(occ) && !lone) {
-      setStep({ kind: "ask", action: "delete", occ });
+      setStep({ kind: "ask", action: "delete", occ, attendees });
       return;
     }
     setStepBusy(true);
@@ -1159,7 +1223,7 @@ export function CalendarView({
           title: "This Event Cannot Be Deleted Here",
           text: editor.reason ?? "WeMailIt cannot delete this event.",
         });
-      else setStep({ kind: "delete", occ, editor });
+      else setStep({ kind: "delete", occ, editor, meeting });
     } catch (e) {
       failed("The Event Cannot Be Deleted", e);
     } finally {
@@ -1170,36 +1234,51 @@ export function CalendarView({
     occ: OccurrenceWire,
     series: boolean,
     known: EventEditorWire | null,
+    tell = true,
+    /** An invitation or a cancelled event: deleted as a whole by the details' version. */
+    direct: { eventId: string; revision: string } | null = null,
+    /** What the toast adds (who was told). */
+    told = "",
   ): Promise<void> => {
     if (!writer) return;
     setStepBusy(true);
     const name = clean(occ.summary) || "No Title";
     try {
-      const editor = known ?? (await editorFor(occ, series));
-      if (!editor.editable) {
-        setStep({
-          kind: "notice",
-          title: "This Event Cannot Be Deleted Here",
-          text: editor.reason ?? "WeMailIt cannot delete this event.",
-        });
-        return;
+      let target: { eventId: string; revision: string };
+      let oneDay = false;
+      let n: number | null = null;
+      if (direct) target = direct;
+      else {
+        const editor = known ?? (await editorFor(occ, series));
+        if (!editor.editable) {
+          setStep({
+            kind: "notice",
+            title: "This Event Cannot Be Deleted Here",
+            text: editor.reason ?? "WeMailIt cannot delete this event.",
+          });
+          return;
+        }
+        target = { eventId: editor.eventId, revision: editor.revision ?? "" };
+        oneDay = repeating(occ) && !series;
+        n = occurrenceNumber(occ);
       }
-      const oneDay = repeating(occ) && !series;
-      const n = occurrenceNumber(occ);
-      const result = await writer.deleteEvent(editor.eventId, {
+      const result = await writer.deleteEvent(target.eventId, {
         occurrence: oneDay && !occ.changed ? n : null,
         series: !oneDay,
-        revision: editor.revision ?? "",
+        revision: target.revision,
+        tell,
       });
       reload();
       if (result.outcome === "deleted") {
         setStep(null);
+        setRemoveAsk(null);
         if (open?.occ.eventId === occ.eventId || (series && open?.occ.key === occ.key))
           setOpen(null);
         say(
-          oneDay
+          (oneDay
             ? `Deleted “${name}” on ${longDate(new Date(occ.start * 1000))} from its series.`
-            : `Deleted “${name}”. WeMailIt keeps a copy for 30 days under Recently Deleted.`,
+            : `Deleted “${name}”. WeMailIt keeps a copy for 30 days under Recently Deleted.`) +
+            told,
           !oneDay,
         );
       } else if (result.outcome === "changed")
@@ -1233,6 +1312,81 @@ export function CalendarView({
       setStepBusy(false);
     }
   };
+  // ---------------------------------------------------------------- round three: answers
+
+  const [answering, setAnswering] = useState(false);
+  /** The occurrence (key) whose Remove From Calendar is being asked about. */
+  const [removeAsk, setRemoveAsk] = useState<string | null>(null);
+  const answerEvent = async (
+    occ: OccurrenceWire,
+    event: EventWire,
+    answer: AnswerChoice,
+    /** Undo of a decline: the event is read again first (the decline changed its version). */
+    fresh = false,
+  ) => {
+    if (!writer) return;
+    const name = clean(event.summary) || "No Title";
+    const before = event.myAnswer ?? null;
+    setAnswering(true);
+    try {
+      const revision = fresh
+        ? ((await client.event(event.id)).revision ?? "")
+        : (event.revision ?? "");
+      const result = await writer.answerEvent(event.id, { answer, revision, sendReply: true });
+      reload();
+      if (result.outcome === "saved") {
+        // A declined invitation leaves the calendar views (unless declined ones are shown).
+        const hidden = answer === "declined" && !showDeclined;
+        if (hidden && open?.occ.key === occ.key) setOpen(null);
+        const what =
+          answer === "accepted"
+            ? `You accepted “${name}”.`
+            : answer === "tentative"
+              ? `You answered Tentative to “${name}”.`
+              : `You declined “${name}”${hidden ? "; it is no longer shown" : ""}.`;
+        const reply = replyText(replyStateOf(result, event.repliesBy), organizerWho(event));
+        // Undo a decline: answer as before; with no earlier answer, show the declined ones
+        // so it can be answered again.
+        const undo =
+          answer !== "declined"
+            ? undefined
+            : before === "accepted" || before === "tentative"
+              ? {
+                  label: "Undo",
+                  run: () => {
+                    void answerEvent(occ, event, before, true);
+                  },
+                }
+              : hidden
+                ? {
+                    label: "Show Declined Meetings",
+                    run: () => {
+                      setShowDeclined(true);
+                    },
+                  }
+                : undefined;
+        say(`${what} ${reply}`, false, undo);
+      } else if (result.outcome === "changed")
+        setStep({
+          kind: "notice",
+          title: `${name} Was Changed Elsewhere`,
+          text: "It was changed on the mail server after you opened it, so your answer was not saved and nothing was sent. Look at it again, then answer.",
+        });
+      else {
+        setOpen(null);
+        setStep({
+          kind: "notice",
+          title: `${name} Is Already Gone`,
+          text: "It had already been removed on the mail server. Nothing was sent.",
+        });
+      }
+    } catch (e) {
+      failed("Your Answer Was Not Saved", e);
+    } finally {
+      setAnswering(false);
+    }
+  };
+
   const newEvent = (day?: Date) => {
     if (!writer || writable.length === 0) return;
     const newZone = settings?.timeZone ?? zone;
@@ -1529,6 +1683,20 @@ export function CalendarView({
         onShown={setShown}
         idBase={idBase}
       />
+      {anyCalendars && (
+        // Round three: meetings you declined are hidden; this shows them again (struck
+        // through), so one declined by mistake can be found and answered again.
+        <label className="check cal-declined">
+          <input
+            type="checkbox"
+            checked={showDeclined}
+            onChange={(e) => {
+              setShowDeclined(e.target.checked);
+            }}
+          />
+          <span>Show Declined Meetings</span>
+        </label>
+      )}
       {writer && found && anyCalendars && (
         <button
           type="button"
@@ -1870,7 +2038,10 @@ export function CalendarView({
     );
   })();
 
-  const why = openOcc ? notChangeable(openOcc, shownDetails?.event ?? null, online) : null;
+  const detEvent = shownDetails?.event ?? null;
+  const why = openOcc ? notChangeable(openOcc, detEvent, online) : null;
+  const deleteWhy = openOcc ? notDeletable(openOcc, detEvent, online) : null;
+  const cancelled = openOcc ? (detEvent?.status ?? openOcc.status) === "cancelled" : false;
   const actions =
     openOcc && writer ? (
       <div className="det-acts">
@@ -1886,18 +2057,20 @@ export function CalendarView({
           <Icon name="pen" size="sm" />
           Edit
         </button>
-        <button
-          type="button"
-          className="btn btn-secondary"
-          disabled={why !== null || stepBusy}
-          aria-describedby={why ? `${headingId}-why` : undefined}
-          onClick={() => {
-            void startDelete(openOcc);
-          }}
-        >
-          <Icon name="trash" size="sm" />
-          Delete
-        </button>
+        {!cancelled && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={deleteWhy !== null || stepBusy}
+            aria-describedby={deleteWhy ? `${headingId}-why` : undefined}
+            onClick={() => {
+              void startDelete(openOcc, detEvent);
+            }}
+          >
+            <Icon name="trash" size="sm" />
+            Delete
+          </button>
+        )}
         {why && (
           <p className="help" id={`${headingId}-why`}>
             {why}
@@ -1920,6 +2093,42 @@ export function CalendarView({
       onClose={closeEvent}
       labelId={headingId}
       actions={actions}
+      answer={
+        writer && detEvent && roleOf(detEvent) === "attendee" && !cancelled && !detEvent.readOnly
+          ? {
+              value: detEvent.myAnswer ?? null,
+              busy: answering,
+              disabled: online ? null : "Answering needs a connection.",
+              onAnswer: (a) => {
+                void answerEvent(openOcc, detEvent, a);
+              },
+            }
+          : null
+      }
+      remove={
+        writer && detEvent && cancelled && !detEvent.readOnly && online
+          ? {
+              asking: removeAsk === openOcc.key,
+              busy: stepBusy,
+              onAsk: () => {
+                setRemoveAsk(openOcc.key);
+              },
+              onNo: () => {
+                setRemoveAsk(null);
+              },
+              onYes: () => {
+                void doDelete(
+                  openOcc,
+                  true,
+                  null,
+                  false,
+                  { eventId: detEvent.id, revision: detEvent.revision ?? "" },
+                  " Nobody was told.",
+                );
+              },
+            }
+          : null
+      }
     />
   ) : null;
 
@@ -1937,26 +2146,50 @@ export function CalendarView({
           name={clean(writeStep.occ.summary)}
           calendarName={calName(writeStep.occ.calendarId)}
           changedDay={writeStep.occ.changed}
+          attendees={writeStep.action === "delete" ? (writeStep.attendees ?? 0) : 0}
           busy={stepBusy}
           onCancel={() => {
             setStep(null);
           }}
-          onChoose={(series) => {
+          onChoose={(series, tell) => {
             if (writeStep.action === "change") void openEditor(writeStep.occ, series);
-            else void doDelete(writeStep.occ, series, null);
+            else
+              void doDelete(
+                writeStep.occ,
+                series,
+                null,
+                tell,
+                null,
+                (writeStep.attendees ?? 0) > 0 && tell ? " The attendees are told." : "",
+              );
           }}
         />
       )}
       {writeStep?.kind === "delete" && (
         <DeleteEventDialog
           name={clean(writeStep.occ.summary)}
-          calendarName={clean(writeStep.editor.calendarName)}
+          calendarName={
+            writeStep.direct?.calendarName ?? clean(writeStep.editor?.calendarName ?? "")
+          }
+          meeting={writeStep.meeting}
           busy={stepBusy}
           onCancel={() => {
             setStep(null);
           }}
-          onDelete={() => {
-            void doDelete(writeStep.occ, true, writeStep.editor);
+          onDelete={(tell) => {
+            const m = writeStep.meeting;
+            void doDelete(
+              writeStep.occ,
+              true,
+              writeStep.editor,
+              tell,
+              writeStep.direct ?? null,
+              !tell || !m
+                ? ""
+                : m.role === "attendee"
+                  ? " A decline is sent to the organizer."
+                  : " The attendees are told.",
+            );
           }}
         />
       )}
@@ -2016,6 +2249,20 @@ export function CalendarView({
               }}
             >
               Recently Deleted
+            </button>
+          )}
+          {toast.undo && (
+            <button
+              type="button"
+              className="link-btn"
+              disabled={answering}
+              onClick={() => {
+                const undo = toast.undo;
+                setToast(null);
+                undo?.run();
+              }}
+            >
+              {toast.undo.label}
             </button>
           )}
           <button
@@ -2209,11 +2456,49 @@ function notChangeable(
   if (event?.readOnly ?? occ.readOnly)
     return "This calendar is read-only for this account: changes come from its owner.";
   if ((event?.status ?? occ.status) === "cancelled") return "A cancelled event cannot be changed.";
-  if (event && (event.attendees.length > 0 || (event.organizer && !event.organizer.you)))
-    return "This is a meeting with other people. Changing or deleting it means telling them, which WeMailIt does not do yet; change it in SOGo for now.";
+  if (roleOf(event) === "attendee")
+    return "Only the organizer can change this event. You can change your answer.";
   if (event?.ruleUnsupported ?? occ.ruleUnsupported)
     return "WeMailIt cannot work out how this event repeats, so it does not change it.";
   return null;
+}
+
+/** Why the open event cannot be deleted here, or null (an invitation can be). */
+function notDeletable(
+  occ: OccurrenceWire,
+  event: EventWire | null,
+  online: boolean,
+): string | null {
+  if (!online) return "Changes need a connection.";
+  if (event?.readOnly ?? occ.readOnly)
+    return "This calendar is read-only for this account: changes come from its owner.";
+  // An invitation is deleted as a whole, whatever its rule.
+  if (roleOf(event) === "attendee") return null;
+  if (event?.ruleUnsupported ?? occ.ruleUnsupported)
+    return "WeMailIt cannot work out how this event repeats, so it does not change it.";
+  return null;
+}
+
+/**
+ * Round three: what you are to `event` (from older servers without `role`: someone
+ * else's organizer makes it an invitation).
+ */
+function roleOf(event: EventWire | null): "none" | "organizer" | "attendee" {
+  if (!event) return "none";
+  if (event.role) return event.role;
+  if (event.organizer && !event.organizer.you) return "attendee";
+  return event.attendees.some((a) => !a.you) ? "organizer" : "none";
+}
+
+/** The people your meeting invites (you not counted). */
+function attendeeCount(event: EventWire): number {
+  return event.attendees.filter((a) => !a.you).length + event.attendeesMore;
+}
+
+/** The organizer's name (or address) as text. */
+function organizerWho(event: EventWire): string {
+  const o = event.organizer;
+  return (o ? clean(o.name) || clean(o.address) : "") || "the organizer";
 }
 
 function spanText(range: Range): string {

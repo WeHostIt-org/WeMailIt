@@ -173,6 +173,16 @@ const MAIL: &[(&str, &str)] = &[
     ("PUT", "/mail/calendar-settings"),
     ("GET", "/mail/calendars/reminders"),
     ("POST", "/mail/calendars/reminders/state"),
+    // Calendars, round three: meetings. Reading an invitation in a mail never
+    // changes, adds or sends anything; every answer, update and removal is
+    // the person's own request, only to the organizer, through the normal
+    // send path and its limits, only for the same event in their own
+    // calendar.
+    ("POST", "/mail/calendars/events/{eventId}/answer"),
+    ("GET", "/mail/messages/{messageId}/invitation"),
+    ("POST", "/mail/messages/{messageId}/invitation/answer"),
+    ("POST", "/mail/messages/{messageId}/invitation/update"),
+    ("POST", "/mail/messages/{messageId}/invitation/remove"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second

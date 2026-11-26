@@ -41,6 +41,10 @@ pub(crate) struct FoundCollection {
     pub sync_token: Option<String>,
     pub components: Vec<String>,
     pub read_only: bool,
+    /// Someone else's, shared with the account: its `DAV:owner` (RFC 3744)
+    /// is a principal other than the account's own. A collection that names
+    /// no owner is taken as the account's own.
+    pub shared: bool,
     /// The server offers `sync-collection` for it (a `sync-token`, or the
     /// report in `supported-report-set`).
     pub sync_supported: bool,
@@ -60,6 +64,7 @@ impl FoundCollection {
             sync_token: None,
             components: vec!["VEVENT".into()],
             read_only: false,
+            shared: false,
             sync_supported: true,
         }
     }
@@ -86,6 +91,7 @@ fn collection_props(kind: DavKind) -> Vec<PropName> {
         ("d", "sync-token"),
         ("d", "current-user-privilege-set"),
         ("d", "supported-report-set"),
+        ("d", "owner"),
         ("cs", "getctag"),
     ];
     if kind == DavKind::Calendar {
@@ -183,7 +189,7 @@ async fn from_root(
     };
     let response = session
         .send(DavRequest::propfind(
-            principal,
+            principal.clone(),
             "0",
             xml::propfind(&[home_set]),
             MAX_SMALL_BYTES,
@@ -246,9 +252,16 @@ async fn from_root(
                 if same_path(&key, &home_key) {
                     continue;
                 }
-                let Some(found) = collection(kind, entry, url.path(), &key, home.path()) else {
+                let Some(mut found) = collection(kind, entry, url.path(), &key, home.path()) else {
                     continue;
                 };
+                // Someone else's: an owner that is not the account's own
+                // principal.
+                found.shared = entry
+                    .prop(Ns::Dav, "owner")
+                    .and_then(|o| o.child(Ns::Dav, "href"))
+                    .and_then(|h| session.endpoint().resolve(&answered, h.trimmed()))
+                    .is_some_and(|o| !same_path(&path_key(o.path()), &path_key(principal.path())));
                 if !is_inside(&key, &home_key) {
                     skipped += 1;
                     continue;
@@ -317,6 +330,7 @@ fn collection(
         sync_token,
         components,
         read_only: read_only(entry),
+        shared: false,
     })
 }
 

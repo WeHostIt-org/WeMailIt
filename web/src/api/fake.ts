@@ -16,7 +16,7 @@
 import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
-import { FakeCalendar } from "./fakeCalendar.ts";
+import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
@@ -1665,7 +1665,14 @@ export class FakeServer implements ApiClients {
         passwordChangedAt: null,
         twoStep: freshTwoStep(),
       });
-    if (!this.mailboxes.has(email)) this.mailboxes.set(email, fakeMailbox(email));
+    if (!this.mailboxes.has(email)) {
+      const box = fakeMailbox(email);
+      if (this.calendar.withInvitations) {
+        box.conversations.push(...invitationConversations(email));
+        this.calendar.seedInvitations(email);
+      }
+      this.mailboxes.set(email, box);
+    }
     return this.afterPassword(email, "standard", "mailbox_login");
   }
 
@@ -3588,6 +3595,23 @@ export class FakeServer implements ApiClients {
       box ? box.account.id : null,
     );
     if (contacts) return contacts;
+    if (parts[0] === "messages" && parts[2] === "invitation" && parts.length <= 4) {
+      if (session.method === "single_sign_on")
+        return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
+      const conv = box?.synced
+        ? box.conversations.find((c) => c.messages.some((m) => m.meta.id === id))
+        : undefined;
+      const folderRole = conv ? box?.folders.find((f) => f.id === conv.folderId)?.role : null;
+      return this.calendar.invitationRoute(
+        method,
+        parts[3] ?? null,
+        id,
+        conv !== undefined,
+        folderRole === "junk",
+        body,
+        session.email,
+      );
+    }
     const calendar = this.calendar.route(
       method,
       parts,
@@ -3875,6 +3899,50 @@ function sendOutcomeUnknown(): Answer {
     "send_outcome_unknown",
     "The connection to the mail server broke after the message was handed over, so it may have been sent.",
   );
+}
+
+/** Round three: the fictional invitation messages (opt-in, `calendar.withInvitations`). */
+function invitationConversations(email: string): FakeMailbox["conversations"] {
+  const me = { name: FAKE_MAILBOX.name, address: email };
+  const at = 1_799_990_000;
+  return fakeInvitationMail().map((m, i) => {
+    const folderId = m.junk ? "f5" : "f1";
+    const date = at + 1200 + i * 60;
+    return {
+      folderId,
+      summary: {
+        id: m.conversationId,
+        subject: m.subject,
+        participants: [m.from, me],
+        messageCount: 1,
+        unreadCount: 1,
+        flagged: false,
+        hasAttachments: false,
+        latestDate: date,
+        snippet: m.text.slice(0, 80),
+      },
+      messages: [
+        {
+          meta: {
+            id: m.messageId,
+            folderId,
+            date,
+            subject: m.subject,
+            from: [m.from],
+            to: [me],
+            cc: [],
+            flags: { seen: false, answered: false, flagged: false, draft: false },
+            hasAttachments: false,
+            // As the server: the message's structure shows a `text/calendar` part.
+            hasInvitation: true,
+            snippet: m.text.slice(0, 80),
+            size: 1200,
+          },
+          body: { messageId: m.messageId, text: m.text, hasHtml: false, attachments: [] },
+        },
+      ],
+    };
+  });
 }
 
 /** Fictional mail for `FAKE_MAILBOX`. Bodies are text; one message is HTML only. */

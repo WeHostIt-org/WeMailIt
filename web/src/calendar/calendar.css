@@ -1382,6 +1382,19 @@ button.tg-dh:hover {
   margin: var(--space-4) var(--space-4) var(--space-6);
 }
 
+/* Round three: Show Declined Meetings, under the calendars (a show/hide box like theirs). */
+.cal-declined {
+  align-items: center;
+  min-height: var(--control-h);
+  margin: var(--space-4) var(--space-0) var(--space-0);
+  padding: var(--folder-pad-y) var(--space-4);
+  font-size: var(--font-size-sm);
+}
+
+.cal-declined input {
+  margin-top: var(--space-0);
+}
+
 /* The note after a save or a delete. */
 .cal-toast {
   position: fixed;
@@ -1746,4 +1759,177 @@ button.tg-dh:hover {
   .calendar * {
     transition: none;
   }
+}
+
+/* ---------- Round three: attendees in the editor ---------- */
+.ev-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+  padding: var(--space-2) var(--space-4);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+}
+
+.ev-chips:focus-within {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--space-0);
+}
+
+.ev-chips.bad {
+  border-color: var(--color-danger);
+}
+
+.ev-chips.off {
+  background: var(--color-surface-sunken);
+}
+
+.ev-chip-list {
+  display: contents;
+  list-style: none;
+}
+
+.ev-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  height: var(--chip-h);
+  padding: var(--space-0) var(--space-1) var(--space-0) var(--space-4);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-sm);
+}
+
+.ev-chips.off .ev-chip {
+  padding-right: var(--space-4);
+}
+
+.ev-chip-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ev-chip.bad {
+  border-color: var(--color-danger);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.ev-chip-x {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--chip-x);
+  height: var(--chip-x);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-muted);
+}
+
+.ev-chip-x:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-danger);
+}
+
+.ev-chip-input {
+  flex: 1;
+  min-width: var(--chip-input-min);
+  height: var(--chip-h);
+  border: var(--space-0);
+  outline: none;
+  background: none;
+  color: var(--color-text);
+  font-size: var(--font-size-sm);
+}
+
+.ev-chip-input::placeholder {
+  color: var(--color-text-faint);
+}
+
+/* ---------- Round three: "Tell …" in the delete questions ---------- */
+.ev-tell {
+  display: grid;
+  gap: var(--space-2);
+  margin-top: var(--space-6);
+}
+
+.ev-tell .help {
+  margin: var(--space-0);
+  padding-left: var(--space-9);
+}
+
+/* ---------- Round three: your answer, and Remove From Calendar ---------- */
+.det-answer {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-5) var(--space-6);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+
+.det-answer .q {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.det-answer .help {
+  margin: var(--space-0);
+}
+
+.answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.answer .btn[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* The phone: the answer is a bar at the bottom of the details. */
+.det-answer--bar {
+  position: sticky;
+  bottom: var(--space-0);
+  margin-top: auto;
+  padding: var(--space-4) var(--gutter-touch);
+  border-top: var(--border-width) solid var(--color-border);
+  border-radius: var(--space-0);
+  background: var(--color-surface);
+}
+
+.det-answer--bar .answer {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.det-answer--bar .answer .btn {
+  justify-content: center;
+  min-height: var(--touch-min);
+  padding: var(--space-0) var(--space-3);
+}
+
+.det-confirm {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-danger);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.det-confirm .acts-row,
+.det-body .callout .acts-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-3);
 }

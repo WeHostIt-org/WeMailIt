@@ -101,6 +101,8 @@ pub(crate) struct Logged {
     /// `If-Match` and `If-None-Match` of a change.
     pub if_match: Option<String>,
     pub if_none_match: Option<String>,
+    /// `Schedule-Reply` of a delete (RFC 6638).
+    pub schedule_reply: Option<String>,
 }
 
 /// One calendar or address book.
@@ -120,6 +122,8 @@ pub(crate) struct FakeCollection {
     pub extra_members: Vec<String>,
     /// Only `read` in the privileges.
     pub read_only: bool,
+    /// Its `DAV:owner` principal, when given (another's: shared).
+    pub owner: Option<String>,
 }
 
 impl FakeCollection {
@@ -270,6 +274,7 @@ impl FakeDav {
                 version: 1,
                 extra_members: Vec::new(),
                 read_only: false,
+                owner: None,
             });
         });
         path
@@ -451,6 +456,7 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
         body: String::from_utf8_lossy(&request.body).into_owned(),
         if_match: request.header("if-match").map(str::to_owned),
         if_none_match: request.header("if-none-match").map(str::to_owned),
+        schedule_reply: request.header("schedule-reply").map(str::to_owned),
     });
     if let Some(canned) = s
         .canned
@@ -497,6 +503,8 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
             };
             if body.contains("sync-collection") {
                 sync_collection(&s, &c, &body)
+            } else if body.contains("calendar-query") && body.contains("name=\"UID\"") {
+                uid_query(&c, &body)
             } else if body.contains("multiget") {
                 if !s.multiget {
                     return Canned::status(501);
@@ -687,6 +695,9 @@ fn home(s: &DavState, kind: DavKind) -> Canned {
             "<D:current-user-privilege-set><D:privilege><D:read/></D:privilege>\
              <D:privilege><D:write/></D:privilege></D:current-user-privilege-set>"
         });
+        if let Some(owner) = &c.owner {
+            props.push_str(&format!("<D:owner><D:href>{owner}</D:href></D:owner>"));
+        }
         out.push_str(&ok(&c.path, &props));
     }
     multistatus(&out, &s.extra_home_members.concat())
@@ -833,6 +844,26 @@ fn sync_collection(s: &DavState, c: &FakeCollection, body: &str) -> Canned {
             c.extra_members.concat(),
         ),
     )
+}
+
+/// A `calendar-query` for one `UID`: the members holding it, with their
+/// data.
+fn uid_query(c: &FakeCollection, body: &str) -> Canned {
+    let uid = between(body, "text-match", "</")
+        .first()
+        .and_then(|t| t.split_once('>'))
+        .map_or_else(String::new, |(_, v)| {
+            v.replace("&amp;", "&")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+        });
+    let hrefs: Vec<String> = c
+        .items
+        .iter()
+        .filter(|(_, (_, b))| String::from_utf8_lossy(b).contains(&format!("UID:{uid}\r\n")))
+        .map(|(name, _)| format!("{}{name}", c.path))
+        .collect();
+    multiget(c, &hrefs)
 }
 
 fn multiget(c: &FakeCollection, hrefs: &[String]) -> Canned {

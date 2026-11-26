@@ -722,6 +722,36 @@ ALTER TABLE contact_members ADD COLUMN name TEXT;
 
 INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
 ",
+    // 17: meetings (`crate::calendar`, round three). The index rows now
+    //    hold a meeting's organizer and each invited person's answer
+    //    (`Indexed`), and invitations in mail find an event by its key
+    //    across calendars (`calendar_events_key`). The stored items are
+    //    indexed again from their stored text when the store opens
+    //    (`calendar_reindex` in `meta`, `Store::reindex_calendar`): rows
+    //    keep their ids, so reminder states stay; nothing is downloaded
+    //    again.
+    r"
+CREATE INDEX calendar_events_key ON calendar_events (event_key);
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('calendar_reindex', '1');
+",
+    // 18: meetings, the fixes of round three. A collection knows whether
+    //    it is someone else's, shared with the account (`shared`: its
+    //    `DAV:owner` is another principal; set at the next discovery,
+    //    unknown ones read as the account's own until then), so the
+    //    account's own copy of a meeting is looked for only in its own
+    //    calendars. The index rows keep the answers of every person
+    //    invited, not only the first hundred (`Indexed::more_answers`): the
+    //    stored items are indexed again when the store opens. A message
+    //    knows whether it holds a calendar part (`has_invitation`, from
+    //    `BODYSTRUCTURE` at sync; NULL for those stored before), so only
+    //    those are asked for an invitation card.
+    r"
+ALTER TABLE dav_collections ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN has_invitation INTEGER;
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('calendar_reindex', '1');
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

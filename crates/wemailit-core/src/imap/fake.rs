@@ -1052,15 +1052,31 @@ fn describe(raw: &[u8]) -> (String, String) {
         raw_header(HeaderName::MessageId),
     );
     let text = "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)";
-    let attachments = m.attachments().count();
-    let bodystructure = if attachments == 0 {
+    // A calendar part is described as what it is (inline, as servers report an
+    // invitation's `text/calendar` part); any other part as an attachment.
+    let parts: Vec<&str> = m
+        .attachments()
+        .map(|a| {
+            let calendar = a.content_type().is_some_and(|c| {
+                c.ctype().eq_ignore_ascii_case("text")
+                    && c.subtype()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("calendar"))
+            });
+            if calendar {
+                "(\"TEXT\" \"CALENDAR\" (\"CHARSET\" \"UTF-8\" \"METHOD\" \"REQUEST\") NIL NIL \
+                 \"7BIT\" 10 1 NIL NIL NIL NIL)"
+            } else {
+                "(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 10 NIL \
+                 (\"ATTACHMENT\" NIL) NIL NIL)"
+            }
+        })
+        .collect();
+    let bodystructure = if parts.is_empty() {
         text.to_owned()
     } else {
-        let att = "(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 10 NIL \
-                   (\"ATTACHMENT\" NIL) NIL NIL)";
         format!(
             "({text}{} \"MIXED\" (\"BOUNDARY\" \"b\") NIL NIL NIL)",
-            att.repeat(attachments)
+            parts.concat()
         )
     };
     (envelope, bodystructure)

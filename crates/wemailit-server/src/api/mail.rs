@@ -1837,6 +1837,11 @@ pub struct MailMessageView {
     pub flags: MailFlagsView,
     /// Has attachments.
     pub has_attachments: bool,
+    /// Holds a calendar invitation (a `text/calendar` part, as the mail
+    /// server's structure of the message says). Left out when not known yet
+    /// (a message stored before this was read): ask the invitation route.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_invitation: Option<bool>,
     /// Start of the text.
     pub snippet: Option<String>,
     /// Size in bytes.
@@ -2188,6 +2193,7 @@ pub async fn conversation(
                     draft: m.flags.draft,
                 },
                 has_attachments: m.has_attachments,
+                has_invitation: m.has_invitation,
                 snippet: m.snippet,
                 size: m.size,
             })

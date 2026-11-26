@@ -162,9 +162,11 @@ Events In The Series**.
   on its own, it is first kept under Recently Deleted (with its own time, place and
   notes), and **Put Back** brings it back as an event of its own; the question says so.
   A day that was not changed on its own is simply left out of the series.
-- A day of someone else's series that reached you on its own (an invitation to one day,
-  without the rest of the series) is changed and deleted as an event of its own: there is
-  no question about the series.
+- A day of a series that reached you on its own (without the rest of the series) is
+  treated as an event of its own: there is no question about the series. When it is
+  someone else's meeting, only the organizer can change it (see
+  [What Cannot Be Changed Here](#what-cannot-be-changed-here)); you can answer it or
+  delete it.
 - If you change **This Event Only** and that day was meanwhile changed on its own
   elsewhere in a way the open editor cannot show, **Was Changed Elsewhere** says so and
   offers only **Close The Editor** (and **Keep Editing**); open the event again to change
@@ -202,14 +204,152 @@ An event deleted elsewhere meanwhile is reported as no longer on the server.
 **Edit** and **Delete** are greyed out, with the reason, for:
 
 - events of calendars shared with you read-only;
-- **meetings** (events with other people or organized by someone else): changing them
-  means telling the others, which WeMailIt does not do yet;
-- cancelled events, and repeating events whose rule WeMailIt cannot work out;
+- cancelled events, and repeating events whose rule WeMailIt cannot work out (a
+  cancelled event can still be removed, see [Meetings](#meetings));
 - everything while you are offline.
+
+**Edit** alone is greyed out for **meetings organized by someone else**: "Only the
+organizer can change this event. You can change your answer." You can answer them and
+delete them, but only as a whole: one day of someone else's repeating meeting cannot be
+deleted on its own.
+
+The people invited cannot be changed in the editor when the meeting has more than 100
+of them, when some were invited in another program by something other than an email
+address (a group or a room), or for **This Event Only** of a series; the field says which
+of these applies.
 
 Parts of an event the editor cannot show faithfully (for example several reminders,
 or a reminder at a fixed time) are kept as they are and cannot be changed in the
 editor; the editor says which.
+
+## Meetings
+
+### Inviting People
+
+The editor has **Attendees**: type an address and press Enter, comma or Tab. You can
+also paste several addresses at once, as a mail's To line has them (`Dana Reyes
+<dana@example.com>, "Lee, Sam" <sam@example.com>`): each address becomes one entry and
+the names are left out. A wrong address is marked and blocks **Save**; one already in
+the list is ignored; your own address cannot be added (you are the organizer: the
+account of the calendar the event is in).
+
+With people in the list, **Save** says **Save And Send Invitations** for a new meeting,
+with the line "Your calendar server sends the invitations to N people when you save (the
+calendar server does this, not WeMailIt)". For a meeting you change it says **Save And
+Send Updates** only when the change is one the people invited see: the title, the
+place, the time, how it repeats, or who is invited. A change of only your own reminder,
+**Show As** or the notes says **Save**, and the line says nothing is sent for it.
+
+WeMailIt only saves the people on the event; your calendar server (SOGo on Mailcow)
+sends the invitations, the updates and the cancellations, and records the answers.
+When you move a meeting or change how it repeats, everyone is asked again (their answers
+are reset to "not answered yet").
+
+Deleting your meeting asks first, with **Tell The N Attendees It Is Cancelled** ticked:
+the calendar server sends them a cancellation. Unticked, nobody is told. Deleting one
+day of your repeating meeting always tells them. A copy is kept under Recently Deleted
+as for any event; **Put Back** saves the meeting again, so the calendar server sends the
+invitations again.
+
+### Answering
+
+A meeting someone else organized shows **Your Answer** in its details: **Accept**,
+**Tentative** and **Decline**, the one you gave pressed. The line under it says who
+sends your answer to the organizer: "Your calendar server" when the server put the
+meeting in your calendar, or "WeMailIt" when you added it from a mail. An answer is for
+the whole meeting: in a repeating meeting it is for every day of the series, also when
+you open a day that was changed on its own, and the line says so. Meetings you have not
+answered and tentative ones are drawn striped. On a phone the answer buttons are at the
+bottom of the details.
+
+The message after an answer says what happened: who sends your answer (WeMailIt, or
+your calendar server on the mail server), that none was sent, or that sending it
+**failed** (then the organizer has not been told; answer again to send it).
+
+Declined meetings are no longer shown in the calendar and do not remind you. The
+message after a decline has **Undo**, which gives your earlier answer again (or, when
+you had not answered before, **Show Declined Meetings**). **Show Declined Meetings**,
+under the calendars in the left pane, shows them again, grey and struck through, so you
+can open one and answer again; WeMailIt remembers it on this device.
+
+Deleting a meeting someone else organized (**Delete An Invitation**) asks first, with
+**Tell The Organizer I Decline** ticked. Such a meeting is always deleted whole, never
+one day of it.
+
+A cancelled meeting says **Cancelled By The Organizer** and offers **Remove From
+Calendar**, which asks first and tells nobody. A copy is kept under Recently Deleted.
+
+### Invitations In Mail
+
+A mail with an invitation (`text/calendar`) shows an invitation card above its text:
+the title, when (in your time zone, and in the organizer's when it differs), where, the
+organizer, how many people are invited and **Your Day**, the events of your shown
+calendars at the same time. Nothing is ever added to your calendar or sent when a mail
+arrives or when you open it: only the buttons do something.
+
+- **New** (an invitation not in your calendar yet): choose the calendar it goes in
+  (**Add To**: the shown calendars of the account the mail came to that you can write
+  to, calendars shared with you with write access included; the first one listed is
+  chosen), then **Accept**, **Tentative** or **Decline**. Accepting adds it there;
+  declining adds nothing, and the card says "Nothing was added to your calendar".
+  **Send A Reply To** the organizer is ticked; WeMailIt sends the answer itself, through
+  the same sending path and limits as any mail, only to the organizer. **Add A Comment**
+  goes with it. Declining with **Send A Reply To** unticked does nothing at all, and the
+  card says so.
+- **Already in your calendar** (the calendar server put it there): answering changes
+  your answer there and the calendar server tells the organizer; a comment cannot go
+  with it, so none is offered.
+- **Updated**: the old and new title, time and place are shown. **Update My Calendar**
+  changes your copy (nothing is sent). When the time changed, your earlier answer no
+  longer counts and you are asked again. Answering waits until you have updated.
+- **Outdated**: an invitation older than the copy in your calendar (the organizer changed
+  the meeting again later) says so and offers no answer; open the meeting in the calendar
+  to see the newer version and answer there.
+- **Cancelled**: **Remove From Calendar** (asks first, tells nobody).
+- **An answer to your invitation**: who answered (name and address) what, and how
+  everyone answered so far. Your calendar server records it; there is nothing to do.
+- **In Junk**: the details only, no answer buttons, and **Not Junk**, which moves the
+  mail to the inbox; the card then offers the answers.
+
+"You Answer As <address>" shows when the invitation went to another of your addresses.
+
+Only mails with an invitation get a card, and WeMailIt asks the server for one only for
+those.
+
+Invitations are treated as coming from strangers. The card shows who sent the mail and
+who the organizer is; when they differ, it says "Sent by <address>, not by the
+organizer" and offers nothing. On an answer to your invitation the sender is compared
+with the person answering instead: "Sent by <address>, not by <the person answering>,
+who the answer is from". An update or cancellation applies only to the same event in
+your own calendar, only from its organizer and only when it is newer than your copy (by
+its sequence number and time stamp).
+
+The sender of a mail is only what the mail says, and anyone can write any address
+there. When your mail server did not confirm the sender (its sender checks, such as
+DKIM and DMARC, did not pass), the card warns that WeMailIt cannot confirm who sent it,
+and **Update My Calendar** and **Remove From Calendar** ask again before they change
+your calendar (**Update Anyway**, **Remove Anyway**).
+
+Everything in an invitation is shown as plain text: nothing in it is fetched from the
+internet, no attachment of it is opened, and links in it are not links. A mail with
+several invitations shows the first WeMailIt can read. An invitation, update or
+cancellation about just one day of a series is shown but offers nothing, a new one
+included: answer, change or remove that day in SOGo (Mailcow's web calendar) or another
+calendar program. Answers that suggest another time (counter proposals) are not shown.
+
+### Needs A Real SOGo Test
+
+Meetings were tested only against a fake server shaped like SOGo, not against a real
+Mailcow. WeMailIt relies on SOGo sending the invitations, updates and cancellations of
+your meetings, and on SOGo not sending an answer that WeMailIt sends itself (and the
+other way round). Until this is tested on a real server:
+
+- an answer you give may reach the organizer **twice** (once from WeMailIt, once from
+  SOGo), or an invitation may reach the people you invite twice;
+- removing a cancelled meeting could still send the organizer a decline;
+- a colleague's invitation that arrives before your calendar has synced may show as new,
+  and accepting it may add it a second time; let the calendar sync first (or open the
+  calendar) when you can.
 
 ## Reminders
 
@@ -265,20 +405,25 @@ account; in the desktop app to this computer.
 Your calendars are yours alone: nobody else on the WeMailIt server can see them, and a
 Mail Account sign-in sees only the calendars of that mail account. Nothing in an event
 makes WeMailIt fetch anything from the internet. WeMailIt's records of what you
-added, changed or deleted say which calendar, never the title or anything else of the
-event.
+added, changed, deleted or answered say which calendar and which answer, never the
+title, the people, a comment or anything else of the event or the mail.
 
 ## Not Supported Yet
 
-- Meetings: inviting people, answering invitations (**Accept**, **Tentative**,
-  **Decline**) and invitations in mail (round three).
 - Moving an event to another calendar.
-- **Remove From Calendar** for cancelled events.
+- Changing the people of one day of a repeating meeting on its own; answering for one
+  day of a series only (an answer is for the whole series); invitations, updates and
+  cancellations in mail that are about one day of a series, new ones included (shown,
+  nothing to do here).
+- Counter proposals (an answer suggesting another time), delegating, and room or
+  resource booking.
+- Seeing whether invited people are free (free/busy).
 - **Copy To My Calendar** for events of shared calendars.
 - **Subscribe To A Calendar** (web calendar addresses).
 - Searching events.
 - Calendars with sample data and for single sign-on sessions.
 
 Nothing here has met a real Mailcow (SOGo) server yet: reading and, since round two,
-writing calendars were tested only against a fake server shaped like SOGo as Mailcow
-serves it.
+writing calendars, and since round three meetings and invitations, were tested only
+against a fake server shaped like SOGo as Mailcow serves it (see
+[Needs A Real SOGo Test](#needs-a-real-sogo-test)).

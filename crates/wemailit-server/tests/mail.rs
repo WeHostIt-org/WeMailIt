@@ -291,6 +291,12 @@ END:VCARD
             )
         } else if path == "/mail/calendars/events/{eventId}/delete" {
             Some(json!({ "revision": "\"not-the-event's\"", "series": true }))
+        } else if path == "/mail/calendars/events/{eventId}/answer" {
+            Some(json!({ "answer": "accepted", "revision": editor["revision"] }))
+        } else if path == "/mail/messages/{messageId}/invitation/answer" {
+            Some(json!({ "answer": "accepted" }))
+        } else if path.starts_with("/mail/messages/{messageId}/invitation/") {
+            Some(json!({ "revision": "\"not-the-event's\"" }))
         } else if path.ends_with("/{bookId}/contacts") {
             Some(json!({ "fields": { "given": "Dee", "family": "Hart",
                 "emails": [{ "label": { "kind": "home" }, "value": "dee@example.net" }] } }))
@@ -372,6 +378,24 @@ END:VCARD
         let own = b
             .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
             .await;
+        // B's event is not an invitation and B's message has none: B's own
+        // answer, update and removal get past the id check and are refused
+        // (see tests/calendar_meeting.rs for the ones that are done).
+        let meeting_action = r.method == Method::POST
+            && (r.path.ends_with("/answer") || r.path.contains("/invitation/"));
+        if meeting_action {
+            assert_eq!(
+                own.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{} {}: {}",
+                r.method,
+                r.path,
+                own.body
+            );
+            assert_eq!(own.json()["code"], "mail_action_refused", "{}", own.body);
+            checked += 1;
+            continue;
+        }
         assert!(
             own.status.is_success(),
             "{} {}: {}",

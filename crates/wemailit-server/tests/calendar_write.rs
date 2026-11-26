@@ -249,7 +249,9 @@ async fn events_are_added_changed_deleted_and_restored() {
     assert!(stored.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261102T090000"));
     assert!(stored.contains("X-SOGO-SECRET-NOTE:kept as is\r\n"));
 
-    // Meetings and read-only calendars are refused, nothing written.
+    // Changes to meetings organized by someone else and to read-only
+    // calendars are refused, nothing written. Such a meeting can be deleted
+    // (round three), but only over its version.
     let writes = f.writes().len();
     let (board, _) = event_of(&mut c, "Board").await;
     let editor = c
@@ -264,8 +266,8 @@ async fn events_are_added_changed_deleted_and_restored() {
             &json!({ "revision": "\"x\"", "series": true }),
         )
         .await;
-    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
-    assert_eq!(r.code(), "mail_action_refused");
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"], "changed");
     let r = c
         .post(
             &format!("{CALENDARS}/{team}/events"),
