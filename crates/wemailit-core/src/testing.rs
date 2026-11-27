@@ -142,6 +142,21 @@ impl FakeImap {
         })
     }
 
+    /// How many commands received start with `prefix` (for example `UID FETCH`).
+    pub fn count(&self, prefix: &str) -> usize {
+        self.server
+            .with(|s| s.commands.iter().filter(|c| c.starts_with(prefix)).count())
+    }
+
+    /// Removes message `uid` from `mailbox`, as another program's expunge.
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox does not exist.
+    pub fn expunge(&self, mailbox: &str, uid: u32) {
+        self.server.expunge(mailbox, uid);
+    }
+
     /// The UIDs in `mailbox`, ascending.
     ///
     /// # Panics

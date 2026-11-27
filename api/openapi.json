@@ -4146,7 +4146,7 @@
             "description": "The body did not arrive in time (no body)"
           },
           "413": {
-            "description": "`payload_too_large` (the request body is over `maxRequestBytes`) or `message_too_large` (the draft is over the limits, or the mail server refused its size)",
+            "description": "`payload_too_large` (the request body is over `maxRequestBytes`) or `message_too_large`: the draft is over the limits (`fields`: `attachments[i]` or `forwardAttachments[i]` `too_large` for a file over `maxAttachmentBytes`, `message` `too_large` for a message over `maxMessageBytes`, also with the original's files), or the mail server refused its size (no `fields`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4166,7 +4166,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (see `fields`; `link.messageId` with code `not_found` for a message that is not yours or not in this account), `recipients_refused` (every recipient refused, nothing sent), `send_sign_in_rejected` (the outgoing server refused the sign-in with `535`; nothing sent; the stored password is kept) or `mail_authentication_failed` (no mailbox password is stored for the account, for example after the administrator changed the mail server; sign in with it again; nothing sent)",
+            "description": "`validation_failed` (see `fields`; `link.messageId` with code `not_found` for a message that is not yours or not in this account; `forwardAttachments` `not_allowed` without a forward link, `forwardAttachments[i]` `duplicate` for an index named twice and `not_found` for one the original has no forwardable file at),`recipients_refused` (every recipient refused, nothing sent), `send_sign_in_rejected` (the outgoing server refused the sign-in with `535`; nothing sent; the stored password is kept) or `mail_authentication_failed` (no mailbox password is stored for the account, for example after the administrator changed the mail server; sign in with it again; nothing sent)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12209,12 +12209,22 @@
           "messageCount",
           "unreadCount",
           "flagged",
+          "answered",
+          "forwarded",
           "hasAttachments"
         ],
         "properties": {
+          "answered": {
+            "type": "boolean",
+            "description": "Any message replied to (`\\Answered`, set by WeMailIt after a reply or by\nanother mail program)."
+          },
           "flagged": {
             "type": "boolean",
             "description": "Any message flagged."
+          },
+          "forwarded": {
+            "type": "boolean",
+            "description": "Any message forwarded (the `$Forwarded` keyword)."
           },
           "hasAttachments": {
             "type": "boolean",
@@ -15180,7 +15190,8 @@
           "index",
           "contentType",
           "size",
-          "inline"
+          "inline",
+          "forwardable"
         ],
         "properties": {
           "contentType": {
@@ -15193,6 +15204,10 @@
               "null"
             ],
             "description": "File name."
+          },
+          "forwardable": {
+            "type": "boolean",
+            "description": "Can be sent along with a forward (`forwardAttachments` of `POST\n/mail/accounts/{accountId}/send`): every file except an inline part\nthe HTML shows by `cid:` (inline with a `Content-ID`). An inline part\nwithout a `Content-ID` (as some phones send photos) is forwardable."
           },
           "index": {
             "type": "integer",
@@ -15219,12 +15234,13 @@
           "seen",
           "answered",
           "flagged",
-          "draft"
+          "draft",
+          "forwarded"
         ],
         "properties": {
           "answered": {
             "type": "boolean",
-            "description": "Replied to."
+            "description": "Replied to (`\\Answered`)."
           },
           "draft": {
             "type": "boolean",
@@ -15233,6 +15249,10 @@
           "flagged": {
             "type": "boolean",
             "description": "Flagged."
+          },
+          "forwarded": {
+            "type": "boolean",
+            "description": "Forwarded (the `$Forwarded` keyword)."
           },
           "seen": {
             "type": "boolean",
@@ -17207,12 +17227,18 @@
           "messageCount",
           "unreadCount",
           "flagged",
+          "answered",
+          "forwarded",
           "hasAttachments"
         ],
         "properties": {
           "accountId": {
             "type": "string",
             "description": "Account id."
+          },
+          "answered": {
+            "type": "boolean",
+            "description": "Any message replied to (`\\Answered`)."
           },
           "flagged": {
             "type": "boolean",
@@ -17221,6 +17247,10 @@
           "folderId": {
             "type": "string",
             "description": "Folder of the newest matching message."
+          },
+          "forwarded": {
+            "type": "boolean",
+            "description": "Any message forwarded (`$Forwarded`)."
           },
           "hasAttachments": {
             "type": "boolean",
@@ -17371,6 +17401,16 @@
             },
             "description": "Cc."
           },
+          "forwardAttachments": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "description": "Attachments of the forwarded message (`link.kind` `forward`) to send along, by their `index` (0 to 4294967295) in `GET /mail/messages/{messageId}/body`. The server takes them from the original itself; inline images of its HTML (`attachments[].forwardable` false) cannot be named. They count towards `maxAttachments`, `maxAttachmentBytes` and `maxMessageBytes` like `attachments`. Default: none."
+          },
           "from": {
             "oneOf": [
               {
@@ -17401,7 +17441,7 @@
               },
               {
                 "$ref": "#/components/schemas/LinkInput",
-                "description": "The message this one replies to or forwards."
+                "description": "The message this one replies to or forwards. Once the message went out,\nthe server marks that message answered (a reply) or forwarded (a\nforward) on the mail server, when the folder allows it; a mark that\ncannot be set never fails the send."
               }
             ]
           },

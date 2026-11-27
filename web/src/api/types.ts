@@ -682,6 +682,10 @@ export interface ConversationSummaryWire {
   messageCount: number;
   unreadCount: number;
   flagged: boolean;
+  /** Any message replied to (`\Answered`: by WeMailIt after a reply, or another program). */
+  answered: boolean;
+  /** Any message forwarded (the `$Forwarded` keyword). */
+  forwarded: boolean;
   hasAttachments: boolean;
   latestDate?: number | null;
   snippet?: string | null;
@@ -731,7 +735,8 @@ export interface MailMessageWire {
   from: MailAddressWire[];
   to: MailAddressWire[];
   cc: MailAddressWire[];
-  flags: { seen: boolean; answered: boolean; flagged: boolean; draft: boolean };
+  /** `answered`: replied to (`\Answered`); `forwarded`: the `$Forwarded` keyword. */
+  flags: { seen: boolean; answered: boolean; flagged: boolean; draft: boolean; forwarded: boolean };
   hasAttachments: boolean;
   /**
    * Round three: the message holds a calendar invitation (a `text/calendar` part, from the
@@ -759,6 +764,11 @@ export interface MailAttachmentWire {
   contentType: string;
   size: number;
   inline: boolean;
+  /**
+   * Can be sent along with a forward (`forwardAttachments`): every file except an inline
+   * part with a Content-ID (an image the HTML shows by `cid:`).
+   */
+  forwardable: boolean;
 }
 
 /** Wire: `MessageHtmlView`: whether the HTML part can be shown, and what was left out. */
@@ -918,7 +928,17 @@ export interface SendRequestWire {
   text: string;
   html?: string | null;
   attachments: AttachmentInputWire[];
+  /**
+   * The message replied to or forwarded. Once the message went out, the server marks it
+   * answered or forwarded on the mail server (when the folder allows it).
+   */
   link?: { kind: "reply" | "forward"; messageId: string } | null;
+  /**
+   * With a `forward` link: the original's attachments to send along, by their `index`.
+   * The server takes them from the original itself (never uploaded again); they count
+   * towards the attachment limits.
+   */
+  forwardAttachments?: number[];
 }
 
 /** Wire: `SentCopyStatus`. */

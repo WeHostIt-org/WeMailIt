@@ -143,7 +143,22 @@ export function outcomeOf(report: ActionReportWire): ActionOutcome {
   return outcome;
 }
 
-/** The id is the server's `index`, the download route's (inline parts are left out). */
+/**
+ * Whether a part is listed with the message's files (and offered when forwarding). Only an
+ * inline part with a Content-ID is left out: the HTML shows it as a `cid:` image, and the
+ * server does not forward it. An inline part without one (some phones and Apple Mail send
+ * photos and PDFs that way) is an ordinary file. The server says which is which
+ * (`forwardable`, the engine's rule); one that does not say gets the old, safe answer for
+ * an inline part: left out.
+ */
+export function listed(a: MailAttachmentWire): boolean {
+  if (!a.inline) return true;
+  // Read defensively until every server sends it.
+  const forwardable: unknown = (a as { forwardable?: unknown }).forwardable;
+  return forwardable === true;
+}
+
+/** The id is the server's `index`, the download route's. */
 function attachment(a: MailAttachmentWire): Attachment {
   return {
     id: String(a.index),
@@ -360,6 +375,9 @@ export class ServerMailSource implements MailSource {
       unread: c.unreadCount > 0,
       flagged: c.flagged,
       hasAttachments: c.hasAttachments,
+      // Read defensively: older servers do not send the marks.
+      ...(c.answered ? { answered: true } : {}),
+      ...(c.forwarded ? { forwarded: true } : {}),
       tagIds: [],
     };
   }
@@ -383,6 +401,8 @@ export class ServerMailSource implements MailSource {
         ...(m.snippet ? { snippet: m.snippet } : {}),
         attachments: [],
         ...(typeof invitation === "boolean" ? { hasInvitation: invitation } : {}),
+        ...(m.flags.answered ? { answered: true } : {}),
+        ...(m.flags.forwarded ? { forwarded: true } : {}),
       };
     });
   }
@@ -393,7 +413,7 @@ export class ServerMailSource implements MailSource {
       text: body.text ?? null,
       hasHtml: body.hasHtml,
       html: body.html ? { ...body.html, src: this.client.htmlUrl(messageId) } : null,
-      attachments: body.attachments.filter((a) => !a.inline).map(attachment),
+      attachments: body.attachments.filter(listed).map(attachment),
     };
   }
 

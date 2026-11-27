@@ -119,6 +119,8 @@ function rowLabel(c: Conversation, time: string, senders: RowSenders): string {
   if (c.messageCount > 1) parts.push(`${String(c.messageCount)} Messages`);
   if (c.unread) parts.push("Unread");
   if (c.flagged) parts.push("Flagged");
+  if (c.answered) parts.push("Replied");
+  if (c.forwarded) parts.push("Forwarded");
   if (c.hasAttachments) parts.push("Has Attachments");
   return parts.join(", ");
 }
@@ -579,8 +581,18 @@ export function MessageList({
                       <span className="subject">
                         <Marked text={c.subject} terms={highlight} />
                       </span>
-                      {(c.hasAttachments || c.flagged) && (
+                      {(c.hasAttachments || c.flagged || c.answered || c.forwarded) && (
                         <span className="ind">
+                          {c.answered && (
+                            <span className="mark" title="Replied">
+                              <Icon name="reply" size="sm" />
+                            </span>
+                          )}
+                          {c.forwarded && (
+                            <span className="mark" title="Forwarded">
+                              <Icon name="forward" size="sm" />
+                            </span>
+                          )}
                           {c.hasAttachments && <Icon name="clip" size="sm" />}
                           {c.flagged && <Icon name="flag" size="sm" className="flag" />}
                         </span>

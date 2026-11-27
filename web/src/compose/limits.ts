@@ -22,12 +22,22 @@ export interface AttachedFile {
   file: File;
 }
 
+/** An attachment of the original that a forward sends along (taken by the server). */
+export interface ForwardedFile {
+  /** The original's attachment id (its index). */
+  id: string;
+  name: string;
+  size: number;
+}
+
 export interface AttachmentCheck {
   /** Bytes counted against `maxMessageBytes`. */
   totalBytes: number;
   attachmentBytes: number;
   /** Files over the per-file limit. */
   tooLarge: AttachedFile[];
+  /** Forwarded files over the per-file limit. */
+  forwardedTooLarge: ForwardedFile[];
   overTotal: boolean;
   overCount: boolean;
   /** What is wrong, in sentences; empty when everything fits. */
@@ -47,28 +57,43 @@ export function checkAttachments(
   files: AttachedFile[],
   textBytes: number,
   limits: MailLimits,
+  forwarded: ForwardedFile[] = [],
 ): AttachmentCheck {
-  const attachmentBytes = files.reduce((sum, f) => sum + f.file.size, 0);
+  const attachmentBytes =
+    files.reduce((sum, f) => sum + f.file.size, 0) + forwarded.reduce((sum, f) => sum + f.size, 0);
   const totalBytes = attachmentBytes + textBytes;
   const tooLarge = files.filter((f) => f.file.size > limits.maxAttachmentBytes);
+  const forwardedTooLarge = forwarded.filter((f) => f.size > limits.maxAttachmentBytes);
   const overTotal = totalBytes > limits.maxMessageBytes;
-  const overCount = files.length > limits.maxAttachments;
+  const overCount = files.length + forwarded.length > limits.maxAttachments;
   const problems: string[] = [];
-  const first = tooLarge[0];
+  const large = [
+    ...tooLarge.map((f) => ({ name: f.file.name, size: f.file.size })),
+    ...forwardedTooLarge,
+  ];
+  const first = large[0];
   if (first)
     problems.push(
-      `${first.file.name} is ${sizeLabel(first.file.size)}. Each file can be up to ${sizeLabel(limits.maxAttachmentBytes)}.`,
+      `${first.name} is ${sizeLabel(first.size)}. Each file can be up to ${sizeLabel(limits.maxAttachmentBytes)}.`,
     );
-  if (tooLarge.length > 1)
+  if (large.length > 1)
     problems.push(
-      `${String(tooLarge.length - 1)} more ${tooLarge.length === 2 ? "file is" : "files are"} too large as well.`,
+      `${String(large.length - 1)} more ${large.length === 2 ? "file is" : "files are"} too large as well.`,
     );
   if (overTotal)
     problems.push(
       `Together the files and the text are ${sizeLabel(totalBytes)}. A message can carry up to ${sizeLabel(limits.maxMessageBytes)}, so remove ${sizeLabel(totalBytes - limits.maxMessageBytes)} or more.`,
     );
   if (overCount) problems.push(`A message can carry up to ${String(limits.maxAttachments)} files.`);
-  return { totalBytes, attachmentBytes, tooLarge, overTotal, overCount, problems };
+  return {
+    totalBytes,
+    attachmentBytes,
+    tooLarge,
+    forwardedTooLarge,
+    overTotal,
+    overCount,
+    problems,
+  };
 }
 
 /** The send request body fits the server's request limit. */

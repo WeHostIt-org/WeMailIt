@@ -228,7 +228,17 @@ impl MessageFlags {
         out.keywords.dedup();
         out
     }
+
+    /// Whether the `$Forwarded` keyword is set (keywords compare without case).
+    pub fn forwarded(&self) -> bool {
+        self.keywords
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case(FORWARDED_KEYWORD))
+    }
 }
+
+/// The keyword that marks a message as forwarded (RFC 5788 registry).
+pub const FORWARDED_KEYWORD: &str = "$Forwarded";
 
 /// Metadata of one stored message (one UID in one folder).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -276,6 +286,7 @@ pub struct MessageSummary {
 
 /// One conversation in a folder listing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[allow(clippy::struct_excessive_bools)] // one per marker the list shows
 pub struct ConversationSummary {
     /// Local id.
     pub id: ConversationId,
@@ -289,6 +300,10 @@ pub struct ConversationSummary {
     pub unread_count: u32,
     /// Whether any message is flagged.
     pub flagged: bool,
+    /// Whether any message has `\Answered` (was replied to).
+    pub answered: bool,
+    /// Whether any message has the `$Forwarded` keyword.
+    pub forwarded: bool,
     /// Whether any message has attachments.
     pub has_attachments: bool,
     /// Date of the newest message (Unix time).

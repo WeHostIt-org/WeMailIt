@@ -147,6 +147,12 @@ pub enum Error {
         reason: String,
     },
 
+    /// Entries of [`crate::Draft::forward_attachments`] the original does not
+    /// have as a forwardable file, that are named twice, or that are over the
+    /// attachment size limit, by their place in the list. Nothing was sent.
+    #[error("{} forwarded attachments refused", .0.len())]
+    ForwardRefused(Vec<(usize, crate::compose::ForwardProblem)>),
+
     /// The SMTP server sent something the engine could not understand.
     #[error("SMTP protocol error: {0}")]
     SmtpProtocol(String),
@@ -445,6 +451,12 @@ pub struct MailError {
     /// to decide whether a saved password is removed.
     #[serde(skip)]
     pub auth: Option<AuthDetail>,
+    /// For a refusal of forwarded attachments (field `forward_attachments`):
+    /// each refused entry by its place in
+    /// [`Draft::forward_attachments`](crate::Draft::forward_attachments).
+    /// Answer it with [`crate::forward_refusal`]. Never serialised.
+    #[serde(skip)]
+    pub forward: Vec<(usize, crate::compose::ForwardProblem)>,
 }
 
 /// The detail of an [`ErrorCode::AuthenticationFailed`] error ([`MailError::auth`]).
@@ -563,6 +575,7 @@ impl MailError {
             field: None,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         }
     }
 
@@ -684,6 +697,24 @@ impl MailError {
                 Self {
                     field: Some(field),
                     ..Self::new(code, format!("The message cannot be sent: {reason}."))
+                }
+            }
+            Error::ForwardRefused(problems) => {
+                let all_too_large = problems
+                    .iter()
+                    .all(|(_, p)| *p == crate::compose::ForwardProblem::TooLarge);
+                Self {
+                    field: Some("forward_attachments"),
+                    forward: problems.clone(),
+                    ..Self::new(
+                        if all_too_large {
+                            C::TooLarge
+                        } else {
+                            C::InvalidInput
+                        },
+                        "The message cannot be sent: attachments of the original cannot be \
+                         forwarded.",
+                    )
                 }
             }
             Error::NotFound { what, .. } => {

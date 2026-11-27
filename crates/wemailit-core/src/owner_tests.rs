@@ -567,6 +567,10 @@ async fn attempt(
                 .await
                 .map(drop),
         ],
+        Operation::SendKeyRecorded => vec![handle
+            .send_key_recorded(ids.account, IdempotencyKey::new("probe-1").unwrap())
+            .await
+            .map(drop)],
         Operation::SetFlags => {
             let mut out = Vec::new();
             for selection in selections(handle, own, ids).await {

@@ -144,6 +144,7 @@ fn addresses(list: &[wemailit_core::EmailAddress]) -> Vec<MailAddressView> {
 /// `ConversationSummaryView`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // one per marker the list shows
 pub struct ConversationSummaryView {
     /// Conversation id.
     pub id: String,
@@ -157,6 +158,10 @@ pub struct ConversationSummaryView {
     pub unread_count: u32,
     /// Any message flagged.
     pub flagged: bool,
+    /// Any message replied to (`\Answered`).
+    pub answered: bool,
+    /// Any message forwarded (`$Forwarded`).
+    pub forwarded: bool,
     /// Any message with attachments.
     pub has_attachments: bool,
     /// Newest message's date (Unix seconds).
@@ -174,6 +179,8 @@ impl From<wemailit_core::ConversationSummary> for ConversationSummaryView {
             message_count: c.message_count,
             unread_count: c.unread_count,
             flagged: c.flagged,
+            answered: c.answered,
+            forwarded: c.forwarded,
             has_attachments: c.has_attachments,
             latest_date: c.latest_date,
             snippet: c.snippet,
@@ -217,6 +224,8 @@ pub struct MailFlagsView {
     pub flagged: bool,
     /// A draft.
     pub draft: bool,
+    /// Forwarded (`$Forwarded`).
+    pub forwarded: bool,
 }
 
 /// `MailMessageView`.
@@ -283,6 +292,7 @@ impl From<wemailit_core::Conversation> for ConversationView {
                         answered: m.flags.answered,
                         flagged: m.flags.flagged,
                         draft: m.flags.draft,
+                        forwarded: m.flags.forwarded(),
                     },
                     has_attachments: m.has_attachments,
                     has_invitation: m.has_invitation,
@@ -308,6 +318,8 @@ pub struct MailAttachmentView {
     pub size: u64,
     /// Shown inline.
     pub inline: bool,
+    /// Can be sent along with a forward (not an inline `cid:` part).
+    pub forwardable: bool,
 }
 
 /// `MessageHtmlStatus`.
@@ -624,6 +636,7 @@ pub struct SyncProblemView {
 /// `SearchResultView`.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // one per marker the list shows
 pub struct SearchResultView {
     /// Conversation id.
     pub id: String,
@@ -641,6 +654,10 @@ pub struct SearchResultView {
     pub unread_count: u32,
     /// Any flagged.
     pub flagged: bool,
+    /// Any replied to.
+    pub answered: bool,
+    /// Any forwarded.
+    pub forwarded: bool,
     /// Any with attachments.
     pub has_attachments: bool,
     /// Newest message's date.
@@ -679,6 +696,8 @@ impl From<wemailit_core::SearchPage> for SearchPageView {
                         message_count: c.message_count,
                         unread_count: c.unread_count,
                         flagged: c.flagged,
+                        answered: c.answered,
+                        forwarded: c.forwarded,
                         has_attachments: c.has_attachments,
                         latest_date: c.latest_date,
                         snippet: c.snippet,
@@ -1196,6 +1215,9 @@ pub struct SendMessageRequest {
     /// Reply or forward.
     #[serde(default)]
     pub link: Option<LinkInput>,
+    /// Attachments of the forwarded message, by index.
+    #[serde(default)]
+    pub forward_attachments: Vec<u32>,
 }
 
 /// `{ accountId, idempotencyKey }`.

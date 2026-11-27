@@ -767,6 +767,20 @@ reply stay inert.
   `maxMessageBytes` + 1 MiB, base64 adds a third and JSON at most doubles text whose
   control characters are removed (`normaliseText`); the real request body is still
   checked against `maxRequestBytes` before it is sent.
+- **Forwarded attachments** (sending round two). A forward lists the original's
+  attachments (the body's `forwardable` ones, whose ids are the server's indexes) under
+  Include Attachments From The Original, all ticked; `Draft.forwardLeftOut` keeps the
+  unticked ids. The ticked ones go in the request as `forwardAttachments` (indexes) and
+  count in `checkAttachments(files, textBytes, limits, forwarded)` like attached files
+  (`forwardedTooLarge` marks one over the per-file limit **Too Large**; Send is held
+  while there are problems). Their bytes are never downloaded or uploaded by the
+  browser. A `forwardAttachments…` field error (the original lost a file meanwhile)
+  asks the person to untick it.
+- **Replied and Forwarded marks.** `Conversation.answered`/`forwarded` and
+  `Message.answered`/`forwarded` (from `answered`/`forwarded` on the summaries and
+  `flags.answered`/`flags.forwarded` on messages) show as faint reply and forward icons
+  in the message list's indicator column and in the reading pane's message header, and
+  are named in the row's and header's accessible names ("Replied", "Forwarded").
 - **The editor** is our own small `contenteditable`, no rich-text library: the browser's
   editing commands (`editingEngine.ts`, `document.execCommand`, deprecated but still
   the only API with native undo) change the DOM, and `editorModel.ts` reads it back
@@ -794,7 +808,7 @@ reply stay inert.
   after a Mailbox Login: validation, every result, no resend after an unknown outcome,
   a lost answer retried with the same key, limits from the server, drafts not stored,
   shortcuts, Reply / Reply All / Forward). `FakeServer` has knobs for this:
-  `nextSends`, `sentCopyMode`, `limits`, `transmitted`, and the recipient addresses
+  `nextSends`, `sentCopyMode`, `refuseMarks`, `limits`, `transmitted` (with the file names sent, forwarded ones included), `markElsewhere`, `dropAttachments`, `addAttachment` (a file of a message, inline with or without a Content-ID), and the recipient addresses
   `refuse…` and `unknown@example.test` (`web/src/api/fake.ts`).
 
 **Unbuilt features.** Controls for features that do not exist yet use `InertButton` or
@@ -2524,6 +2538,95 @@ pending after a restart is `outcome_unknown`.
 The submission runs in its own Tokio task that owns the account access: dropping the
 caller's future does not cut off a message handed to SMTP, and the outcome is still
 recorded under the key and the Sent copy still saved.
+
+### Replied, Forwarded And Forwarded Attachments
+
+Sending round two (`engine.rs`, `compose/mod.rs`):
+
+- **Marking the original.** After a send with a `DraftLink`, the background Sent-copy
+  task (`save_to_sent`) saves the copy under the sync lock and the sync time limit and
+  hands its outcome on (recorded under the key, `SentCopyHandle` resolved) as soon as it
+  is decided. Then, still under the lock and in the same IMAP session but under a time
+  limit of its own (`flag_action_timeout`, account removal cuts it off), `mark_original`
+  sets `\Answered` (reply) or `$Forwarded` (forward) with `UID STORE +FLAGS`. So a mark
+  that stalls or fails never changes the Sent copy's outcome or the send's result; it is
+  only logged (`warn`, "marking the original as answered or forwarded failed"), and a
+  `saved` copy no longer means the mark has been tried. `mark_original` looks the
+  original up through the owner's scope and does nothing for a message of another
+  account than the session's; it skips a message already marked, a read-only folder, a
+  folder whose `PERMANENTFLAGS` do not allow the flag (`Selected::answered_flag` needs
+  `\Answered`, `Selected::forwarded_keyword` needs `\*` or `$Forwarded`), and refuses a
+  changed or missing UIDVALIDITY. A server that sends no `PERMANENTFLAGS` at all allows
+  every flag (RFC 3501 section 7.1, "the client should assume that all flags can be
+  changed permanently"; also for the Junk keywords). It stores the flags the server
+  reports; when the server reports none, it checks with `UID SEARCH` that the message is
+  still there (`present`), re-reads the stored flags and adds the mark, and leaves a
+  message gone meanwhile to the next sync. A stored mark moves the account's change
+  marker (`note_change`), so `GET /mail/sync-status` tells other windows and devices.
+- **Reading marks.** `$Forwarded` is already kept in `MessageFlags.keywords` by sync
+  (`MessageFlags::forwarded()`, case-insensitive); no migration. Summaries add
+  `MAX(m.answered)` and an `EXISTS (… json_each(m.keywords_json) …)` for `forwarded`,
+  so `ConversationSummary`, search results and `MailFlagsView` carry `answered` and
+  `forwarded`.
+- **Forwarded attachments.** `Draft::forward_attachments` (indexes into
+  `fetch_body().attachments`) is allowed only with `DraftLink::Forward`; uploaded plus
+  forwarded files count against `max_attachments`. Only `forwardable` attachments can
+  be named: every part except an inline one with a Content-ID (`cid:` images); an
+  inline part without one (some phones send photos so) is forwardable, and the body
+  views say which (`MailAttachmentView.forwardable`). The server's and the desktop
+  app's `prepare` refuse an index named twice (`duplicate_places`,
+  `forwardAttachments[i]` `duplicate`) before anything is looked up; `check_draft`
+  refuses it too (`Error::ForwardRefused`). Neither front-end reads the original: only
+  `submit` does, once, after the idempotency key is claimed and after the front-end
+  checked the send budget. `forwarded_attachments` loads it (cache, or one download)
+  and `mime::forwarded_parts` parses it **once**: every entry is checked against the
+  listing first (`check_forward_attachments`: not a forwardable file → `NotFound`,
+  over `max_attachment_size` → `TooLarge`, all at once as `Error::ForwardRefused` with
+  their places), then the parts are decoded one by one with a running total that stops
+  at the first file over the limit or over what the draft leaves of `max_draft_size`
+  (`InvalidDraft` `draft`). `MailError::forward` carries the places to the front-ends,
+  which answer with the shared `forward_refusal` (`422` for `not_found` /
+  `duplicate`, else `413 message_too_large` with `forwardAttachments[i]` `too_large`;
+  `message` `too_large` via `message_over_limit`; top-level text `MESSAGE_TOO_LARGE`),
+  so the server and the desktop app word them identically. An original larger than
+  `max_body_size` is `InvalidDraft` `draft` too. The link check comes first, so another
+  person's or account's message is the same `link.messageId` `not_found` as a missing
+  one.
+- **Names and types of forwarded files.** The name is cleaned with
+  `file_name::safe_filename` (control, direction and other invisible formatting
+  characters, path separators and characters Windows refuses become `_`; at most 120
+  characters). `forwarded_content_type` sends `multipart/*` and `message/*` parts as
+  `application/octet-stream` (attachments are always base64, which RFC 2045/2046 do
+  not allow for those types; an opaque file is safer than a `message/rfc822` part in
+  `7bit`/`8bit`, which needs valid bytes and can still be descended into by filters),
+  and a forwarded message's name ends in `.eml`. `attachment_leaf` applies the same type
+  rule and strips invisible characters from uploaded files' names too.
+- **Replays.** The server and the desktop app look the idempotency key up first
+  (their own Sent-copy record, then `OwnerHandle::send_key_recorded`, which reads the
+  engine's key record without changing it). For a known key neither the send budget
+  nor the link nor the original is checked: the engine answers from the record, so a
+  retry after a lost answer learns the outcome even when the original was moved or
+  deleted meanwhile, and nothing is refetched.
+- **Tests.** `send_tests.rs` (marks on the server and locally, keyword-less folders,
+  no `PERMANENTFLAGS`, no `\Answered`, UIDVALIDITY changed, read-only folder, another
+  account, the fallback without reported flags and with the message gone, the change
+  marker, a stalled mark that changes neither the copy nor the send, a refused `UID
+  STORE` only logged, marks read at sync, files sent, nested messages and hostile
+  names, hostile references, the size room, `send_key_recorded`),
+  `wemailit-server/tests/send.rs` (the same over HTTP, limits, bad JSON, the retry after
+  the original is gone, the budget before the original is read), `src/api/send.rs` and
+  the desktop `commands/send.rs` unit tests (the engine's refusals map alike),
+  `tests/mail_security.rs` (another person's original), the desktop `mail_commands.rs`
+  (forward checks and the retry) and `contract_tests.rs`, and in the web client
+  `contract.test.ts`, `Composer.test.tsx`, `composeHelpers.test.ts` and
+  `mail/marks.test.tsx`.
+- **Clippy allows in sending round two** (counted, each with its reason): 6
+  `struct_excessive_bools`, one per flag struct with the new `answered` / `forwarded`
+  markers (`ConversationSummary` in `model.rs`, `ConversationSummaryView` and
+  `SearchResultView` in the server's `api/mail.rs` and in the desktop `wire.rs`) and
+  `imap::session::Selected` (independent facts the server reports). The fake IMAP
+  server's `PERMANENTFLAGS` variants are an enum (`imap::fake::PermanentFlags`), not
+  more bools, so `FakeState` needs no allow.
 
 ### Mail Actions
 

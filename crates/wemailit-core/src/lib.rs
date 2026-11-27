@@ -86,7 +86,11 @@ mod sync;
 pub mod thread;
 mod tls;
 
-pub use compose::{Draft, DraftLink, OutgoingAttachment};
+pub use compose::{
+    check_forward_attachments, duplicate_places, forward_not_found, forward_refusal, forwardable,
+    message_over_limit, Draft, DraftLink, ForwardProblem, ForwardRefusal, OutgoingAttachment,
+    SendFieldError, MESSAGE_TOO_LARGE,
+};
 pub use config::{AccountConfig, FilterServer, ServerEndpoint, TransportSecurity};
 pub use dav::{
     DavCollection, DavDiscovery, DavItem, DavKind, DavStorageLimit, DavSync, DavSyncMethod,

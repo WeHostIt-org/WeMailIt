@@ -130,7 +130,9 @@ your mailbox was added but has never been synced: press Sync.
     later to see its formatting. Messages you already opened recently are not affected.
   - There is no switch between the formatted and the plain-text version yet.
 - Messages without formatting are shown as plain text, as before.
-- **Attachments** are listed by name and size under the message. Click one to download
+- **Attachments** are listed by name and size under the message. Images the formatted
+  message shows itself (inline parts with a Content-ID, used by `cid:`) are not listed;
+  a file sent inline without a Content-ID is. Click one to download
   it: your browser saves it as a file (it is never opened or shown inside WeMailIt), the
   message is not marked as read, and the chip says "Downloading…" meanwhile. One
   attachment can be at most **40 MB** (the administrator can change this with
@@ -296,8 +298,18 @@ of the composer. What happens when a message is sent, and the limits, are descri
   `http://`) or email (`mailto:`) addresses. Pasted text keeps only these kinds of
   formatting; anything else (images, colours, fonts, scripts) is removed.
 - **The original** is quoted below a reply or forward as plain text, collapsed; Show
-  Quoted Message shows it. Forwarding includes only the original's text: including its
-  attachments is **not available yet**. **Send** stays unavailable until the original
+  Quoted Message shows it. A forward also sends the original's attachments: they are
+  listed under **Include Attachments From The Original**, all ticked; untick any you
+  do not want (see [Sending Mail](sending.md#what-it-does)). A file over the per-file
+  limit says **Too Large** next to its size (screen readers read it with the file's
+  name) and must be unticked before you can send. The line below the list shows how
+  many are ticked and the size of all the message's files together, the original's and
+  the ones you attached, against the message limit (the text counts too, see
+  **Attachments** below). If a ticked file is no longer in the original, the composer
+  names it and asks you to untick it. A message attached to the original is sent as an
+  `.eml` file. After a reply or forward
+  the original shows a reply or forward symbol in the message list and the reading
+  pane. **Send** stays unavailable until the original
   has loaded, so a reply never goes out without its quote by accident; pointing at it
   or reading it with a screen reader says why. If the original cannot be loaded, the
   composer says "The Quoted Message Is Not Included" (or "The Original Message Is Not

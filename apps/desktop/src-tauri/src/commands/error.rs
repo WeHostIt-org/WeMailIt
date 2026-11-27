@@ -299,6 +299,7 @@ mod tests {
             field: None,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         }
     }
 

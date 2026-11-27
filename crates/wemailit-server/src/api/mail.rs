@@ -1766,6 +1766,7 @@ fn addresses(list: &[wemailit_core::EmailAddress]) -> Vec<MailAddressView> {
 /// One conversation in a list.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // one per marker the list shows
 pub struct ConversationSummaryView {
     /// Conversation id.
     pub id: String,
@@ -1779,6 +1780,11 @@ pub struct ConversationSummaryView {
     pub unread_count: u32,
     /// Any message flagged.
     pub flagged: bool,
+    /// Any message replied to (`\Answered`, set by WeMailIt after a reply or by
+    /// another mail program).
+    pub answered: bool,
+    /// Any message forwarded (the `$Forwarded` keyword).
+    pub forwarded: bool,
     /// Any message with attachments.
     pub has_attachments: bool,
     /// Date of the newest message (Unix seconds).
@@ -1807,12 +1813,14 @@ pub struct ConversationPageView {
 pub struct MailFlagsView {
     /// Read.
     pub seen: bool,
-    /// Replied to.
+    /// Replied to (`\Answered`).
     pub answered: bool,
     /// Flagged.
     pub flagged: bool,
     /// A draft.
     pub draft: bool,
+    /// Forwarded (the `$Forwarded` keyword).
+    pub forwarded: bool,
 }
 
 /// One message (metadata only).
@@ -1878,6 +1886,11 @@ pub struct MailAttachmentView {
     pub size: u64,
     /// Shown inline (e.g. an embedded image).
     pub inline: bool,
+    /// Can be sent along with a forward (`forwardAttachments` of `POST
+    /// /mail/accounts/{accountId}/send`): every file except an inline part
+    /// the HTML shows by `cid:` (inline with a `Content-ID`). An inline part
+    /// without a `Content-ID` (as some phones send photos) is forwardable.
+    pub forwardable: bool,
 }
 
 /// The text of a message.
@@ -2137,6 +2150,8 @@ pub async fn conversations(
                 message_count: c.message_count,
                 unread_count: c.unread_count,
                 flagged: c.flagged,
+                answered: c.answered,
+                forwarded: c.forwarded,
                 has_attachments: c.has_attachments,
                 latest_date: c.latest_date,
                 snippet: c.snippet,
@@ -2191,6 +2206,7 @@ pub async fn conversation(
                     answered: m.flags.answered,
                     flagged: m.flags.flagged,
                     draft: m.flags.draft,
+                    forwarded: m.flags.forwarded(),
                 },
                 has_attachments: m.has_attachments,
                 has_invitation: m.has_invitation,
@@ -2263,6 +2279,7 @@ pub async fn body(
             .attachments
             .into_iter()
             .map(|a| MailAttachmentView {
+                forwardable: wemailit_core::forwardable(&a),
                 index: a.index,
                 filename: a.filename,
                 content_type: a.content_type,
@@ -2557,6 +2574,7 @@ pub const DEFAULT_SEARCH_PAGE: u32 = 50;
 /// newest matching message.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // one per marker the list shows
 pub struct SearchResultView {
     /// Conversation id.
     pub id: String,
@@ -2574,6 +2592,10 @@ pub struct SearchResultView {
     pub unread_count: u32,
     /// Any message flagged.
     pub flagged: bool,
+    /// Any message replied to (`\Answered`).
+    pub answered: bool,
+    /// Any message forwarded (`$Forwarded`).
+    pub forwarded: bool,
     /// Any message with attachments.
     pub has_attachments: bool,
     /// Date of the newest message (Unix seconds).
@@ -2739,6 +2761,8 @@ pub async fn search(
                     message_count: c.message_count,
                     unread_count: c.unread_count,
                     flagged: c.flagged,
+                    answered: c.answered,
+                    forwarded: c.forwarded,
                     has_attachments: c.has_attachments,
                     latest_date: c.latest_date,
                     snippet: c.snippet,

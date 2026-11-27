@@ -31,6 +31,36 @@ sends with the same engine on your computer.
   below yours. The composer keeps **Send** unavailable until the original has loaded;
   if it cannot be loaded, the composer says that the original is not included and why,
   and you can then send the message knowingly without it.
+- **Forwards the original's attachments.** When you forward a message, its attached
+  files are listed in the composer under **Include Attachments From The Original**,
+  all ticked. Untick any you do not want to send. The server takes the ticked files
+  from its stored copy of the original (or from your mail server), so they are never
+  downloaded to your browser and uploaded again. Only one kind of part is left out:
+  an inline part with a Content-ID, which is an image the original's HTML shows by
+  `cid:`. It is not listed and not sent. A file sent inline without a Content-ID
+  (some phones and Apple Mail send photos and PDFs that way) is listed and sent like
+  any other attached file. Each forwarded file keeps its name, cleaned the same way
+  as a name offered for saving (see **Attachment names** in
+  [Your Mail in the Web Client](mail-window.md#your-mail-in-the-web-client)):
+  control characters, direction-changing and other invisible characters, and path
+  separators are replaced, so a name cannot disguise its type. A message attached to
+  the original (`message/…`) arrives as a plain file (`application/octet-stream`)
+  whose name ends in `.eml`: recipients can still open it as a message, but mail
+  filters do not read it as part of yours. The
+  forwarded files count towards the attachment limits below like files you attach
+  yourself; a file over the limit is marked **Too Large** and must be unticked before
+  you can send. Only files of the message you are forwarding can be sent this way, and
+  only from your own account: anything else is refused, and nothing is sent. If the
+  original changed in the meantime and one of its files is gone, nothing is sent and
+  the composer names the file and asks you to untick it.
+- **Marks the original as replied to or forwarded.** After a reply has been sent,
+  WeMailIt marks the original as answered on your mail server; after a forward, as
+  forwarded. The message list and the reading pane show a reply or forward symbol on
+  it, and other mail programs see the same marks. Marks set by other mail programs are
+  shown too, after the next sync. A folder that does not allow the forwarded mark (some
+  servers allow only standard flags) is left as it is, without a message. If the mark
+  cannot be set (for example the folder is read-only or the connection drops), the
+  message is still sent; only the mark is missing.
 - **Saves a copy in your Sent folder.** Mailcow does not do this by itself, so
   WeMailIt stores the message in *Sent*, marked as read, and it appears in the
   conversation. WeMailIt reports that the message was sent as soon as the server
@@ -61,7 +91,9 @@ sends with the same engine on your computer.
 - **Pressing Send twice sends once.** The web client gives each press of Send a key.
   If the answer is lost on the way back (for example a dropped connection to the
   WeMailIt server), it asks again with the same key, up to three more times; the
-  server then reports the first result instead of sending the message again. When it
+  server then reports the first result instead of sending the message again. This
+  holds for a reply or forward too: a retry answers what happened the first time, even
+  if the original, its files or the limits changed in the meantime. When it
   still cannot tell, the composer says **May Have Been Sent** and offers no way to send
   the message again: look in *Sent* first.
 - **A refused sign-in for sending is not treated as a wrong password.** If the
@@ -104,10 +136,8 @@ store, to logs or to error messages.
 
 - Drafts saved on the server, and editing a message over several sessions. The web
   client keeps a draft only in the open browser tab.
-- Including the original's attachments when forwarding (only its text is forwarded).
 - An outbox: sending while offline, or retrying later automatically. If sending fails,
   you try again yourself.
-- Marking the original message as answered or forwarded after you reply or forward.
 - Encryption and signatures (PGP, S/MIME).
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
 - Inline images referenced from the HTML (`cid:` images); images can be attached as

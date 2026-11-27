@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
 use crate::engine::{Engine, EngineLimits, Scope};
 use crate::error::{Error, ErrorCode, MailError};
-use crate::imap::fake::{FakeConfig, FakeServer, Hold, Spec};
+use crate::imap::fake::{FakeConfig, FakeServer, Hold, PermanentFlags, Spec};
 use crate::imap::session::Connector;
 use crate::model::{
     Account, ActionOutcome, ActionReport, ActionSelection, ConversationId, FlagChange, Folder,
@@ -813,7 +813,8 @@ async fn junk_and_not_junk_set_keywords_where_allowed() {
     f.assert_no_drift().await;
 
     // A folder that does not allow keywords: the move still happens, no keyword.
-    f.server.with(|s| s.no_keywords = true);
+    f.server
+        .with(|s| s.permanent_flags = PermanentFlags::NoKeywords);
     f.clear_commands();
     f.engine
         .mark_junk(messages(inbox.id, &[lunch.id]))
@@ -828,7 +829,7 @@ async fn junk_and_not_junk_set_keywords_where_allowed() {
     // A move into Junk the server refuses leaves no $Junk on the message that
     // stays in the Inbox.
     f.server.with(|s| {
-        s.no_keywords = false;
+        s.permanent_flags = PermanentFlags::All;
         s.fail
             .push(("UID MOVE".into(), "NO [SERVERBUG] Oops".into()));
     });

@@ -219,6 +219,8 @@ async fn query_capabilities<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// Mailbox state reported by `SELECT`.
+// Independent facts the server reports about the mailbox, not states.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Selected {
     pub exists: u32,
@@ -232,6 +234,16 @@ pub(crate) struct Selected {
     /// `PERMANENTFLAGS` allows storing the `$Junk` and `$NotJunk` keywords (it lists
     /// both, or `\*`).
     pub junk_keywords: bool,
+    /// `PERMANENTFLAGS` allows storing the `$Forwarded` keyword (it lists it,
+    /// or `\*`).
+    pub forwarded_keyword: bool,
+    /// `PERMANENTFLAGS` allows storing `\Answered` (it lists it).
+    ///
+    /// A server that sends no `PERMANENTFLAGS` at all allows every flag here and
+    /// in the two fields above: RFC 3501 section 7.1 says that "if this is
+    /// missing, the client should assume that all flags can be changed
+    /// permanently". A store the server still refuses is only logged.
+    pub answered_flag: bool,
 }
 
 /// A flag the engine stores. Flags never come from callers as text: commands are
@@ -239,8 +251,10 @@ pub(crate) struct Selected {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoreFlag {
     Seen,
+    Answered,
     Flagged,
     Deleted,
+    Forwarded,
     Junk,
     NotJunk,
 }
@@ -249,8 +263,10 @@ impl StoreFlag {
     pub(crate) const fn atom(self) -> &'static str {
         match self {
             Self::Seen => "\\Seen",
+            Self::Answered => "\\Answered",
             Self::Flagged => "\\Flagged",
             Self::Deleted => "\\Deleted",
+            Self::Forwarded => "$Forwarded",
             Self::Junk => "$Junk",
             Self::NotJunk => "$NotJunk",
         }
@@ -809,6 +825,7 @@ impl Session {
         self.selected = false;
         self.unsolicited = Unsolicited::default();
         let mut selected = Selected::default();
+        let mut permanent_flags = false;
         let done = self
             .run(&cmd, |u| match u {
                 Untagged::Parsed(Response::MailboxData(MailboxDatum::Exists(n))) => {
@@ -824,6 +841,9 @@ impl Session {
                     Some(ResponseCode::PermanentFlags(flags)) => {
                         let has = |name: &str| flags.iter().any(|f| f.eq_ignore_ascii_case(name));
                         selected.junk_keywords = has("\\*") || (has("$Junk") && has("$NotJunk"));
+                        selected.forwarded_keyword = has("\\*") || has("$Forwarded");
+                        selected.answered_flag = has("\\Answered");
+                        permanent_flags = true;
                     }
                     _ => {
                         if outcome
@@ -840,6 +860,13 @@ impl Session {
             .await?;
         selected.read_only = verb == "EXAMINE" || done.code.as_deref() == Some("READ-ONLY");
         done.ok_or_fail(verb)?;
+        if !permanent_flags {
+            // RFC 3501 section 7.1: without PERMANENTFLAGS, all flags can be
+            // changed permanently.
+            selected.junk_keywords = true;
+            selected.forwarded_keyword = true;
+            selected.answered_flag = true;
+        }
         // Changes reported during SELECT are already reflected in the new state.
         self.unsolicited = Unsolicited::default();
         self.selected = true;

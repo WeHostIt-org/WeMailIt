@@ -1098,6 +1098,7 @@ mod tests {
             field,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         };
         for (field, wire) in [
             (Some("tell"), "tell"),

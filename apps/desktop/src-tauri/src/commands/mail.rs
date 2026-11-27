@@ -969,6 +969,7 @@ async fn body(host: &MailHost, args: MessageArgs) -> Result<MessageBodyView, Com
             .attachments
             .into_iter()
             .map(|a| MailAttachmentView {
+                forwardable: wemailit_core::forwardable(&a),
                 index: a.index,
                 filename: a.filename,
                 content_type: a.content_type,
@@ -1833,28 +1834,39 @@ async fn send(host: &MailHost, args: SendArgs) -> Result<SendResultView, Command
         mut draft,
         recipients: places,
     } = prepare(args.request, &account, &limits)?;
+    let recipients = u32::try_from(places.len()).unwrap_or(u32::MAX);
+    // The key first, as on the server: a repeat of a send answered here or
+    // recorded by the engine answers from that record (the engine never sends
+    // it again), so it is neither refused by the rate limits nor by a link or
+    // an original that changed meanwhile: a retry after a lost answer always
+    // learns the outcome.
+    let known = host.recorded_sent_copy(account_id, key.as_str()).is_some()
+        || mail
+            .send_key_recorded(account_id, key.clone())
+            .await
+            .map_err(|e| mail_error(&e))?;
+    if !known {
+        // Before the link and before the engine touches the original of a
+        // forward.
+        host.check_send_budget(recipients)?;
+    }
     if let Some((kind, raw)) = link {
         let message = MessageId(raw);
         if raw <= 0 {
             return Err(link_not_found());
         }
-        match mail.message(message).await {
-            Ok(m) if m.account_id == account_id => {}
-            Ok(_) => return Err(link_not_found()),
-            Err(e) if e.code == MailCode::NotFound => return Err(link_not_found()),
-            Err(e) => return Err(mail_error(&e)),
+        if !known {
+            match mail.message(message).await {
+                Ok(m) if m.account_id == account_id => {}
+                Ok(_) => return Err(link_not_found()),
+                Err(e) if e.code == MailCode::NotFound => return Err(link_not_found()),
+                Err(e) => return Err(mail_error(&e)),
+            }
         }
         draft.link = Some(match kind {
             DraftLinkKind::Reply => DraftLink::Reply(message),
             DraftLinkKind::Forward => DraftLink::Forward(message),
         });
-    }
-    let recipients = u32::try_from(places.len()).unwrap_or(u32::MAX);
-    // A repeat of a send answered here is never refused by the rate limits, so
-    // a retry after a lost answer always learns the outcome.
-    let known = host.recorded_sent_copy(account_id, key.as_str()).is_some();
-    if !known {
-        host.check_send_budget(recipients)?;
     }
     let has_link = draft.link.is_some();
     let task_host = host.clone();
@@ -1917,7 +1929,7 @@ async fn send(host: &MailHost, args: SendArgs) -> Result<SendResultView, Command
         });
     let (report, replayed, rx) = match task.await {
         Ok(Ok(sent)) => sent,
-        Ok(Err(err)) => return Err(send_error(&err, &places, has_link)),
+        Ok(Err(err)) => return Err(send_error(&err, &places, has_link, &limits)),
         Err(_) => return Err(CommandError::internal()),
     };
     let sent_copy = match tokio::time::timeout(host.inner.policy.sent_copy_wait, rx).await {
@@ -1972,6 +1984,7 @@ mod tests {
             field: None,
             rejected: Vec::new(),
             auth,
+            forward: Vec::new(),
         };
         let offline = error(ErrorCode::ConnectionFailed, None);
         let slow = error(ErrorCode::Timeout, None);

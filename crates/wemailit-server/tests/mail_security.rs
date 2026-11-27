@@ -1124,6 +1124,26 @@ async fn re_pointing_the_mail_server_cannot_send_from_the_victims_account() {
         hidden.body
     );
     assert_eq!(hidden.body, missing.body);
+    // A forward naming the attachments of Bea's old message: refused the same
+    // way, before any attachment is read.
+    let forward = |key: &str, id: &str| {
+        let mut d = draft(key);
+        d["link"] = json!({ "kind": "forward", "messageId": id });
+        d["forwardAttachments"] = json!([0]);
+        d
+    };
+    let hidden = atk
+        .post(&send, &forward("atk-fwd-1", &bea_ids["messageId"]))
+        .await;
+    let missing = atk.post(&send, &forward("atk-fwd-2", "987654321")).await;
+    assert_eq!(
+        hidden.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        hidden.body
+    );
+    assert_eq!(hidden.body, missing.body);
+    assert!(!hidden.body.contains("a.pdf"), "{}", hidden.body);
     assert_eq!(servers.real_smtp.messages().len(), 1, "only Bea's own send");
     assert_eq!(servers.attacker_smtp.messages().len(), 0);
     // The attacker's own account does send, through their own server.

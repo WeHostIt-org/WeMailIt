@@ -1212,3 +1212,177 @@ async fn two_data_directories_keep_their_passwords_apart() {
     let _ = std::fs::remove_dir_all(dir_a);
     let _ = std::fs::remove_dir_all(dir_b);
 }
+
+/// The id of the message with the attachment ("Holiday photos", `a.pdf`).
+async fn holiday_message(f: &Fixture) -> i64 {
+    let inbox = f.folder("inbox").await;
+    let page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let holiday = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["subject"] == "Holiday photos")
+        .unwrap();
+    let conversation = f
+        .call(
+            "mail_conversation",
+            json!({ "conversationId": num(&holiday["id"]) }),
+        )
+        .await;
+    num(&conversation["messages"][0]["id"])
+}
+
+fn forward_args(account: i64, key: &str, original: i64, files: Value) -> Value {
+    let mut args = send_args(account, key, BEA);
+    args["request"]["link"] = json!({ "kind": "forward", "messageId": original });
+    args["request"]["forwardAttachments"] = files;
+    args["request"]["attachments"] = json!([]);
+    args
+}
+
+fn fields(e: &CommandError) -> Vec<(String, String)> {
+    e.fields
+        .iter()
+        .flatten()
+        .map(|x| (x.field.clone(), x.code.clone()))
+        .collect()
+}
+
+/// Finding M2: the desktop answers bad forwarded files as the server does
+/// (`crates/wemailit-server/tests/send.rs` `forwarded_files_are_checked`),
+/// with the same field names, codes and texts, and sends nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forwarded_files_are_checked_as_on_the_server() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let original = holiday_message(&f).await;
+    let body = f.call("mail_body", json!({ "messageId": original })).await;
+    assert_eq!(body["attachments"][0]["filename"], "a.pdf");
+    assert_eq!(body["attachments"][0]["forwardable"], true);
+
+    let e = f
+        .fail(
+            "mail_send",
+            forward_args(account, "f-1", 987_654, json!([0])),
+        )
+        .await;
+    assert_eq!((e.status, code(&e)), (422, "validation_failed"));
+    assert_eq!(fields(&e), [("link.messageId".into(), "not_found".into())]);
+
+    let e = f
+        .fail(
+            "mail_send",
+            forward_args(account, "f-2", original, json!([7])),
+        )
+        .await;
+    assert_eq!(e.status, 422);
+    assert_eq!(
+        fields(&e),
+        [("forwardAttachments[0]".into(), "not_found".into())]
+    );
+    assert_eq!(
+        e.fields.as_ref().unwrap()[0].message,
+        "The original has no such attachment to forward."
+    );
+
+    let e = f
+        .fail(
+            "mail_send",
+            forward_args(account, "f-3", original, json!([0, 0])),
+        )
+        .await;
+    assert_eq!(
+        fields(&e),
+        [("forwardAttachments[1]".into(), "duplicate".into())]
+    );
+    assert_eq!(
+        e.fields.as_ref().unwrap()[0].message,
+        "This attachment is named twice."
+    );
+
+    let mut reply = forward_args(account, "f-4", original, json!([0]));
+    reply["request"]["link"]["kind"] = json!("reply");
+    let e = f.fail("mail_send", reply).await;
+    assert_eq!(
+        fields(&e),
+        [("forwardAttachments".into(), "not_allowed".into())]
+    );
+    let mut plain = send_args(account, "f-5", BEA);
+    plain["request"]["forwardAttachments"] = json!([0]);
+    let e = f.fail("mail_send", plain).await;
+    assert_eq!(
+        fields(&e),
+        [("forwardAttachments".into(), "not_allowed".into())]
+    );
+    let many: Vec<u32> = (0..100_000).collect();
+    let e = f
+        .fail(
+            "mail_send",
+            forward_args(account, "f-6", original, json!(many)),
+        )
+        .await;
+    assert_eq!(fields(&e), [("attachments".into(), "too_many".into())]);
+    assert!(f.smtp.messages().is_empty(), "nothing was sent");
+
+    // A good one goes out with the file.
+    let sent = f
+        .call(
+            "mail_send",
+            forward_args(account, "f-7", original, json!([0])),
+        )
+        .await;
+    assert_eq!(sent["replayed"], false, "{sent}");
+    let data = String::from_utf8_lossy(&f.smtp.messages()[0].data).to_string();
+    assert!(data.contains("a.pdf"), "{data}");
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(10)).await);
+}
+
+/// Finding M1 on the desktop: a retry of a forward after the original went
+/// away answers from the record; nothing is refetched or sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_forward_answers_after_the_original_is_gone() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let original = holiday_message(&f).await;
+    let args = forward_args(account, "fwd-retry", original, json!([0]));
+    let first = f.call("mail_send", args.clone()).await;
+    assert_eq!(first["replayed"], false, "{first}");
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(10)).await);
+
+    for uid in f.imap.uids("INBOX") {
+        f.imap.expunge("INBOX", uid);
+    }
+    // The mark on the original goes on after the Sent copy (finding L4) and
+    // holds the account's sync lock meanwhile: a sync started then is
+    // answered "busy" (429), so wait for the mark to finish.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match dispatch(
+            &f.mail,
+            "mail_sync_account",
+            json!({ "accountId": account }),
+        )
+        .await
+        {
+            Ok(sync) => {
+                assert_eq!(sync["status"], "completed", "{sync}");
+                break;
+            }
+            Err(e) if e.status == 429 && std::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("mail_sync_account: {e:?}"),
+        }
+    }
+    let e = f.fail("mail_body", json!({ "messageId": original })).await;
+    assert_eq!(code(&e), "not_found");
+
+    let fetches = f.imap.count("UID FETCH");
+    let again = f.call("mail_send", args).await;
+    assert_eq!(again["replayed"], true, "{again}");
+    assert_eq!(again["messageId"], first["messageId"]);
+    assert_eq!(f.smtp.messages().len(), 1, "sent once");
+    assert_eq!(f.imap.count("UID FETCH"), fetches, "nothing refetched");
+}

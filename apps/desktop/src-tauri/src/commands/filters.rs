@@ -1284,6 +1284,7 @@ mod tests {
             field,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         };
         let err = |code| with(code, None);
         for (code, status, wire) in [

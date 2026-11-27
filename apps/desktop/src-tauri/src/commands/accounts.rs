@@ -1504,6 +1504,7 @@ pub(super) fn example_errors() -> Vec<CommandError> {
         field: Some("imap.host"),
         rejected: Vec::new(),
         auth: None,
+        forward: Vec::new(),
     };
     let mut all = vec![
         check_stopped(),
@@ -1747,6 +1748,7 @@ mod tests {
             field: None,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         };
         assert_eq!(
             AccountStatus::after_failure(&err(MailCode::AuthenticationFailed)),
@@ -1768,6 +1770,7 @@ mod tests {
                 field: None,
                 rejected: Vec::new(),
                 auth: None,
+                forward: Vec::new(),
             },
             kind,
         };
@@ -1825,6 +1828,7 @@ mod tests {
             field: None,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         });
         assert_eq!(smtp.fields.unwrap()[0].field, "smtp.host");
     }

@@ -62,6 +62,11 @@ export interface Draft {
   format: "rich" | "plain";
   body: Block[];
   files: AttachedFile[];
+  /**
+   * Forward drafts: the original's attachments (by id) the person unticked. Every other one
+   * goes along; the server takes it from the original, nothing is uploaded again.
+   */
+  forwardLeftOut: string[];
   status: "editing" | "sending" | "maybe";
   banner: Banner | null;
   /** Field errors from the server (`to[0].address` …) shown on the rows. */
@@ -92,6 +97,7 @@ export function emptyDraft(key: DraftKey, accountId: string): Draft {
     format: "rich",
     body: [],
     files: [],
+    forwardLeftOut: [],
     status: "editing",
     banner: null,
     serverErrors: {},

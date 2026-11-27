@@ -820,6 +820,7 @@ mod tests {
             field: None,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         };
         assert_eq!(budget.error(&engine).code.as_str(), "rate_limited");
         // Taken once: a later error is the engine's own.

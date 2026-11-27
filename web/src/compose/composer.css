@@ -725,7 +725,7 @@
   margin-top: var(--space-5);
 }
 
-/* Forward: the original's attachments (not available yet) */
+/* Forward: the original's attachments */
 .fwd-att {
   margin: var(--space-0);
   padding: var(--space-0) var(--space-7) var(--space-7);
@@ -738,16 +738,6 @@
   font-size: var(--font-size-xs);
   font-weight: var(--font-weight-semibold);
   margin-bottom: var(--space-4);
-}
-
-.na-tag {
-  font-size: var(--font-size-2xs);
-  font-weight: var(--font-weight-semibold);
-  padding: var(--space-0) var(--space-4);
-  border-radius: var(--radius-xs);
-  background: var(--color-warning-soft);
-  color: var(--color-warning-text);
-  white-space: nowrap;
 }
 
 .fwd-list {
@@ -780,6 +770,12 @@
   color: var(--color-text-muted);
   font-size: var(--font-size-xs);
   margin-left: auto;
+}
+
+/* A file over the per-file limit: blocks Send until it is unticked. */
+.fwd-check.bad .fsize {
+  color: var(--color-danger);
+  font-weight: var(--font-weight-medium);
 }
 
 .fwd-total {

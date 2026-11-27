@@ -53,10 +53,10 @@
 //!   twice that while they are decoded).
 //! - **Rate limits** per person ([`crate::throttle::Policies`]): 20 messages per
 //!   10 minutes and 200 recipients per hour (`429 rate_limited`). They are
-//!   checked after the body is parsed and validated and counted only for a
-//!   message that went out or whose outcome is unknown. A repeat of a send this
-//!   server has already answered (same idempotency key) is never refused by them,
-//!   so a client retrying after a lost answer always learns the outcome.
+//!   checked after the body is parsed and validated, before the link is looked
+//!   up and before the engine touches the original of a forward, and counted
+//!   only for a message that went out or whose outcome is unknown. A repeat of
+//!   a send with a known idempotency key is never refused by them (see below).
 //! - **Time**: the request may take up to
 //!   [`crate::serve::SEND_REQUEST_TIMEOUT`] (10 minutes); every other request
 //!   keeps the 30-second limit.
@@ -68,6 +68,24 @@
 //! twice with one key (within its 24-hour retention): a repeat returns the first
 //! send's report with `replayed: true`, `429 mail_busy` while the first is still
 //! being sent, or `502 send_outcome_unknown` again.
+//!
+//! The key is looked up first, right after the request is validated: for a key
+//! this server answered or the engine has recorded
+//! ([`wemailit_core::OwnerHandle::send_key_recorded`]) neither the rate limits
+//! nor the link nor the original's attachments are checked again, so a client
+//! retrying after a lost answer always learns the outcome, even when the
+//! original was moved or deleted meanwhile.
+//!
+//! # Forwarded attachments
+//!
+//! `forwardAttachments` names files of the forwarded original by index. Only
+//! the engine reads the original (once, from the body cache or downloaded),
+//! after the key is claimed: it refuses entries the original does not have as
+//! a file (`422`, `forwardAttachments[i]` `not_found`), entries over the
+//! attachment limit (`413`, `forwardAttachments[i]` `too_large`) and files
+//! that do not fit into the size limit (`413`, `message` `too_large`). Entries
+//! named twice are refused here, before anything is looked up (`422`,
+//! `forwardAttachments[i]` `duplicate`).
 //!
 //! # Outcomes
 //!
@@ -114,8 +132,10 @@ use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wemailit_core::{
-    Account, AccountId, Draft, DraftLink, EmailAddress, EngineLimits, ErrorCode as MailCode,
-    IdempotencyKey, MailError, MessageId, OutgoingAttachment, SendReport, SentCopy,
+    duplicate_places, forward_not_found, forward_refusal, message_over_limit, Account, AccountId,
+    Draft, DraftLink, EmailAddress, EngineLimits, ErrorCode as MailCode, ForwardProblem,
+    ForwardRefusal, IdempotencyKey, MailError, MessageId, OutgoingAttachment, SendFieldError,
+    SendReport, SentCopy, MESSAGE_TOO_LARGE,
 };
 
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
@@ -245,8 +265,8 @@ pub struct AttachmentInput {
 pub enum DraftLinkKind {
     /// A reply: sets `In-Reply-To` and `References`.
     Reply,
-    /// A forward: sets `References`. The original is not attached; quote it in
-    /// the text.
+    /// A forward: sets `References`. Quote the original's text in `text`; its
+    /// attachments go along when named in `forwardAttachments`.
     Forward,
 }
 
@@ -293,9 +313,43 @@ pub struct SendMessageRequest {
     /// Attachments.
     #[serde(default)]
     pub attachments: Vec<AttachmentInput>,
-    /// The message this one replies to or forwards.
+    /// The message this one replies to or forwards. Once the message went out,
+    /// the server marks that message answered (a reply) or forwarded (a
+    /// forward) on the mail server, when the folder allows it; a mark that
+    /// cannot be set never fails the send.
     #[serde(default)]
     pub link: Option<LinkInput>,
+    /// Attachments of the forwarded message (`link.kind` `forward`) to send
+    /// along, by their `index` in `GET /mail/messages/{messageId}/body`. The
+    /// server takes them from the original itself; inline images of its HTML
+    /// cannot be named. They count towards `maxAttachments`,
+    /// `maxAttachmentBytes` and `maxMessageBytes` like `attachments`.
+    #[serde(default)]
+    #[schema(schema_with = forward_attachments_schema)]
+    pub forward_attachments: Vec<u32>,
+}
+
+/// `forwardAttachments`: indexes are unsigned 32-bit numbers (utoipa would
+/// call a `u32` `int32`, which ends at 2^31 - 1).
+fn forward_attachments_schema() -> utoipa::openapi::schema::Array {
+    use utoipa::openapi::schema::{ArrayBuilder, KnownFormat, ObjectBuilder, SchemaFormat, Type};
+    ArrayBuilder::new()
+        .items(
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .format(Some(SchemaFormat::KnownFormat(KnownFormat::Int64)))
+                .minimum(Some(0))
+                .maximum(Some(u32::MAX)),
+        )
+        .description(Some(
+            "Attachments of the forwarded message (`link.kind` `forward`) to send along, by \
+             their `index` (0 to 4294967295) in `GET /mail/messages/{messageId}/body`. The \
+             server takes them from the original itself; inline images of its HTML \
+             (`attachments[].forwardable` false) cannot be named. They count towards \
+             `maxAttachments`, `maxAttachmentBytes` and `maxMessageBytes` like `attachments`. \
+             Default: none.",
+        ))
+        .build()
 }
 
 /// What happened to the copy in the Sent folder.
@@ -647,7 +701,36 @@ fn prepare(
             "The HTML must not contain NUL characters.",
         );
     }
-    if req.attachments.len() > limits.max_attachments {
+    let forwarding = req
+        .link
+        .as_ref()
+        .is_some_and(|l| l.kind == DraftLinkKind::Forward);
+    if !req.forward_attachments.is_empty() && !forwarding {
+        errors.add(
+            "forwardAttachments",
+            "not_allowed",
+            "Attachments of the original can only be sent along with a forward.",
+        );
+    } else if req.forward_attachments.len() <= limits.max_attachments {
+        // Named twice: refused before anything is looked up (the engine
+        // refuses it too).
+        let twice = forward_refusal(
+            &duplicate_places(&req.forward_attachments)
+                .into_iter()
+                .map(|place| (place, ForwardProblem::Duplicate))
+                .collect::<Vec<_>>(),
+            limits.max_attachment_size,
+        );
+        for f in twice.into_iter().flat_map(|r| r.fields) {
+            errors.add(f.field, f.code, f.message);
+        }
+    }
+    if req
+        .attachments
+        .len()
+        .saturating_add(req.forward_attachments.len())
+        > limits.max_attachments
+    {
         errors.add(
             "attachments",
             "too_many",
@@ -658,7 +741,7 @@ fn prepare(
         );
     }
     let mut too_large: Vec<FieldError> = Vec::new();
-    let mut attachments = Vec::with_capacity(req.attachments.len());
+    let mut attachments = Vec::with_capacity(req.attachments.len().min(limits.max_attachments));
     for (i, a) in req.attachments.into_iter().enumerate() {
         let filename = a.filename.trim();
         if filename.is_empty()
@@ -712,25 +795,10 @@ fn prepare(
         })
         .saturating_add(req.html.as_ref().map_or(0, String::len));
     if too_large.is_empty() && size > limits.max_draft_size {
-        too_large.push(FieldError {
-            field: "message".to_owned(),
-            code: "too_large".to_owned(),
-            message: format!(
-                "A message can carry at most {} bytes in all.",
-                limits.max_draft_size
-            ),
-        });
+        too_large.push(field_error(message_over_limit(limits.max_draft_size)));
     }
     if !too_large.is_empty() {
-        return Err(AppError::Api {
-            status: StatusCode::PAYLOAD_TOO_LARGE,
-            body: ApiError {
-                code: ErrorCode::MessageTooLarge,
-                message: "The message is larger than this server sends.".to_owned(),
-                fields: Some(too_large),
-                retry_after_seconds: None,
-            },
-        });
+        return Err(message_too_large(too_large));
     }
     let [to, cc, bcc] = lists;
     let display = account.config.display_name.trim();
@@ -751,9 +819,48 @@ fn prepare(
             html: req.html,
             attachments,
             link: None,
+            forward_attachments: req.forward_attachments,
         },
         recipients,
     })
+}
+
+fn field_error(e: SendFieldError) -> FieldError {
+    FieldError {
+        field: e.field,
+        code: e.code.to_owned(),
+        message: e.message,
+    }
+}
+
+/// `413 message_too_large` with `fields`.
+fn message_too_large(fields: Vec<FieldError>) -> AppError {
+    AppError::Api {
+        status: StatusCode::PAYLOAD_TOO_LARGE,
+        body: ApiError {
+            code: ErrorCode::MessageTooLarge,
+            message: MESSAGE_TOO_LARGE.to_owned(),
+            fields: Some(fields),
+            retry_after_seconds: None,
+        },
+    }
+}
+
+/// The engine's refusal of forwarded attachments ([`MailError::forward`]):
+/// `422` (`forwardAttachments[i]` `not_found` or `duplicate`) or `413`
+/// (`forwardAttachments[i]` `too_large`), worded by the engine's shared
+/// [`forward_refusal`] like the desktop app's.
+fn forward_refused(err: &MailError, limits: &EngineLimits) -> AppError {
+    match forward_refusal(&err.forward, limits.max_attachment_size) {
+        Some(ForwardRefusal {
+            too_large: true,
+            fields,
+        }) => message_too_large(fields.into_iter().map(field_error).collect()),
+        Some(ForwardRefusal { fields, .. }) => {
+            AppError::validation(fields.into_iter().map(field_error).collect())
+        }
+        None => AppError::validation(vec![field_error(forward_not_found(None))]),
+    }
 }
 
 fn attachment_too_large(i: usize, limits: &EngineLimits) -> FieldError {
@@ -795,7 +902,12 @@ fn link_not_found() -> AppError {
 // ---------------------------------------------------------------------------
 
 /// Maps a failed send. Nothing was sent, except for `outcome_unknown`.
-fn send_error(err: &MailError, recipients: &[(String, String)], has_link: bool) -> AppError {
+fn send_error(
+    err: &MailError,
+    recipients: &[(String, String)],
+    has_link: bool,
+    limits: &EngineLimits,
+) -> AppError {
     match err.code {
         MailCode::Busy => mail_busy("The mail connections are busy. Wait a moment and try again."),
         MailCode::OutcomeUnknown => AppError::new(
@@ -806,6 +918,15 @@ fn send_error(err: &MailError, recipients: &[(String, String)], has_link: bool) 
              again.",
         ),
         MailCode::ServerRejected if !err.rejected.is_empty() => recipients_refused(err, recipients),
+        // Attachments of the original the engine refused, by place.
+        MailCode::InvalidInput | MailCode::TooLarge if !err.forward.is_empty() => {
+            forward_refused(err, limits)
+        }
+        // The engine's own size limits, met only with the real size of
+        // forwarded attachments (everything else was checked before).
+        MailCode::TooLarge if matches!(err.field, Some("draft" | "attachments.data")) => {
+            message_too_large(vec![field_error(message_over_limit(limits.max_draft_size))])
+        }
         MailCode::TooLarge => AppError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             ErrorCode::MessageTooLarge,
@@ -821,6 +942,16 @@ fn send_error(err: &MailError, recipients: &[(String, String)], has_link: bool) 
             "The mail server did not accept the sign-in for sending. Nothing was sent.",
         ),
         MailCode::NotFound if has_link => link_not_found(),
+        // Only with a link that is not a forward: refused by `prepare` first.
+        MailCode::InvalidInput if err.field == Some("forward_attachments") => {
+            let mut e = Errors::default();
+            e.add(
+                "forwardAttachments",
+                "not_allowed",
+                "Attachments of the original can only be sent along with a forward.",
+            );
+            AppError::validation(e.into_vec())
+        }
         MailCode::InvalidInput => {
             let mut e = Errors::default();
             e.add(
@@ -1027,9 +1158,9 @@ async fn resolve_link(
         (status = 403, description = "`forbidden` (a recovery session) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: no such account of yours", body = ApiError),
         (status = 408, description = "The body did not arrive in time (no body)"),
-        (status = 413, description = "`payload_too_large` (the request body is over `maxRequestBytes`) or `message_too_large` (the draft is over the limits, or the mail server refused its size)", body = ApiError),
+        (status = 413, description = "`payload_too_large` (the request body is over `maxRequestBytes`) or `message_too_large`: the draft is over the limits (`fields`: `attachments[i]` or `forwardAttachments[i]` `too_large` for a file over `maxAttachmentBytes`, `message` `too_large` for a message over `maxMessageBytes`, also with the original's files), or the mail server refused its size (no `fields`)", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed` (see `fields`; `link.messageId` with code `not_found` for a message that is not yours or not in this account), `recipients_refused` (every recipient refused, nothing sent), `send_sign_in_rejected` (the outgoing server refused the sign-in with `535`; nothing sent; the stored password is kept) or `mail_authentication_failed` (no mailbox password is stored for the account, for example after the administrator changed the mail server; sign in with it again; nothing sent)", body = ApiError),
+        (status = 422, description = "`validation_failed` (see `fields`; `link.messageId` with code `not_found` for a message that is not yours or not in this account; `forwardAttachments` `not_allowed` without a forward link, `forwardAttachments[i]` `duplicate` for an index named twice and `not_found` for one the original has no forwardable file at),`recipients_refused` (every recipient refused, nothing sent), `send_sign_in_rejected` (the outgoing server refused the sign-in with `535`; nothing sent; the stored password is kept) or `mail_authentication_failed` (no mailbox password is stored for the account, for example after the administrator changed the mail server; sign in with it again; nothing sent)", body = ApiError),
         (status = 429, description = "`mail_busy` (retry with the same idempotency key) or `rate_limited`", body = ApiError),
         (status = 502, description = "`send_outcome_unknown` (may have been sent: do not resend) or `mail_server_unavailable` (not sent)", body = ApiError),
         (status = 504, description = "`mail_server_timeout` (not sent)", body = ApiError),
@@ -1078,14 +1209,33 @@ pub async fn send(
         mut draft,
         recipients: places,
     } = prepare(request, &account, &limits)?;
-    if let Some((kind, raw)) = link {
-        draft.link = Some(resolve_link(&mail, account_id, kind, &raw).await?);
-    }
 
     let recipients = u32::try_from(places.len()).unwrap_or(u32::MAX);
-    // A repeat of a send answered here is never refused by the rate limits.
-    let known = mail.sent_copy(account_id, key.as_str()).is_some();
-    if !known {
+    // The key first: a repeat of a send answered here or recorded by the
+    // engine answers from that record (the engine never sends it again), so it
+    // is neither refused by the rate limits nor by a link or an original that
+    // changed meanwhile: a retry after a lost answer always learns the outcome.
+    let known = mail.sent_copy(account_id, key.as_str()).is_some()
+        || mail
+            .mail()
+            .send_key_recorded(account_id, key.clone())
+            .await
+            .map_err(|e| mail_error(&e))?;
+    if let Some((kind, raw)) = link {
+        draft.link = Some(if known {
+            // Not looked up: the engine answers from the record first.
+            let id = MessageId(parse_id(&raw).map_err(|_| link_not_found())?);
+            match kind {
+                DraftLinkKind::Reply => DraftLink::Reply(id),
+                DraftLinkKind::Forward => DraftLink::Forward(id),
+            }
+        } else {
+            // The budget before the link and before the engine touches the
+            // original of a forward.
+            mail.check_send_budget(recipients)?;
+            resolve_link(&mail, account_id, kind, &raw).await?
+        });
+    } else if !known {
         mail.check_send_budget(recipients)?;
     }
     let has_link = draft.link.is_some();
@@ -1103,7 +1253,7 @@ pub async fn send(
         .map_err(|e| AppError::Internal(anyhow::anyhow!("send task failed: {e}")))?;
     let (report, replayed, rx) = match joined {
         Ok(v) => v,
-        Err(err) => return Err(send_error(&err, &places, has_link)),
+        Err(err) => return Err(send_error(&err, &places, has_link, &limits)),
     };
     let sent_copy = match tokio::time::timeout(mail.sent_copy_wait(), rx).await {
         Ok(Ok(view)) => view,
@@ -1177,6 +1327,103 @@ pub async fn sent_copy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The engine's late refusals of forwarded files, as the desktop app maps
+    /// them (`apps/desktop/src-tauri/src/commands/send.rs`, the same test).
+    #[test]
+    fn the_engines_forward_refusals_map_as_on_the_desktop() {
+        let mut limits = EngineLimits::default();
+        limits.max_attachment_size = 10;
+        limits.max_draft_size = 50;
+        let engine = |code, field, forward| MailError {
+            code,
+            message: "x".into(),
+            field,
+            rejected: Vec::new(),
+            auth: None,
+            forward,
+        };
+        let answer = |e: AppError| match e {
+            AppError::Api { status, body } => (
+                status.as_u16(),
+                body.message,
+                body.fields
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|f| (f.field, f.code, f.message))
+                    .collect::<Vec<_>>(),
+            ),
+            other @ AppError::Internal(_) => panic!("{other:?}"),
+        };
+        let (status, _, fields) = answer(send_error(
+            &engine(
+                MailCode::InvalidInput,
+                Some("forward_attachments"),
+                vec![(0, ForwardProblem::TooLarge), (2, ForwardProblem::NotFound)],
+            ),
+            &[],
+            true,
+            &limits,
+        ));
+        assert_eq!(status, 422);
+        assert_eq!(
+            fields,
+            [(
+                "forwardAttachments[2]".to_owned(),
+                "not_found".to_owned(),
+                "The original has no such attachment to forward.".to_owned()
+            )]
+        );
+        let (status, message, fields) = answer(send_error(
+            &engine(
+                MailCode::TooLarge,
+                Some("forward_attachments"),
+                vec![(1, ForwardProblem::TooLarge)],
+            ),
+            &[],
+            true,
+            &limits,
+        ));
+        assert_eq!(status, 413);
+        assert_eq!(message, "The message is larger than WeMailIt sends.");
+        assert_eq!(
+            fields,
+            [(
+                "forwardAttachments[1]".to_owned(),
+                "too_large".to_owned(),
+                "Each file can be at most 10 bytes.".to_owned()
+            )]
+        );
+        let (status, _, fields) = answer(send_error(
+            &engine(MailCode::TooLarge, Some("draft"), Vec::new()),
+            &[],
+            true,
+            &limits,
+        ));
+        assert_eq!(status, 413);
+        assert_eq!(
+            fields,
+            [(
+                "message".to_owned(),
+                "too_large".to_owned(),
+                "A message can carry at most 50 bytes in all.".to_owned()
+            )]
+        );
+        let (_, _, fields) = answer(send_error(
+            &engine(
+                MailCode::InvalidInput,
+                Some("forward_attachments"),
+                Vec::new(),
+            ),
+            &[],
+            true,
+            &limits,
+        ));
+        assert_eq!(
+            (fields[0].0.as_str(), fields[0].1.as_str()),
+            ("forwardAttachments", "not_allowed")
+        );
+    }
 
     #[test]
     fn addresses_follow_the_engine_rules() {

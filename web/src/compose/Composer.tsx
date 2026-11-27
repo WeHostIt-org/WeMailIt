@@ -40,6 +40,7 @@ import {
   checkAttachments,
   contentTypeOf,
   fileNameOf,
+  type ForwardedFile,
   requestFits,
   sizeLabel,
   utf8Bytes,
@@ -87,6 +88,39 @@ function rowError(list: Recipient[]): string | null {
   if (bad.length > 1)
     return `${String(bad.length)} addresses are not complete. Fix or remove them before sending.`;
   return null;
+}
+
+/**
+ * What to say about a refused `forwardAttachments` field. Only `not_found` on one entry
+ * (`forwardAttachments[i]`) names the file: it is the request's i-th forwarded file.
+ */
+function forwardProblem(
+  problem: { field: string; code: string },
+  request: SendRequestWire,
+  current: Draft,
+): string {
+  switch (problem.code) {
+    case "not_found": {
+      const m = /^forwardAttachments\[(\d+)\]$/.exec(problem.field);
+      const index = m ? request.forwardAttachments?.[Number(m[1])] : undefined;
+      const file =
+        index === undefined
+          ? undefined
+          : current.context?.body?.attachments.find((a) => a.id === String(index));
+      const what = file
+        ? `${safeFileName(file.fileName)} is no longer available from the original.`
+        : "An attachment of the original is no longer available.";
+      return `${what} Untick it under Include Attachments From The Original and send again.`;
+    }
+    case "duplicate":
+      return "The same attachment of the original was included twice. Nothing was sent.";
+    case "too_many":
+      return "Too many attachments of the original were included. Untick some and send again.";
+    case "not_allowed":
+      return "Attachments of the original can only be sent with a forward. Nothing was sent.";
+    default:
+      return "The attachments of the original could not be included. Nothing was sent.";
+  }
 }
 
 export function Composer({
@@ -237,7 +271,19 @@ export function Composer({
   const text = normaliseText(toText(blocks));
   const html = draft.format === "rich" ? toHtml(blocks) : null;
   const textBytes = utf8Bytes(draft.subject) + utf8Bytes(text) + (html ? utf8Bytes(html) : 0);
-  const check = limits ? checkAttachments(draft.files, textBytes, limits) : null;
+  // A forward sends the original's attachments along (ticked by default); the server
+  // takes them from the original, so they count here but are never uploaded.
+  const forwarding = draft.kind === "reply" && draft.mode === "forward";
+  // Only attachments the server can name by number (its attachment index) are offered.
+  const origAttachments = (draft.context?.body?.attachments ?? []).filter((a) =>
+    /^\d{1,9}$/.test(a.id),
+  );
+  const forwardedFiles: ForwardedFile[] = forwarding
+    ? origAttachments
+        .filter((a) => !draft.forwardLeftOut.includes(a.id))
+        .map((a) => ({ id: a.id, name: safeFileName(a.fileName), size: a.sizeBytes }))
+    : [];
+  const check = limits ? checkAttachments(draft.files, textBytes, limits, forwardedFiles) : null;
   const total = recipientCount(draft);
   const room = (limits?.maxRecipients ?? Number.POSITIVE_INFINITY) - total;
   const present = (address: string) =>
@@ -274,6 +320,17 @@ export function Composer({
 
   const removeFile = (file: AttachedFile) => {
     change((d) => ({ ...d, files: d.files.filter((f) => f.id !== file.id) }));
+  };
+
+  /** Ticks or unticks one of the original's attachments. */
+  const toggleForwarded = (attachmentId: string) => {
+    if (busy) return;
+    change((d) => ({
+      ...d,
+      forwardLeftOut: d.forwardLeftOut.includes(attachmentId)
+        ? d.forwardLeftOut.filter((x) => x !== attachmentId)
+        : [...d.forwardLeftOut, attachmentId],
+    }));
   };
 
   const close = () => {
@@ -373,6 +430,8 @@ export function Composer({
             serverErrors[m[1] as Field] = `The server did not accept an address here: ${f.message}`;
           else if (f.field === "link.messageId")
             messages.push("The message you are replying to or forwarding is no longer available.");
+          else if (f.field.startsWith("forwardAttachments"))
+            messages.push(forwardProblem(f, request, current));
           else messages.push(f.message);
         }
         set(
@@ -511,6 +570,10 @@ export function Composer({
               messageId: current.context.target.id,
             }
           : null,
+      // By reference: the server takes these from the original.
+      ...(forwarding && current.context && forwardedFiles.length > 0
+        ? { forwardAttachments: forwardedFiles.map((f) => Number(f.id)) }
+        : {}),
     };
     if (!requestFits(JSON.stringify(request), limits)) {
       update(draftKey, (d) => ({ ...d, status: "editing", banner: { kind: "tooLarge" } }));
@@ -548,7 +611,22 @@ export function Composer({
     .join(" ");
   const ctx = draft.context;
   const quoteName = ctx ? `${ctx.target.from.name}, ${clock(ctx.target.date)}` : "";
-  const origAttachments = ctx?.body?.attachments ?? [];
+  /** Over-the-limit problems: shown with the attached files, or with the original's. */
+  const attachErrorBlock = (
+    <div className="att-error" id={`${id}-atterr`} ref={attachError} role="alert">
+      {check && check.problems.length > 0 && (
+        <div className="callout bad">
+          <Icon name="alert" />
+          <div>
+            <strong>Attachments Over The Limit</strong>
+            {check.problems.map((p) => (
+              <p key={p}>{p}</p>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
   /** Why the original is not quoted, when it could not be loaded. */
   const quoteFailed = draft.kind === "reply" ? (ctx ? ctx.bodyError : draft.contextError) : null;
 
@@ -1126,51 +1204,55 @@ export function Composer({
                 );
               })}
             </ul>
-            <div className="att-error" id={`${id}-atterr`} ref={attachError} role="alert">
-              {check && check.problems.length > 0 && (
-                <div className="callout bad">
-                  <Icon name="alert" />
-                  <div>
-                    <strong>Attachments Over The Limit</strong>
-                    {check.problems.map((p) => (
-                      <p key={p}>{p}</p>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+            {attachErrorBlock}
           </section>
         )}
 
-        {draft.kind === "reply" && draft.mode === "forward" && origAttachments.length > 0 && (
-          <fieldset className="fwd-att" disabled>
-            <legend>
-              Include Attachments From The Original{" "}
-              <span className="na-tag">Not Available Yet</span>
-            </legend>
+        {forwarding && origAttachments.length > 0 && (
+          <fieldset className="fwd-att" disabled={busy}>
+            <legend>Include Attachments From The Original</legend>
             <div className="fwd-list">
               {origAttachments.map((a, i) => {
                 const name = safeFileName(a.fileName);
                 const badge = fileBadge(name);
+                const over = check?.forwardedTooLarge.some((f) => f.id === a.id) ?? false;
                 return (
-                  <div key={a.id} className="fwd-check">
+                  <div key={a.id} className={over ? "fwd-check bad" : "fwd-check"}>
                     <input
                       type="checkbox"
                       id={`${id}-of${String(i)}`}
-                      checked={false}
-                      disabled
-                      readOnly
+                      // Named by the file, plus "Too Large" when it blocks Send.
+                      aria-labelledby={
+                        over
+                          ? `${id}-of${String(i)}-name ${id}-of${String(i)}-big`
+                          : `${id}-of${String(i)}-name`
+                      }
+                      checked={!draft.forwardLeftOut.includes(a.id)}
+                      onChange={() => {
+                        toggleForwarded(a.id);
+                      }}
                     />
                     <span className={`file-badge file-${badge.tone}`} aria-hidden="true">
                       {badge.label}
                     </span>
-                    <label htmlFor={`${id}-of${String(i)}`}>{name}</label>
-                    <span className="fsize">{sizeLabel(a.sizeBytes)}</span>
+                    <label htmlFor={`${id}-of${String(i)}`} id={`${id}-of${String(i)}-name`}>
+                      {name}
+                    </label>
+                    <span className="fsize">
+                      {sizeLabel(a.sizeBytes)}
+                      {over && <span id={`${id}-of${String(i)}-big`}> · Too Large</span>}
+                    </span>
                   </div>
                 );
               })}
             </div>
-            <p className="fwd-total">Only the text of the original is forwarded for now.</p>
+            <p className="fwd-total">
+              {forwardedFiles.length} of {origAttachments.length} included
+              {check
+                ? ` · All files ${sizeLabel(check.attachmentBytes)} of ${sizeLabel(limits?.maxMessageBytes ?? 0)}`
+                : ""}
+            </p>
+            {draft.files.length === 0 && attachErrorBlock}
           </fieldset>
         )}
       </div>

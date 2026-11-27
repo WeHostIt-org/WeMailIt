@@ -297,8 +297,11 @@ pub(crate) struct FakeState {
     /// `(verb, status)`: the next command with that verb is answered with `status`
     /// (for example `NO [NOPERM] Permission denied`) without being carried out, once.
     pub fail: Vec<(String, String)>,
-    /// `PERMANENTFLAGS` leaves out `\*` (keywords such as `$Junk` cannot be stored).
-    pub no_keywords: bool,
+    /// What `SELECT` reports as `PERMANENTFLAGS`.
+    pub permanent_flags: PermanentFlags,
+    /// `UID STORE` is carried out but answered without the untagged `FETCH`
+    /// (a server that does not report the new flags).
+    pub silent_store: bool,
     /// `(verb, status)`: the next command with that verb **is** carried out, then
     /// answered with `status` (a server that refuses after doing part of it), once.
     pub fail_after: Vec<(String, String)>,
@@ -323,6 +326,20 @@ impl FakeState {
                 .iter()
                 .any(|(u, p)| user == u.as_bytes() && password == p.as_bytes())
     }
+}
+
+/// What `SELECT` says in `PERMANENTFLAGS` (see [`FakeState::permanent_flags`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PermanentFlags {
+    /// The system flags and `\*` (every flag and keyword is kept).
+    #[default]
+    All,
+    /// Leaves out `\*` (keywords such as `$Junk` cannot be stored).
+    NoKeywords,
+    /// Leaves out `\Answered`.
+    NoAnswered,
+    /// No `PERMANENTFLAGS` at all (a minimal server).
+    Missing,
 }
 
 /// A stalled command (see [`FakeState::hold`]).
@@ -886,13 +903,27 @@ async fn session<S: Io>(
                         out,
                         "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n\
                          * {} EXISTS\r\n* 0 RECENT\r\n\
-                         * OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n\
-                         * OK [PERMANENTFLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft{})] Limited\r\n",
+                         * OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n",
                         mb.messages.len(),
                         mb.uidvalidity,
                         mb.uidnext,
-                        if st.no_keywords { "" } else { " \\*" }
                     );
+                    if st.permanent_flags != PermanentFlags::Missing {
+                        let _ = write!(
+                            out,
+                            "* OK [PERMANENTFLAGS ({}\\Flagged \\Deleted \\Seen \\Draft{})] Limited\r\n",
+                            if st.permanent_flags == PermanentFlags::NoAnswered {
+                                ""
+                            } else {
+                                "\\Answered "
+                            },
+                            if st.permanent_flags == PermanentFlags::NoKeywords {
+                                ""
+                            } else {
+                                " \\*"
+                            }
+                        );
+                    }
                     if config.condstore {
                         let _ =
                             write!(out, "* OK [HIGHESTMODSEQ {}] Highest\r\n", mb.highestmodseq);
@@ -910,6 +941,9 @@ async fn session<S: Io>(
             "UID STORE" => {
                 let mut st = state.lock().unwrap();
                 (out, status) = uid_store(&mut st, config, conn, args);
+                if st.silent_store {
+                    out.clear();
+                }
             }
             "UID COPY" | "UID MOVE" => {
                 let mut st = state.lock().unwrap();

@@ -56,6 +56,11 @@ use crate::thread::{normalize_subject, ThreadScope};
 /// [`ThreadScope::sql_value`]).
 const FOLDER_SCOPE_SQL: &str = "(CASE f.role WHEN 'junk' THEN 1 WHEN 'trash' THEN 2 ELSE 0 END)";
 
+/// SQL: whether the message aliased `m` has the `$Forwarded` keyword (keywords
+/// compare without case; `keywords_json` is a JSON array of strings).
+const FORWARDED_SQL: &str = "EXISTS (SELECT 1 FROM json_each(m.keywords_json) \
+     WHERE lower(json_each.value) = '$forwarded')";
+
 /// Messages read per conversation to collect list-view participants.
 const PARTICIPANT_ROWS: i64 = 50;
 /// Conversations with the same subject checked by the subject fallback.
@@ -798,6 +803,29 @@ impl Store {
         Ok(state)
     }
 
+    /// Whether `key` of `account` is recorded (sent, pending or with an unknown
+    /// outcome) and younger than `retention_secs`: a send with it would answer
+    /// from the record ([`Self::send_key_begin`]) and never send. Changes
+    /// nothing.
+    pub fn send_key_known(
+        &self,
+        account: AccountId,
+        key: &str,
+        retention_secs: i64,
+    ) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT 1 FROM send_keys WHERE account_id = ?1 AND key = ?2 AND created_at >= ?3",
+            )?
+            .query_row(
+                params![account.0, key, now().saturating_sub(retention_secs)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
     /// Records the outcome of a send with `key`: `Some(report)` sent, `None` the
     /// outcome is unknown.
     pub fn send_key_finish(
@@ -1420,7 +1448,8 @@ impl Store {
         )?;
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT m.conversation_id, COUNT(*), SUM(m.seen = 0), MAX(m.flagged), \
-               MAX(m.has_attachments), MAX(COALESCE(m.date, m.internal_date)) AS latest \
+               MAX(m.has_attachments), MAX(COALESCE(m.date, m.internal_date)) AS latest, \
+               MAX(m.answered), MAX({FORWARDED_SQL}) \
              FROM messages m JOIN folders f ON f.id = m.folder_id \
              WHERE m.conversation_id IN \
                (SELECT conversation_id FROM messages WHERE folder_id = ?1) \
@@ -1437,12 +1466,15 @@ impl Store {
                 r.get::<_, bool>(3)?,
                 r.get::<_, bool>(4)?,
                 r.get::<_, Option<i64>>(5)?,
+                (r.get::<_, bool>(6)?, r.get::<_, bool>(7)?),
             ))
         })?;
         let rows: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
-        for (id, message_count, unread_count, flagged, has_attachments, latest_date) in rows {
+        for (id, message_count, unread_count, flagged, has_attachments, latest_date, marks) in rows
+        {
             let (subject, snippet, participants) = self.summary_parts(id, scope)?;
+            let (answered, forwarded) = marks;
             items.push(ConversationSummary {
                 id,
                 subject,
@@ -1450,6 +1482,8 @@ impl Store {
                 message_count,
                 unread_count,
                 flagged,
+                answered,
+                forwarded,
                 has_attachments,
                 latest_date,
                 snippet,
@@ -1568,11 +1602,12 @@ impl Store {
 
     /// A conversation as a folder listing shows it, over folders of `scope`.
     fn conversation_summary(&self, id: ConversationId, scope: i64) -> Result<ConversationSummary> {
-        let (message_count, unread_count, flagged, has_attachments, latest_date) = self
+        let (message_count, unread_count, flagged, has_attachments, latest_date, marks) = self
             .conn
             .prepare_cached(&format!(
                 "SELECT COUNT(*), COALESCE(SUM(m.seen = 0), 0), COALESCE(MAX(m.flagged), 0), \
-                   COALESCE(MAX(m.has_attachments), 0), MAX(COALESCE(m.date, m.internal_date)) \
+                   COALESCE(MAX(m.has_attachments), 0), MAX(COALESCE(m.date, m.internal_date)), \
+                   COALESCE(MAX(m.answered), 0), COALESCE(MAX({FORWARDED_SQL}), 0) \
                  FROM messages m JOIN folders f ON f.id = m.folder_id \
                  WHERE m.conversation_id = ?1 AND {FOLDER_SCOPE_SQL} = ?2"
             ))?
@@ -1583,9 +1618,11 @@ impl Store {
                     r.get::<_, bool>(2)?,
                     r.get::<_, bool>(3)?,
                     r.get::<_, Option<i64>>(4)?,
+                    (r.get::<_, bool>(5)?, r.get::<_, bool>(6)?),
                 ))
             })?;
         let (subject, snippet, participants) = self.summary_parts(id, scope)?;
+        let (answered, forwarded) = marks;
         Ok(ConversationSummary {
             id,
             subject,
@@ -1593,6 +1630,8 @@ impl Store {
             message_count,
             unread_count,
             flagged,
+            answered,
+            forwarded,
             has_attachments,
             latest_date,
             snippet,

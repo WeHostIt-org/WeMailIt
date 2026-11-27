@@ -1026,7 +1026,7 @@ function MessageCard({
           className="head-toggle"
           aria-expanded={expanded}
           aria-controls={expanded ? bodyId : undefined}
-          aria-label={`${label.text}${label.text === m.from.address ? "" : `, ${m.from.address}`}, ${when}${expanded ? "" : `, ${firstLine}`}`}
+          aria-label={`${label.text}${label.text === m.from.address ? "" : `, ${m.from.address}`}, ${when}${m.answered ? ", Replied" : ""}${m.forwarded ? ", Forwarded" : ""}${expanded ? "" : `, ${firstLine}`}`}
           onClick={onToggle}
         />
         <Avatar name={label.text} color={m.from.avatarColor} />
@@ -1061,7 +1061,24 @@ function MessageCard({
             <span className="preview">{firstLine}</span>
           )}
         </span>
-        <span className="when">{when}</span>
+        <span className="when">
+          {(m.answered || m.forwarded) && (
+            // Named in the header button's label; the titles are for pointing.
+            <span className="msg-marks">
+              {m.answered && (
+                <span title="Replied">
+                  <Icon name="reply" size="sm" />
+                </span>
+              )}
+              {m.forwarded && (
+                <span title="Forwarded">
+                  <Icon name="forward" size="sm" />
+                </span>
+              )}
+            </span>
+          )}
+          {when}
+        </span>
       </div>
       {expanded && label.warning && (
         <LookAlikeNote

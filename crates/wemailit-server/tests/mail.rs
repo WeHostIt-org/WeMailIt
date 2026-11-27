@@ -196,6 +196,25 @@ async fn mailbox_login_signs_in_adds_the_mailbox_and_shows_its_mail() {
         .await
         .json();
     assert_eq!(conv["messages"][0]["subject"], "Quarterly Numbers");
+    // The marks of a reply or forward: not set on a fresh message.
+    assert_eq!(
+        conv["messages"][0]["flags"],
+        json!({ "seen": false, "answered": false, "flagged": false, "draft": false,
+            "forwarded": false }),
+        "{conv}"
+    );
+    let page = c
+        .get(&fill("/mail/folders/{folderId}/conversations", &ids))
+        .await
+        .json();
+    assert_eq!(
+        (
+            &page["items"][0]["answered"],
+            &page["items"][0]["forwarded"]
+        ),
+        (&json!(false), &json!(false)),
+        "{page}"
+    );
     let body = c.get(&fill("/mail/messages/{messageId}/body", &ids)).await;
     assert_eq!(body.status, StatusCode::OK, "{}", body.body);
     let body = body.json();
@@ -669,6 +688,8 @@ async fn search_is_validated_private_and_limited() {
     );
     assert_eq!(page["items"][0]["messageCount"], 1);
     assert_eq!(page["items"][0]["hasAttachments"], true);
+    assert_eq!(page["items"][0]["answered"], false);
+    assert_eq!(page["items"][0]["forwarded"], false);
     assert!(page["items"][0]["participants"].is_array());
 
     // Query syntax is plain text; punctuation alone finds nothing.

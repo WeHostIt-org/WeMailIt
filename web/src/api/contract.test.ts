@@ -456,6 +456,127 @@ describe("contract with api/openapi.json", () => {
       expect(JSON.stringify(e.response ?? null)).not.toContain("Html-Marker-7Q");
   });
 
+  it("sending round two: the original is marked, and its files go along by reference", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    const base = {
+      to: [{ address: "sender@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Fwd: Quarterly Numbers",
+      text: "See below.",
+      attachments: [],
+    };
+    const page = { offset: 0, limit: 50 };
+    const send = (key: string, extra: object) =>
+      mail.send(accountId, { ...base, idempotencyKey: key, ...extra });
+    const flagsOf = async (conversationId: string, messageId: string) =>
+      (await mail.conversation(conversationId)).messages.find((m) => m.id === messageId)?.flags;
+    const conversationId =
+      (await mail.conversations("f1", page)).items.find((c) => c.subject === "Quarterly Numbers")
+        ?.id ?? "";
+    expect(await flagsOf(conversationId, "m3")).toMatchObject({
+      answered: false,
+      forwarded: false,
+    });
+
+    // Hostile and wrong references: nothing is sent.
+    const forward = { kind: "forward", messageId: "m3" } as const;
+    const refused: [object, unknown][] = [
+      [{ link: { kind: "reply", messageId: "m3" }, forwardAttachments: [0] }, "forwardAttachments"],
+      [{ forwardAttachments: [0] }, "forwardAttachments"],
+      [{ link: forward, forwardAttachments: [7] }, "forwardAttachments[0]"],
+      [{ link: forward, forwardAttachments: [0, 0] }, "forwardAttachments[1]"],
+      [
+        { link: { kind: "forward", messageId: "not-mine" }, forwardAttachments: [0] },
+        "link.messageId",
+      ],
+      [
+        { link: forward, forwardAttachments: Array.from({ length: 100_000 }, (_, i) => i) },
+        "attachments",
+      ],
+    ];
+    for (const [i, [extra, field]] of refused.entries())
+      expect(await send(`bad${String(i)}`, extra)).toMatchObject({
+        kind: "invalid",
+        fields: expect.arrayContaining([expect.objectContaining({ field })]) as unknown,
+      });
+    // all-quarters.zip is over the attachment limit: 413, as the server.
+    expect(await send("big", { link: forward, forwardAttachments: [1] })).toEqual({
+      kind: "tooLarge",
+    });
+    // A repeated bad index: only the repeat is named, before the original is looked at.
+    expect(await send("twice", { link: forward, forwardAttachments: [7, 7] })).toMatchObject({
+      kind: "invalid",
+      fields: [expect.objectContaining({ field: "forwardAttachments[1]", code: "duplicate" })],
+    });
+    // The engine's rule: only an inline part with a Content-ID stays behind.
+    const email = FAKE_MAILBOX.email;
+    const file = { contentType: "image/png", size: 4, inline: true };
+    const cid = fake.addAttachment(email, "m3", { ...file, filename: "logo.png" }, true);
+    const photo = fake.addAttachment(email, "m3", { ...file, filename: "photo.png" });
+    const listed = (await mail.body("m3")).attachments;
+    expect(listed.map((a) => a.forwardable)).toEqual([true, true, true, false, true]);
+    expect(await send("cid", { link: forward, forwardAttachments: [cid] })).toMatchObject({
+      kind: "invalid",
+      fields: [expect.objectContaining({ field: "forwardAttachments[0]", code: "not_found" })],
+    });
+    expect(fake.transmitted).toHaveLength(0);
+    expect(await send("photo", { link: forward, forwardAttachments: [photo] })).toMatchObject({
+      kind: "sent",
+    });
+    expect(fake.transmitted[0]?.files).toEqual(["photo.png"]);
+    fake.transmitted.length = 0;
+
+    // A forward with numbers.csv: sent along, and the original is marked forwarded.
+    expect(await send("fwd", { link: forward, forwardAttachments: [0] })).toMatchObject({
+      kind: "sent",
+    });
+    expect(fake.transmitted[0]?.files).toEqual(["numbers.csv"]);
+    // The answer was lost and the original lost its files meanwhile: the retry with the same
+    // key answers what happened the first time, and nothing is sent again.
+    fake.dropAttachments(FAKE_MAILBOX.email, "m3");
+    expect(await send("fwd", { link: forward, forwardAttachments: [0] })).toMatchObject({
+      kind: "sent",
+    });
+    expect(fake.transmitted).toHaveLength(1);
+    expect(await flagsOf(conversationId, "m3")).toMatchObject({
+      answered: false,
+      forwarded: true,
+    });
+    expect(
+      (await mail.conversations("f1", page)).items.find((c) => c.id === conversationId),
+    ).toMatchObject({ answered: false, forwarded: true });
+    // A reply marks it answered; a refused mark never fails the send.
+    expect(await send("re", { link: { kind: "reply", messageId: "m3" } })).toMatchObject({
+      kind: "sent",
+    });
+    expect(await flagsOf(conversationId, "m3")).toMatchObject({ answered: true });
+    fake.refuseMarks = true;
+    expect(await send("re2", { link: { kind: "reply", messageId: "m1" } })).toMatchObject({
+      kind: "sent",
+    });
+    expect((await mail.conversations("f1", page)).items.every((c) => "answered" in c)).toBe(true);
+    const threads = await Promise.all(
+      (await mail.conversations("f1", page)).items.map((c) => mail.conversation(c.id)),
+    );
+    const m1 = threads.flatMap((c) => c.messages).find((m) => m.id === "m1");
+    expect(m1?.flags).toMatchObject({ answered: false, forwarded: false });
+    expectContract(fake);
+    // Not the wire's shape at all (so outside the contract check): 400, nothing sent.
+    const before = fake.transmitted.length;
+    for (const bad of [[-1], ["0"], [2 ** 32], [0.5], null])
+      expect(
+        await send(`json${JSON.stringify(bad)}`, { link: forward, forwardAttachments: bad }),
+      ).toMatchObject({
+        kind: "invalid",
+      });
+    expect(fake.transmitted).toHaveLength(before);
+  });
+
   it("sending: a lost answer is retried with the same key and never sends twice", async () => {
     const fake = new FakeServer({ start: "signedOut" });
     await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);

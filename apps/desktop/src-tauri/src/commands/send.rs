@@ -7,12 +7,13 @@ use std::collections::HashSet;
 
 use base64::Engine as _;
 use wemailit_core::{
-    Account, Draft, EmailAddress, EngineLimits, ErrorCode as MailCode, IdempotencyKey, MailError,
-    OutgoingAttachment,
+    duplicate_places, forward_not_found, forward_refusal, message_over_limit, Account, Draft,
+    EmailAddress, EngineLimits, ErrorCode as MailCode, ForwardProblem, ForwardRefusal,
+    IdempotencyKey, MailError, OutgoingAttachment, SendFieldError, MESSAGE_TOO_LARGE,
 };
 
 use super::error::{mail_error, CommandError, ErrorCode, FieldError};
-use super::wire::SendMessageRequest;
+use super::wire::{DraftLinkKind, SendMessageRequest};
 
 /// Longest subject, in characters.
 const MAX_SUBJECT_CHARS: usize = 998;
@@ -213,7 +214,36 @@ pub fn prepare(
             "The HTML must not contain NUL characters.",
         );
     }
-    if req.attachments.len() > limits.max_attachments {
+    let forwarding = req
+        .link
+        .as_ref()
+        .is_some_and(|l| l.kind == DraftLinkKind::Forward);
+    if !req.forward_attachments.is_empty() && !forwarding {
+        errors.add(
+            "forwardAttachments",
+            "not_allowed",
+            "Attachments of the original can only be sent along with a forward.",
+        );
+    } else if req.forward_attachments.len() <= limits.max_attachments {
+        // Named twice: refused before anything is looked up (the engine
+        // refuses it too), as on the server.
+        let twice = forward_refusal(
+            &duplicate_places(&req.forward_attachments)
+                .into_iter()
+                .map(|place| (place, ForwardProblem::Duplicate))
+                .collect::<Vec<_>>(),
+            limits.max_attachment_size,
+        );
+        for f in twice.into_iter().flat_map(|r| r.fields) {
+            errors.add(f.field, f.code, f.message);
+        }
+    }
+    if req
+        .attachments
+        .len()
+        .saturating_add(req.forward_attachments.len())
+        > limits.max_attachments
+    {
         errors.add(
             "attachments",
             "too_many",
@@ -278,24 +308,10 @@ pub fn prepare(
         })
         .saturating_add(req.html.as_ref().map_or(0, String::len));
     if too_large.is_empty() && size > limits.max_draft_size {
-        too_large.push(FieldError {
-            field: "message".to_owned(),
-            code: "too_large".to_owned(),
-            message: format!(
-                "A message can carry at most {} bytes in all.",
-                limits.max_draft_size
-            ),
-        });
+        too_large.push(field_error(message_over_limit(limits.max_draft_size)));
     }
     if !too_large.is_empty() {
-        return Err(CommandError {
-            fields: Some(too_large),
-            ..CommandError::new(
-                413,
-                ErrorCode::MessageTooLarge,
-                "The message is larger than WeMailIt sends.",
-            )
-        });
+        return Err(message_too_large(too_large));
     }
     let [to, cc, bcc] = lists;
     let display = account.config.display_name.trim();
@@ -316,9 +332,41 @@ pub fn prepare(
             html: req.html,
             attachments,
             link: None,
+            forward_attachments: req.forward_attachments,
         },
         recipients,
     })
+}
+
+/// `413 message_too_large` with `fields`.
+fn message_too_large(fields: Vec<FieldError>) -> CommandError {
+    CommandError {
+        fields: Some(fields),
+        ..CommandError::new(413, ErrorCode::MessageTooLarge, MESSAGE_TOO_LARGE)
+    }
+}
+
+fn field_error(e: SendFieldError) -> FieldError {
+    FieldError {
+        field: e.field,
+        code: e.code.to_owned(),
+        message: e.message,
+    }
+}
+
+/// The engine's refusal of forwarded attachments ([`MailError::forward`]), as
+/// the server answers it (both word it with the engine's [`forward_refusal`]).
+fn forward_refused(err: &MailError, limits: &EngineLimits) -> CommandError {
+    match forward_refusal(&err.forward, limits.max_attachment_size) {
+        Some(ForwardRefusal {
+            too_large: true,
+            fields,
+        }) => message_too_large(fields.into_iter().map(field_error).collect()),
+        Some(ForwardRefusal { fields, .. }) => {
+            CommandError::validation(fields.into_iter().map(field_error).collect())
+        }
+        None => CommandError::validation(vec![field_error(forward_not_found(None))]),
+    }
 }
 
 /// `422`: the message replied to or forwarded is not a message of this account.
@@ -336,6 +384,7 @@ pub fn send_error(
     err: &MailError,
     recipients: &[(String, String)],
     has_link: bool,
+    limits: &EngineLimits,
 ) -> CommandError {
     match err.code {
         MailCode::Busy => {
@@ -349,6 +398,15 @@ pub fn send_error(
              again.",
         ),
         MailCode::ServerRejected if !err.rejected.is_empty() => recipients_refused(err, recipients),
+        // Attachments of the original the engine refused, by place.
+        MailCode::InvalidInput | MailCode::TooLarge if !err.forward.is_empty() => {
+            forward_refused(err, limits)
+        }
+        // The engine's own size limits, met only with the real size of
+        // forwarded attachments (everything else was checked before).
+        MailCode::TooLarge if matches!(err.field, Some("draft" | "attachments.data")) => {
+            message_too_large(vec![field_error(message_over_limit(limits.max_draft_size))])
+        }
         MailCode::TooLarge => CommandError::new(
             413,
             ErrorCode::MessageTooLarge,
@@ -362,6 +420,14 @@ pub fn send_error(
             "The mail server did not accept the sign-in for sending. Nothing was sent.",
         ),
         MailCode::NotFound if has_link => link_not_found(),
+        // Only with a link that is not a forward: refused by `prepare` first.
+        MailCode::InvalidInput if err.field == Some("forward_attachments") => {
+            CommandError::problem(
+                "forwardAttachments",
+                "not_allowed",
+                "Attachments of the original can only be sent along with a forward.",
+            )
+        }
         MailCode::InvalidInput => CommandError::problem(
             "message",
             "invalid",
@@ -411,6 +477,116 @@ fn recipients_refused(err: &MailError, recipients: &[(String, String)]) -> Comma
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn engine(
+        code: MailCode,
+        field: Option<&'static str>,
+        forward: Vec<(usize, ForwardProblem)>,
+    ) -> MailError {
+        MailError {
+            code,
+            message: "x".into(),
+            field,
+            rejected: Vec::new(),
+            auth: None,
+            forward,
+        }
+    }
+
+    /// Finding M2: the engine's late refusals map as on the server
+    /// (`crates/wemailit-server/src/api/send.rs` `send_error`), worded by the
+    /// same shared functions of the engine.
+    #[test]
+    fn the_engines_forward_refusals_map_as_on_the_server() {
+        let mut limits = EngineLimits::default();
+        limits.max_attachment_size = 10;
+        limits.max_draft_size = 50;
+        let fields = |e: &CommandError| {
+            e.fields
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| (f.field, f.code, f.message))
+                .collect::<Vec<_>>()
+        };
+        let e = send_error(
+            &engine(
+                MailCode::InvalidInput,
+                Some("forward_attachments"),
+                vec![(0, ForwardProblem::TooLarge), (2, ForwardProblem::NotFound)],
+            ),
+            &[],
+            true,
+            &limits,
+        );
+        assert_eq!((e.status, e.code), (422, ErrorCode::ValidationFailed));
+        assert_eq!(
+            fields(&e),
+            [(
+                "forwardAttachments[2]".to_owned(),
+                "not_found".to_owned(),
+                "The original has no such attachment to forward.".to_owned()
+            )]
+        );
+        let e = send_error(
+            &engine(
+                MailCode::TooLarge,
+                Some("forward_attachments"),
+                vec![(1, ForwardProblem::TooLarge)],
+            ),
+            &[],
+            true,
+            &limits,
+        );
+        assert_eq!((e.status, e.code), (413, ErrorCode::MessageTooLarge));
+        assert_eq!(e.message, "The message is larger than WeMailIt sends.");
+        assert_eq!(
+            fields(&e),
+            [(
+                "forwardAttachments[1]".to_owned(),
+                "too_large".to_owned(),
+                "Each file can be at most 10 bytes.".to_owned()
+            )]
+        );
+        let e = send_error(
+            &engine(MailCode::TooLarge, Some("draft"), Vec::new()),
+            &[],
+            true,
+            &limits,
+        );
+        assert_eq!(e.status, 413);
+        assert_eq!(
+            fields(&e),
+            [(
+                "message".to_owned(),
+                "too_large".to_owned(),
+                "A message can carry at most 50 bytes in all.".to_owned()
+            )]
+        );
+        let e = send_error(
+            &engine(
+                MailCode::InvalidInput,
+                Some("forward_attachments"),
+                Vec::new(),
+            ),
+            &[],
+            true,
+            &limits,
+        );
+        assert_eq!(
+            fields(&e)[0].0.as_str(),
+            "forwardAttachments",
+            "without a forward"
+        );
+        assert_eq!(fields(&e)[0].1, "not_allowed");
+        let e = send_error(
+            &engine(MailCode::NotFound, None, Vec::new()),
+            &[],
+            true,
+            &limits,
+        );
+        assert_eq!(fields(&e)[0].0, "link.messageId");
+    }
 
     #[test]
     fn addresses_follow_the_engine_rules() {

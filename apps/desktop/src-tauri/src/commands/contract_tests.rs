@@ -589,6 +589,8 @@ fn summary(full: bool) -> ConversationSummaryView {
         message_count: 2,
         unread_count: 1,
         flagged: false,
+        answered: full,
+        forwarded: false,
         has_attachments: full,
         latest_date: full.then_some(1_700_000_000),
         snippet: full.then(|| "Hi".into()),
@@ -609,6 +611,7 @@ fn message(full: bool) -> MailMessageView {
             answered: false,
             flagged: full,
             draft: false,
+            forwarded: full,
         },
         has_attachments: full,
         has_invitation: full.then_some(true),
@@ -628,6 +631,8 @@ fn search_page(full: bool) -> SearchPageView {
             message_count: 1,
             unread_count: 0,
             flagged: full,
+            answered: false,
+            forwarded: full,
             has_attachments: false,
             latest_date: full.then_some(1_700_000_000),
             snippet: full.then(|| "Hi".into()),
@@ -654,6 +659,7 @@ fn body(full: bool) -> MessageBodyView {
             content_type: "application/pdf".into(),
             size: 10,
             inline: false,
+            forwardable: true,
         }],
     }
 }
@@ -2402,9 +2408,10 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                         content_base64: "aGk=".into(),
                     }],
                     link: Some(LinkInput {
-                        kind: DraftLinkKind::Reply,
+                        kind: DraftLinkKind::Forward,
                         message_id: 11,
                     }),
+                    forward_attachments: vec![0, 2],
                 },
             }),
         ),
@@ -2496,10 +2503,16 @@ fn errors() -> Vec<CommandError> {
             field: None,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         };
         all.push(super::error::mail_error(&err));
         all.push(super::error::action_error(&err));
-        all.push(super::send::send_error(&err, &[], false));
+        all.push(super::send::send_error(
+            &err,
+            &[],
+            false,
+            &wemailit_core::EngineLimits::default(),
+        ));
         all.push(flt::filters_error(&err, false));
         all.push(flt::filters_error(&err, true));
         all.push(flt::apply_error(&err));
@@ -2514,6 +2527,7 @@ fn errors() -> Vec<CommandError> {
             field: Some(field),
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         }));
     }
     for field in ["folder", "filters.rule"] {
@@ -2523,6 +2537,7 @@ fn errors() -> Vec<CommandError> {
             field: Some(field),
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         }));
     }
     // Rule problems, as `mail_save_filters` reports them.

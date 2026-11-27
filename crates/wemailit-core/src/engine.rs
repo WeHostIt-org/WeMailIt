@@ -43,7 +43,8 @@ use tokio::sync::{oneshot, watch, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock,
 use tokio::time::Instant;
 
 use crate::compose::{
-    compose_with, CalendarPart, ComposeEnv, Composed, Draft, DraftLink, Threading,
+    compose_with, CalendarPart, ComposeEnv, Composed, Draft, DraftLink, OutgoingAttachment,
+    Threading,
 };
 use crate::config::{AccountConfig, ServerEndpoint};
 use crate::error::{Error, ErrorCode, MailError, Result};
@@ -51,11 +52,12 @@ use crate::html::{HtmlLimits, HtmlProblem};
 use crate::html_cache::{HtmlCache, Remembered};
 use crate::html_worker::HtmlWorker;
 use crate::imap::conn::MAX_RESPONSE;
-use crate::imap::session::{too_many_folders, Connector, Session};
+use crate::imap::session::{too_many_folders, Changed, Connector, Session, StoreFlag};
 use crate::mime::{
     extract_attachment, parse_message, prepare_html, sanitized_html, HtmlPrepared, ParsedMessage,
 };
 mod actions;
+use actions::{check, timed_out};
 mod calendar;
 mod calendar_meeting;
 mod calendar_write;
@@ -67,8 +69,9 @@ use crate::model::{
     Account, AccountId, AccountSyncReport, ActionReport, ActionSelection, AttachmentContent,
     CalendarEventId, Conversation, ConversationId, ConversationPage, DavCollectionId, DavItemId,
     EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
-    HtmlOutcome, HtmlStatus, MessageBody, MessageHtml, MessageId, MessageSummary, MoveTarget,
-    Paging, RecordedSyncOutcome, SearchPage, SearchQuery, SendReport, SentCopy, SyncOutcome,
+    HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId, MessageSummary,
+    MoveTarget, Paging, RecordedSyncOutcome, SearchPage, SearchQuery, SendReport, SentCopy,
+    SyncOutcome, FORWARDED_KEYWORD,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -1898,6 +1901,18 @@ fn check_folder_list(remote: &[RemoteFolder]) -> Result<()> {
     Ok(())
 }
 
+/// The size a draft counts against [`EngineLimits::max_draft_size`]: subject,
+/// text, HTML and the attachments' content.
+fn draft_size(draft: &Draft) -> usize {
+    draft
+        .attachments
+        .iter()
+        .fold(draft.text.len() + draft.subject.len(), |n, a| {
+            n.saturating_add(a.data.len())
+        })
+        .saturating_add(draft.html.as_ref().map_or(0, String::len))
+}
+
 /// Checks a draft against the per-message limits before anything is contacted.
 fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
     let recipients = draft.to.len() + draft.cc.len() + draft.bcc.len();
@@ -1910,15 +1925,33 @@ fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
             ),
         });
     }
-    if draft.attachments.len() > limits.max_attachments {
+    if !draft.forward_attachments.is_empty() && !matches!(draft.link, Some(DraftLink::Forward(_))) {
+        return Err(Error::InvalidDraft {
+            field: "forward_attachments",
+            reason: "the original's attachments can only be sent along with a forward".into(),
+        });
+    }
+    let count = draft
+        .attachments
+        .len()
+        .saturating_add(draft.forward_attachments.len());
+    if count > limits.max_attachments {
         return Err(Error::InvalidDraft {
             field: "attachments",
             reason: format!(
-                "{} attachments; at most {} are allowed",
-                draft.attachments.len(),
+                "{count} attachments; at most {} are allowed",
                 limits.max_attachments
             ),
         });
+    }
+    let twice = crate::compose::duplicate_places(&draft.forward_attachments);
+    if !twice.is_empty() {
+        return Err(Error::ForwardRefused(
+            twice
+                .into_iter()
+                .map(|place| (place, crate::compose::ForwardProblem::Duplicate))
+                .collect(),
+        ));
     }
     if let Some(a) = draft
         .attachments
@@ -1934,13 +1967,7 @@ fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
             ),
         });
     }
-    let size = draft
-        .attachments
-        .iter()
-        .fold(draft.text.len() + draft.subject.len(), |n, a| {
-            n.saturating_add(a.data.len())
-        })
-        .saturating_add(draft.html.as_ref().map_or(0, String::len));
+    let size = draft_size(draft);
     if size > limits.max_draft_size {
         return Err(Error::InvalidDraft {
             field: "draft",
@@ -3803,7 +3830,7 @@ impl Scope {
     }
 
     /// The sum of the change counts of `accounts`, from the engine's base.
-    fn change_marker_of(&self, accounts: &[AccountId]) -> u64 {
+    pub(crate) fn change_marker_of(&self, accounts: &[AccountId]) -> u64 {
         let map = self
             .inner()
             .changes
@@ -4638,6 +4665,7 @@ impl Scope {
                 (a.address.clone(), name)
             })
             .collect();
+        let link = draft.link;
         let result = Box::pin(self.submit(access, draft, calendar)).await;
         if let Some(key) = &key {
             self.record_send(account_id, key, &result).await;
@@ -4661,29 +4689,25 @@ impl Scope {
             tokio::spawn(async move { scope.record_recent(account_id, accepted).await });
         }
 
-        // The Sent copy waits for the sync lock: do it in the background, so the
-        // caller learns at once that the message went out.
+        // The Sent copy (and the mark on the original of a reply or forward)
+        // waits for the sync lock: do it in the background, so the caller learns
+        // at once that the message went out. The copy's outcome is recorded and
+        // handed on as soon as it is decided, while the mark goes on.
         let (tx, rx) = oneshot::channel();
         let scope = self.clone();
         tokio::spawn(async move {
-            let copy = match Box::pin(scope.save_to_sent(account_id, &composed)).await {
-                Ok(copy) => copy,
-                Err(err) => {
-                    tracing::warn!(
-                        owner = %scope.owner,
-                        account = %account_id,
-                        error = %err,
-                        "saving to Sent failed"
-                    );
-                    SentCopy::Failed {
-                        error: scope.client_error(&err),
-                    }
+            let (copy_tx, copy_rx) = oneshot::channel::<SentCopy>();
+            let report = async {
+                let Ok(copy) = copy_rx.await else { return };
+                if let (Some(key), Some(stored)) = (key, StoredSentCopy::from_copy(&copy)) {
+                    scope.record_sent_copy(account_id, key, &stored).await;
                 }
+                let _ = tx.send(copy);
             };
-            if let (Some(key), Some(stored)) = (key, StoredSentCopy::from_copy(&copy)) {
-                scope.record_sent_copy(account_id, key, &stored).await;
-            }
-            let _ = tx.send(copy);
+            let save = Box::pin(scope.save_to_sent(account_id, &composed, link, |copy| {
+                let _ = copy_tx.send(copy);
+            }));
+            tokio::join!(save, report);
         });
         Ok(SendOutcome {
             report,
@@ -4746,6 +4770,34 @@ impl Scope {
                 "an earlier send with this idempotency key may or may not have gone out".into(),
             )),
         }
+    }
+
+    /// Whether a send with `key` from `account` would answer from an earlier
+    /// send (its recorded report, `Busy` while it runs, or an unknown outcome)
+    /// rather than send: see [`OwnerHandle::send_key_recorded`].
+    pub(crate) async fn send_key_recorded(
+        &self,
+        account: AccountId,
+        key: IdempotencyKey,
+    ) -> Result<bool> {
+        let access = self.access(account, Access::Shared).await?;
+        let running = self
+            .inner()
+            .sends_in_flight
+            .lock()
+            .map_err(|_| Error::Internal("send key set poisoned".into()))?
+            .contains(&(account, key.as_str().to_owned()));
+        if running {
+            return Ok(true);
+        }
+        let retention =
+            i64::try_from(self.inner().limits.send_key_retention.as_secs()).unwrap_or(i64::MAX);
+        access
+            .interruptible(
+                self.db()
+                    .read(move |s| s.send_key_known(account, key.as_str(), retention)),
+            )
+            .await
     }
 
     /// Records a send's outcome under its key: sent (with the report), unknown, or
@@ -4827,6 +4879,28 @@ impl Scope {
         let account = &access.account;
         let account_id = account.id;
         let threading = self.threading_for(account_id, draft.link).await?;
+        let mut draft = draft;
+        if !draft.forward_attachments.is_empty() {
+            // `threading_for` found the original in this account; `check_draft`
+            // allowed forwarded attachments only with a forward.
+            let Some(DraftLink::Forward(original)) = draft.link else {
+                return Err(Error::Internal(
+                    "forwarded attachments without a forward".into(),
+                ));
+            };
+            let indices = std::mem::take(&mut draft.forward_attachments);
+            // What the draft leaves of the size limit, so the extraction stops
+            // as soon as the files do not fit.
+            let room = self
+                .inner()
+                .limits
+                .max_draft_size
+                .saturating_sub(draft_size(&draft));
+            let forwarded = self.forwarded_attachments(original, indices, room).await?;
+            draft.attachments.extend(forwarded);
+            // The real sizes, now that the content is here.
+            check_draft(&draft, &self.inner().limits)?;
+        }
         let identity = EmailAddress {
             name: Some(account.config.display_name.clone()),
             address: account.config.email.clone(),
@@ -4906,15 +4980,226 @@ impl Scope {
         })
     }
 
-    /// Appends the sent message to the Sent folder and refreshes that folder, under
-    /// the account's sync lock.
-    async fn save_to_sent(&self, account_id: AccountId, composed: &Composed) -> Result<SentCopy> {
-        let access = self.access(account_id, Access::SyncWait).await?;
-        access
-            .interruptible(self.engine.time_limited(Box::pin(
-                self.save_to_sent_locked(&access.account, composed),
-            )))
-            .await
+    /// The attachments of `original` at `indices`, from its stored (or freshly
+    /// downloaded, once) content, ready to send: each must be a forwardable
+    /// attachment within the attachment size limit, and together they must fit
+    /// into `room` bytes. The original is parsed once; decoding stops at the
+    /// first file that does not fit ([`crate::mime::forwarded_parts`]).
+    async fn forwarded_attachments(
+        &self,
+        original: MessageId,
+        indices: Vec<u32>,
+        room: usize,
+    ) -> Result<Vec<OutgoingAttachment>> {
+        let raw = match self.load_message(original).await {
+            Ok(Loaded::Cached(raw) | Loaded::Downloaded(raw, _)) => raw,
+            // Larger than the engine downloads: so are its files, together.
+            Err(Error::BodyTooLarge { limit, .. }) => {
+                return Err(Error::InvalidDraft {
+                    field: "draft",
+                    reason: format!(
+                        "the original is larger than WeMailIt downloads ({limit} bytes)"
+                    ),
+                })
+            }
+            Err(e) => return Err(e),
+        };
+        let each = self.inner().limits.max_attachment_size;
+        blocking(move || crate::mime::forwarded_parts(&raw, &indices, each, room)).await
+    }
+
+    /// Appends the sent message to the Sent folder and refreshes that folder,
+    /// under the account's sync lock and the sync time limit; hands the
+    /// outcome to `done` as soon as it is decided; then, still under the lock
+    /// but under a time limit of its own ([`EngineLimits::flag_action_timeout`]),
+    /// marks the original of a reply or forward (see [`Self::mark_original`]).
+    /// A mark that stalls, fails or is cut off by the account's removal is only
+    /// logged: it never changes the Sent copy's outcome.
+    async fn save_to_sent(
+        &self,
+        account_id: AccountId,
+        composed: &Composed,
+        link: Option<DraftLink>,
+        done: impl FnOnce(SentCopy),
+    ) {
+        let failed = |err: &Error| {
+            tracing::warn!(
+                owner = %self.owner,
+                account = %account_id,
+                error = %err,
+                "saving to Sent failed"
+            );
+            SentCopy::Failed {
+                error: self.client_error(err),
+            }
+        };
+        let access = match self.access(account_id, Access::SyncWait).await {
+            Ok(access) => access,
+            Err(err) => return done(failed(&err)),
+        };
+        let account = &access.account;
+        let saved = access
+            .interruptible(self.engine.time_limited(Box::pin(async {
+                let mut session = self.login(account).await?;
+                let copy = self.save_copy(&mut session, account.id, composed).await;
+                Ok((copy, session))
+            })))
+            .await;
+        let (copy, session) = match saved {
+            Ok((copy, session)) => (copy.unwrap_or_else(|err| failed(&err)), session),
+            Err(err) => {
+                drop(access);
+                return done(failed(&err));
+            }
+        };
+        let Some(link) = link else {
+            // Nothing to mark: the lock is free again before the outcome is
+            // known, so a sync asked for right after it is not refused.
+            session.logout().await;
+            drop(access);
+            return done(copy);
+        };
+        done(copy);
+        let limit = self.inner().limits.flag_action_timeout;
+        let marked = access
+            .interruptible(async {
+                tokio::time::timeout(limit, async {
+                    let mut session = session;
+                    let marked = Box::pin(self.mark_original(&mut session, account.id, link)).await;
+                    session.logout().await;
+                    marked
+                })
+                .await
+                .map_err(|_| timed_out())?
+            })
+            .await;
+        if let Err(err) = marked {
+            tracing::warn!(
+                owner = %self.owner,
+                account = %account_id,
+                error = %err,
+                "marking the original as answered or forwarded failed"
+            );
+        }
+    }
+
+    /// [`Self::mark_original`] in a session of `account`, as if the send had
+    /// gone out from `as_account`.
+    #[cfg(test)]
+    pub(crate) async fn mark_original_for_tests(
+        &self,
+        account: &Account,
+        as_account: AccountId,
+        link: DraftLink,
+    ) -> Result<()> {
+        let mut session = self.login(account).await?;
+        let marked = self.mark_original(&mut session, as_account, link).await;
+        session.logout().await;
+        marked
+    }
+
+    /// Marks the original of a sent reply `\Answered`, or of a sent forward
+    /// `$Forwarded`, on the server and then in the store, in the logged-in
+    /// `session` of `account`. Only where the folder's `PERMANENTFLAGS` allow
+    /// the flag (see [`Selected`](crate::imap::session::Selected)), never in a
+    /// read-only folder, never in a folder whose `UIDVALIDITY` changed, and
+    /// only for a message of `account` itself. Never fails the send: the
+    /// caller only logs a failure. Nothing to do when the store already has the
+    /// mark. Moves the change marker ([`OwnerHandle::change_marker`]), so other
+    /// windows and devices show the mark.
+    async fn mark_original(
+        &self,
+        session: &mut Session,
+        account: AccountId,
+        link: DraftLink,
+    ) -> Result<()> {
+        let (id, flag) = match link {
+            DraftLink::Reply(id) => (id, StoreFlag::Answered),
+            DraftLink::Forward(id) => (id, StoreFlag::Forwarded),
+        };
+        // The owner- and scope-checked lookup, as for the threading headers;
+        // and the session is the sending account's: never a folder of the same
+        // name in another account.
+        let summary = self.message(id).await?;
+        if summary.account_id != account {
+            return Ok(());
+        }
+        let marked = |flags: &MessageFlags| match flag {
+            StoreFlag::Answered => flags.answered,
+            _ => flags.forwarded(),
+        };
+        if marked(&summary.flags) {
+            return Ok(());
+        }
+        let owner = self.owner.clone();
+        let Some(location) = self
+            .db()
+            .read(move |s| s.message_location(&owner, id))
+            .await?
+        else {
+            return Ok(());
+        };
+        if location.account_id != account {
+            return Ok(());
+        }
+        let selected = session.select(&location.folder_path).await?;
+        if selected.uidvalidity.is_none() || selected.uidvalidity != location.uidvalidity {
+            return Err(Error::CommandFailed {
+                command: "SELECT",
+                code: None,
+                reason: "the folder changed on the server; sync it first".into(),
+            });
+        }
+        let allowed = match flag {
+            StoreFlag::Answered => selected.answered_flag,
+            _ => selected.forwarded_keyword,
+        };
+        if selected.read_only || !allowed {
+            // Not allowed here: skipped quietly.
+            return Ok(());
+        }
+        let Changed { done, fetched, .. } = session
+            .uid_store(&[location.uid], true, &[flag], false)
+            .await?;
+        check("UID STORE", &done)?;
+        let reported = fetched
+            .into_iter()
+            .find(|f| f.uid == location.uid)
+            .and_then(|f| f.flags.map(|l| (l, f.modseq)));
+        // The server's flags when it sent them; otherwise, if the message is
+        // still there, the stored ones as they are now with the mark (`+FLAGS`
+        // keeps every other flag). A message gone meanwhile is left to the
+        // next sync, which removes it.
+        let (flags, modseq) = if let Some((list, modseq)) = reported {
+            (
+                MessageFlags::from_imap(list.iter().map(String::as_str)),
+                modseq,
+            )
+        } else {
+            if !session
+                .present(&[location.uid])
+                .await?
+                .contains(&location.uid)
+            {
+                return Ok(());
+            }
+            let mut flags = self.message(id).await?.flags;
+            if marked(&flags) {
+                return Ok(());
+            }
+            if flag == StoreFlag::Answered {
+                flags.answered = true;
+            } else {
+                flags.keywords.push(FORWARDED_KEYWORD.to_owned());
+            }
+            (flags, None)
+        };
+        let (folder, uid) = (location.folder_id, location.uid);
+        self.db()
+            .call(move |s| s.update_flags(folder, &[(uid, flags, modseq)]))
+            .await?;
+        self.note_change(account);
+        Ok(())
     }
 
     async fn sent_folder(&self, account: AccountId) -> Result<Option<Folder>> {
@@ -4927,14 +5212,12 @@ impl Scope {
             .find(|f| f.role == Some(FolderRole::Sent) && f.selectable))
     }
 
-    async fn save_to_sent_locked(
+    async fn save_copy(
         &self,
-        account: &Account,
+        session: &mut Session,
+        account_id: AccountId,
         composed: &Composed,
     ) -> Result<SentCopy> {
-        let account_id = account.id;
-        let mut session = self.login(account).await?;
-
         let mut sent = self.sent_folder(account_id).await?;
         if sent.is_none() {
             // The folder list may be stale: refresh it once.
@@ -4946,7 +5229,6 @@ impl Scope {
             sent = self.sent_folder(account_id).await?;
         }
         let Some(folder) = sent else {
-            session.logout().await;
             return Ok(SentCopy::NoSentFolder);
         };
         let folder_id = folder.id;
@@ -4955,10 +5237,7 @@ impl Scope {
 
         // The copy is on the server now. Problems updating the local store are
         // logged, not reported as a failed save: the next sync picks it up.
-        let message_id = match self
-            .refresh_sent(&mut session, folder_id, &path, composed)
-            .await
-        {
+        let message_id = match self.refresh_sent(session, folder_id, &path, composed).await {
             Ok(id) => id,
             Err(err) => {
                 tracing::warn!(
@@ -4970,7 +5249,6 @@ impl Scope {
                 None
             }
         };
-        session.logout().await;
         Ok(SentCopy::Saved {
             folder_id,
             message_id,
@@ -6098,6 +6376,18 @@ owner_operations! {
     /// was transmitted (or an earlier send with the key was interrupted); it may
     /// have been sent. Do not resend automatically.
     SendMessage => fn send_message(account: AccountId, draft: Draft, key: Option<IdempotencyKey>) -> SendOutcome;
+
+    /// Whether [`OwnerHandle::send_message`] with `key` from `account` would
+    /// answer from an earlier send with that key (its report, `Busy` while it
+    /// is still sending, or an unknown outcome) instead of sending: such a
+    /// repeat never sends, so a front-end answers it without checking the
+    /// draft's link or the original's attachments again. Contacts no server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account (also another owner's),
+    /// [`ErrorCode::Internal`] if the store fails.
+    SendKeyRecorded => fn send_key_recorded(account: AccountId, key: IdempotencyKey) -> bool;
 
     /// Sets or clears `\Seen` (read) and `\Flagged` on the server for the
     /// selected messages, then stores exactly the flags the server reports. Uses

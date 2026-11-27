@@ -93,6 +93,10 @@ export interface Message {
    * and shows nothing when that fails.
    */
   hasInvitation?: boolean;
+  /** Replied to (`\Answered`), by WeMailIt after a reply or by another mail program. */
+  answered?: boolean;
+  /** Forwarded (the `$Forwarded` keyword). */
+  forwarded?: boolean;
 }
 
 /**
@@ -167,6 +171,10 @@ export interface Conversation {
   unread: boolean;
   flagged: boolean;
   hasAttachments: boolean;
+  /** A message in it was replied to (by WeMailIt or another mail program). */
+  answered?: boolean;
+  /** A message in it was forwarded. */
+  forwarded?: boolean;
   tagIds: string[];
 }
 

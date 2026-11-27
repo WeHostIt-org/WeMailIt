@@ -672,6 +672,8 @@ export class FakeServer implements ApiClients {
   readonly emptyConversations = new Set<string>();
   /** What happens to Sent copies; `pending` turns into `saved` after `pendingPolls` asks. */
   sentCopyMode: "saved" | "pending" | "no_sent_folder" | "failed" = "saved";
+  /** Tests: the mail server refuses to mark the original answered or forwarded. */
+  refuseMarks = false;
   pendingPolls = 2;
   /** The draft limits (`GET /mail/limits`). */
   limits: MailLimits = { ...FAKE_LIMITS };
@@ -730,6 +732,8 @@ export class FakeServer implements ApiClients {
     subject: string;
     text: string;
     html: string | null;
+    /** File names attached: uploaded ones, then the original's forwarded along. */
+    files: string[];
   }[] = [];
   private loseResponse = false;
   private codeFailures = 0;
@@ -2593,6 +2597,17 @@ export class FakeServer implements ApiClients {
   private sendMessage(box: FakeMailbox, body: unknown): Answer {
     if (!isObject(body) || typeof body.idempotencyKey !== "string" || typeof body.text !== "string")
       return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    // As serde reads `forwardAttachments: Vec<u32>`: anything else is not valid JSON input.
+    const forwardRaw: unknown =
+      body.forwardAttachments === undefined ? [] : body.forwardAttachments;
+    if (
+      !Array.isArray(forwardRaw) ||
+      !forwardRaw.every(
+        (n) => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= 0xffffffff,
+      )
+    )
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const forwarded = forwardRaw as number[];
     if (JSON.stringify(body).length > this.limits.maxRequestBytes)
       return err(413, "payload_too_large", "The request body is too large.");
     const key = body.idempotencyKey;
@@ -2645,7 +2660,23 @@ export class FakeServer implements ApiClients {
     if (/[\u0000-\u001f\u007f]/.test(subject))
       add("subject", "invalid", "The subject cannot contain line breaks or control characters.");
     const attachments = Array.isArray(body.attachments) ? body.attachments : [];
-    if (attachments.length > this.limits.maxAttachments)
+    const link = isObject(body.link) ? body.link : null;
+    if (forwarded.length > 0 && link?.kind !== "forward")
+      add(
+        "forwardAttachments",
+        "not_allowed",
+        "Attachments of the original can only be sent along with a forward.",
+      );
+    else if (forwarded.length <= this.limits.maxAttachments) {
+      // As the server: an index named twice is refused before anything is looked up.
+      const named = new Set<number>();
+      for (const [i, index] of forwarded.entries()) {
+        if (named.has(index))
+          add(`forwardAttachments[${String(i)}]`, "duplicate", "This attachment is named twice.");
+        named.add(index);
+      }
+    }
+    if (attachments.length + forwarded.length > this.limits.maxAttachments)
       add("attachments", "too_many", "Too many attachments.");
     let size = new TextEncoder().encode(
       subject + body.text + (typeof body.html === "string" ? body.html : ""),
@@ -2668,11 +2699,10 @@ export class FakeServer implements ApiClients {
           "Use a MIME type such as application/pdf.",
         );
     }
-    const link = isObject(body.link) ? body.link : null;
-    if (
-      link &&
-      !box.conversations.some((c) => c.messages.some((m) => m.meta.id === link.messageId))
-    )
+    const original = link
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === link.messageId)
+      : undefined;
+    if (link && !original)
       add(
         "link.messageId",
         "not_found",
@@ -2682,6 +2712,42 @@ export class FakeServer implements ApiClients {
       return err(422, "validation_failed", "Some values need attention.", { fields: problems });
     if (tooLarge || size > this.limits.maxMessageBytes)
       return err(413, "message_too_large", "The message is too large.");
+    // The engine's check: the original's forwardable files only (not an inline part with a
+    // Content-ID), each within the attachment limit, all within the message limit.
+    const forwardedFiles: FakeAttachment[] = [];
+    if (original && link?.kind === "forward" && forwarded.length > 0) {
+      const files =
+        (original.body as { attachments?: FakeAttachment[] } | undefined)?.attachments ?? [];
+      const overLimit: FieldProblem[] = [];
+      let total = 0;
+      for (const [i, index] of forwarded.entries()) {
+        const field = `forwardAttachments[${String(i)}]`;
+        const file = files.find((a) => a.index === index && a.forwardable);
+        if (!file) add(field, "not_found", "The original has no such attachment to forward.");
+        else {
+          total += file.size;
+          forwardedFiles.push(file);
+          if (file.size > this.limits.maxAttachmentBytes)
+            overLimit.push({
+              field,
+              code: "too_large",
+              message: `Each file can be at most ${String(this.limits.maxAttachmentBytes)} bytes.`,
+            });
+        }
+      }
+      if (problems.length > 0)
+        return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+      if (overLimit.length === 0 && size + total > this.limits.maxMessageBytes)
+        overLimit.push({
+          field: "message",
+          code: "too_large",
+          message: `A message can carry at most ${String(this.limits.maxMessageBytes)} bytes in all.`,
+        });
+      if (overLimit.length > 0)
+        return err(413, "message_too_large", "The message is larger than WeMailIt sends.", {
+          fields: overLimit,
+        });
+    }
     if (trouble === "signInRejected")
       return err(422, "send_sign_in_rejected", "The mail server did not accept the sign-in.");
     if (trouble === "unavailable")
@@ -2705,10 +2771,24 @@ export class FakeServer implements ApiClients {
       subject,
       text: body.text,
       html: typeof body.html === "string" ? body.html : null,
+      files: [
+        ...(attachments as unknown[]).map((a) =>
+          isObject(a) && typeof a.filename === "string" ? a.filename : "",
+        ),
+        ...forwardedFiles.map((f) => f.filename ?? "attachment"),
+      ],
     });
     if (accepted.some((r) => r.address === FAKE_UNKNOWN_OUTCOME)) {
       box.sends.set(key, { kind: "unknown" });
       return sendOutcomeUnknown();
+    }
+    // As the engine after the Sent copy: the original is marked answered or forwarded.
+    // A mark the mail server refuses (`refuseMarks`) is only logged; the send succeeds.
+    if (original && link && !this.refuseMarks) {
+      const flags = original.meta.flags as Record<string, boolean>;
+      if (link.kind === "forward") flags.forwarded = true;
+      else flags.answered = true;
+      this.changedMail(box.account.email);
     }
     const messageId = `fake-${String(this.transmitted.length)}@example.test`;
     const stored = `m-sent-${String(this.transmitted.length)}`;
@@ -2774,7 +2854,7 @@ export class FakeServer implements ApiClients {
             from: [me],
             to: recipients,
             cc: [],
-            flags: { seen: true, answered: false, flagged: false, draft: false },
+            flags: { seen: true, answered: false, flagged: false, draft: false, forwarded: false },
             hasAttachments: false,
             snippet,
             size: text.length,
@@ -2938,7 +3018,7 @@ export class FakeServer implements ApiClients {
       .sort((a, b) => Number(b.summary.latestDate ?? 0) - Number(a.summary.latestDate ?? 0));
     return ok({
       items: found.slice(offset, offset + limit).map((c) => ({
-        ...c.summary,
+        ...wireSummary(c),
         accountId: box?.account.id ?? "",
         folderId: c.folderId,
       })),
@@ -3169,7 +3249,7 @@ export class FakeServer implements ApiClients {
             from: [from],
             to: [me],
             cc: [],
-            flags: { seen: false, answered: false, flagged: false, draft: false },
+            flags: { seen: false, answered: false, flagged: false, draft: false, forwarded: false },
             hasAttachments: false,
             snippet: "Just arrived.",
             size: 300,
@@ -3205,7 +3285,7 @@ export class FakeServer implements ApiClients {
         from: [from],
         to: [{ name: FAKE_MAILBOX.name, address: email }],
         cc: [],
-        flags: { seen: false, answered: false, flagged: false, draft: false },
+        flags: { seen: false, answered: false, flagged: false, draft: false, forwarded: false },
         hasAttachments: false,
         snippet: "A reply that just arrived.",
       },
@@ -3225,6 +3305,52 @@ export class FakeServer implements ApiClients {
     recount(box);
     for (const f of box.folders) f.lastSyncedAt = this.now;
     this.changedMail(email);
+  }
+
+  /** Tests: another mail program marked `messageId` replied to or forwarded (seen at sync). */
+  markElsewhere(
+    email: string,
+    messageId: string,
+    marks: { answered?: boolean; forwarded?: boolean },
+  ): void {
+    const message = this.mailboxes
+      .get(email)
+      ?.conversations.flatMap((c) => c.messages)
+      .find((m) => m.meta.id === messageId);
+    if (!message) throw new Error(`no message ${messageId}`);
+    Object.assign(message.meta.flags as object, marks);
+    this.changedMail(email);
+  }
+
+  /** Tests: the stored `messageId` lost its attachments (changed on the mail server). */
+  dropAttachments(email: string, messageId: string): void {
+    const message = this.mailboxes
+      .get(email)
+      ?.conversations.flatMap((c) => c.messages)
+      .find((m) => m.meta.id === messageId);
+    if (!message) throw new Error(`no message ${messageId}`);
+    (message.body as { attachments: unknown[] }).attachments = [];
+  }
+
+  /**
+   * Tests: `messageId` of `email` gets one more attachment; `contentId` says whether the
+   * part has a Content-ID (only an inline part with one cannot be forwarded). Returns its index.
+   */
+  addAttachment(
+    email: string,
+    messageId: string,
+    file: { filename: string; contentType: string; size: number; inline: boolean },
+    contentId = false,
+  ): number {
+    const message = this.mailboxes
+      .get(email)
+      ?.conversations.flatMap((c) => c.messages)
+      .find((m) => m.meta.id === messageId);
+    if (!message) throw new Error(`no message ${messageId}`);
+    const body = message.body as { attachments: FakeAttachment[] };
+    const index = body.attachments.length;
+    body.attachments.push({ ...file, index, forwardable: !(file.inline && contentId) });
+    return index;
   }
 
   /** A sync changed `email`'s stored mail: the status's change marker moves on. */
@@ -3721,7 +3847,7 @@ export class FakeServer implements ApiClients {
           });
         const all = box.synced ? box.conversations.filter((c) => c.folderId === folder.id) : [];
         return ok({
-          items: all.slice(offset, offset + limit).map((c) => c.summary),
+          items: all.slice(offset, offset + limit).map((c) => wireSummary(c)),
           total: all.length,
           offset,
           limit,
@@ -3769,6 +3895,17 @@ interface FakeMeta {
   flags: { seen: boolean; flagged: boolean };
   hasAttachments: boolean;
   size: number;
+}
+
+/** A stored message's attachment as the body route lists it (`MailAttachmentWire`). */
+interface FakeAttachment {
+  index: number;
+  filename?: string | null;
+  contentType: string;
+  size: number;
+  inline: boolean;
+  /** The engine's rule (`forwardable`): every file except an inline part with a Content-ID. */
+  forwardable: boolean;
 }
 
 /** Sieve's `:matches` (`*`, `?`, `\` escapes) as a whole-text pattern, ignoring case. */
@@ -3882,6 +4019,21 @@ function refreshSummary(conv: FakeMailbox["conversations"][number]): void {
   conv.summary.snippet = newest?.snippet ?? null;
 }
 
+/**
+ * A conversation's summary as the server sends it: `answered` and `forwarded` when any of
+ * its messages carries `\Answered` or `$Forwarded`.
+ */
+function wireSummary(conv: FakeMailbox["conversations"][number]): Record<string, unknown> {
+  const flags = conv.messages.map(
+    (m) => m.meta.flags as { answered?: boolean; forwarded?: boolean } | undefined,
+  );
+  return {
+    ...conv.summary,
+    answered: flags.some((f) => f?.answered === true),
+    forwarded: flags.some((f) => f?.forwarded === true),
+  };
+}
+
 /** Folder counts from the stored messages, as the server computes them. */
 function recount(box: FakeMailbox): void {
   for (const f of box.folders) {
@@ -3931,7 +4083,7 @@ function invitationConversations(email: string): FakeMailbox["conversations"] {
             from: [m.from],
             to: [me],
             cc: [],
-            flags: { seen: false, answered: false, flagged: false, draft: false },
+            flags: { seen: false, answered: false, flagged: false, draft: false, forwarded: false },
             hasAttachments: false,
             // As the server: the message's structure shows a `text/calendar` part.
             hasInvitation: true,
@@ -3954,6 +4106,7 @@ function fakeMailbox(email: string): FakeMailbox {
     answered: false,
     flagged,
     draft: false,
+    forwarded: false,
   });
   const at = 1_799_990_000;
   const folder = (id: string, name: string, role: string | null) => ({
@@ -4081,6 +4234,7 @@ function fakeMailbox(email: string): FakeMailbox {
                   contentType: "text/csv",
                   size: csv.length,
                   inline: false,
+                  forwardable: true,
                 },
                 // Above the download limit: the server answers 413.
                 {
@@ -4089,6 +4243,7 @@ function fakeMailbox(email: string): FakeMailbox {
                   contentType: "application/zip",
                   size: 60 * MIB,
                   inline: false,
+                  forwardable: true,
                 },
                 // A name disguised with a right-to-left override (it would show as
                 // "invoiceexe.pdf"): shown, labelled and saved as "invoice_fdp.exe".
@@ -4098,6 +4253,7 @@ function fakeMailbox(email: string): FakeMailbox {
                   contentType: "application/octet-stream",
                   size: 3,
                   inline: false,
+                  forwardable: true,
                 },
               ],
             },

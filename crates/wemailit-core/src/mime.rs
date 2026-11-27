@@ -44,17 +44,11 @@ pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedM
         .find(|p| matches!(p.kind(), PartKind::Html))
         .and_then(|p| p.text().map(std::borrow::Cow::into_owned));
 
-    let mut attachments = Vec::new();
-    for (index, part) in message.attachments().enumerate() {
-        attachments.push(Attachment {
-            index: u32::try_from(index).unwrap_or(u32::MAX),
-            filename: part.attachment_name().map(str::to_owned),
-            content_type: content_type_of(&part),
-            size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
-            inline: part.is_inline(),
-            content_id: part.content_id().and_then(clean_message_id),
-        });
-    }
+    let attachments: Vec<Attachment> = message
+        .attachments()
+        .enumerate()
+        .map(|(index, part)| attachment_of(index, &part))
+        .collect();
     let has_attachments = attachments.iter().any(|a| !a.inline);
     let snippet = message
         .body_preview(SNIPPET_LEN)
@@ -71,6 +65,97 @@ pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedM
         has_attachments,
         snippet,
     })
+}
+
+/// The listing entry of attachment `index` (as numbered by `attachments()`).
+fn attachment_of(index: usize, part: &MessagePart<'_>) -> Attachment {
+    Attachment {
+        index: u32::try_from(index).unwrap_or(u32::MAX),
+        filename: part.attachment_name().map(str::to_owned),
+        content_type: content_type_of(part),
+        size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
+        inline: part.is_inline(),
+        content_id: part.content_id().and_then(clean_message_id),
+    }
+}
+
+/// The attachments of the complete message `raw` at `requested` (indices as
+/// numbered by [`parse_message`]), ready to forward, from **one** parse.
+///
+/// Every entry is checked against the listing first, before anything is
+/// decoded ([`crate::compose::check_forward_attachments`]: a forwardable file
+/// within `each_limit`). Then each part is decoded in turn and the decoded
+/// sizes are added up as they come: the work stops at the first part over
+/// `each_limit` (a size estimate can be low for malformed input) or as soon as
+/// the total is over `room`, the bytes the draft has left.
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a message that cannot be parsed,
+/// [`Error::ForwardRefused`] for entries that are not forwardable files, are
+/// named twice or are over `each_limit`, [`Error::InvalidDraft`] (`draft`)
+/// when the files do not fit into `room`.
+pub(crate) fn forwarded_parts(
+    raw: &[u8],
+    requested: &[u32],
+    each_limit: usize,
+    room: usize,
+) -> Result<Vec<crate::compose::OutgoingAttachment>> {
+    use crate::compose::{
+        check_forward_attachments, forwarded_content_type, forwarded_filename, ForwardProblem,
+    };
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+    let parts: Vec<MessagePart<'_>> = message.attachments().collect();
+    let listing: Vec<Attachment> = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| attachment_of(index, part))
+        .collect();
+    let (problems, total) = check_forward_attachments(&listing, requested, each_limit);
+    if !problems.is_empty() {
+        return Err(Error::ForwardRefused(problems));
+    }
+    let over_room = |size: usize| Error::InvalidDraft {
+        field: "draft",
+        reason: format!(
+            "with the original's attachments ({size} bytes or more) the message is over the \
+             size limit"
+        ),
+    };
+    if u64::try_from(room).is_ok_and(|room| total > room) {
+        return Err(over_room(usize::try_from(total).unwrap_or(usize::MAX)));
+    }
+    let mut used = 0usize;
+    let mut out = Vec::with_capacity(requested.len());
+    for (place, index) in requested.iter().enumerate() {
+        // Checked above: every entry names a part of `parts`.
+        let Some(part) = usize::try_from(*index).ok().and_then(|i| parts.get(i)) else {
+            return Err(Error::ForwardRefused(vec![(
+                place,
+                ForwardProblem::NotFound,
+            )]));
+        };
+        let data = part.decoded().into_owned();
+        if data.len() > each_limit {
+            return Err(Error::ForwardRefused(vec![(
+                place,
+                ForwardProblem::TooLarge,
+            )]));
+        }
+        used = used.saturating_add(data.len());
+        if used > room {
+            return Err(over_room(used));
+        }
+        let content_type = content_type_of(part);
+        out.push(crate::compose::OutgoingAttachment {
+            filename: forwarded_filename(part.attachment_name(), &content_type),
+            content_type: forwarded_content_type(&content_type),
+            data,
+        });
+    }
+    Ok(out)
 }
 
 /// The lower-case `type/subtype` of a part (`application/octet-stream` without one).
