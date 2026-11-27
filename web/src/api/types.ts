@@ -689,6 +689,8 @@ export interface ConversationSummaryWire {
   hasAttachments: boolean;
   latestDate?: number | null;
   snippet?: string | null;
+  /** In a Drafts folder: the conversation's newest draft. Left out elsewhere. */
+  draft?: DraftEntryWire | null;
 }
 
 /** Wire: `ConversationPageView`. */
@@ -939,6 +941,170 @@ export interface SendRequestWire {
    * towards the attachment limits.
    */
   forwardAttachments?: number[];
+  /**
+   * The saved draft this message is sent from. Once the copy in Sent is saved, the server
+   * removes the draft from Drafts; without a Sent copy the draft stays.
+   */
+  draft?: SentDraftWire | null;
+}
+
+/** Wire: `SentDraftInput`: the saved draft a message is sent from. */
+export interface SentDraftWire {
+  /** The saved copy (`messageId` of the last save, or of the draft opened). */
+  messageId: string;
+  /**
+   * Required: the draft's WeMailIt id (`draftId` of the same save, or of the draft opened);
+   * `null` only for a draft of another program WeMailIt never saved. A copy WeMailIt wrote
+   * is used only when its draft id is this one: any other answers `draft.messageId`
+   * `not_found`, and nothing is sent.
+   */
+  draftId: string | null;
+  /** Files of the saved copy to send along, by their `index` in it. */
+  keptAttachments: number[];
+}
+
+// ------------------------------------------------- drafts saved on the server (round one)
+
+/** Wire: `DraftEntryView`: a draft row of the Drafts folder. */
+export interface DraftEntryWire {
+  /** The draft message, to open with `GET /mail/messages/{messageId}/draft`. */
+  messageId: string;
+  subject?: string | null;
+  /** Its first recipients (at most 5). */
+  to: MailAddressWire[];
+  /**
+   * Its message was sent: `kept_here` (the copy in Sent was not saved, so the draft stays
+   * as the copy: "Sent · Kept Here") or `removing` (not removed yet; the next sync tries
+   * again: "Sent · Removing"). null for a draft not sent.
+   */
+  sent?: DraftSentWire | null;
+}
+
+/** Wire: `DraftSentView`. */
+export type DraftSentWire = "kept_here" | "removing";
+
+/** Wire: `DraftsFolderView`. */
+export interface DraftsFolderWire {
+  accountId: string;
+  /** null: the account has none (ask the person to create or choose one). */
+  folder?: MailFolderWire | null;
+  /** The person chose it (rather than WeMailIt finding it). */
+  chosen: boolean;
+}
+
+/** Wire: `DraftsFolderRequest`, the body of `POST /mail/accounts/{accountId}/drafts-folder`. */
+export interface DraftsFolderRequestWire {
+  action: "create" | "choose";
+  /** The folder, with `choose`. */
+  folderId?: string;
+}
+
+/**
+ * Wire: `SaveDraftRequest`, the body of `POST /mail/accounts/{accountId}/drafts`: the
+ * fields of a send, with no idempotency key and no recipient required.
+ */
+export interface SaveDraftRequestWire {
+  /** From the last save; left out for a draft not saved before. */
+  draftId?: string;
+  /** The saved copy this save replaces (the last save's `messageId`, or the draft opened). */
+  savedCopyId?: string;
+  /** Files of the saved copy to keep, by `index`. Only with `savedCopyId`. */
+  keptAttachments: number[];
+  from?: AddressInputWire | null;
+  to: AddressInputWire[];
+  cc: AddressInputWire[];
+  bcc: AddressInputWire[];
+  subject: string;
+  text: string;
+  html?: string | null;
+  /** New files only. */
+  attachments: AttachmentInputWire[];
+  link?: { kind: "reply" | "forward"; messageId: string } | null;
+  /** A forward's first save only. */
+  forwardAttachments?: number[];
+  /**
+   * The person asked for this save (Ctrl+S, Save Draft on close, Try Again, leaving the
+   * page): a large draft is never held back by the two-minute pace then.
+   */
+  manual?: boolean;
+}
+
+/** Wire: `DraftNoteView`. */
+export type DraftNoteWire = "newer_copy_elsewhere" | "removed_elsewhere";
+
+/** Wire: `OldCopyView`. */
+export type OldCopyWire = "none" | "replaced" | "removed" | "moved_to_trash" | "kept" | "pending";
+
+/** Wire: `DraftSavedView`. Ids, times and file metadata only. */
+export interface DraftSavedWire {
+  draftId: string;
+  revision: number;
+  folderId: string;
+  /** The saved copy: send it as `savedCopyId` next time. Never null. */
+  messageId: string;
+  savedAt: number;
+  note?: DraftNoteWire | null;
+  /** With `newer_copy_elsewhere`: the other copy, kept (to open it), when known. */
+  otherCopyId?: string | null;
+  oldCopy: OldCopyWire;
+  /** The saved copy's files, by index: keep them next time with `keptAttachments`. */
+  attachments: MailAttachmentWire[];
+}
+
+/** Wire: `OpenedDraftView`: a saved draft read back for the composer. */
+export interface OpenedDraftWire {
+  messageId: string;
+  accountId: string;
+  /** null for a draft of another program. */
+  draftId?: string | null;
+  revision?: number | null;
+  to: MailAddressWire[];
+  cc: MailAddressWire[];
+  bcc: MailAddressWire[];
+  subject: string;
+  text: string;
+  /**
+   * The HTML as stored, NOT sanitised: load it only through `blocksFromHtml` (the
+   * composer's own allow-list), never as a page.
+   */
+  html?: string | null;
+  attachments: MailAttachmentWire[];
+  link?: { kind: "reply" | "forward"; messageId?: string | null } | null;
+  /** false: an encrypted or signed draft WeMailIt cannot rebuild; it opens to read only. */
+  editable: boolean;
+}
+
+/** What one save of a draft came to. Never throws. */
+export type SaveDraftResult =
+  | { kind: "saved"; saved: DraftSavedWire }
+  /** `409 drafts_folder_missing`: nothing saved; ask to create or choose one. */
+  | { kind: "folderMissing" }
+  /** `507 mailbox_full`. */
+  | { kind: "mailboxFull" }
+  /** `413`: larger than the server saves. */
+  | { kind: "tooLarge" }
+  /** `429 mail_busy` (try later, not an error) or `rate_limited`. */
+  | { kind: "busy"; retryAfterSeconds: number; throttled: boolean }
+  /** `422 validation_failed`. */
+  | { kind: "invalid"; fields: FieldProblem[] }
+  /** The server could not be reached. */
+  | { kind: "network" }
+  /** Anything else; `message` can be shown as it is. */
+  | { kind: "failed"; message: string; status: number };
+
+/** Drafts saved on the server; clients without them keep drafts in the tab only. */
+export interface DraftMethods {
+  /** The account's Drafts folder (or none). Throws an `ApiError` that can be shown. */
+  draftsFolder?(accountId: string): Promise<DraftsFolderWire>;
+  /**
+   * Creates the Drafts folder or chooses one. Throws an `ApiError` that can be shown, a
+   * `FieldsError` for `422 validation_failed` (`folderId`).
+   */
+  setDraftsFolder?(accountId: string, request: DraftsFolderRequestWire): Promise<DraftsFolderWire>;
+  /** Saves a draft. Never throws. */
+  saveDraft?(accountId: string, request: SaveDraftRequestWire): Promise<SaveDraftResult>;
+  /** Opens a saved draft. Throws an `ApiError` that can be shown (404 for no such draft). */
+  openDraft?(messageId: string): Promise<OpenedDraftWire>;
 }
 
 /** Wire: `SentCopyStatus`. */
@@ -949,7 +1115,15 @@ export interface SentCopyWire {
   status: SentCopyStatus;
   folderId?: string | null;
   messageId?: string | null;
+  /**
+   * With a send from a saved draft (`draft.messageId`): what became of the draft. null
+   * without one, while not known yet, and for a repeated request.
+   */
+  draftRemoval?: DraftRemovalWire | null;
 }
+
+/** Wire: `DraftRemovalView`. */
+export type DraftRemovalWire = "removed" | "kept_here" | "removing" | "not_removed";
 
 /** Wire: `RejectedRecipientView`. */
 export interface RejectedRecipientWire {
@@ -1264,7 +1438,8 @@ export interface ReadOptions {
  * Reading the signed-in person's mail. Failures other than the sync and send outcomes
  * above throw an `ApiError` whose message can be shown as it is.
  */
-export interface MailClient extends ContactsMethods, CalendarMethods, InvitationMethods {
+export interface MailClient
+  extends ContactsMethods, CalendarMethods, InvitationMethods, DraftMethods {
   limits(): Promise<MailLimits>;
   /** Never throws: a network failure is `{ kind: "ambiguous" }`. */
   send(accountId: string, request: SendRequestWire): Promise<SendResult>;

@@ -2628,6 +2628,211 @@ Sending round two (`engine.rs`, `compose/mod.rs`):
   server's `PERMANENTFLAGS` variants are an enum (`imap::fake::PermanentFlags`), not
   more bools, so `FakeState` needs no allow.
 
+### Drafts On The Server (Round One)
+
+The design is `design/mockups/drafts.html`; what a person sees is in
+[sending.md](sending.md#drafts). Engine: `engine/drafts.rs` (module docs describe the
+removal fence), `store/drafts.rs` (migration 19: `draft_copies`, the chosen Drafts
+folder per account; migration 20: each copy's `state` (live, superseded, being
+written), its `size` (the `RFC822.SIZE` the server reported right after the save), and
+`sent` (`kept_here` / `removing`); migration 21: `alone`, a From change's copy whose
+removal is retried with the "only live copy there" check),
+`compose` (`compose_draft`, the `X-WeMailIt-Draft-Id` /
+`X-WeMailIt-Draft-Rev` headers, `In-Reply-To` / `References` /
+`X-Forwarded-Message-Id`; all `X-WeMailIt-*` headers are left out of a sent message,
+which gets its own new Message-ID).
+
+| Operation | Route / command |
+|---|---|
+| `drafts_folder(account)` | `GET /mail/accounts/{accountId}/drafts-folder`, `mail_drafts_folder` |
+| `set_drafts_folder(account, Create \| Choose(folder))` | `POST /mail/accounts/{accountId}/drafts-folder`, `mail_set_drafts_folder` |
+| `save_draft(account, draft_id, Draft, manual)` | `POST /mail/accounts/{accountId}/drafts`, `mail_save_draft` |
+| `open_draft(message)` | `GET /mail/messages/{messageId}/draft`, `mail_open_draft` |
+| `send(.., Draft { saved_copy, kept_attachments, .. })` | `POST /mail/accounts/{accountId}/send` with `draft` |
+
+- **Only the direct predecessor.** A save names the copy it continues (`savedCopyId`,
+  `Draft::saved_copy`). The new copy is stored first and its local id found (by reading
+  the folder again; else by its UID from `APPENDUID`, or found by its headers, read
+  alone); a save whose copy cannot be named fails and removes nothing. Then only that
+  predecessor goes, and only when it is this draft's own copy. Every other copy of the
+  draft id in the folder that is live (not superseded, not being removed, not left by
+  a save that was cut off) means the draft changed elsewhere: everything is kept and
+  the save becomes a new draft id (`newer_copy_elsewhere`, `other_copy`). A named
+  predecessor that is gone, not found, another person's, or another draft's is no
+  predecessor: nothing is removed and the save is stored (`removed_elsewhere`), unless
+  files of it are kept (`KeptFilesRefused`, every file by place). The new copy's row is
+  written as "being written" before the `APPEND`. A later save of the draft that finds
+  such a copy on the server (a save cut off after its `APPEND`, or a `UID REPLACE` whose
+  answer was lost) looks it up by its own `Message-ID` and treats it as a real copy:
+  recorded as live, kept, listed, and the save says `newer_copy_elsewhere` (it may hold
+  text or files no other copy has, so it is never hidden). One not on the server (the
+  `APPEND` never happened) is forgotten.
+- **The only two permanent removals** in WeMailIt: the predecessor after the newer
+  copy was saved, and a draft after its message was sent and the Sent copy saved. Both
+  pass `Scope::check_fence` right before the removing command, in the same IMAP
+  session; `UID REPLACE` goes through the same check before it is sent. The fence
+  checks, for the UID about to be removed: the store's `draft_copies` row is this
+  engine's (account, folder path, draft id, the copy's own random `Message-ID`) and is
+  the copy being removed (the save's named predecessor, or the sent draft); the server
+  reports for that UID exactly one `X-WeMailIt-Draft-Id` with the same id and exactly
+  one `Message-ID` with the same value; and its `RFC822.SIZE` equals the size the server
+  reported for that copy right after the save (read in the save's own session, not the
+  bytes sent, so a server that stores messages with other line endings or headers still
+  works). A different size means another program rewrote it with the same headers: it
+  is kept, and no longer counted as ours. **No size** (none reported after the save, or
+  none now) fails safe: the copy is never removed permanently; it stays on the server,
+  its `\Deleted` mark (if a cut-off removal left one) is taken off, and its row is marked
+  superseded, so it is neither listed nor a conflict and the next save keeps the draft
+  id (as with neither UIDPLUS nor MOVE). A sent draft kept that way is listed as
+  `kept_here` and the send answers `not_removed`. The stored UID and UIDVALIDITY
+  are only where to look: a copy is found again by `UID SEARCH HEADER
+  X-WeMailIt-Draft-Id` when they no longer lead to it (so a wrong stored UID never
+  strands a sent draft), and it is never trusted by them alone. Then `UID STORE
+  +FLAGS.SILENT (\Deleted)` and `UID EXPUNGE <uid>` (UIDPLUS), checked gone; on any
+  failure `\Deleted` is taken off again. A plain `EXPUNGE` is never sent. Without
+  UIDPLUS the old copy is moved to Trash (`UID MOVE`). With neither UIDPLUS nor MOVE
+  (or no Trash) the old copy stays on the server and its row is kept, marked
+  superseded: the draft keeps its id, the copy is never a conflict and the Drafts list
+  does not show it. A draft of another program goes to Trash. A removal that fails is
+  kept in `draft_copies.remove` and retried, checked again, at the next sync (at most 20
+  per sync). A removal cut off between `\Deleted` and `UID EXPUNGE` (a dropped
+  connection, the time limit) leaves the mark on the verified copy with its row still
+  marked; the next sync passes the fence again and finishes it, or, when the copy is now
+  to be kept, takes the mark off. The fake IMAP server counts `EXPUNGE` and `UID EXPUNGE` separately, and
+  the tests assert that a plain `EXPUNGE` is never sent and that no other UID is
+  touched.
+- **From change.** A save in account B naming a copy in account A removes A's copy
+  (checked as above) only when it is still the only live copy of the draft there;
+  otherwise both are kept and the save says `newer_copy_elsewhere`. When that removal
+  fails it is retried at A's next sync with the same check (`draft_copies.alone`).
+- **Two engines on one mailbox.** The desktop app and the server (or two servers, or a
+  store that was reset) keep their own `draft_copies`. A draft one of them saved carries
+  a WeMailIt draft id but has no row in the other, so the other always treats it as
+  changed elsewhere: opening and saving it there keeps the old copy, gives the save a
+  new draft id and shows "A Newer Copy Was Found". Nothing is lost; the person deletes
+  the old copy by hand. Removing it would need a row, and only the engine that wrote a
+  copy may remove it for good.
+- **After a send.** The send names the draft by its copy and its draft id
+  (`draft.messageId` and the required `draft.draftId`, `Draft::saved_draft_id`): a copy
+  this engine wrote is used, and removed after the send, only when its recorded draft id
+  is that one (`null` only for a draft of another program); anything else answers like
+  a missing draft before anything is sent. The draft goes only once the Sent copy is saved. The send's
+  `SentCopyHandle::into_parts` gives what became of it (`DraftRemoval`: `removed`,
+  `kept_here` when the Sent copy was not saved, `removing` when the removal is still
+  to be done, `not_removed`, also when another tab or device saved over the draft while
+  the message was sent: nothing is removed then, and `removing` is answered only when
+  the copy really is marked for the next sync); the server and desktop answer it as
+  `sentCopy.draftRemoval`. A sent draft still in Drafts is listed with `draft.sent`
+  (`kept_here`, `removing`).
+- **The Drafts list** has one row per draft message (`Store::drafts_listing`), not per
+  conversation; superseded copies and replaced copies still being removed are left out.
+- **Drafts folder roles.** A folder with another special use (Inbox, Sent, Trash, Junk,
+  Archive, All, Flagged) is never the Drafts folder: not found by name, not accepted by
+  Choose (`422 folderId not_allowed`), and Create refuses a folder named Drafts the
+  server uses otherwise (`422 mail_action_refused`). Every special-use mark WeMailIt
+  knows is a folder `role` on the wire, so a client offers exactly the folders the
+  server accepts: selectable ones whose `role` is `null` or `drafts`. A mark WeMailIt
+  does not know (such as Gmail's `\Important`) gives no role, and such a folder can be
+  chosen; the `422 not_allowed` answer stays as the server's check.
+- **Left for a later round.** Save To Sent (the After Send view's button on a draft
+  "Sent · Kept Here", putting the kept draft into Sent and then removing it): no route
+  saves a Sent copy again yet, and the rounds table does not name it for round one. The
+  draft stays in Drafts, tagged, until the person sends or deletes it.
+- **Errors.** No Drafts folder: `409 drafts_folder_missing` (engine `Refused` with field
+  `drafts_folder`). Mailbox full (`NO [OVERQUOTA]`): `507 mailbox_full` (engine
+  `ServerRejected` with field `mailbox_full`). A save already running for the draft:
+  `429 mail_busy`. An automatic save of a draft over 5 MB (all files counted, kept and
+  forwarded ones too) within 2 minutes of the last: `429 mail_busy` with the real
+  seconds in `retryAfterSeconds` and `Retry-After` (engine `DraftPaced`, field
+  `draft_pace`); a draft not known yet is paced by its account; a `manual` save is
+  never held back by that, but a large draft is saved by hand at most once every 10
+  seconds (`MANUAL_LARGE_DRAFT_INTERVAL`; `429 mail_busy` with the real wait, engine
+  `DraftPaced { manual: true }`, field `draft_manual_pace`), so a client that says
+  `manual` on every save cannot upload 25 MB continuously. Kept files the saved copy no longer has: `422` `keptAttachments[i]`
+  `kept_file_missing` (engine `KeptFilesRefused`, field `kept_attachments`; with the
+  copy itself gone also `savedCopyId` `not_found`, field `saved_copy`); on send the same
+  under `draft.keptAttachments[i]` / `draft.messageId`. Nothing is saved, sent or
+  removed then. A missing original of a reply or forward is `link.messageId`
+  `not_found`.
+- **Limits.** The sending limits (`prepare_fields` is shared with send; a save needs no
+  recipient). The person's `mail_drafts` window (120 per 10 minutes) counts saves and
+  Drafts folder changes, and `mail_drafts_read` (600 per 10 minutes) the folder reads
+  and drafts opened, each first, before any id or the body is read; a save holds one of
+  the two mail-change slots (taken before the body is read, on the desktop before the
+  arguments are) and has the 10-minute request time limit of a send. The desktop app
+  has the same windows (`limits.rs` `drafts`, `drafts_read`).
+- **Nothing logged.** No subject, text, HTML or address of a draft is logged or
+  returned by a save; only ids, times and file metadata.
+- **Tests.** `drafts_tests.rs` (append and headers, UID EXPUNGE of exactly the old copy,
+  REPLACE, nothing but the verified copy removed, changed and removed elsewhere, another
+  program's draft to Trash, no UIDPLUS, no UIDPLUS or MOVE over four saves, a failed
+  removal retried, a renumbered folder, mailbox full, read-only folder, no Drafts
+  folder, a chosen folder and every refused role, a folder named Drafts with another
+  use, kept files and kept files missing (save and send), forwarded files, removal
+  after send only when the Sent copy is saved and its `DraftRemoval`, the sent tags, a
+  wrong stored UID, a send naming a message outside Drafts, one save at a time, the
+  large-draft pace with kept files, `manual` and no draft id, hostile input, two
+  sessions saving in turn, a copy rewritten with the same headers, a save cut off after
+  its APPEND (the copy kept and listed, never hidden) or before it, a REPLACE whose
+  answer was lost, a server reporting other sizes than sent (five saves in a row) or no
+  size at all, a size missing at the removal, a removal cut off after its `\Deleted`
+  mark (finished at the next sync) and a mark left on a copy now kept (taken off), a
+  send that must name the draft's own id and another program's draft sent from without
+  one, a draft replaced while sending (`not_removed`), a From change retried at the next
+  sync that keeps a copy changed there, the manual pace of a large draft, a failed
+  refresh, From change both ways, two drafts of one conversation),
+  `wemailit-server/tests/drafts.rs` (the whole life over HTTP with `draftRemoval`,
+  hostile input, a missing or foreign saved copy with and without kept files, the
+  refused roles and a chosen plain folder, two sessions saving in turn, the large-draft
+  pace with `Retry-After` and `manual` (and the 10-second manual pace), a send whose
+  `draftId` is another draft's, `null` or missing, a draft kept for a failed Sent copy and its
+  `sent` tag, the rate limit and the separate read window), the desktop
+  `tests/mail_commands.rs` (drafts through the commands, and the two windows),
+  `tests/mail_security.rs` (another person's draft, folder and
+  account answer like missing ones), `tests/routes.rs`, `tests/mail.rs`, the desktop
+  `commands/drafts.rs` unit tests and `contract_tests.rs`, and in the web client
+  `contract.test.ts` and the composer tests.
+- **Clippy allows in drafts round one** (counted, each with its reason): 14. Twelve
+  `too_many_lines` (`prepare_fields` in the server's `api/send.rs` and the desktop
+  `commands/send.rs`, one check per field; `compose_draft`, part by part; the fake IMAP
+  server's fetch, one branch per item; `Scope::save_steps`, one server conversation;
+  the server's `the_engines_forward_refusals_map_as_on_the_desktop` unit test, forwarded
+  then kept-file refusals; the desktop `contract_tests.rs` `errors()`, one error of each
+  kind;
+  `files_are_kept_from_the_saved_copy_in_order_and_sent_once` in `drafts_tests.rs`, one
+  draft's files save by save;
+  the two tests in `wemailit-server/tests/drafts.rs`, one draft's life and one hostile
+  case after another; `body_ids_not_found` in `tests/mail_security.rs`, one case per
+  route; `drafts_are_saved_opened_and_sent_through_the_commands` in the desktop
+  `tests/mail_commands.rs`, one draft's life through the commands), one `struct_excessive_bools` (the fake IMAP server's test switches) and the
+  module-level `missing_errors_doc` of `api/drafts.rs`, as in the other API modules.
+
+#### Needs A Real Dovecot Test
+
+Nothing here was tried against Mailcow's Dovecot; the fake IMAP server stands in.
+
+- Whether UIDPLUS is offered (expected) and `APPENDUID` comes back for every APPEND.
+- Whether REPLACE (RFC 8508) is offered, and that it answers like `APPEND` plus the
+  expunge.
+- The `\Drafts` special-use mark on Mailcow's Drafts folder, and `CREATE ... (USE
+  (\Drafts))` with CREATE-SPECIAL-USE.
+- Whether `lazy_expunge` is on (expunged copies kept somewhere hidden) and how quota
+  counts superseded copies; the exact `NO [OVERQUOTA]` answer to an APPEND.
+- How other clients treat the draft headers: whether SOGo, Thunderbird and phone mail
+  apps keep `X-WeMailIt-Draft-Id` / `-Rev` when they edit a draft (expected: they drop
+  them, so their edits show as "removed elsewhere"), and how they react to a draft
+  replaced every few seconds.
+- `UID SEARCH HEADER X-WeMailIt-Draft-Id` performance on a large Drafts folder.
+- `RFC822.SIZE` of an appended draft: that Dovecot reports it right after the `APPEND`
+  (in the same session) and reports the same value later. The fence records that value
+  and compares later reads with it, so a server that stores other bytes than it was sent
+  still works; one that reports none, or a different value later, keeps every replaced
+  copy (hidden, superseded) instead of removing it. Check several saves in a row on
+  Mailcow, and that no superseded copies pile up.
+- A server with neither UIDPLUS nor MOVE (not Dovecot, but some hosted servers):
+  superseded copies stay in Drafts, are hidden from the list, and are never a conflict;
+  check that over many saves, and that a sync keeps them hidden.
+
 ### Mail Actions
 
 `OwnerHandle` operations that change mail (`engine/actions.rs`; the SQL is in

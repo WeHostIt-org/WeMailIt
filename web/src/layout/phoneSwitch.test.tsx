@@ -267,16 +267,16 @@ describe("turning a phone on its side (review 5, 6)", () => {
     fireEvent.change(within(composer).getByRole("textbox", { name: "Subject" }), {
       target: { value: "Half written" },
     });
-    fireEvent.click(within(composer).getByRole("button", { name: "More" }));
-    const more = await screen.findByRole("dialog", { name: "Message Options" });
-    fireEvent.click(within(more).getByRole("button", { name: /Discard/ }));
-    await screen.findByRole("alertdialog", { name: "Discard This Message?" });
+    // Back asks whether to save it (drafts.html, view 8), in a sheet.
+    fireEvent.click(within(composer).getByRole("button", { name: "Back" }));
+    const sheet = await screen.findByRole("alertdialog", { name: "Save This Draft?" });
+    expect(sheet.closest(".sheet")).not.toBeNull();
 
     resizeWindow(900);
-    const ask = await screen.findByRole("alertdialog", { name: "Discard This Message?" });
+    const ask = await screen.findByRole("alertdialog", { name: "Save This Draft?" });
     // Now the composer's own dialog, not a sheet.
     expect(ask.closest(".sheet")).toBeNull();
-    fireEvent.click(within(ask).getByRole("button", { name: "Keep Editing" }));
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep Writing" }));
     expect(screen.getByRole("region", { name: "New Message" })).toBeInTheDocument();
   });
 });
@@ -293,8 +293,8 @@ describe("a popped-out composer keeps its dialogs (review 7)", () => {
     const win = await screen.findByRole("dialog", { name: /— WeMailIt$/ });
     resizeWindow(390);
     const popped = within(win).getByRole("region", { name: "New Message" });
-    fireEvent.click(within(popped).getByRole("button", { name: "Discard" }));
-    const ask = await within(win).findByRole("alertdialog", { name: "Discard This Message?" });
+    fireEvent.click(within(popped).getByRole("button", { name: "Close" }));
+    const ask = await within(win).findByRole("alertdialog", { name: "Save This Draft?" });
     expect(ask.closest(".sheet")).toBeNull();
     await act(async () => {
       await Promise.resolve();

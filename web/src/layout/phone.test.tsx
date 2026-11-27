@@ -305,26 +305,34 @@ describe("Create Rule From This Message on a phone", () => {
 });
 
 describe("the composer on a phone", () => {
-  it("is full screen, and Back keeps the draft", async () => {
-    await phoneWithServerMail();
+  it("is full screen, and Back asks to save the draft to Drafts", async () => {
+    const fake = await phoneWithServerMail();
     fireEvent.click(screen.getByRole("button", { name: "New Message" }));
     const composer = await screen.findByRole("region", { name: "New Message" });
     const subject = within(composer).getByRole("textbox", { name: "Subject" });
     fireEvent.change(subject, { target: { value: "Keep this" } });
 
+    // Back asks first (drafts.html, view 8); Keep Writing stays.
     fireEvent.click(within(composer).getByRole("button", { name: "Back" }));
+    let ask = await screen.findByRole("alertdialog", { name: "Save This Draft?" });
+    expect(within(ask).getByRole("button", { name: "Save Draft" })).toHaveFocus();
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep Writing" }));
+    expect(screen.getByRole("region", { name: "New Message" })).toBeInTheDocument();
+
+    fireEvent.click(within(composer).getByRole("button", { name: "Back" }));
+    ask = await screen.findByRole("alertdialog", { name: "Save This Draft?" });
+    fireEvent.click(within(ask).getByRole("button", { name: "Save Draft" }));
     await waitFor(() => {
       expect(screen.queryByRole("region", { name: "New Message" })).toBeNull();
     });
     expect(list()).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "New Message" }));
-    const again = await screen.findByRole("region", { name: "New Message" });
-    expect(within(again).getByRole("textbox", { name: "Subject" })).toHaveValue("Keep this");
+    expect(await screen.findByText(/Saved To Drafts: “Keep this”/)).toBeInTheDocument();
+    const saved = [...fake.savedDrafts(FAKE_MAILBOX.email).values()];
+    expect(saved.map((d) => d.subject)).toEqual(["Keep this"]);
   });
 
-  it("offers Plain Text and Discard in More, and asks before discarding", async () => {
-    await phoneWithServerMail();
+  it("offers Plain Text and Discard Draft in More, which moves it to Trash with Undo", async () => {
+    const fake = await phoneWithServerMail();
     fireEvent.click(screen.getByRole("button", { name: "New Message" }));
     const composer = await screen.findByRole("region", { name: "New Message" });
     fireEvent.change(within(composer).getByRole("textbox", { name: "Subject" }), {
@@ -332,15 +340,36 @@ describe("the composer on a phone", () => {
     });
     fireEvent.click(within(composer).getByRole("button", { name: "More" }));
     const more = await screen.findByRole("dialog", { name: "Message Options" });
-    expect(within(more).getByText(/Kept In This Tab/)).toBeInTheDocument();
-    fireEvent.click(within(more).getByRole("button", { name: /Discard/ }));
-    const ask = await screen.findByRole("alertdialog", { name: "Discard This Message?" });
-    // The safe choice has the focus.
-    expect(within(ask).getByRole("button", { name: "Keep Editing" })).toHaveFocus();
-    fireEvent.click(within(ask).getByRole("button", { name: "Discard" }));
+    expect(within(more).getByRole("button", { name: "Plain Text" })).toBeInTheDocument();
+    // No question: the draft goes to Trash, and Undo is offered (drafts.html, view 4).
+    fireEvent.click(within(more).getByRole("button", { name: "Discard Draft" }));
     await waitFor(() => {
       expect(screen.queryByRole("region", { name: "New Message" })).toBeNull();
     });
+    expect(await screen.findByText("Draft Moved To Trash.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+    // A never-saved draft was saved first, then moved: it is in Trash, not in Drafts.
+    await waitFor(() => {
+      expect([...fake.trashedDrafts(FAKE_MAILBOX.email).values()].map((d) => d.subject)).toEqual([
+        "Gone soon",
+      ]);
+    });
+    expect(fake.savedDrafts(FAKE_MAILBOX.email).size).toBe(0);
+  });
+
+  it("says so when a tapped draft cannot be opened", async () => {
+    const fake = await phoneWithServerMail();
+    fake.storeOtherDraft(FAKE_MAILBOX.email, { subject: "Budget", text: "Numbers" });
+    fake.mail.openDraft = () => Promise.reject(new Error("The draft is no longer in Drafts."));
+    fireEvent.click(screen.getByRole("button", { name: "Folders" }));
+    const drawer = await screen.findByRole("dialog", { name: "Folders And Settings" });
+    const folders = within(drawer).getByRole("navigation", { name: "Folders" });
+    fireEvent.click(within(folders).getAllByRole("button", { name: /^Drafts/ })[0] as HTMLElement);
+    fireEvent.click(await within(list()).findByRole("option", { name: /Budget/ }));
+    expect(
+      await screen.findByText("Could not open this draft: The draft is no longer in Drafts."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Budget" })).toBeNull();
   });
 });
 

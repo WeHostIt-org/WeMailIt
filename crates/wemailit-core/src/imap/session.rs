@@ -16,8 +16,9 @@ use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
 use super::conn::{
-    capability_strings, duplicate_uid, exceeds_nesting, parse_response, top_level_uid, Command,
-    Connection, CopyUid, Limits, Tagged, TaggedStatus, Untagged, MAX_NESTING,
+    append_uid_of, capability_strings, duplicate_uid, exceeds_nesting, parse_response,
+    top_level_uid, Command, Connection, CopyUid, Limits, Tagged, TaggedStatus, Untagged,
+    MAX_NESTING,
 };
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
@@ -271,6 +272,85 @@ impl StoreFlag {
             Self::NotJunk => "$NotJunk",
         }
     }
+}
+
+/// The WeMailIt draft headers of a stored message, as [`Session::draft_marks`]
+/// reads them. Only an exact, single, well-formed header counts: anything else
+/// leaves the field `None`, so a message is treated as WeMailIt's own draft only
+/// when there is no doubt.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DraftMarks {
+    /// `X-WeMailIt-Draft-Id`: set when the message has exactly one such header
+    /// and its value is 32 lowercase hex digits.
+    pub draft_id: Option<String>,
+    /// Whether the message has any `X-WeMailIt-Draft-Id` header at all (also
+    /// an unusable or repeated one).
+    pub any_id: bool,
+    /// `X-WeMailIt-Draft-Rev`: set when there is exactly one, a number.
+    pub revision: Option<u32>,
+    /// `Message-ID` without angle brackets, when there is exactly one.
+    pub message_id: Option<String>,
+    /// `RFC822.SIZE`, when the server sent it (filled in by
+    /// [`Session::draft_marks`], not by [`Self::parse`]).
+    pub size: Option<u64>,
+    /// Whether it carries `\Deleted` (filled in by [`Session::draft_marks`]).
+    pub deleted: bool,
+}
+
+impl DraftMarks {
+    /// Reads the fields from a header block (`BODY[HEADER.FIELDS ...]`).
+    pub(crate) fn parse(header: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(header);
+        let mut fields: Vec<(String, String)> = Vec::new();
+        for line in text.split('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.starts_with(' ') || line.starts_with('\t') {
+                if let Some((_, value)) = fields.last_mut() {
+                    value.push(' ');
+                    value.push_str(line.trim());
+                }
+                continue;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                fields.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+            }
+        }
+        let single = |name: &str| {
+            let mut values = fields.iter().filter(|(n, _)| n == name).map(|(_, v)| v);
+            match (values.next(), values.next()) {
+                (Some(v), None) => Some(v.clone()),
+                _ => None,
+            }
+        };
+        let any_id = fields.iter().any(|(n, _)| n == "x-wemailit-draft-id");
+        let draft_id = single("x-wemailit-draft-id").filter(|v| is_draft_id(v));
+        let revision = single("x-wemailit-draft-rev").and_then(|v| {
+            (!v.is_empty() && v.len() <= 9 && v.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| v.parse().ok())
+                .flatten()
+        });
+        let message_id = single("message-id").and_then(|v| {
+            let v = v.trim();
+            let inner = v.strip_prefix('<').and_then(|v| v.strip_suffix('>'))?;
+            (!inner.is_empty() && !inner.contains(['<', '>', ' '])).then(|| inner.to_owned())
+        });
+        Self {
+            draft_id,
+            any_id,
+            revision,
+            message_id,
+            size: None,
+            deleted: false,
+        }
+    }
+}
+
+/// Whether `value` is a draft id: exactly 32 lowercase hex digits.
+pub(crate) fn is_draft_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The result of a command that changes messages: the tagged completion (not yet
@@ -1026,6 +1106,105 @@ impl Session {
             .literal(message);
         self.run(&cmd, |_| {}).await?.ok_or_fail("APPEND")?;
         Ok(())
+    }
+
+    /// `APPEND <path> (\Draft \Seen) <message>` for a saved draft. Returns the
+    /// completion (not yet checked: a full mailbox is told apart by its code)
+    /// and the new copy's `(uidvalidity, uid)` when the server reports it
+    /// (`APPENDUID`, UIDPLUS).
+    pub async fn append_draft(&mut self, path: &str, message: &[u8]) -> Result<Tagged> {
+        let cmd = Command::new("APPEND ")
+            .astring(path)
+            .text(" (\\Draft \\Seen) ")
+            .literal(message);
+        self.run(&cmd, |_| {}).await
+    }
+
+    /// `UID REPLACE <uid> <path> (\Draft \Seen) <message>` (RFC 8508) in the
+    /// selected mailbox: stores the new copy and removes exactly the message
+    /// `uid` in one step. Returns the completion (not yet checked) and, in
+    /// `append_uid`, the new copy's `(uidvalidity, uid)` from an `APPENDUID`
+    /// code on the completion or an untagged `OK`.
+    pub async fn uid_replace(&mut self, uid: u32, path: &str, message: &[u8]) -> Result<Tagged> {
+        let set = checked_set(&[uid])?;
+        let cmd = Command::new("UID REPLACE ")
+            .text(&set)
+            .text(" ")
+            .astring(path)
+            .text(" (\\Draft \\Seen) ")
+            .literal(message);
+        let mut untagged = None;
+        let mut done = self
+            .run(&cmd, |u| {
+                if let Untagged::Parsed(Response::Data {
+                    status: Status::Ok,
+                    outcome,
+                }) = u
+                {
+                    if let Some(code) = outcome.code.as_ref().and_then(append_uid_of) {
+                        untagged = Some(code);
+                    }
+                }
+            })
+            .await?;
+        done.append_uid = done.append_uid.or(untagged);
+        Ok(done)
+    }
+
+    /// `CREATE <path>`, with `(USE (\Drafts))` when the server offers
+    /// CREATE-SPECIAL-USE (RFC 6154) and `drafts` is set.
+    pub async fn create_mailbox(&mut self, path: &str, drafts: bool) -> Result<Tagged> {
+        let mut cmd = Command::new("CREATE ").astring(path);
+        if drafts && self.has("CREATE-SPECIAL-USE") {
+            cmd = cmd.text(" (USE (\\Drafts))");
+        }
+        self.run(&cmd, |_| {}).await
+    }
+
+    /// The UIDs in the selected mailbox whose `X-WeMailIt-Draft-Id` header holds
+    /// `draft_id` (`UID SEARCH HEADER`, which matches a substring: the caller
+    /// checks each found message's header exactly with [`Self::draft_marks`]).
+    /// `draft_id` is checked to be 32 lowercase hex digits, so it goes out as a
+    /// plain quoted string.
+    pub async fn search_draft_id(&mut self, draft_id: &str) -> Result<Vec<u32>> {
+        if !is_draft_id(draft_id) {
+            return Err(Error::Internal(
+                "a draft id that is not 32 hex digits".into(),
+            ));
+        }
+        self.uid_search(&format!("HEADER X-WeMailIt-Draft-Id \"{draft_id}\""))
+            .await
+    }
+
+    /// The WeMailIt draft headers of `uids` (ascending, no duplicates) in the
+    /// selected mailbox, read with `BODY.PEEK` (nothing is marked read): one
+    /// entry per UID the server still has. See [`DraftMarks`].
+    pub async fn draft_marks(&mut self, uids: &[u32]) -> Result<Vec<(u32, DraftMarks)>> {
+        let mut out = Vec::new();
+        for batch in uid_batches(uids, MAX_UID_SET_LEN) {
+            let set = checked_set(batch)?;
+            let fetched = self
+                .uid_fetch(
+                    &set,
+                    "UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (X-WeMailIt-Draft-Id \
+                     X-WeMailIt-Draft-Rev Message-ID)]",
+                    None,
+                )
+                .await?;
+            for f in fetched {
+                let mut marks = DraftMarks::parse(f.header.as_deref().unwrap_or_default());
+                marks.size = f.size.map(u64::from);
+                marks.deleted = f
+                    .flags
+                    .as_ref()
+                    .is_some_and(|flags| flags.iter().any(|g| g.eq_ignore_ascii_case("\\Deleted")));
+                if !out.iter().any(|(uid, _)| *uid == f.uid) {
+                    out.push((f.uid, marks));
+                }
+            }
+        }
+        out.sort_by_key(|(uid, _)| *uid);
+        Ok(out)
     }
 
     /// `UID STORE <uids> +FLAGS/-FLAGS[.SILENT] (<flags>)` on the selected mailbox.

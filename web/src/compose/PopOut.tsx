@@ -11,7 +11,9 @@ import { PopOutWindow } from "./SendResults.tsx";
  */
 export function PopOut({ children }: { children: ReactNode }) {
   const compose = useCompose();
-  const draft = compose.popped ? compose.drafts.get(compose.popped) : undefined;
+  const popped = compose.popped ? compose.drafts.get(compose.popped) : undefined;
+  // A draft closed while offline (kept on this device until saved) is not shown.
+  const draft = popped?.parked ? undefined : popped;
   return (
     <>
       <div className="pop-host" inert={draft ? true : undefined}>

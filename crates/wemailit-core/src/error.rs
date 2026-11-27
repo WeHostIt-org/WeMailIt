@@ -242,6 +242,53 @@ pub enum Error {
     #[error("refused: {0}")]
     Refused(String),
 
+    /// A draft cannot be saved as asked (too large, too many files, a file of
+    /// the saved copy named twice). Like [`Error::InvalidDraft`], worded for
+    /// saving. Engine text only.
+    #[error("draft not saved: {field}: {reason}")]
+    DraftNotSaved {
+        /// The offending part of the draft.
+        field: &'static str,
+        /// End-user explanation (engine text, lower case, no full stop).
+        reason: String,
+    },
+
+    /// Files of a saved draft named to be kept
+    /// ([`Draft::kept_attachments`](crate::Draft::kept_attachments)) that
+    /// cannot be taken from it, by place in that list. With `copy_missing`
+    /// the saved copy itself is gone (every place is listed): nothing was
+    /// saved or sent, and nothing removed.
+    #[error("files of the saved draft cannot be kept")]
+    KeptFilesRefused {
+        /// Each refused entry by its place, with the reason.
+        problems: Vec<(usize, crate::compose::ForwardProblem)>,
+        /// The saved copy is not there at all.
+        copy_missing: bool,
+    },
+
+    /// A large draft saved again before the large-draft pace allows it: an
+    /// automatic save within two minutes of the last, or a save the person
+    /// asked for (`manual`) within ten seconds of the last such save. Try
+    /// again after `retry_after`.
+    #[error("a large draft was saved moments ago")]
+    DraftPaced {
+        /// Until the next save is allowed.
+        retry_after: std::time::Duration,
+        /// The pace of saves the person asked for.
+        manual: bool,
+    },
+
+    /// The account has no Drafts folder: none marked `\Drafts`, none named
+    /// "Drafts", none chosen. Nothing was saved; WeMailIt never makes one
+    /// without being asked.
+    #[error("the account has no Drafts folder")]
+    DraftsFolderMissing,
+
+    /// The mail server refused to store the draft because the mailbox is full
+    /// (`[OVERQUOTA]`, RFC 5530). Nothing was saved there.
+    #[error("the mailbox is full")]
+    MailboxFull,
+
     /// A failure of the mail server's filter service (ManageSieve), wrapping
     /// the session's error. Shown (and so logged) without any server text: a
     /// refused sign-in or command shows its kind, command and response code
@@ -355,6 +402,34 @@ pub(crate) fn server_text(text: &str) -> String {
     truncate_clean(text, 200)
 }
 
+/// [`MailError::field`] of the error for an account without a Drafts folder
+/// ([`ErrorCode::Refused`]): hosts answer it with their own code.
+pub const DRAFTS_FOLDER_FIELD: &str = "drafts_folder";
+
+/// [`MailError::field`] of [`ErrorCode::InvalidInput`] / [`ErrorCode::TooLarge`]
+/// errors about kept files of a saved draft that is there; the places are in
+/// [`MailError::forward`].
+pub const KEPT_FILES_FIELD: &str = "kept_attachments";
+
+/// [`MailError::field`] of the [`ErrorCode::NotFound`] error for a saved draft
+/// that is gone while files of it were to be kept; every kept place is in
+/// [`MailError::forward`] (as not found).
+pub const SAVED_COPY_FIELD: &str = "saved_copy";
+
+/// [`MailError::field`] of the [`ErrorCode::Busy`] error of the large-draft
+/// pace; [`MailError::retry_after`] says when to try again.
+pub const DRAFT_PACE_FIELD: &str = "draft_pace";
+
+/// [`MailError::field`] of the [`ErrorCode::Busy`] error of the pace of saves
+/// the person asked for of a large draft (at most one every
+/// [`MANUAL_LARGE_DRAFT_INTERVAL`](crate::MANUAL_LARGE_DRAFT_INTERVAL));
+/// [`MailError::retry_after`] says when to try again.
+pub const DRAFT_MANUAL_PACE_FIELD: &str = "draft_manual_pace";
+
+/// [`MailError::field`] of the error for a draft the mail server refused
+/// because the mailbox is full ([`ErrorCode::ServerRejected`]).
+pub const MAILBOX_FULL_FIELD: &str = "mailbox_full";
+
 /// Longest server-supplied reason passed to clients.
 pub const MAX_REASON_CHARS: usize = 100;
 
@@ -457,6 +532,11 @@ pub struct MailError {
     /// Answer it with [`crate::forward_refusal`]. Never serialised.
     #[serde(skip)]
     pub forward: Vec<(usize, crate::compose::ForwardProblem)>,
+    /// For [`ErrorCode::Busy`] when the engine knows when to try again: the
+    /// seconds until then (the large-draft pace). Never serialised; hosts put
+    /// it in their own retry hint.
+    #[serde(skip)]
+    pub retry_after: Option<u64>,
 }
 
 /// The detail of an [`ErrorCode::AuthenticationFailed`] error ([`MailError::auth`]).
@@ -576,6 +656,7 @@ impl MailError {
             rejected: Vec::new(),
             auth: None,
             forward: Vec::new(),
+            retry_after: None,
         }
     }
 
@@ -839,6 +920,86 @@ impl MailError {
                 ..Self::new(C::InvalidInput, reason.clone())
             },
             Error::Refused(reason) => Self::new(C::Refused, reason.clone()),
+            Error::DraftNotSaved { field, reason } => {
+                let code = if matches!(*field, "draft" | "attachments.data") {
+                    C::TooLarge
+                } else {
+                    C::InvalidInput
+                };
+                Self {
+                    field: Some(field),
+                    ..Self::new(code, format!("The draft cannot be saved: {reason}."))
+                }
+            }
+            Error::KeptFilesRefused {
+                problems,
+                copy_missing: true,
+            } => Self {
+                field: Some(SAVED_COPY_FIELD),
+                forward: problems.clone(),
+                ..Self::new(
+                    C::NotFound,
+                    "The saved draft was not found, so its files cannot be kept.",
+                )
+            },
+            Error::KeptFilesRefused { problems, .. } => {
+                let all_too_large = problems
+                    .iter()
+                    .all(|(_, p)| *p == crate::compose::ForwardProblem::TooLarge);
+                Self {
+                    field: Some(KEPT_FILES_FIELD),
+                    forward: problems.clone(),
+                    ..Self::new(
+                        if all_too_large {
+                            C::TooLarge
+                        } else {
+                            C::InvalidInput
+                        },
+                        "Files of the saved draft are not there any more.",
+                    )
+                }
+            }
+            Error::DraftPaced {
+                retry_after,
+                manual: false,
+            } => Self {
+                field: Some(DRAFT_PACE_FIELD),
+                retry_after: Some(retry_after.as_secs().max(1)),
+                ..Self::new(
+                    C::Busy,
+                    "A draft this large is saved at most every two minutes. It is saved again \
+                     shortly.",
+                )
+            },
+            Error::DraftPaced {
+                retry_after,
+                manual: true,
+            } => Self {
+                field: Some(DRAFT_MANUAL_PACE_FIELD),
+                // Rounded up: a wait of 9.4 s is 10, never less than the rest.
+                retry_after: Some(
+                    (retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0)).max(1),
+                ),
+                ..Self::new(
+                    C::Busy,
+                    "A draft this large can be saved by hand at most every 10 seconds. Try \
+                     again in a moment.",
+                )
+            },
+            Error::DraftsFolderMissing => Self {
+                field: Some(DRAFTS_FOLDER_FIELD),
+                ..Self::new(
+                    C::Refused,
+                    "This account has no Drafts folder. Create one, or choose a folder for drafts.",
+                )
+            },
+            Error::MailboxFull => Self {
+                field: Some(MAILBOX_FULL_FIELD),
+                ..Self::new(
+                    C::ServerRejected,
+                    "The mailbox is full, so the draft was not saved on the mail server.",
+                )
+            },
             Error::ManageSieve(inner) => Self::from_sieve(inner, detailed_connect),
             Error::Dav(inner) => Self::from_dav(inner, detailed_connect),
             Error::Store(_) | Error::SecretStore(_) | Error::Mime(_) | Error::Internal(_) => {

@@ -43,7 +43,9 @@ import {
   type ContactFieldsWire,
   type ContactQueryWire,
   type ContactsExportTarget,
+  type DraftsFolderRequestWire,
   type EventRangeRequest,
+  type SaveDraftRequestWire,
   type FilterApplyRequestWire,
   type FiltersSaveRequestWire,
   type FlagsRequestWire,
@@ -247,6 +249,16 @@ export class TauriMailExchange implements MailExchange {
           link: request.link
             ? { kind: request.link.kind, messageId: linkId(request.link.messageId) }
             : request.link,
+          // An unreadable saved draft is the server's "draft not found", like the link.
+          ...(request.draft
+            ? {
+                draft: {
+                  messageId: linkId(request.draft.messageId),
+                  draftId: request.draft.draftId,
+                  keptAttachments: request.draft.keptAttachments,
+                },
+              }
+            : {}),
         },
       }),
       true,
@@ -255,6 +267,45 @@ export class TauriMailExchange implements MailExchange {
 
   sentCopy(accountId: string, idempotencyKey: string): Promise<Reply> {
     return this.call("mail_sent_copy", () => ({ accountId: id(accountId), idempotencyKey }));
+  }
+
+  draftsFolder(accountId: string): Promise<Reply> {
+    return this.call("mail_drafts_folder", () => ({ accountId: id(accountId) }));
+  }
+
+  setDraftsFolder(accountId: string, request: DraftsFolderRequestWire): Promise<Reply> {
+    return this.call("mail_set_drafts_folder", () => ({
+      accountId: id(accountId),
+      request: {
+        action: request.action,
+        // An unreadable folder is the server's "folder not found" (id 0 is never found).
+        ...(request.folderId === undefined ? {} : { folderId: linkId(request.folderId) }),
+      },
+    }));
+  }
+
+  /** Throws when the app did not answer, so the save is kept and tried again. */
+  saveDraft(accountId: string, request: SaveDraftRequestWire): Promise<Reply> {
+    return this.call(
+      "mail_save_draft",
+      () => ({
+        accountId: id(accountId),
+        request: {
+          ...request,
+          ...(request.savedCopyId === undefined
+            ? {}
+            : { savedCopyId: linkId(request.savedCopyId) }),
+          link: request.link
+            ? { kind: request.link.kind, messageId: linkId(request.link.messageId) }
+            : request.link,
+        },
+      }),
+      true,
+    );
+  }
+
+  openDraft(messageId: string): Promise<Reply> {
+    return this.call("mail_open_draft", () => ({ messageId: id(messageId) }));
   }
 
   syncAccount(accountId: string): Promise<Reply> {

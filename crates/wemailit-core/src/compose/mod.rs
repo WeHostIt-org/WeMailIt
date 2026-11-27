@@ -86,6 +86,27 @@ pub struct Draft {
     /// attachment limits like [`Self::attachments`].
     #[serde(default)]
     pub forward_attachments: Vec<u32>,
+    /// The saved draft this message continues, its direct predecessor: a copy
+    /// in a Drafts folder of the same owner (see
+    /// [`OwnerHandle::save_draft`](crate::OwnerHandle::save_draft)). Saving
+    /// again replaces it (and nothing else); sending removes it once the copy
+    /// in Sent is saved. Files named in [`Self::kept_attachments`] are taken
+    /// from it.
+    #[serde(default)]
+    pub saved_copy: Option<MessageId>,
+    /// For a **send** that continues [`Self::saved_copy`]: that copy's WeMailIt
+    /// draft id (`None` only for a draft of another program). A copy WeMailIt
+    /// wrote is used (and removed after the send) only when its recorded draft
+    /// id is this one; any other answers like a missing draft and nothing is
+    /// sent. Ignored by a save, which takes the draft id on its own.
+    #[serde(default)]
+    pub saved_draft_id: Option<String>,
+    /// Attachments of [`Self::saved_copy`] to keep, by their
+    /// [`Attachment::index`](crate::model::Attachment::index) in it. The engine
+    /// takes them from the stored (or downloaded) copy, never from the caller;
+    /// they count towards the attachment limits like [`Self::attachments`].
+    #[serde(default)]
+    pub kept_attachments: Vec<u32>,
 }
 
 /// A file attached to a [`Draft`].
@@ -250,6 +271,64 @@ pub fn forward_refusal(
     })
 }
 
+/// The answer to a refusal of kept files of a saved draft
+/// ([`crate::Error::KeptFilesRefused`], read from [`crate::MailError::forward`]
+/// with the field [`crate::KEPT_FILES_FIELD`] or [`crate::SAVED_COPY_FIELD`]):
+/// one field `{prefix}[i]` per file, `kept_file_missing` (the saved copy no
+/// longer has it, or is gone) or `duplicate` give `422`; otherwise
+/// `too_large` gives `413`. `prefix` is `keptAttachments` for a save and
+/// `draft.keptAttachments` for a send. Nothing is removed on such a refusal.
+pub fn kept_files_refusal(
+    problems: &[(usize, ForwardProblem)],
+    max_attachment_size: usize,
+    prefix: &str,
+) -> ForwardRefusal {
+    let invalid: Vec<SendFieldError> = problems
+        .iter()
+        .filter_map(|(place, problem)| match problem {
+            ForwardProblem::NotFound => Some(SendFieldError {
+                field: format!("{prefix}[{place}]"),
+                code: "kept_file_missing",
+                message: "This file of the saved draft could not be found. Add it again, or \
+                          remove it."
+                    .to_owned(),
+            }),
+            ForwardProblem::Duplicate => Some(SendFieldError {
+                field: format!("{prefix}[{place}]"),
+                code: "duplicate",
+                message: "This file is named twice.".to_owned(),
+            }),
+            ForwardProblem::TooLarge => None,
+        })
+        .collect();
+    if !invalid.is_empty() || problems.is_empty() {
+        let fields = if invalid.is_empty() {
+            vec![SendFieldError {
+                field: prefix.to_owned(),
+                code: "kept_file_missing",
+                message: "Files of the saved draft could not be found.".to_owned(),
+            }]
+        } else {
+            invalid
+        };
+        return ForwardRefusal {
+            too_large: false,
+            fields,
+        };
+    }
+    ForwardRefusal {
+        too_large: true,
+        fields: problems
+            .iter()
+            .map(|(place, _)| SendFieldError {
+                field: format!("{prefix}[{place}]"),
+                code: "too_large",
+                message: format!("Each file can be at most {max_attachment_size} bytes."),
+            })
+            .collect(),
+    }
+}
+
 /// Checks `requested` (indices into the original's attachments) against the
 /// original's `available` attachments: one problem per bad entry, by its place
 /// in `requested`, and the total (decoded) size of the good ones. The engine
@@ -258,6 +337,17 @@ pub fn check_forward_attachments(
     available: &[Attachment],
     requested: &[u32],
     max_attachment_size: usize,
+) -> (Vec<(usize, ForwardProblem)>, u64) {
+    check_parts(available, requested, max_attachment_size, forwardable)
+}
+
+/// [`check_forward_attachments`] for the parts `accept` allows (a saved
+/// draft's own files: every attachment).
+pub(crate) fn check_parts(
+    available: &[Attachment],
+    requested: &[u32],
+    max_attachment_size: usize,
+    accept: fn(&Attachment) -> bool,
 ) -> (Vec<(usize, ForwardProblem)>, u64) {
     let mut problems = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -268,10 +358,7 @@ pub fn check_forward_attachments(
             problems.push((place, ForwardProblem::Duplicate));
             continue;
         }
-        match available
-            .iter()
-            .find(|a| a.index == *index && forwardable(a))
-        {
+        match available.iter().find(|a| a.index == *index && accept(a)) {
             None => problems.push((place, ForwardProblem::NotFound)),
             Some(a) if a.size > max => problems.push((place, ForwardProblem::TooLarge)),
             Some(a) => total = total.saturating_add(a.size),
@@ -562,8 +649,9 @@ fn usable_msg_id(id: &str) -> bool {
             .all(|c| c.is_ascii_graphic() && c != '<' && c != '>')
 }
 
-/// Checks every address and header value; returns the envelope recipients.
-fn validate(draft: &Draft, from: &EmailAddress) -> Result<Vec<String>> {
+/// Checks every address and header value; returns the envelope recipients. A
+/// draft being saved (`need_recipients` false) may have none.
+fn validate(draft: &Draft, from: &EmailAddress, need_recipients: bool) -> Result<Vec<String>> {
     check_address("from", &from.address)?;
     check_name("from", from.name.as_deref())?;
     for (field, list) in [
@@ -588,7 +676,7 @@ fn validate(draft: &Draft, from: &EmailAddress) -> Result<Vec<String>> {
             recipients.push(a.address.clone());
         }
     }
-    if recipients.is_empty() {
+    if recipients.is_empty() && need_recipients {
         return Err(Error::InvalidDraft {
             field: "to",
             reason: "at least one recipient is needed".into(),
@@ -648,7 +736,6 @@ pub(crate) fn compose(
 /// [`compose`], with an iMIP calendar part as the alternative of the text
 /// (`multipart/alternative` of `text/plain` and `text/calendar;
 /// method=…`), as RFC 6047 sends an answer to an invitation.
-#[allow(clippy::too_many_lines)] // the message, part by part, read top to bottom
 pub(crate) fn compose_with(
     draft: &Draft,
     identity: &EmailAddress,
@@ -656,8 +743,55 @@ pub(crate) fn compose_with(
     env: &ComposeEnv,
     calendar: Option<&CalendarPart>,
 ) -> Result<Composed> {
+    build(draft, identity, threading, env, calendar, None)
+}
+
+/// What makes a stored message a WeMailIt draft: its own id and revision
+/// (`X-WeMailIt-Draft-Id`, `X-WeMailIt-Draft-Rev`) and, for a forward, the
+/// original's `Message-ID` (`X-Forwarded-Message-Id`, a header other mail
+/// programs use too). None of these is ever in a message that is sent: a send
+/// composes the message afresh, with a new `Message-ID`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DraftHeaders {
+    /// 32 lowercase hex digits ([`crate::imap::session::is_draft_id`]).
+    pub draft_id: String,
+    /// Counts up on every save, from 1.
+    pub revision: u32,
+    /// The forwarded original's `Message-ID`, without angle brackets.
+    pub forwarded: Option<String>,
+}
+
+/// Builds a draft to save in the Drafts folder: the same message writer as
+/// sending (every address and header value checked the same way), with Bcc
+/// kept (the copy is the person's own, like the Sent copy), no recipient
+/// required, and the [`DraftHeaders`]. The result's `sent_copy` is the message
+/// to store; it gets its own new `Message-ID`.
+pub(crate) fn compose_draft(
+    draft: &Draft,
+    identity: &EmailAddress,
+    threading: &Threading,
+    env: &ComposeEnv,
+    headers: &DraftHeaders,
+) -> Result<Composed> {
+    if !crate::imap::session::is_draft_id(&headers.draft_id) {
+        return Err(Error::Internal(
+            "a draft id that is not 32 hex digits".into(),
+        ));
+    }
+    build(draft, identity, threading, env, None, Some(headers))
+}
+
+#[allow(clippy::too_many_lines)] // the message, part by part, read top to bottom
+fn build(
+    draft: &Draft,
+    identity: &EmailAddress,
+    threading: &Threading,
+    env: &ComposeEnv,
+    calendar: Option<&CalendarPart>,
+    draft_headers: Option<&DraftHeaders>,
+) -> Result<Composed> {
     let from = draft.from.as_ref().unwrap_or(identity);
-    let recipients = validate(draft, from)?;
+    let recipients = validate(draft, from, draft_headers.is_none())?;
 
     // Body.
     let mut body_node = match (&draft.html, calendar) {
@@ -737,6 +871,23 @@ pub(crate) fn compose_with(
     fold(&mut after_bcc, "Subject", &unstructured(&draft.subject));
     fold(&mut after_bcc, "Message-ID", &[format!("<{message_id}>")]);
     threading_headers(&mut after_bcc, threading);
+    if let Some(h) = draft_headers {
+        // The id is 32 hex digits (checked by `compose_draft`), the revision a
+        // number and the forwarded id a usable message id: nothing here can
+        // break a header line.
+        let _ = write!(
+            after_bcc,
+            "X-WeMailIt-Draft-Id: {}\r\nX-WeMailIt-Draft-Rev: {}\r\n",
+            h.draft_id, h.revision
+        );
+        if let Some(original) = h.forwarded.as_deref().filter(|i| usable_msg_id(i)) {
+            fold(
+                &mut after_bcc,
+                "X-Forwarded-Message-Id",
+                &[format!("<{original}>")],
+            );
+        }
+    }
     after_bcc.push_str("MIME-Version: 1.0\r\n");
     after_bcc.push_str(&content_head);
     after_bcc.push_str("\r\n");

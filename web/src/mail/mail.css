@@ -1823,3 +1823,73 @@
     min-height: var(--touch-min);
   }
 }
+
+/* ------------------------------------------------ drafts (design/mockups/drafts.html) */
+.tag.tag-draft {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  margin-right: var(--space-2);
+}
+
+/* A draft sent already (drafts.html, view 7): "Sent · Removing", "Sent · Kept Here". */
+.tag.tag-sent {
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  margin-right: var(--space-2);
+}
+
+.tag.tag-sent.tag-warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+}
+
+.draft-to.none {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.draft-callout {
+  margin: var(--space-5) var(--space-7) var(--space-0);
+}
+
+.draft-callout .acts-row {
+  display: flex;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+/* Drafts loading: placeholder rows (view 9). */
+.skel-row {
+  display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: center;
+  padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y)
+    calc(var(--row-pad-x) + var(--stripe-width));
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.skel-row .avatar {
+  width: var(--avatar-md);
+  height: var(--avatar-md);
+  background: var(--color-surface-sunken);
+}
+
+.skel-row .skel {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.skel-row .skel span {
+  display: block;
+  height: var(--skel-h);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-sunken);
+}
+
+.skel-row .skel .a {
+  width: var(--skel-w-name);
+}
+
+.skel-row .skel .b {
+  width: var(--skel-w-sum);
+}

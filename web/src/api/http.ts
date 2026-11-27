@@ -103,6 +103,16 @@ import {
   type ContactsExportWire,
   type ContactsSyncWire,
   type DeletedContactWire,
+  type DraftNoteWire,
+  type DraftRemovalWire,
+  type DraftSavedWire,
+  type DraftsFolderRequestWire,
+  type DraftsFolderWire,
+  type MailAttachmentWire,
+  type OldCopyWire,
+  type OpenedDraftWire,
+  type SaveDraftRequestWire,
+  type SaveDraftResult,
   type SenderMatchWire,
   type SenderQueryWire,
   FieldsError,
@@ -1358,8 +1368,20 @@ function sentCopyOf(body: unknown): SentCopyWire | null {
   if (!isObject(body)) return null;
   const status = SENT_COPY_STATUSES.find((s) => s === body.status);
   if (!status) return null;
-  return { status, folderId: str(body.folderId) ?? null, messageId: str(body.messageId) ?? null };
+  return {
+    status,
+    folderId: str(body.folderId) ?? null,
+    messageId: str(body.messageId) ?? null,
+    draftRemoval: DRAFT_REMOVALS.find((r) => r === body.draftRemoval) ?? null,
+  };
 }
+
+const DRAFT_REMOVALS: readonly DraftRemovalWire[] = [
+  "removed",
+  "kept_here",
+  "removing",
+  "not_removed",
+];
 
 /** The answer to a send request, by status and error code (see `send`). */
 function sendResult(reply: Reply, texts: MailTexts): SendResult {
@@ -1445,6 +1467,164 @@ function sendResult(reply: Reply, texts: MailTexts): SendResult {
   }
 }
 
+/** `MailAttachmentView[]`, dropping entries that are not one. */
+function attachmentsOf(value: unknown): MailAttachmentWire[] {
+  return (objects(value) ?? []).flatMap((a) =>
+    typeof a.index === "number" && typeof a.size === "number"
+      ? [
+          {
+            index: a.index,
+            filename: str(a.filename) ?? null,
+            contentType: str(a.contentType) ?? "application/octet-stream",
+            size: a.size,
+            inline: a.inline === true,
+            forwardable: a.forwardable === true,
+          },
+        ]
+      : [],
+  );
+}
+
+/** `MailAddressView[]`, dropping entries without an address. */
+function addressesOf(value: unknown): { name: string | null; address: string }[] {
+  return (objects(value) ?? []).flatMap((a) => {
+    const address = str(a.address);
+    return address === undefined ? [] : [{ name: str(a.name) ?? null, address }];
+  });
+}
+
+/** A `DraftsFolderView`, or null when it is not one. */
+function draftsFolderOf(body: unknown): DraftsFolderWire | null {
+  if (!isObject(body)) return null;
+  const accountId = str(body.accountId);
+  if (accountId === undefined) return null;
+  const folder = isObject(body.folder) && str(body.folder.id) !== undefined ? body.folder : null;
+  return {
+    accountId,
+    folder: folder as MailFolderWire | null,
+    chosen: body.chosen === true,
+  };
+}
+
+const DRAFT_NOTES: readonly DraftNoteWire[] = ["newer_copy_elsewhere", "removed_elsewhere"];
+const OLD_COPIES: readonly OldCopyWire[] = [
+  "none",
+  "replaced",
+  "removed",
+  "moved_to_trash",
+  "kept",
+  "pending",
+];
+
+/** A `DraftSavedView`, or null when it is not one. Unknown notes read as the careful one. */
+export function draftSavedOf(body: unknown): DraftSavedWire | null {
+  if (!isObject(body)) return null;
+  const draftId = str(body.draftId);
+  const folderId = str(body.folderId);
+  const messageId = str(body.messageId);
+  if (
+    draftId === undefined ||
+    folderId === undefined ||
+    messageId === undefined ||
+    typeof body.savedAt !== "number"
+  )
+    return null;
+  const note =
+    body.note === null || body.note === undefined
+      ? null
+      : (DRAFT_NOTES.find((n) => n === body.note) ?? "newer_copy_elsewhere");
+  return {
+    draftId,
+    revision: typeof body.revision === "number" ? body.revision : 0,
+    folderId,
+    messageId,
+    savedAt: body.savedAt,
+    note,
+    otherCopyId: str(body.otherCopyId) ?? null,
+    oldCopy: OLD_COPIES.find((c) => c === body.oldCopy) ?? "kept",
+    attachments: attachmentsOf(body.attachments),
+  };
+}
+
+/** An `OpenedDraftView`, or null when it is not one. The HTML is passed on unchanged. */
+function openedDraftOf(body: unknown): OpenedDraftWire | null {
+  if (!isObject(body)) return null;
+  const messageId = str(body.messageId);
+  const accountId = str(body.accountId);
+  if (messageId === undefined || accountId === undefined) return null;
+  const link = isObject(body.link) ? body.link : null;
+  const kind = link?.kind === "reply" || link?.kind === "forward" ? link.kind : null;
+  return {
+    messageId,
+    accountId,
+    draftId: str(body.draftId) ?? null,
+    revision: typeof body.revision === "number" ? body.revision : null,
+    to: addressesOf(body.to),
+    cc: addressesOf(body.cc),
+    bcc: addressesOf(body.bcc),
+    subject: str(body.subject) ?? "",
+    text: str(body.text) ?? "",
+    html: str(body.html) ?? null,
+    attachments: attachmentsOf(body.attachments),
+    link: link && kind ? { kind, messageId: str(link.messageId) ?? null } : null,
+    editable: body.editable !== false,
+  };
+}
+
+/** The answer to a draft save, by status and error code (see `saveDraft`). */
+function saveDraftResult(reply: Reply, texts: MailTexts): SaveDraftResult {
+  const code = errorCode(reply.body);
+  if (reply.status === 200) {
+    const saved = draftSavedOf(reply.body);
+    return saved
+      ? { kind: "saved", saved }
+      : { kind: "failed", message: "Unexpected answer from the server.", status: 200 };
+  }
+  switch (reply.status) {
+    case 400:
+      return { kind: "invalid", fields: errorFields(reply.body) };
+    case 409:
+      if (code === "drafts_folder_missing") return { kind: "folderMissing" };
+      break;
+    case 413:
+      return { kind: "tooLarge" };
+    case 422:
+      if (code === "validation_failed") return { kind: "invalid", fields: errorFields(reply.body) };
+      if (code === "mail_action_refused")
+        return {
+          kind: "failed",
+          message: errorMessage(reply.body) || "The mail server refused the draft.",
+          status: 422,
+        };
+      if (code === "mail_authentication_failed")
+        return { kind: "failed", message: texts.authenticationFailed, status: 422 };
+      break;
+    case 429:
+      return {
+        kind: "busy",
+        retryAfterSeconds: retryAfter(reply),
+        throttled: code !== "mail_busy",
+      };
+    case 507:
+      return { kind: "mailboxFull" };
+    case 404:
+      return {
+        kind: "failed",
+        message: "This account is no longer available.",
+        status: 404,
+      };
+    default:
+      // A proxy's page, a timeout: the server did not answer as itself.
+      if (reply.status === 408 || (reply.status >= 500 && code === undefined))
+        return { kind: "network" };
+  }
+  return {
+    kind: "failed",
+    message: mailFailure(reply, "Saving the draft", texts).message,
+    status: reply.status,
+  };
+}
+
 /**
  * How each mail operation reaches the engine, as a `Reply`: over HTTP here
  * (`HttpMailExchange`), through Tauri's `invoke` in the desktop app (`api/tauri.ts`).
@@ -1469,6 +1649,11 @@ export interface MailExchange {
   /** Throws when the request may or may not have reached the engine. */
   send(accountId: string, request: SendRequestWire): Promise<Reply>;
   sentCopy(accountId: string, idempotencyKey: string): Promise<Reply>;
+  draftsFolder(accountId: string): Promise<Reply>;
+  setDraftsFolder(accountId: string, request: DraftsFolderRequestWire): Promise<Reply>;
+  /** Throws when the server could not be reached. */
+  saveDraft(accountId: string, request: SaveDraftRequestWire): Promise<Reply>;
+  openDraft(messageId: string): Promise<Reply>;
   syncAccount(accountId: string): Promise<Reply>;
   syncSettings(): Promise<Reply>;
   setSyncSettings(choice: SyncChoice): Promise<Reply>;
@@ -1625,6 +1810,40 @@ class HttpMailExchange implements MailExchange {
     return this.http.request(
       "GET",
       `/mail/accounts/${encodeURIComponent(accountId)}/sent-copies/${encodeURIComponent(idempotencyKey)}`,
+      "none",
+    );
+  }
+
+  draftsFolder(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/drafts-folder`,
+      "none",
+    );
+  }
+
+  setDraftsFolder(accountId: string, request: DraftsFolderRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/drafts-folder`,
+      "session",
+      request,
+    );
+  }
+
+  saveDraft(accountId: string, request: SaveDraftRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/drafts`,
+      "session",
+      request,
+    );
+  }
+
+  openDraft(messageId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/messages/${encodeURIComponent(messageId)}/draft`,
       "none",
     );
   }
@@ -2216,6 +2435,88 @@ export class ReplyMailClient implements MailClient {
     const copy = reply.status === 200 ? sentCopyOf(reply.body) : null;
     if (!copy) throw mailFailure(reply, "Checking the Sent copy", this.texts);
     return copy;
+  }
+
+  /** GET /mail/accounts/{id}/drafts-folder → 200 `DraftsFolderView`; 404 not yours. */
+  async draftsFolder(accountId: string): Promise<DraftsFolderWire> {
+    const body = await this.get(this.exchange.draftsFolder(accountId), "Finding the Drafts folder");
+    const view = draftsFolderOf(body);
+    if (!view) throw new ApiError("Unexpected answer from the server", 200);
+    return view;
+  }
+
+  /**
+   * POST /mail/accounts/{id}/drafts-folder `DraftsFolderRequest` → 200 `DraftsFolderView`;
+   * 422 `validation_failed` on `folderId` (a `FieldsError`) or `mail_action_refused`
+   * (the mail server's refusal in WeMailIt's words); 429 busy or too many.
+   */
+  async setDraftsFolder(
+    accountId: string,
+    request: DraftsFolderRequestWire,
+  ): Promise<DraftsFolderWire> {
+    const reply = await this.exchange.setDraftsFolder(accountId, request);
+    const code = errorCode(reply.body);
+    if (reply.status === 200) {
+      const view = draftsFolderOf(reply.body);
+      if (!view) throw new ApiError("Unexpected answer from the server", 200);
+      return view;
+    }
+    if (reply.status === 422 && code === "validation_failed") {
+      const fields = errorFields(reply.body);
+      throw new FieldsError(
+        fields[0]?.message ?? "Drafts cannot be saved in that folder.",
+        422,
+        code,
+        fields,
+      );
+    }
+    if (reply.status === 422 && code === "mail_action_refused")
+      throw new ApiError(
+        errorMessage(reply.body) || "The mail server did not make the folder.",
+        422,
+        code,
+      );
+    if (reply.status === 429)
+      throw new ApiError(
+        code === "mail_busy"
+          ? "Your mail is being synced. Wait a moment and try again."
+          : "Too many changes in a short time. Wait a moment and try again.",
+        429,
+        code,
+      );
+    throw mailFailure(reply, "Setting the Drafts folder", this.texts);
+  }
+
+  /**
+   * POST /mail/accounts/{id}/drafts `SaveDraftRequest` → 200 `DraftSavedView`. Never
+   * throws: every answer is a `SaveDraftResult` (no connection is `network`).
+   */
+  async saveDraft(accountId: string, request: SaveDraftRequestWire): Promise<SaveDraftResult> {
+    let reply: Reply;
+    try {
+      reply = await this.exchange.saveDraft(accountId, request);
+    } catch {
+      return { kind: "network" };
+    }
+    return saveDraftResult(reply, this.texts);
+  }
+
+  /** GET /mail/messages/{id}/draft → 200 `OpenedDraftView`; 404 no such draft of yours. */
+  async openDraft(messageId: string): Promise<OpenedDraftWire> {
+    const reply = await this.exchange.openDraft(messageId);
+    if (reply.status === 404)
+      throw new ApiError(
+        "This draft is no longer in Drafts. It may have been sent or deleted elsewhere.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status === 413)
+      throw new ApiError("This draft is larger than the server opens.", 413, errorCode(reply.body));
+    if (reply.status !== 200 || reply.body === null)
+      throw mailFailure(reply, "Opening the draft", this.texts);
+    const draft = openedDraftOf(reply.body);
+    if (!draft) throw new ApiError("Unexpected draft from the server", 200);
+    return draft;
   }
 
   /**

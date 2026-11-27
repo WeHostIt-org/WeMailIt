@@ -343,7 +343,7 @@ impl Scope {
     /// this future does not stop the task: an action, once started on the
     /// server, runs to its end (bounded by its time limits), and its store
     /// update with it.
-    async fn run_detached<T, F, Fut>(&self, account: AccountId, work: F) -> Result<T>
+    pub(super) async fn run_detached<T, F, Fut>(&self, account: AccountId, work: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(Scope, AccountAccess) -> Fut,

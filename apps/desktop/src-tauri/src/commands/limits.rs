@@ -119,6 +119,14 @@ pub struct Policy {
     /// decline) also check `sends` and `send_recipients` first and count one
     /// send when an answer went out.
     pub calendar_write: WindowLimit,
+    /// Draft saves and Drafts folder changes (`mail_save_draft`,
+    /// `mail_set_drafts_folder`), counted before anything is looked at.
+    /// Server: 120 in 10 minutes (`mail_drafts`).
+    pub drafts: WindowLimit,
+    /// Drafts folder reads and drafts opened (`mail_drafts_folder`,
+    /// `mail_open_draft`), counted before anything is looked at, apart from
+    /// the saves. Server: 600 in 10 minutes (`mail_drafts_read`).
+    pub drafts_read: WindowLimit,
 }
 
 impl Policy {
@@ -206,6 +214,14 @@ impl Policy {
             calendar_write: WindowLimit {
                 max: 60,
                 window: Duration::from_secs(60),
+            },
+            drafts: WindowLimit {
+                max: 120,
+                window: Duration::from_mins(10),
+            },
+            drafts_read: WindowLimit {
+                max: 600,
+                window: Duration::from_mins(10),
             },
         }
     }

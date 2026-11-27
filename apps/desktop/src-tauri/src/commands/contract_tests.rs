@@ -31,6 +31,7 @@ use super::calendar_meeting as mtg;
 use super::calendar_write as cwr;
 use super::contacts as ct;
 use super::contacts_write as cw;
+use super::drafts as drf;
 use super::error::{CommandError, FieldError};
 use super::filters as flt;
 use super::mail::MAIL_COMMANDS;
@@ -298,6 +299,30 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "mail_message_invitation_remove",
         "post",
         "/mail/messages/{messageId}/invitation/remove",
+        200,
+    ),
+    (
+        "mail_drafts_folder",
+        "get",
+        "/mail/accounts/{accountId}/drafts-folder",
+        200,
+    ),
+    (
+        "mail_set_drafts_folder",
+        "post",
+        "/mail/accounts/{accountId}/drafts-folder",
+        200,
+    ),
+    (
+        "mail_save_draft",
+        "post",
+        "/mail/accounts/{accountId}/drafts",
+        200,
+    ),
+    (
+        "mail_open_draft",
+        "get",
+        "/mail/messages/{messageId}/draft",
         200,
     ),
 ];
@@ -594,6 +619,12 @@ fn summary(full: bool) -> ConversationSummaryView {
         has_attachments: full,
         latest_date: full.then_some(1_700_000_000),
         snippet: full.then(|| "Hi".into()),
+        draft: full.then(|| DraftEntryView {
+            message_id: "15".into(),
+            subject: Some("Plans".into()),
+            to: vec![address(Some("Bea"))],
+            sent: Some(DraftSentView::KeptHere),
+        }),
     }
 }
 
@@ -685,6 +716,7 @@ fn sent_copy(full: bool) -> SentCopyView {
             status: SentCopyStatus::Saved,
             folder_id: Some("4".into()),
             message_id: Some("30".into()),
+            draft_removal: Some(DraftRemovalView::Removing),
         }
     } else {
         SentCopyView::status(SentCopyStatus::Pending)
@@ -2322,6 +2354,7 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     all.extend(calendar_results());
     all.extend(calendar_write_results());
     all.extend(meeting_results());
+    all.extend(drafts_results());
     all
 }
 
@@ -2412,6 +2445,11 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                         message_id: 11,
                     }),
                     forward_attachments: vec![0, 2],
+                    draft: Some(SentDraftInput {
+                        message_id: 15,
+                        draft_id: Some("0123456789abcdef0123456789abcdef".into()),
+                        kept_attachments: vec![1],
+                    }),
                 },
             }),
         ),
@@ -2459,10 +2497,221 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
     all.extend(calendar_arguments());
     all.extend(calendar_write_arguments());
     all.extend(meeting_arguments());
+    all.extend(drafts_arguments());
     all
 }
 
+fn attachment(full: bool) -> MailAttachmentView {
+    MailAttachmentView {
+        index: 0,
+        filename: full.then(|| "plan.pdf".into()),
+        content_type: "application/pdf".into(),
+        size: 10,
+        inline: false,
+        forwardable: true,
+    }
+}
+
+fn drafts_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let place = to_value(DraftsFolderView {
+            account_id: "1".into(),
+            folder: full.then(|| folder(true)),
+            chosen: full,
+        });
+        all.extend([
+            ("mail_drafts_folder", 200, place.clone(), full),
+            ("mail_set_drafts_folder", 200, place, full),
+            (
+                "mail_save_draft",
+                200,
+                to_value(DraftSavedView {
+                    draft_id: "0123456789abcdef0123456789abcdef".into(),
+                    revision: 2,
+                    folder_id: "4".into(),
+                    message_id: "15".into(),
+                    saved_at: 1_700_000_000,
+                    note: full.then_some(DraftNoteView::NewerCopyElsewhere),
+                    other_copy_id: full.then(|| "14".into()),
+                    old_copy: if full {
+                        OldCopyView::Removed
+                    } else {
+                        OldCopyView::None
+                    },
+                    attachments: vec![attachment(full)],
+                }),
+                full,
+            ),
+            (
+                "mail_open_draft",
+                200,
+                to_value(OpenedDraftView {
+                    message_id: "15".into(),
+                    account_id: "1".into(),
+                    draft_id: full.then(|| "0123456789abcdef0123456789abcdef".into()),
+                    revision: full.then_some(2),
+                    to: vec![address(Some("Bea"))],
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    subject: "Plans".into(),
+                    text: "Hi".into(),
+                    html: full.then(|| "<p>Hi</p>".into()),
+                    attachments: vec![attachment(full)],
+                    link: full.then_some(OpenedLinkView {
+                        kind: OpenedLinkKindView::Forward,
+                        message_id: Some("11".into()),
+                    }),
+                    editable: full,
+                }),
+                full,
+            ),
+        ]);
+    }
+    // Every note, old-copy outcome and link kind is one the contract knows.
+    for (note, old) in [
+        (DraftNoteView::RemovedElsewhere, OldCopyView::Replaced),
+        (DraftNoteView::NewerCopyElsewhere, OldCopyView::MovedToTrash),
+        (DraftNoteView::NewerCopyElsewhere, OldCopyView::Kept),
+        (DraftNoteView::NewerCopyElsewhere, OldCopyView::Pending),
+    ] {
+        all.push((
+            "mail_save_draft",
+            200,
+            to_value(DraftSavedView {
+                draft_id: "0123456789abcdef0123456789abcdef".into(),
+                revision: 1,
+                folder_id: "4".into(),
+                message_id: "16".into(),
+                saved_at: 1,
+                note: Some(note),
+                other_copy_id: None,
+                old_copy: old,
+                attachments: Vec::new(),
+            }),
+            false,
+        ));
+    }
+    let mut reply = all
+        .iter()
+        .find(|(c, _, _, full)| *c == "mail_open_draft" && *full)
+        .map_or_else(Value::default, |(_, _, v, _)| v.clone());
+    reply["link"]["kind"] = to_value(OpenedLinkKindView::Reply);
+    all.push(("mail_open_draft", 200, reply, true));
+    all
+}
+
+fn drafts_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_drafts_folder",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_set_drafts_folder",
+            to_value(SetDraftsFolderArgs {
+                account_id: 1,
+                request: DraftsFolderRequest {
+                    action: DraftsFolderAction::Choose,
+                    folder_id: Some(4),
+                },
+            }),
+        ),
+        (
+            "mail_save_draft",
+            to_value(SaveDraftArgs {
+                account_id: 1,
+                request: SaveDraftRequest {
+                    draft_id: Some("0123456789abcdef0123456789abcdef".into()),
+                    saved_copy_id: Some(15),
+                    manual: true,
+                    kept_attachments: vec![0],
+                    from: Some(AddressInput {
+                        name: Some("Ada".into()),
+                        address: "ada@example.com".into(),
+                    }),
+                    to: vec![AddressInput {
+                        name: None,
+                        address: "bob@example.com".into(),
+                    }],
+                    cc: Vec::new(),
+                    bcc: vec![AddressInput {
+                        name: None,
+                        address: "hidden@example.com".into(),
+                    }],
+                    subject: "Plans".into(),
+                    text: "Hi".into(),
+                    html: Some("<p>Hi</p>".into()),
+                    attachments: vec![AttachmentInput {
+                        filename: "a.txt".into(),
+                        content_type: "text/plain".into(),
+                        content_base64: "aGk=".into(),
+                    }],
+                    link: Some(LinkInput {
+                        kind: DraftLinkKind::Reply,
+                        message_id: 11,
+                    }),
+                    forward_attachments: vec![2],
+                },
+            }),
+        ),
+        ("mail_open_draft", to_value(MessageArgs { message_id: 15 })),
+    ]
+}
+
 /// Every error the commands build (the engine's mapped ones included).
+/// The drafts answers of their own, and the fields a save names.
+fn drafts_errors() -> Vec<CommandError> {
+    use wemailit_core::{ErrorCode as C, MailError};
+    let mut all = vec![drf::drafts_folder_missing(), drf::mailbox_full()];
+    for (code, field) in [
+        (C::Refused, wemailit_core::DRAFTS_FOLDER_FIELD),
+        (C::ServerRejected, wemailit_core::MAILBOX_FULL_FIELD),
+        (C::InvalidInput, "draft_id"),
+        (C::InvalidInput, wemailit_core::KEPT_FILES_FIELD),
+        (C::TooLarge, wemailit_core::KEPT_FILES_FIELD),
+        (C::NotFound, wemailit_core::SAVED_COPY_FIELD),
+        (C::Busy, wemailit_core::DRAFT_PACE_FIELD),
+        (C::Busy, wemailit_core::DRAFT_MANUAL_PACE_FIELD),
+        (C::InvalidInput, "forward_attachments"),
+        (C::TooLarge, "draft"),
+    ] {
+        let problem = if code == C::TooLarge {
+            wemailit_core::ForwardProblem::TooLarge
+        } else {
+            wemailit_core::ForwardProblem::NotFound
+        };
+        let err = MailError {
+            retry_after: (code == C::Busy).then_some(97),
+            code,
+            message: "x".into(),
+            field: Some(field),
+            rejected: Vec::new(),
+            auth: None,
+            forward: if field == wemailit_core::KEPT_FILES_FIELD
+                || field == wemailit_core::SAVED_COPY_FIELD
+            {
+                vec![(0, problem)]
+            } else {
+                Vec::new()
+            },
+        };
+        all.push(drf::save_error(
+            &err,
+            false,
+            &wemailit_core::EngineLimits::default(),
+        ));
+        all.push(super::send::send_error(
+            &err,
+            &[],
+            (false, true),
+            &wemailit_core::EngineLimits::default(),
+        ));
+    }
+    all
+}
+
+#[allow(clippy::too_many_lines)] // one error of each kind, as listed
 fn errors() -> Vec<CommandError> {
     use wemailit_core::{ErrorCode as C, MailError};
     let mut all = vec![
@@ -2498,6 +2747,7 @@ fn errors() -> Vec<CommandError> {
         C::Refused,
     ] {
         let err = MailError {
+            retry_after: None,
             code,
             message: "x".into(),
             field: None,
@@ -2510,7 +2760,23 @@ fn errors() -> Vec<CommandError> {
         all.push(super::send::send_error(
             &err,
             &[],
+            (false, false),
+            &wemailit_core::EngineLimits::default(),
+        ));
+        all.push(super::send::send_error(
+            &err,
+            &[],
+            (true, true),
+            &wemailit_core::EngineLimits::default(),
+        ));
+        all.push(drf::save_error(
+            &err,
             false,
+            &wemailit_core::EngineLimits::default(),
+        ));
+        all.push(drf::save_error(
+            &err,
+            true,
             &wemailit_core::EngineLimits::default(),
         ));
         all.push(flt::filters_error(&err, false));
@@ -2522,6 +2788,7 @@ fn errors() -> Vec<CommandError> {
     // The fields of meetings name themselves.
     for field in ["tell", "answer", "comment", "calendarId", "attendees"] {
         all.push(cwr::write_error(&MailError {
+            retry_after: None,
             code: C::InvalidInput,
             message: "x".into(),
             field: Some(field),
@@ -2532,6 +2799,7 @@ fn errors() -> Vec<CommandError> {
     }
     for field in ["folder", "filters.rule"] {
         all.push(flt::apply_error(&MailError {
+            retry_after: None,
             code: C::InvalidInput,
             message: "x".into(),
             field: Some(field),
@@ -2540,6 +2808,8 @@ fn errors() -> Vec<CommandError> {
             forward: Vec::new(),
         }));
     }
+    all.extend(drafts_errors());
+
     // Rule problems, as `mail_save_filters` reports them.
     let mut bad: wemailit_core::sieve::Rule = filter_rule().into();
     bad.name = String::new();
@@ -2689,6 +2959,10 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
             serde_json::from_value::<mtg::InvitationAnswerRequest>(args["request"].clone())
                 .map(drop)
         }
+        "mail_save_draft" => serde_json::from_value::<SaveDraftArgs>(args.clone()).map(drop),
+        "mail_set_drafts_folder" => {
+            serde_json::from_value::<SetDraftsFolderArgs>(args.clone()).map(drop)
+        }
         _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
     }
 }
@@ -2765,6 +3039,16 @@ fn the_smallest_arguments_match_too() {
         (
             "mail_message_invitation_answer",
             json!({ "messageId": 55, "request": { "answer": "accepted", "calendarId": "3" } }),
+        ),
+        ("mail_save_draft", json!({ "accountId": 1, "request": {} })),
+        (
+            "mail_set_drafts_folder",
+            json!({ "accountId": 1, "request": { "action": "create" } }),
+        ),
+        (
+            "mail_send",
+            json!({ "accountId": 1, "request": { "idempotencyKey": "k", "text": "",
+                "draft": { "messageId": 15, "draftId": null } } }),
         ),
     ];
     for (command, args) in minimal {

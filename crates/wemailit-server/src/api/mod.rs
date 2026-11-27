@@ -50,6 +50,7 @@ pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_write;
 pub mod download;
+pub mod drafts;
 pub mod error;
 pub mod extract;
 pub mod filters;
@@ -826,6 +827,27 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             calendar_meeting::invitation_remove,
         )
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
+        // Drafts saved on the server (see `drafts`).
+        .mail(
+            Method::GET,
+            "/mail/accounts/{accountId}/drafts-folder",
+            drafts::drafts_folder,
+        )
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/drafts-folder",
+            drafts::set_drafts_folder,
+        )
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/drafts",
+            drafts::save_draft,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/draft",
+            drafts::open_draft,
+        )
         .mail(
             Method::GET,
             "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
@@ -1203,6 +1225,10 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         send::limits,
         send::send,
         send::sent_copy,
+        drafts::drafts_folder,
+        drafts::set_drafts_folder,
+        drafts::save_draft,
+        drafts::open_draft,
         sync_settings::get_sync_settings,
         sync_settings::put_sync_settings,
         sync_settings::sync_status,
@@ -1255,7 +1281,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "auth", description = "Signing in and out, including the second step of two-step verification"),
         (name = "account", description = "The signed-in person's own security: two-step verification, trusted browsers, sessions"),
         (name = "admin", description = "Administration (administrators only)"),
-        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; no message is deleted permanently), contacts and calendars (a deleted contact or event is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."),
+        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving, sending and drafts; no message is deleted permanently, except WeMailIt's own replaced copy of a draft and a draft once its message was sent and saved in Sent), contacts and calendars (a deleted contact or event is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."),
     )
 )]
 pub struct ApiDoc;

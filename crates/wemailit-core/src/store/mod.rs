@@ -20,6 +20,7 @@ mod calendar;
 mod calendar_write;
 mod contacts;
 mod dav;
+mod drafts;
 mod migrations;
 
 pub(crate) use actions::{ActionTarget, Moved};
@@ -31,6 +32,7 @@ pub(crate) use contacts::{DeletedCopy, ExportText, KeptCopy, Visible, WritableCo
 #[cfg(test)]
 pub(crate) use dav::ItemsStored;
 pub(crate) use dav::{Cap, DavCaps, ItemIndex, NewItem, StoredCollection, SyncEnd, SyncState};
+pub(crate) use drafts::{CopyState, DraftCopy, NewDraftCopy};
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -1419,11 +1421,26 @@ impl Store {
     /// Trash never contribute to the listing of another folder, and vice versa.
     ///
     /// `None` if the folder does not exist or belongs to another owner.
+    #[cfg(test)]
     pub fn conversations_in_folder(
         &self,
         owner: &OwnerId,
         folder: FolderId,
         paging: Paging,
+    ) -> Result<Option<ConversationPage>> {
+        self.conversations_listing(owner, folder, paging, false)
+    }
+
+    /// [`Self::conversations_in_folder`]; with `drafts` (the folder is the
+    /// account's Drafts folder, as the engine resolves it) one row per draft
+    /// message instead, each naming its draft ([`ConversationSummary::draft`],
+    /// see [`Self::drafts_listing`]).
+    pub fn conversations_listing(
+        &self,
+        owner: &OwnerId,
+        folder: FolderId,
+        paging: Paging,
+        drafts: bool,
     ) -> Result<Option<ConversationPage>> {
         let paging = Paging {
             offset: paging.offset,
@@ -1440,6 +1457,9 @@ impl Store {
         else {
             return Ok(None);
         };
+        if drafts {
+            return self.drafts_listing(folder, paging).map(Some);
+        }
         let scope = ThreadScope::of(role.as_deref().and_then(FolderRole::parse)).sql_value();
         let total: i64 = self.conn.query_row(
             "SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE folder_id = ?1",
@@ -1487,6 +1507,7 @@ impl Store {
                 has_attachments,
                 latest_date,
                 snippet,
+                draft: None,
             });
         }
         Ok(Some(ConversationPage {
@@ -1635,6 +1656,7 @@ impl Store {
             has_attachments,
             latest_date,
             snippet,
+            draft: None,
         })
     }
 

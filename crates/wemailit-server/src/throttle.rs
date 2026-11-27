@@ -123,6 +123,17 @@ pub struct Policies {
     /// `POST /mail/folders/{folderId}/flags` and `.../move`: mail actions per
     /// signed-in user (marking a message read when it is opened counts too).
     pub mail_action: WindowLimit,
+    /// Draft saves and Drafts folder changes (`POST
+    /// /mail/accounts/{accountId}/drafts`, `POST .../drafts-folder`) per
+    /// signed-in user. Autosave makes at most about one save a minute per
+    /// open draft.
+    pub mail_drafts: WindowLimit,
+    /// Drafts folder reads and drafts opened for editing (`GET
+    /// /mail/accounts/{accountId}/drafts-folder`, `GET
+    /// /mail/messages/{messageId}/draft`) per signed-in user: a window of
+    /// their own, so looking up the folder or opening drafts never uses up
+    /// the saves.
+    pub mail_drafts_read: WindowLimit,
     /// `POST /mail/messages/{messageId}/images` (Load Images): loads per
     /// signed-in user. Each load may make up to 50 requests to other sites,
     /// so this is lower than the other mail limits.
@@ -264,6 +275,14 @@ impl Default for Policies {
                 max: 120,
                 window: 60,
             },
+            mail_drafts: WindowLimit {
+                max: 120,
+                window: 10 * 60,
+            },
+            mail_drafts_read: WindowLimit {
+                max: 600,
+                window: 10 * 60,
+            },
             mail_images: WindowLimit::per_minute(30),
             mail_filters: WindowLimit::per_minute(30),
             mail_filter_apply: WindowLimit::per_minute(20),
@@ -337,6 +356,10 @@ pub enum Scope {
     MailDownload,
     /// Mail actions (flags, moves) per signed-in user.
     MailAction,
+    /// Draft saves and Drafts folder changes per signed-in user.
+    MailDrafts,
+    /// Drafts folder reads and drafts opened per signed-in user.
+    MailDraftsRead,
     /// Load Images requests per signed-in user.
     MailImages,
     /// Filter reads and saves per signed-in user.

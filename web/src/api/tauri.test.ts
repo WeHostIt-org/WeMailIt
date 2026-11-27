@@ -253,7 +253,7 @@ describe("TauriMailClient", () => {
         sentCopy: { status: "saved", folderId: "4", messageId: null },
         replayed: false,
       },
-      mail_sent_copy: { status: "saved", folderId: "4", messageId: "30" },
+      mail_sent_copy: { status: "saved", folderId: "4", messageId: "30", draftRemoval: null },
     });
     const mail = new TauriMailClient(invoke);
 
@@ -280,6 +280,7 @@ describe("TauriMailClient", () => {
       status: "saved",
       folderId: "4",
       messageId: "30",
+      draftRemoval: null,
     });
 
     expect(calls).toEqual([
@@ -647,6 +648,171 @@ describe("TauriMailClient", () => {
     expect(invoke.mock.lastCall?.[1]).toMatchObject({
       request: { link: { kind: "forward", messageId: 0 } },
     });
+  });
+
+  // ------------------------------------------------- drafts saved on the server
+  const saved = {
+    draftId: "0123456789abcdef0123456789abcdef",
+    revision: 2,
+    folderId: "6",
+    messageId: "41",
+    savedAt: 1_700_000_000_000,
+    note: null,
+    oldCopy: "replaced",
+    attachments: [],
+  };
+  const saveRequest = {
+    draftId: saved.draftId,
+    savedCopyId: "40",
+    keptAttachments: [0],
+    to: [{ address: "bea@example.net" }],
+    cc: [],
+    bcc: [],
+    subject: "Plans",
+    text: "Draft text",
+    attachments: [],
+    link: { kind: "reply" as const, messageId: "11" },
+    // Passed on as it is (the desktop's `SaveDraftRequest.manual`).
+    manual: true,
+  };
+
+  it("drafts: one command each, integer ids, the bodies under request", async () => {
+    const folder = { accountId: "1", folder: null, chosen: false };
+    const { invoke, calls } = fakeInvoke({
+      mail_drafts_folder: folder,
+      mail_set_drafts_folder: { ...folder, chosen: true },
+      mail_save_draft: saved,
+      mail_open_draft: {
+        messageId: "41",
+        accountId: "1",
+        draftId: saved.draftId,
+        revision: 2,
+        to: [],
+        cc: [],
+        bcc: [],
+        subject: "Plans",
+        text: "Draft text",
+        attachments: [],
+        link: null,
+        editable: true,
+      },
+      mail_send: {
+        messageId: "m@x",
+        accepted: ["bea@example.net"],
+        rejected: [],
+        sentCopy: { status: "saved", folderId: "4", messageId: null, draftRemoval: "removing" },
+        replayed: false,
+      },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.draftsFolder("1")).toEqual(folder);
+    await mail.setDraftsFolder("1", { action: "create" });
+    await mail.setDraftsFolder("1", { action: "choose", folderId: "6" });
+    expect(await mail.saveDraft("1", saveRequest)).toMatchObject({
+      kind: "saved",
+      saved: { draftId: saved.draftId, messageId: "41", oldCopy: "replaced" },
+    });
+    expect((await mail.openDraft("41")).subject).toBe("Plans");
+    expect(
+      await mail.send("1", {
+        ...sendRequest,
+        draft: { messageId: "41", draftId: saved.draftId, keptAttachments: [0, 2] },
+      }),
+    ).toMatchObject({ kind: "sent", sentCopy: { draftRemoval: "removing" } });
+
+    expect(calls).toEqual([
+      { command: "mail_drafts_folder", args: { accountId: 1 } },
+      { command: "mail_set_drafts_folder", args: { accountId: 1, request: { action: "create" } } },
+      {
+        command: "mail_set_drafts_folder",
+        args: { accountId: 1, request: { action: "choose", folderId: 6 } },
+      },
+      {
+        command: "mail_save_draft",
+        args: {
+          accountId: 1,
+          request: { ...saveRequest, savedCopyId: 40, link: { kind: "reply", messageId: 11 } },
+        },
+      },
+      { command: "mail_open_draft", args: { messageId: 41 } },
+      {
+        command: "mail_send",
+        args: {
+          accountId: 1,
+          request: {
+            ...sendRequest,
+            link: { kind: "reply", messageId: 11 },
+            draft: { messageId: 41, draftId: saved.draftId, keptAttachments: [0, 2] },
+          },
+        },
+      },
+    ]);
+  });
+
+  it("drafts: an unreadable id is sent as 0 (the engine's not found), or answered 404", async () => {
+    const answers: Record<string, unknown> = {
+      mail_save_draft: reject(commandError(422, "validation_failed")),
+      mail_set_drafts_folder: reject(commandError(422, "validation_failed")),
+      mail_send: reject(commandError(422, "validation_failed")),
+    };
+    const { invoke, calls } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    await mail.saveDraft("1", {
+      ...saveRequest,
+      savedCopyId: "nope",
+      link: { kind: "forward", messageId: "x1" },
+    });
+    expect(calls.at(-1)?.args).toMatchObject({
+      request: { savedCopyId: 0, link: { kind: "forward", messageId: 0 } },
+    });
+    await expect(
+      mail.setDraftsFolder("1", { action: "choose", folderId: "../6" }),
+    ).rejects.toBeDefined();
+    expect(calls.at(-1)?.args).toMatchObject({ request: { action: "choose", folderId: 0 } });
+    await mail.send("1", {
+      ...sendRequest,
+      draft: { messageId: "-3", draftId: null, keptAttachments: [] },
+    });
+    expect(calls.at(-1)?.args).toMatchObject({
+      request: { draft: { messageId: 0, draftId: null } },
+    });
+    // Account and message ids that are not ids: 404 without a call.
+    const before = calls.length;
+    await expect(mail.openDraft("abc")).rejects.toMatchObject({ status: 404 });
+    await expect(mail.draftsFolder("0")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(before);
+  });
+
+  it("drafts: reads save outcomes like the server's; a lost answer is kept to try again", async () => {
+    const answers: Record<string, unknown> = {};
+    const { invoke } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    const cases: [unknown, unknown][] = [
+      [commandError(409, "drafts_folder_missing"), { kind: "folderMissing" }],
+      [commandError(507, "mailbox_full"), { kind: "mailboxFull" }],
+      [commandError(413, "message_too_large"), { kind: "tooLarge" }],
+      [
+        commandError(429, "mail_busy", { retryAfterSeconds: 5 }),
+        { kind: "busy", retryAfterSeconds: 5, throttled: false },
+      ],
+      [
+        commandError(429, "rate_limited", { retryAfterSeconds: 60 }),
+        { kind: "busy", retryAfterSeconds: 60, throttled: true },
+      ],
+      [
+        commandError(422, "validation_failed", {
+          fields: [{ field: "savedCopyId", code: "not_found", message: "x" }],
+        }),
+        { kind: "invalid", fields: [{ field: "savedCopyId", code: "not_found", message: "x" }] },
+      ],
+      ["the app is closing", { kind: "network" }],
+    ];
+    for (const [error, expected] of cases) {
+      answers.mail_save_draft = reject(error);
+      expect(await mail.saveDraft("1", saveRequest)).toEqual(expected);
+    }
+    answers.mail_open_draft = reject(commandError(404, "not_found"));
+    await expect(mail.openDraft("41")).rejects.toThrow(/no longer in Drafts/);
   });
 });
 

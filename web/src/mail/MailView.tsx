@@ -10,10 +10,11 @@ import {
 
 import { createPortal } from "react-dom";
 
-import { useCompose } from "../compose/composeApi.ts";
+import { newComposerKey, useCompose } from "../compose/composeApi.ts";
 import { NEW_DRAFT, replyKey } from "../compose/composeState.ts";
 import { Composer } from "../compose/Composer.tsx";
 import type { ReplyMode } from "../compose/replyDefaults.ts";
+import { DraftToastView } from "../compose/DraftParts.tsx";
 import { PartialResult, SentToast } from "../compose/SendResults.tsx";
 import { useBackStep, useMediaQuery } from "../layout/hooks.ts";
 import { FLAG_IN_MORE_QUERY, JUNK_IN_MORE_QUERY, useLayout } from "../layout/layout.ts";
@@ -294,6 +295,47 @@ function EmptyList({
           onClick={onSync.run}
         >
           {onSync.busy ? "Syncing…" : "Sync Now"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The Drafts folder with nothing in it (drafts.html, view 9). */
+function DraftsEmpty({
+  demo,
+  onNew,
+  host,
+}: {
+  /** No server to save to: drafts stay in this tab. */
+  demo: boolean;
+  onNew: (() => void) | undefined;
+  host: string | undefined;
+}) {
+  if (demo)
+    return (
+      <div className="pane-empty">
+        <Icon name="monitor" size="lg" />
+        <h3 className="pane-empty__title">No Drafts Folder In The Demo</h3>
+        <p className="pane-empty__text">
+          The demo has no mail server. A message you start stays in this browser tab, marked Saved
+          On This Device Only, and is gone when you close the tab.
+        </p>
+      </div>
+    );
+  const server = host?.includes("@") ? host.slice(host.lastIndexOf("@") + 1) : "the mail server";
+  return (
+    <div className="pane-empty">
+      <Icon name="draft" size="lg" />
+      <h3 className="pane-empty__title">No Drafts</h3>
+      <p className="pane-empty__text">
+        Messages you start and do not send are kept here, on {server}, so you can finish them on any
+        device.
+      </p>
+      {onNew && (
+        <button type="button" className="btn btn-secondary" onClick={onNew}>
+          <Icon name="pen" size="sm" />
+          New Message
         </button>
       )}
     </div>
@@ -1329,7 +1371,10 @@ export function MailView({
   };
 
   const composing =
-    compose.newOpen || (selected !== null && compose.drafts.has(replyKey(selected.id)));
+    compose.newOpen ||
+    (selected !== null &&
+      compose.drafts.has(replyKey(selected.id)) &&
+      compose.drafts.get(replyKey(selected.id))?.parked !== true);
 
   /**
    * The conversations a shortcut changes, from where the key was pressed (a row of the
@@ -1430,6 +1475,59 @@ export function MailView({
     }
   }
 
+  // "Open Drafts" (the note after Save Draft, the indicator's details): show that
+  // account's Drafts folder, the same way.
+  const draftsFolder = compose.draftsFolder;
+  const [draftsSeen, setDraftsSeen] = useState(draftsFolder?.n ?? 0);
+  const [wantedDraft, setWantedDraft] = useState<string | null>(null);
+  if (draftsFolder && draftsFolder.n !== draftsSeen) {
+    setDraftsSeen(draftsFolder.n);
+    // The folder the draft was saved in (a chosen one has no Drafts role), else the one
+    // known for the account, else the one marked as Drafts.
+    const known = compose.draftsFolderIds.get(draftsFolder.accountId);
+    const folder =
+      overview.folders.find(
+        (f) => draftsFolder.folderId !== null && f.id === draftsFolder.folderId,
+      ) ??
+      overview.folders.find((f) => known !== undefined && f.id === known) ??
+      overview.folders.find((f) => f.accountId === draftsFolder.accountId && f.role === "drafts");
+    if (folder) {
+      setView({ kind: "folder", folderId: folder.id });
+      setSelectedId(null);
+      setChosenIds([]);
+      setWantedDraft(draftsFolder.messageId);
+    }
+  }
+  // Open The Other Copy: that draft's row is opened once the folder is listed (dropped
+  // when the folder shows without it, or another list is shown).
+  if (wantedDraft !== null && listing?.listId === listId) {
+    const row = conversations.find((c) => c.draft?.messageId === wantedDraft);
+    setWantedDraft(null);
+    if (row) setSelectedId(row.id);
+  }
+  // The Drafts folder is shown: its own empty, loading and failed states (view 9). A
+  // chosen Drafts folder has no Drafts role: it is known from the saves, the folder
+  // question or a lookup, or from its rows.
+  const shownFolder =
+    view.kind === "folder" ? overview.folders.find((f) => f.id === view.folderId) : undefined;
+  const shownFolderAccount = shownFolder?.accountId;
+  const inDrafts =
+    !searching &&
+    shownFolder !== undefined &&
+    (shownFolder.role === "drafts" ||
+      compose.draftsFolderIds.get(shownFolder.accountId) === shownFolder.id ||
+      conversations.some((c) => c.draft !== undefined));
+  const lookUpDraftsFolder = compose.lookUpDraftsFolder;
+  const unknownFolder =
+    shownFolder !== undefined &&
+    shownFolder.role === "custom" &&
+    !compose.draftsFolderIds.has(shownFolder.accountId)
+      ? shownFolder.accountId
+      : null;
+  useEffect(() => {
+    if (unknownFolder !== null && compose.savesDrafts) lookUpDraftsFolder(unknownFolder);
+  }, [unknownFolder, compose.savesDrafts, lookUpDraftsFolder]);
+
   const { title, meta } = searching
     ? searchTitle(
         search,
@@ -1500,13 +1598,23 @@ export function MailView({
     ? null
     : compose.newOpen && compose.drafts.has(NEW_DRAFT) && compose.popped !== NEW_DRAFT
       ? NEW_DRAFT
-      : phoneDraft !== null && compose.drafts.has(phoneDraft) && compose.popped !== phoneDraft
+      : phoneDraft !== null &&
+          compose.drafts.has(phoneDraft) &&
+          compose.drafts.get(phoneDraft)?.parked !== true &&
+          compose.popped !== phoneDraft
         ? phoneDraft
         : null;
   const backFromComposer = () => {
     if (phoneComposerKey === NEW_DRAFT) compose.hideNew();
     else setPhoneDraft(null);
   };
+  // Go To It for a reply already open (a tapped draft): the phone shows it full screen.
+  const focusDraft = compose.focusDraft;
+  const [focusSeen, setFocusSeen] = useState(focusDraft?.n ?? 0);
+  if (focusDraft && focusDraft.n !== focusSeen) {
+    setFocusSeen(focusDraft.n);
+    if (isPhone && focusDraft.key !== NEW_DRAFT) setPhoneDraft(focusDraft.key);
+  }
   const partial = isPhone && compose.notice?.kind === "partial" ? compose.notice : null;
   // Each phone screen is one step of the phone's Back button (decision 17).
   useBackStep(isPhone && ((phone?.searchOpen ?? false) || searching), () => {
@@ -1708,7 +1816,26 @@ export function MailView({
   const listMeta = narrowMeta ? `${meta} · ${narrowMeta}` : meta;
 
   const listBody =
-    listError !== null ? (
+    listError !== null && inDrafts ? (
+      <div className="pane-empty" role="alert">
+        <Icon name="alert" size="lg" />
+        <h3 className="pane-empty__title">Could Not Open Drafts</h3>
+        <p className="pane-empty__text">
+          {listError} Messages you have open keep saving on this device and are saved to Drafts when
+          the server answers again.
+        </p>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => {
+            setReloads((n) => n + 1);
+          }}
+        >
+          <Icon name="refresh" size="sm" />
+          Try Again
+        </button>
+      </div>
+    ) : listError !== null ? (
       <div className="pane-empty" role="alert">
         <h3 className="pane-empty__title">
           {searching ? "Cannot Search" : "Cannot Load Conversations"}
@@ -1716,7 +1843,30 @@ export function MailView({
         <p className="pane-empty__text">{listError}</p>
       </div>
     ) : !ready && conversations.length === 0 ? (
-      <div className="msg-scroll" aria-busy="true" />
+      inDrafts ? (
+        <div className="msg-scroll" aria-busy="true">
+          <span className="visually-hidden" role="status">
+            Loading Drafts
+          </span>
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="skel-row" aria-hidden="true">
+              <span className="avatar" />
+              <span className="skel">
+                <span className="a" />
+                <span className="b" />
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="msg-scroll" aria-busy="true" />
+      )
+    ) : conversations.length === 0 && inDrafts && filter === "all" ? (
+      <DraftsEmpty
+        demo={!compose.savesDrafts}
+        onNew={compose.available ? compose.openNew : undefined}
+        host={overview.accounts.find((a) => a.id === shownFolderAccount)?.address}
+      />
     ) : conversations.length === 0 ? (
       <EmptyList
         overview={overview}
@@ -1730,6 +1880,15 @@ export function MailView({
         conversations={conversations}
         selectedId={selected?.id ?? null}
         onOpen={(id) => {
+          // A phone has no reading pane beside the list: a tap on a draft opens it in the
+          // composer at once (drafts.html, view 8).
+          const tapped = isPhone ? conversations.find((c) => c.id === id) : undefined;
+          if (tapped?.draft && compose.savesDrafts && !choosingNow) {
+            setAnchorId(id);
+            // A draft that cannot open says so in a note (no preview on a phone).
+            void compose.openDraft(tapped.draft.messageId, tapped.folderId, { toast: true });
+            return;
+          }
           if (isPhone) focusNext.current = { kind: "heading" };
           setSelectedId(id);
           setAutoOpenedId(null);
@@ -1748,6 +1907,14 @@ export function MailView({
         touch={touch}
         listId={listing?.listId}
         {...(terms ? { highlight: terms } : {})}
+        onEditDraft={
+          compose.savesDrafts && !isPhone
+            ? (id) => {
+                const c = conversations.find((x) => x.id === id);
+                if (c?.draft) void compose.openDraft(c.draft.messageId, c.folderId);
+              }
+            : undefined
+        }
       />
     );
 
@@ -2041,6 +2208,7 @@ export function MailView({
             </>
           )}
           {!readingOpen && compose.notice?.kind === "sent" && <SentToast notice={compose.notice} />}
+          {!readingOpen && phoneComposerKey === null && <DraftToastView />}
         </section>
 
         {!choosingNow &&
@@ -2100,7 +2268,7 @@ export function MailView({
         {phoneComposerKey && (
           <div className="phone-screen phone-composer" inert={partial !== null ? true : undefined}>
             <Composer
-              key={phoneComposerKey}
+              key={phoneComposerKey === NEW_DRAFT ? newComposerKey(compose) : phoneComposerKey}
               draftKey={phoneComposerKey}
               layout="phone"
               onBack={backFromComposer}

@@ -75,6 +75,10 @@ pub(crate) struct FakeConfig {
     pub move_ext: bool,
     /// Announces `UIDPLUS` (`UID EXPUNGE`, `COPYUID`, `APPENDUID`).
     pub uidplus: bool,
+    /// Announces and implements `REPLACE` (RFC 8508).
+    pub replace: bool,
+    /// Announces `CREATE-SPECIAL-USE` (RFC 6154): `CREATE ... (USE (\Drafts))`.
+    pub create_special_use: bool,
 }
 
 impl Default for FakeConfig {
@@ -89,6 +93,8 @@ impl Default for FakeConfig {
             password: "correct \"horse\" battery\\staple".into(),
             move_ext: true,
             uidplus: true,
+            replace: false,
+            create_special_use: false,
         }
     }
 }
@@ -265,6 +271,7 @@ pub(crate) enum SearchStyle {
 
 /// Shared server state.
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent test switches
 pub(crate) struct FakeState {
     pub mailboxes: Vec<FakeMailbox>,
     pub search_style: SearchStyle,
@@ -315,6 +322,16 @@ pub(crate) struct FakeState {
     /// instead of the true one, e.g. `[COPYUID 1000 3 1] ` (with the trailing
     /// space), once.
     pub copyuid_override: Option<String>,
+    /// `APPEND` and `UID REPLACE` answer without an `APPENDUID` code (a server
+    /// without UIDPLUS, or one that leaves it out).
+    pub omit_appenduid: bool,
+    /// `CREATE` is refused with this status, once.
+    pub fail_create: Option<String>,
+    /// Added to every `RFC822.SIZE` reported (a server that stores messages
+    /// with other line endings or rewritten headers than it was sent).
+    pub size_offset: i64,
+    /// `RFC822.SIZE` is left out of every `FETCH` answer.
+    pub omit_size: bool,
 }
 
 impl FakeState {
@@ -670,6 +687,12 @@ fn capabilities(config: &FakeConfig, conn: &Conn) -> String {
     if config.special_use {
         caps.push("SPECIAL-USE");
     }
+    if config.replace {
+        caps.push("REPLACE");
+    }
+    if config.create_special_use {
+        caps.push("CREATE-SPECIAL-USE");
+    }
     caps.join(" ")
 }
 
@@ -755,6 +778,11 @@ async fn session<S: Io>(
                 let mailbox = take_string(args)
                     .map_or_default(|(m, _)| String::from_utf8_lossy(&m).to_string());
                 format!("APPEND {mailbox}")
+            } else if verb == "UID REPLACE" {
+                let (uid, rest) = take_string(args).unwrap_or_default();
+                let mailbox = take_string(rest)
+                    .map_or_default(|(m, _)| String::from_utf8_lossy(&m).to_string());
+                format!("UID REPLACE {} {mailbox}", String::from_utf8_lossy(&uid))
             } else {
                 format!("{verb}{args_text}")
             });
@@ -961,6 +989,14 @@ async fn session<S: Io>(
                 let mut st = state.lock().unwrap();
                 status = append(&mut st, args);
             }
+            "UID REPLACE" if config.replace => {
+                let mut st = state.lock().unwrap();
+                (out, status) = uid_replace(&mut st, conn, args);
+            }
+            "CREATE" => {
+                let mut st = state.lock().unwrap();
+                status = create(&mut st, config, args);
+            }
             "UID FETCH" => {
                 let st = state.lock().unwrap();
                 (binary, out, status) = uid_fetch(&st, config, conn, args);
@@ -1023,9 +1059,20 @@ fn append(st: &mut FakeState, args: &[u8]) -> String {
     let Some((raw, _)) = take_string(&rest[start..]) else {
         return "BAD bad literal".into();
     };
+    let omit = st.omit_appenduid;
     let Some(mb) = st.mailboxes.iter_mut().find(|m| m.name == name) else {
         return "NO [TRYCREATE] Mailbox doesn't exist".into();
     };
+    let uid = store_message(mb, flags, raw);
+    if omit {
+        "OK APPEND completed".into()
+    } else {
+        format!("OK [APPENDUID {} {uid}] APPEND completed", mb.uidvalidity)
+    }
+}
+
+/// Adds a message to `mb`; returns its UID.
+fn store_message(mb: &mut FakeMailbox, flags: Vec<String>, raw: Vec<u8>) -> u32 {
     let (envelope, bodystructure) = describe(&raw);
     let uid = mb.uidnext;
     mb.uidnext += 1;
@@ -1038,7 +1085,88 @@ fn append(st: &mut FakeState, args: &[u8]) -> String {
         envelope,
         bodystructure,
     });
-    format!("OK [APPENDUID {} {uid}] APPEND completed", mb.uidvalidity)
+    uid
+}
+
+/// `UID REPLACE <uid> <mailbox> (<flags>) <literal>` (RFC 8508): appends the
+/// new message to `<mailbox>`, then removes `<uid>` from the selected mailbox
+/// (and nothing else).
+fn uid_replace(st: &mut FakeState, conn: &Conn, args: &[u8]) -> (String, String) {
+    if let Err(status) = writable(st, conn) {
+        return (String::new(), status);
+    }
+    let Some((uid, rest)) = take_string(args) else {
+        return (String::new(), "BAD missing UID".into());
+    };
+    let Some(uid) = String::from_utf8_lossy(&uid).parse::<u32>().ok() else {
+        return (String::new(), "BAD bad UID".into());
+    };
+    let rest = rest.strip_prefix(b" ").unwrap_or(rest);
+    let Some((name, rest)) = take_string(rest) else {
+        return (String::new(), "BAD missing mailbox".into());
+    };
+    let name = String::from_utf8_lossy(&name).to_string();
+    let rest = rest.strip_prefix(b" ").unwrap_or(rest);
+    let (flags, rest) = match rest.strip_prefix(b"(") {
+        Some(inner) => {
+            let end = inner.iter().position(|&b| b == b')').unwrap_or(inner.len());
+            let flags: Vec<String> = String::from_utf8_lossy(&inner[..end])
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            (flags, &inner[(end + 1).min(inner.len())..])
+        }
+        None => (Vec::new(), rest),
+    };
+    let Some(start) = rest.windows(4).position(|w| w == b"\0LIT") else {
+        return (String::new(), "BAD missing message literal".into());
+    };
+    let Some((raw, _)) = take_string(&rest[start..]) else {
+        return (String::new(), "BAD bad literal".into());
+    };
+    let omit = st.omit_appenduid;
+    let Some(target) = st.mailboxes.iter_mut().find(|m| m.name == name) else {
+        return (String::new(), "NO [TRYCREATE] Mailbox doesn't exist".into());
+    };
+    let new_uid = store_message(target, flags, raw);
+    let validity = target.uidvalidity;
+    let mut out = String::new();
+    if !omit {
+        let _ = write!(
+            out,
+            "* OK [APPENDUID {validity} {new_uid}] Replacement message\r\n"
+        );
+    }
+    let Ok(source) = writable(st, conn) else {
+        return (out, "NO [NONEXISTENT] Mailbox is gone".into());
+    };
+    remove_messages(source, conn, &mut out, |m| m.uid == uid);
+    (out, "OK REPLACE completed".into())
+}
+
+/// `CREATE <mailbox> [(USE (<flags>))]`.
+fn create(st: &mut FakeState, config: &FakeConfig, args: &[u8]) -> String {
+    if let Some(status) = st.fail_create.take() {
+        return status;
+    }
+    let Some((name, rest)) = take_string(args) else {
+        return "BAD missing mailbox".into();
+    };
+    let name = String::from_utf8_lossy(&name).to_string();
+    if st.mailboxes.iter().any(|m| m.name == name) {
+        return "NO [ALREADYEXISTS] Mailbox exists".into();
+    }
+    let rest = String::from_utf8_lossy(rest).to_ascii_uppercase();
+    let special_use = if rest.contains("USE") {
+        if !config.create_special_use {
+            return "BAD USE not supported".into();
+        }
+        rest.contains("\\DRAFTS").then_some("\\Drafts")
+    } else {
+        None
+    };
+    st.mailboxes.push(FakeMailbox::new(&name, special_use));
+    "OK CREATE completed".into()
 }
 
 /// A minimal `ENVELOPE` and `BODYSTRUCTURE` for an appended message.
@@ -1128,17 +1256,38 @@ fn uid_search(st: &FakeState, conn: &Conn, args: &str) -> (String, String) {
     };
     let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
     let criteria = args.trim().to_ascii_uppercase();
-    let ranges = if criteria == "ALL" {
+    // `HEADER <field> "<text>"`: a case-insensitive substring of the field's
+    // value, as RFC 3501 says.
+    let header = criteria.strip_prefix("HEADER ").and_then(|rest| {
+        let (field, text) = rest.split_once(' ')?;
+        let text = text.trim().trim_matches('"').to_ascii_lowercase();
+        Some((format!("{}:", field.to_ascii_lowercase()), text))
+    });
+    let ranges = if criteria == "ALL" || header.is_some() {
         vec![(1, u32::MAX)]
     } else if let Some(set) = criteria.strip_prefix("UID ") {
         parse_set(set, max)
     } else {
         Vec::new()
     };
+    let has_header = |m: &FakeMessage| {
+        let Some((field, text)) = &header else {
+            return true;
+        };
+        let split = m
+            .raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(m.raw.len(), |p| p + 4);
+        String::from_utf8_lossy(&m.raw[..split])
+            .to_ascii_lowercase()
+            .split("\r\n")
+            .any(|l| l.starts_with(field.as_str()) && l[field.len()..].contains(text.as_str()))
+    };
     let uids: Vec<u32> = mb
         .messages
         .iter()
-        .filter(|m| in_set(&ranges, m.uid))
+        .filter(|m| in_set(&ranges, m.uid) && has_header(m))
         .map(|m| m.uid)
         .collect();
     let mut out = String::new();
@@ -1164,8 +1313,11 @@ fn uid_search(st: &FakeState, conn: &Conn, args: &str) -> (String, String) {
     (out, "OK SEARCH done".into())
 }
 
-fn header_fields(header: &[u8]) -> Vec<u8> {
-    let wanted = ["references:", "content-type:", "content-transfer-encoding:"];
+fn header_fields(header: &[u8], names: &[String]) -> Vec<u8> {
+    let wanted: Vec<String> = names
+        .iter()
+        .map(|n| format!("{}:", n.to_ascii_lowercase()))
+        .collect();
     let header = String::from_utf8_lossy(header).to_string();
     let mut picked = String::new();
     let mut keep = false;
@@ -1182,6 +1334,7 @@ fn header_fields(header: &[u8]) -> Vec<u8> {
     picked.into_bytes()
 }
 
+#[allow(clippy::too_many_lines)] // one branch per fetch item
 fn uid_fetch(
     st: &FakeState,
     config: &FakeConfig,
@@ -1245,8 +1398,9 @@ fn uid_fetch(
         if rest.contains("INTERNALDATE") {
             attrs.push("INTERNALDATE \"03-Jun-2024 10:00:05 +0000\"".into());
         }
-        if rest.contains("RFC822.SIZE") {
-            attrs.push(format!("RFC822.SIZE {}", m.raw.len()));
+        if rest.contains("RFC822.SIZE") && !st.omit_size {
+            let size = i64::try_from(m.raw.len()).unwrap_or(i64::MAX) + st.size_offset;
+            attrs.push(format!("RFC822.SIZE {}", size.max(0)));
         }
         if rest.contains("ENVELOPE") {
             attrs.push(format!("ENVELOPE {}", m.envelope));
@@ -1260,11 +1414,16 @@ fn uid_fetch(
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
             .map_or(m.raw.len(), |p| p + 4);
-        let mut sections: Vec<(&str, Vec<u8>)> = Vec::new();
-        if rest.contains("BODY.PEEK[HEADER.FIELDS") {
+        let mut sections: Vec<(String, Vec<u8>)> = Vec::new();
+        if let Some(i) = rest.find("BODY.PEEK[HEADER.FIELDS (") {
+            let list = &rest[i + 25..];
+            let names: Vec<String> = list[..list.find(')').unwrap_or(list.len())]
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
             sections.push((
-                "BODY[HEADER.FIELDS (REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING)]",
-                header_fields(&m.raw[..split]),
+                format!("BODY[HEADER.FIELDS ({})]", names.join(" ")),
+                header_fields(&m.raw[..split], &names),
             ));
         }
         if let Some(i) = rest.find("BODY.PEEK[TEXT]<0.") {
@@ -1274,10 +1433,10 @@ fn uid_fetch(
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(0);
             let text = &m.raw[split..];
-            sections.push(("BODY[TEXT]<0>", text[..n.min(text.len())].to_vec()));
+            sections.push(("BODY[TEXT]<0>".into(), text[..n.min(text.len())].to_vec()));
         }
         if rest.contains("BODY.PEEK[]") {
-            sections.push(("BODY[]", m.raw.clone()));
+            sections.push(("BODY[]".into(), m.raw.clone()));
         }
         for (name, data) in sections {
             out.extend_from_slice(format!(" {name} {{{}}}\r\n", data.len()).as_bytes());

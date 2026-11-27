@@ -176,6 +176,23 @@ export interface Conversation {
   /** A message in it was forwarded. */
   forwarded?: boolean;
   tagIds: string[];
+  /**
+   * A row of the Drafts folder: the newest draft, to open in the composer. Its row shows
+   * the recipients (`to`) with a Draft tag instead of the sender.
+   */
+  draft?: DraftEntry;
+}
+
+/** A saved draft as the Drafts folder lists it. */
+export interface DraftEntry {
+  messageId: string;
+  /** Its first recipients (at most five). */
+  to: Person[];
+  /**
+   * It was sent already (drafts.html, view 7): `kept_here` the copy in Sent failed, so the
+   * draft stays as the person's copy; `removing` it leaves Drafts at the next sync.
+   */
+  sent?: "kept_here" | "removing";
 }
 
 export interface Contact {

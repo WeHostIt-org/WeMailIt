@@ -801,8 +801,9 @@ fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> 
     Ok(())
 }
 
-/// Whether a request is `POST /api/v1/mail/accounts/{id}/send` (the only route
-/// with a longer time limit and its own body limit).
+/// Whether a request is `POST /api/v1/mail/accounts/{id}/send` or `POST
+/// /api/v1/mail/accounts/{id}/drafts` (the only routes with a longer time limit
+/// and their own body limit: both carry a whole message).
 pub(crate) fn is_send_request(method: &axum::http::Method, path: &str) -> bool {
     if method != axum::http::Method::POST {
         return false;
@@ -811,7 +812,7 @@ pub(crate) fn is_send_request(method: &axum::http::Method, path: &str) -> bool {
         return false;
     };
     match rest.split_once('/') {
-        Some((id, "send")) => !id.is_empty(),
+        Some((id, "send" | "drafts")) => !id.is_empty(),
         _ => false,
     }
 }
@@ -840,8 +841,9 @@ async fn request_timeout(
 ///   `index.html` so client-side routing works.
 /// - Every response carries the security headers from [`headers`].
 /// - Every request must be answered within [`serve::REQUEST_TIMEOUT`] (else `408`),
-///   except `POST /api/v1/mail/accounts/{accountId}/send`, which may carry a large
-///   body and wait for the mail server: [`serve::SEND_REQUEST_TIMEOUT`].
+///   except `POST /api/v1/mail/accounts/{accountId}/send` and `.../drafts`, which
+///   may carry a large body and wait for the mail server:
+///   [`serve::SEND_REQUEST_TIMEOUT`].
 /// - Responses under `/api/v1` that did not come from the classified route table are
 ///   replaced by a `500` ([`api::require_classified`]).
 /// - `5xx` responses are logged at `ERROR`, except the expected `501 not available

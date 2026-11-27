@@ -88,8 +88,8 @@ mod tls;
 
 pub use compose::{
     check_forward_attachments, duplicate_places, forward_not_found, forward_refusal, forwardable,
-    message_over_limit, Draft, DraftLink, ForwardProblem, ForwardRefusal, OutgoingAttachment,
-    SendFieldError, MESSAGE_TOO_LARGE,
+    kept_files_refusal, message_over_limit, Draft, DraftLink, ForwardProblem, ForwardRefusal,
+    OutgoingAttachment, SendFieldError, MESSAGE_TOO_LARGE,
 };
 pub use config::{AccountConfig, FilterServer, ServerEndpoint, TransportSecurity};
 pub use dav::{
@@ -97,9 +97,11 @@ pub use dav::{
     DavSyncReport, DavTried, DavTriedReason, DavUnavailable,
 };
 pub use engine::{
-    same_host, Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, MailServer,
-    OwnerHandle, SendOutcome, SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation,
-    TestHooks, VerifyFailure, VerifyFailureKind,
+    same_host, DraftNote, DraftRemoval, DraftRemovalHandle, DraftSaved, DraftsFolder,
+    DraftsFolderChoice, Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey,
+    MailServer, OldCopy, OpenedDraft, OpenedLink, OpenedLinkKind, OwnerHandle, SendOutcome,
+    SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation, TestHooks, VerifyFailure,
+    VerifyFailureKind, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
 };
 
 // The `test-support` feature exists for other crates' tests only (it is enabled
@@ -135,17 +137,21 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 /// release binary does not contain it.
 #[cfg(not(feature = "test-support"))]
 pub const TEST_SUPPORT: Option<&str> = None;
-pub use error::{AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result};
+pub use error::{
+    AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result, DRAFTS_FOLDER_FIELD,
+    DRAFT_MANUAL_PACE_FIELD, DRAFT_PACE_FIELD, KEPT_FILES_FIELD, MAILBOX_FULL_FIELD,
+    SAVED_COPY_FIELD,
+};
 pub use html::{is_plain_link_host, HtmlProblem, RemoteSource, SafeHtml, MAX_HREF_BYTES};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
     Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,
     ActionSelection, Attachment, AttachmentContent, CalendarEventId, Conversation, ConversationId,
-    ConversationPage, ConversationSummary, DavCollectionId, DavItemId, EmailAddress, FlagChange,
-    Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus,
-    MessageBody, MessageFlags, MessageHtml, MessageId, MessageSummary, MoveTarget, Paging,
-    RecordedSyncOutcome, RejectedRecipient, SearchControl, SearchPage, SearchQuery, SearchResult,
-    SendReport, SentCopy, SyncOutcome, SyncStrategy,
+    ConversationPage, ConversationSummary, DavCollectionId, DavItemId, DraftEntry, DraftSentState,
+    EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
+    HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId, MessageSummary,
+    MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl, SearchPage,
+    SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
 };
 pub use net::{is_cloud_metadata, ConnectPolicy, PictureDenyList, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;
@@ -158,6 +164,8 @@ pub(crate) use engine::Db;
 mod account_tests;
 #[cfg(test)]
 mod action_tests;
+#[cfg(test)]
+mod drafts_tests;
 #[cfg(test)]
 mod filter_apply_tests;
 #[cfg(test)]

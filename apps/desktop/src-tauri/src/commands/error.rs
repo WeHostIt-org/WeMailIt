@@ -62,6 +62,10 @@ pub enum ErrorCode {
     /// The account's filter service (ManageSieve) could not be reached
     /// securely, refused a request, or answered unexpectedly or not in time.
     FilterServiceFailed,
+    /// The account has no Drafts folder; nothing was saved.
+    DraftsFolderMissing,
+    /// The mailbox is full; the draft was not saved on the mail server.
+    MailboxFull,
     /// Something went wrong inside WeMailIt.
     Internal,
 }
@@ -87,6 +91,8 @@ impl ErrorCode {
             Self::SendOutcomeUnknown => "send_outcome_unknown",
             Self::SendSignInRejected => "send_sign_in_rejected",
             Self::FilterServiceFailed => "filter_service_failed",
+            Self::DraftsFolderMissing => "drafts_folder_missing",
+            Self::MailboxFull => "mailbox_full",
             Self::Internal => "internal",
         }
     }
@@ -196,8 +202,16 @@ impl CommandError {
 
     /// `429 mail_busy` with `message`.
     pub fn mail_busy(message: &str) -> Self {
+        Self::mail_busy_for(message, None)
+    }
+
+    /// `429 mail_busy` with `message` and the real wait in seconds
+    /// (`MAIL_BUSY_RETRY_SECONDS` when not known), as the server's.
+    pub fn mail_busy_for(message: &str, seconds: Option<u64>) -> Self {
         Self {
-            retry_after_seconds: Some(MAIL_BUSY_RETRY_SECONDS),
+            retry_after_seconds: Some(seconds.map_or(MAIL_BUSY_RETRY_SECONDS, |s| {
+                i64::try_from(s).unwrap_or(i64::MAX).max(1)
+            })),
             ..Self::new(429, ErrorCode::MailBusy, message)
         }
     }
@@ -294,6 +308,7 @@ mod tests {
 
     fn engine_error(code: MailCode, message: &str) -> MailError {
         MailError {
+            retry_after: None,
             code,
             message: message.to_owned(),
             field: None,

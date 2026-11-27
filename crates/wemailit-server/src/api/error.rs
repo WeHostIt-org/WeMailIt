@@ -137,6 +137,15 @@ pub enum ErrorCode {
     /// that refuses the sign-in for filters, are not errors (see the filters
     /// `status`).
     FilterServiceFailed,
+    /// Drafts: the account has no Drafts folder (none marked `\Drafts`, none
+    /// named "Drafts", none chosen), so nothing was saved (409). Ask the person
+    /// once: Create Drafts Folder or Choose A Folder (`POST
+    /// /mail/accounts/{accountId}/drafts-folder`). WeMailIt never makes one
+    /// without being asked.
+    DraftsFolderMissing,
+    /// Drafts: the mail server refused to store the draft because the mailbox
+    /// is full (507). Nothing was saved there; keep the text on the device.
+    MailboxFull,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }

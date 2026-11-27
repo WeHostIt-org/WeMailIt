@@ -226,10 +226,11 @@ describe("the composer", () => {
     expect(
       within(composer).getByText(/refuse-a@example.org: No such user here/),
     ).toBeInTheDocument();
+    // Discard moves the draft to Trash at once, with Undo (drafts.html, view 4).
     fireEvent.click(within(composer).getByRole("button", { name: "Discard" }));
-    fireEvent.click(
-      within(within(composer).getByRole("alertdialog")).getByRole("button", { name: "Discard" }),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "New Message" })).toBeNull();
+    });
 
     composer = await openNewMessage(fake);
     addRecipients(composer, "ada@example.org, refuse-b@example.org");
@@ -278,7 +279,6 @@ describe("the composer", () => {
       Array.from({ length: s.length }, (_, i) => s.getItem(s.key(i) ?? "") ?? ""),
     );
     expect(stored.join(" ")).not.toMatch(/secret/i);
-    expect(within(composer).getByText("Kept In This Tab")).toBeInTheDocument();
 
     // Switching to a conversation keeps the draft; New Message brings it back.
     fireEvent.click(screen.getAllByRole("option")[0] as HTMLElement);
@@ -299,14 +299,18 @@ describe("composer shortcuts", () => {
     composer = await openNewMessage(fake);
     type(composer, { body: "Something" });
     fireEvent.keyDown(composer, { key: "Escape" });
-    const dialog = within(composer).getByRole("alertdialog", { name: "Discard This Message?" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Keep Editing" }));
+    const dialog = within(composer).getByRole("alertdialog", { name: "Save This Draft?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep Writing" }));
     expect(screen.getByRole("region", { name: "New Message" })).toBeInTheDocument();
     fireEvent.keyDown(composer, { key: "Escape" });
     fireEvent.click(
-      within(within(composer).getByRole("alertdialog")).getByRole("button", { name: "Discard" }),
+      within(within(composer).getByRole("alertdialog")).getByRole("button", {
+        name: "Discard Draft",
+      }),
     );
-    expect(screen.queryByRole("region", { name: "New Message" })).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "New Message" })).toBeNull();
+    });
   });
 
   it("Ctrl+Enter sends", async () => {

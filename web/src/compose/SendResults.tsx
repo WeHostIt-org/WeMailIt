@@ -12,7 +12,7 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { SentCopyStatus } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { useCompose } from "./composeApi.ts";
-import type { Notice } from "./composeState.ts";
+import type { DraftRemoval, Notice } from "./composeState.ts";
 
 function copySentence(copy: SentCopyStatus): string {
   switch (copy) {
@@ -26,6 +26,22 @@ function copySentence(copy: SentCopyStatus): string {
       return "Saving a copy to Sent failed. There is no need to send it again.";
     case "unknown":
       return "WeMailIt could not confirm the copy in Sent. There is no need to send it again.";
+  }
+}
+
+/** What became of the saved draft it was sent from (drafts.html, view 7); "" for none. */
+function draftSentence(removal: DraftRemoval | null | undefined): string {
+  switch (removal) {
+    case "removed":
+      return "Its draft was removed from Drafts.";
+    case "kept_here":
+      return "Its draft stays in Drafts as your copy, marked Sent · Kept Here.";
+    case "removing":
+      return "Its draft could not be removed from Drafts yet; WeMailIt tries again at the next sync.";
+    case "not_removed":
+      return "Its draft was not removed from Drafts: it was changed elsewhere meanwhile, or could not be moved. What is in Drafts stays there.";
+    default:
+      return "";
   }
 }
 
@@ -51,6 +67,7 @@ export function SentToast({ notice }: { notice: Extract<Notice, { kind: "sent" }
         <strong>{heading}</strong>
         <p>
           Accepted for {recipients(notice.accepted)}. {copySentence(notice.copy)}
+          {draftSentence(notice.draftRemoval) && ` ${draftSentence(notice.draftRemoval)}`}
         </p>
         {(notice.copy === "saved" || notice.copy === "pending") && (
           <div className="acts">
@@ -99,7 +116,9 @@ export function PartialResult({ notice }: { notice: Extract<Notice, { kind: "par
         </h2>
         <p>
           The mail server accepted “{subject}” for the recipients marked Accepted and refused the
-          others. {copySentence(notice.copy)} Nothing more will be sent automatically.
+          others. {copySentence(notice.copy)}
+          {draftSentence(notice.draftRemoval) && ` ${draftSentence(notice.draftRemoval)}`} Nothing
+          more will be sent automatically.
         </p>
         <ul className="rcpt-list" aria-label="Result Per Recipient">
           {notice.accepted.map((address) => (

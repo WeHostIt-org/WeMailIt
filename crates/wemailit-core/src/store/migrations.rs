@@ -752,6 +752,58 @@ ALTER TABLE messages ADD COLUMN has_invitation INTEGER;
 
 INSERT OR REPLACE INTO meta (key, value) VALUES ('calendar_reindex', '1');
 ",
+    // 19: drafts saved on the server (`crate::engine::drafts`). The folder a
+    //    person chose for an account's drafts (`draft_folders`, by path: it
+    //    stays when the folder list is read again), and every copy of a draft
+    //    this store's engine wrote (`draft_copies`): its draft id, its own
+    //    Message-ID, where it went and, once known, its UID. Only a copy
+    //    listed here, and found on the server with the same draft id and
+    //    Message-ID, is ever removed permanently. `remove` marks a copy whose
+    //    removal is still to be done (retried at the next sync).
+    r"
+CREATE TABLE draft_folders (
+    account_id  INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    folder_path TEXT    NOT NULL
+);
+
+CREATE TABLE draft_copies (
+    id          INTEGER PRIMARY KEY,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    draft_id    TEXT    NOT NULL,
+    message_id  TEXT    NOT NULL,
+    folder_path TEXT    NOT NULL,
+    uidvalidity INTEGER,
+    uid         INTEGER,
+    revision    INTEGER NOT NULL,
+    remove      INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    UNIQUE (account_id, message_id)
+);
+CREATE INDEX draft_copies_draft ON draft_copies (account_id, draft_id);
+CREATE INDEX draft_copies_remove ON draft_copies (account_id, remove);
+",
+    // 20: drafts, round one fixes. `state` of a copy: 0 the live copy of its
+    //    draft; 1 superseded by a newer save but kept on the server (no
+    //    UIDPLUS and no MOVE): still ours, not listed, never a conflict; 2
+    //    being written (recorded before the APPEND; a save cut off leaves it
+    //    so, and it is not mistaken for a copy written elsewhere). `size`: the
+    //    bytes appended, checked against `RFC822.SIZE` before a removal. `sent`:
+    //    the draft's message was sent but the draft stays (`kept_here`: the
+    //    Sent copy failed; `removing`: removal still to be done).
+    r"
+ALTER TABLE draft_copies ADD COLUMN state INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE draft_copies ADD COLUMN size INTEGER;
+ALTER TABLE draft_copies ADD COLUMN sent TEXT;
+",
+    // 21: drafts, second fix pass. `alone`: a copy left in the old account by
+    //    a From change whose removal is still to be done; the retry at the
+    //    next sync keeps it when it is no longer the only live copy of its
+    //    draft there (as the first try does). `size` now holds the
+    //    `RFC822.SIZE` the server reported for the copy right after it was
+    //    saved (none: the copy is never removed permanently).
+    r"
+ALTER TABLE draft_copies ADD COLUMN alone INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

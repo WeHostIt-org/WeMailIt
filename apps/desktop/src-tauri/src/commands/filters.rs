@@ -1279,6 +1279,7 @@ mod tests {
     #[test]
     fn filter_service_errors_keep_their_own_code() {
         let with = |code, field| MailError {
+            retry_after: None,
             code,
             message: "The filter service could not be reached.".into(),
             field,

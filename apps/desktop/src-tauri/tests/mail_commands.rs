@@ -1386,3 +1386,253 @@ async fn a_retried_forward_answers_after_the_original_is_gone() {
     assert_eq!(f.smtp.messages().len(), 1, "sent once");
     assert_eq!(f.imap.count("UID FETCH"), fetches, "nothing refetched");
 }
+
+/// The fake server's Drafts folder (`\Drafts`).
+const DRAFTS: &str = "Entw&APw-rfe";
+
+fn save_args(account: i64, request: Value) -> Value {
+    let mut args = json!({ "accountId": account });
+    args["request"] = request;
+    args
+}
+
+/// Drafts through the commands, as the server's routes: save, open, save on
+/// from the saved copy, the Drafts list, ids that are not the person's
+/// drafts answered like missing ones, the folder choices refused, and a send
+/// that removes the draft only after the Sent copy is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)] // one draft's life through the commands, step by step
+async fn drafts_are_saved_opened_and_sent_through_the_commands() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let place = f
+        .call("mail_drafts_folder", json!({ "accountId": account }))
+        .await;
+    let drafts = num(&place["folder"]["id"]);
+    assert_eq!(drafts, f.folder("drafts").await);
+
+    let first = f
+        .call(
+            "mail_save_draft",
+            save_args(
+                account,
+                json!({
+                    "to": [{ "address": BEA }],
+                    "subject": "Plans",
+                    "text": "First words",
+                    "attachments": [{
+                        "filename": "note.txt",
+                        "contentType": "text/plain",
+                        "contentBase64": "aGVsbG8="
+                    }]
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(first["revision"], 1, "{first}");
+    assert_eq!(num(&first["folderId"]), drafts);
+    let first_copy = num(&first["messageId"]);
+    let draft_id = first["draftId"].as_str().unwrap().to_owned();
+    assert_eq!(f.imap.uids(DRAFTS).len(), 1);
+
+    let opened = f
+        .call("mail_open_draft", json!({ "messageId": first_copy }))
+        .await;
+    assert_eq!(opened["subject"], "Plans", "{opened}");
+    assert_eq!(opened["draftId"], draft_id.as_str());
+    assert_eq!(opened["attachments"][0]["filename"], "note.txt");
+
+    // Saved on from the first copy, its file kept: only that copy goes.
+    let second = f
+        .call(
+            "mail_save_draft",
+            save_args(
+                account,
+                json!({
+                    "draftId": draft_id,
+                    "savedCopyId": first_copy,
+                    "keptAttachments": [0],
+                    "manual": true,
+                    "to": [{ "address": BEA }],
+                    "subject": "Plans",
+                    "text": "More words"
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(second["revision"], 2, "{second}");
+    assert_eq!(second["oldCopy"], "removed");
+    assert_eq!(second["note"], Value::Null);
+    assert_eq!(second["otherCopyId"], Value::Null);
+    assert_eq!(second["attachments"][0]["filename"], "note.txt");
+    let second_copy = num(&second["messageId"]);
+    assert_eq!(f.imap.uids(DRAFTS).len(), 1);
+    assert_eq!(f.imap.count("EXPUNGE"), 0, "never a plain EXPUNGE");
+
+    // One row per draft, naming its copy.
+    let page = f
+        .call("mail_conversations", json!({ "folderId": drafts }))
+        .await;
+    assert_eq!(page["total"], 1, "{page}");
+    assert_eq!(num(&page["items"][0]["draft"]["messageId"]), second_copy);
+    assert_eq!(page["items"][0]["draft"]["sent"], Value::Null);
+
+    // Not the person's drafts: answered like missing ones.
+    let inbox = f.folder("inbox").await;
+    let inbox_page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let conversation = f
+        .call(
+            "mail_conversation",
+            json!({ "conversationId": num(&inbox_page["items"][0]["id"]) }),
+        )
+        .await;
+    let in_inbox = num(&conversation["messages"][0]["id"]);
+    for id in [in_inbox, 999_999, first_copy] {
+        let e = f.fail("mail_open_draft", json!({ "messageId": id })).await;
+        assert_eq!(code(&e), "not_found", "{id}");
+    }
+    // A saved copy that is not a draft of the person, with its files kept:
+    // refused by place, nothing saved or removed.
+    for id in [in_inbox, 999_999] {
+        let e = f
+            .fail(
+                "mail_save_draft",
+                save_args(
+                    account,
+                    json!({
+                        "draftId": draft_id,
+                        "savedCopyId": id,
+                        "keptAttachments": [0],
+                        "text": "x"
+                    }),
+                ),
+            )
+            .await;
+        assert_eq!(e.status, 422, "{id}: {e:?}");
+        assert_eq!(
+            fields(&e),
+            vec![
+                ("savedCopyId".to_owned(), "not_found".to_owned()),
+                (
+                    "keptAttachments[0]".to_owned(),
+                    "kept_file_missing".to_owned()
+                ),
+            ],
+            "{id}"
+        );
+    }
+    assert_eq!(f.imap.uids(DRAFTS).len(), 1);
+    assert_eq!(f.imap.uids("INBOX").len(), 2);
+
+    // Folders that cannot hold drafts, and ones that are not there.
+    for folder in [inbox, f.folder("sent").await, f.folder("trash").await] {
+        let e = f
+            .fail(
+                "mail_set_drafts_folder",
+                json!({ "accountId": account, "request": { "action": "choose", "folderId": folder } }),
+            )
+            .await;
+        assert_eq!(
+            fields(&e),
+            vec![("folderId".to_owned(), "not_allowed".to_owned())]
+        );
+    }
+    let e = f
+        .fail(
+            "mail_set_drafts_folder",
+            json!({ "accountId": account, "request": { "action": "choose", "folderId": 999_999 } }),
+        )
+        .await;
+    assert_eq!(
+        fields(&e),
+        vec![("folderId".to_owned(), "not_found".to_owned())]
+    );
+    let e = f
+        .fail("mail_drafts_folder", json!({ "accountId": account + 1 }))
+        .await;
+    assert_eq!(code(&e), "not_found");
+
+    // A send naming the copy with another draft id (or none) reads like a
+    // missing draft: nothing is sent.
+    for wrong in [json!("0123456789abcdef0123456789abcdef"), json!(null)] {
+        let mut args = send_args(account, "draft-send-wrong", BEA);
+        args["request"]["draft"] = json!({ "messageId": second_copy, "draftId": wrong });
+        args["request"]["attachments"] = json!([]);
+        let e = f.fail("mail_send", args).await;
+        assert_eq!(e.status, 422, "{wrong}: {e:?}");
+        assert_eq!(
+            fields(&e),
+            vec![("draft.messageId".to_owned(), "not_found".to_owned())]
+        );
+    }
+    assert_eq!(f.imap.uids(DRAFTS).len(), 1, "nothing was removed");
+
+    // Sent from the draft: the draft goes once the Sent copy is saved.
+    let mut args = send_args(account, "draft-send-1", BEA);
+    args["request"]["draft"] =
+        json!({ "messageId": second_copy, "draftId": draft_id, "keptAttachments": [0] });
+    args["request"]["attachments"] = json!([]);
+    let sent = f.call("mail_send", args).await;
+    assert_eq!(sent["accepted"], json!([BEA]), "{sent}");
+    let mut copy = sent["sentCopy"].clone();
+    for _ in 0..100 {
+        if copy["status"] != "pending" && !copy["draftRemoval"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        copy = f
+            .call(
+                "mail_sent_copy",
+                json!({ "accountId": account, "idempotencyKey": "draft-send-1" }),
+            )
+            .await;
+    }
+    assert_eq!(copy["status"], "saved", "{copy}");
+    assert_eq!(copy["draftRemoval"], "removed", "{copy}");
+    assert_eq!(f.imap.uids(DRAFTS).len(), 0);
+    assert_eq!(f.imap.uids("Sent").len(), 1);
+    assert_eq!(f.imap.count("EXPUNGE"), 0, "never a plain EXPUNGE");
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(5)).await);
+}
+
+/// The Drafts windows count first; reading drafts has a window of its own,
+/// so opening drafts never uses up the saves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn draft_reads_and_saves_have_windows_of_their_own() {
+    let policy = Policy {
+        drafts: WindowLimit {
+            max: 1,
+            window: Duration::from_secs(60),
+        },
+        drafts_read: WindowLimit {
+            max: 2,
+            window: Duration::from_secs(60),
+        },
+        ..Policy::desktop()
+    };
+    let f = fixture_with(&policy, FakeSmtpOptions::default()).await;
+    let account = f.synced().await;
+    for _ in 0..2 {
+        f.call("mail_drafts_folder", json!({ "accountId": account }))
+            .await;
+    }
+    let e = f
+        .fail("mail_drafts_folder", json!({ "accountId": account }))
+        .await;
+    assert_eq!(code(&e), "rate_limited");
+    // The save is still allowed: its window is apart.
+    f.call(
+        "mail_save_draft",
+        save_args(account, json!({ "text": "hello" })),
+    )
+    .await;
+    let e = f
+        .fail(
+            "mail_save_draft",
+            save_args(account, json!({ "text": "hello" })),
+        )
+        .await;
+    assert_eq!(code(&e), "rate_limited");
+}

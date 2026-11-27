@@ -566,6 +566,137 @@ async fn attempt(
                 .send_message(own, draft(Some(DraftLink::Forward(ids.cached))), key())
                 .await
                 .map(drop),
+            // A send that continues another owner's message as its draft.
+            handle
+                .send_message(
+                    own,
+                    Draft {
+                        saved_copy: Some(ids.message),
+                        ..draft(None)
+                    },
+                    None,
+                )
+                .await
+                .map(drop),
+            handle
+                .send_message(
+                    own,
+                    Draft {
+                        saved_copy: Some(ids.cached),
+                        kept_attachments: vec![0],
+                        ..draft(None)
+                    },
+                    None,
+                )
+                .await
+                .map(drop),
+        ],
+        Operation::DraftsFolderOf => vec![handle.drafts_folder(ids.account).await.map(drop)],
+        Operation::SetDraftsFolder => vec![
+            handle
+                .set_drafts_folder(ids.account, crate::DraftsFolderChoice::Create)
+                .await
+                .map(drop),
+            handle
+                .set_drafts_folder(ids.account, crate::DraftsFolderChoice::Choose(ids.folder))
+                .await
+                .map(drop),
+            // The caller's own account with another owner's folder.
+            handle
+                .set_drafts_folder(own, crate::DraftsFolderChoice::Choose(ids.folder))
+                .await
+                .map(drop),
+        ],
+        Operation::SaveDraft => vec![
+            handle
+                .save_draft(ids.account, None, draft(None), false)
+                .await
+                .map(drop),
+            // From the caller's own account: another owner's message as the
+            // saved copy (with its files kept), as the original of a reply or
+            // of a forward's files.
+            handle
+                .save_draft(
+                    own,
+                    None,
+                    Draft {
+                        saved_copy: Some(ids.cached),
+                        kept_attachments: vec![0],
+                        ..draft(None)
+                    },
+                    true,
+                )
+                .await
+                .map(drop),
+            handle
+                .save_draft(
+                    own,
+                    None,
+                    Draft {
+                        saved_copy: Some(ids.message),
+                        kept_attachments: vec![0],
+                        ..draft(None)
+                    },
+                    false,
+                )
+                .await
+                .map(drop),
+            // Another owner's message as the saved copy, no files kept: like
+            // a copy that is gone, it is no predecessor. Nothing of it is
+            // touched; the draft is saved in the caller's own Drafts folder
+            // with the note a missing one gets (or refused like one).
+            handle
+                .save_draft(
+                    own,
+                    None,
+                    Draft {
+                        saved_copy: Some(ids.message),
+                        ..draft(None)
+                    },
+                    false,
+                )
+                .await
+                .and_then(|saved| {
+                    if saved.note == Some(crate::DraftNote::RemovedElsewhere)
+                        && saved.old_copy == crate::OldCopy::None
+                    {
+                        Err(MailError::new(
+                            ErrorCode::NotFound,
+                            "treated as a missing saved copy",
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(|e| {
+                    if e.code == ErrorCode::NotFound {
+                        e
+                    } else {
+                        // No Drafts folder, or no server: the same for a
+                        // foreign and a missing id.
+                        MailError::new(ErrorCode::NotFound, "treated as a missing saved copy")
+                    }
+                }),
+            handle
+                .save_draft(own, None, draft(Some(DraftLink::Reply(ids.message))), false)
+                .await
+                .map(drop),
+            handle
+                .save_draft(
+                    own,
+                    None,
+                    Draft {
+                        forward_attachments: vec![0],
+                        ..draft(Some(DraftLink::Forward(ids.cached)))
+                    },
+                    false,
+                )
+                .await
+                .map(drop),
+        ],
+        Operation::OpenDraft => vec![
+            handle.open_draft(ids.message).await.map(drop),
+            handle.open_draft(ids.cached).await.map(drop),
         ],
         Operation::SendKeyRecorded => vec![handle
             .send_key_recorded(ids.account, IdempotencyKey::new("probe-1").unwrap())

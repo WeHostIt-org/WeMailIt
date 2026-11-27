@@ -93,8 +93,9 @@ async fn public_routes_are_exactly_the_allow_list() {
 }
 
 /// The reviewed list of mail routes. Mail can be read, searched, synced, sent, flagged
-/// and moved (to Archive, Trash, Junk or another folder); nothing deletes mail
-/// permanently, and nothing changes accounts. Adding a route means adding it here, in
+/// and moved (to Archive, Trash, Junk or another folder), and drafts saved; nothing
+/// deletes mail permanently except WeMailIt's own replaced or sent drafts (see the
+/// drafts entries), and nothing changes accounts. Adding a route means adding it here, in
 /// review, and `tests/mail.rs` covers every route in the table automatically.
 const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/accounts"),
@@ -183,6 +184,18 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/messages/{messageId}/invitation/answer"),
     ("POST", "/mail/messages/{messageId}/invitation/update"),
     ("POST", "/mail/messages/{messageId}/invitation/remove"),
+    // Drafts saved on the server, round one. Saving stores the new copy
+    // first; the only permanent removals in WeMailIt are here and after a
+    // send: the replaced copy, only when it is verified to be WeMailIt's own
+    // copy of this draft (by UID, UIDVALIDITY, draft id and its own
+    // Message-ID, with UID EXPUNGE of that one UID, never a plain EXPUNGE),
+    // and the draft once its message was sent and saved in Sent. A draft of
+    // another program goes to Trash. A Drafts folder is made only when the
+    // person asks.
+    ("GET", "/mail/accounts/{accountId}/drafts-folder"),
+    ("POST", "/mail/accounts/{accountId}/drafts-folder"),
+    ("POST", "/mail/accounts/{accountId}/drafts"),
+    ("GET", "/mail/messages/{messageId}/draft"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second

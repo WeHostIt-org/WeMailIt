@@ -331,6 +331,11 @@ END:VCARD
                 "actions": [{ "action": "mark_read" }], "stop": false } }))
         } else if path.ends_with("/filters") {
             (method == Method::PUT).then(|| json!({ "version": "none", "rules": [] }))
+        } else if path.ends_with("/drafts-folder") {
+            // B has a Drafts folder: nothing is made.
+            (method == Method::POST).then(|| json!({ "action": "create" }))
+        } else if path.ends_with("/drafts") {
+            Some(json!({ "subject": "Not yet", "text": "Half a thought." }))
         } else if path.ends_with("/send") {
             Some(
                 json!({ "idempotencyKey": b_ids["idempotencyKey"], "to": [{ "address": BEA }],
@@ -349,6 +354,27 @@ END:VCARD
     for (k, v) in a_ids.iter().filter(|(k, _)| **k != "index") {
         assert_ne!(v, &b_ids[k], "{k}: the two people must have different ids");
     }
+    // A draft of B's, for the route that opens one (B's message in the Inbox
+    // is not a draft: B gets 404 for it too).
+    let saved = b
+        .post(
+            &format!("/api/v1/mail/accounts/{}/drafts", b_ids["accountId"]),
+            &json!({ "to": [{ "address": BEA }], "subject": "Plans", "text": "Draft." }),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let mut b_draft_ids = b_ids.clone();
+    b_draft_ids.insert(
+        "messageId",
+        saved.json()["messageId"].as_str().unwrap().to_owned(),
+    );
+    let ids_for = |path: &str| {
+        if path == "/mail/messages/{messageId}/draft" {
+            &b_draft_ids
+        } else {
+            &b_ids
+        }
+    };
     let missing: HashMap<&'static str, String> =
         b_ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
     let malformed: HashMap<&'static str, String> =
@@ -362,8 +388,9 @@ END:VCARD
             continue;
         }
         let body = body_for(&r.method, r.path);
+        let b_ids = ids_for(r.path);
         let foreign = a
-            .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
+            .send(r.method.clone(), &fill(r.path, b_ids), body.as_ref(), &[])
             .await;
         let absent = a
             .send(
@@ -395,7 +422,7 @@ END:VCARD
         assert_eq!(bad.status, StatusCode::NOT_FOUND);
         // The owner still reaches their own.
         let own = b
-            .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
+            .send(r.method.clone(), &fill(r.path, b_ids), body.as_ref(), &[])
             .await;
         // B's event is not an invitation and B's message has none: B's own
         // answer, update and removal get past the id check and are refused

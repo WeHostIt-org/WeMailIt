@@ -14,7 +14,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { insideRow, type Point } from "./floating.ts";
 import { groupByDate, listTime, newMessagesLabel } from "./format.ts";
 import { anchorRow } from "./listAnchor.ts";
-import type { Account, Conversation, Tag } from "./model.ts";
+import type { Account, Conversation, Person, Tag } from "./model.ts";
 import { highlight as split, type SearchTerms } from "./searchText.ts";
 import { givenName, useSenderFacts } from "./senderFacts.ts";
 
@@ -80,6 +80,11 @@ interface MessageListProps {
    * the conversations that arrived above them.
    */
   listId?: string | undefined;
+  /**
+   * A saved draft's row (Drafts folder): Enter and double-click open it in the composer
+   * (drafts.html, view 3); its row shows the recipients with a Draft tag.
+   */
+  onEditDraft?: ((id: string) => void) | undefined;
 }
 
 /** A row in view, and how far down the scrolled box it starts. */
@@ -114,7 +119,10 @@ interface RowSenders {
 
 /** Spoken summary of a row, used as the option's accessible name. */
 function rowLabel(c: Conversation, time: string, senders: RowSenders): string {
-  const parts = [senders.text, c.subject, time];
+  const sent = c.draft?.sent ? sentTag(c.draft.sent) : null;
+  const parts = c.draft
+    ? ["Draft", ...(sent ? [sent] : []), draftWho(c.draft.to), c.subject || "(No Subject)", time]
+    : [senders.text, c.subject, time];
   if (senders.warning) parts.unshift(`Warning, ${lookAlikeText(senders.warning)}`);
   if (c.messageCount > 1) parts.push(`${String(c.messageCount)} Messages`);
   if (c.unread) parts.push("Unread");
@@ -123,6 +131,18 @@ function rowLabel(c: Conversation, time: string, senders: RowSenders): string {
   if (c.forwarded) parts.push("Forwarded");
   if (c.hasAttachments) parts.push("Has Attachments");
   return parts.join(", ");
+}
+
+/** A draft that was sent already (drafts.html, view 7). */
+function sentTag(sent: "kept_here" | "removing"): string {
+  return sent === "kept_here" ? "Sent · Kept Here" : "Sent · Removing";
+}
+
+/** Who a draft is to, as its row says it. */
+function draftWho(to: Person[]): string {
+  return to.length > 0
+    ? `To: ${to.map((p) => p.name || p.address).join(", ")}`
+    : "No Recipients Yet";
 }
 
 /**
@@ -144,6 +164,7 @@ export function MessageList({
   choice,
   touch,
   listId,
+  onEditDraft,
 }: MessageListProps) {
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
@@ -382,7 +403,15 @@ export function MessageList({
         if (tabStop) {
           e.preventDefault();
           if (touch?.choosing) touch.onTap(tabStop);
-          else onOpen(tabStop);
+          else {
+            onOpen(tabStop);
+            if (
+              onEditDraft &&
+              e.key === "Enter" &&
+              conversations.find((c) => c.id === tabStop)?.draft
+            )
+              onEditDraft(tabStop);
+          }
         }
         break;
       case "Choose":
@@ -459,8 +488,9 @@ export function MessageList({
               </div>
               {group.items.map((c) => {
                 const time = listTime(c.lastDate, now);
-                const first = c.participants[0];
+                const first = c.draft ? c.draft.to[0] : c.participants[0];
                 const named = sendersOf(c);
+                const who = c.draft ? draftWho(c.draft.to) : null;
                 const chosen = isChosen(c.id);
                 const classes = [
                   "msg",
@@ -492,6 +522,13 @@ export function MessageList({
                     onClick={(e) => {
                       onRowClick(e, c.id);
                     }}
+                    {...(c.draft && onEditDraft
+                      ? {
+                          onDoubleClick: () => {
+                            if (!touch?.choosing) onEditDraft(c.id);
+                          },
+                        }
+                      : {})}
                     onPointerDown={(e) => {
                       // Only a finger counts: a pen's barrel button is a right-click.
                       lastPointer.current = e.pointerType === "touch" ? "touch" : "other";
@@ -560,16 +597,47 @@ export function MessageList({
                         </span>
                       </span>
                     )}
-                    {first && <Avatar name={named.first} color={first.avatarColor} />}
+                    {first ? (
+                      <Avatar
+                        name={c.draft ? first.name || first.address : named.first}
+                        color={first.avatarColor}
+                      />
+                    ) : (
+                      c.draft && (
+                        <span className="avatar av-6" aria-hidden="true">
+                          <Icon name="draft" size="sm" />
+                        </span>
+                      )
+                    )}
                     <span className="msg-line">
                       <span className="unread-dot" aria-hidden="true" />
-                      <span
-                        className={named.warning ? "sender warn" : "sender"}
-                        {...(named.warning ? { title: lookAlikeText(named.warning) } : {})}
-                      >
-                        {named.warning && <Icon name="alert" size="sm" className="warn-i" />}
-                        <Marked text={named.text} terms={highlight} />
-                      </span>
+                      {who !== null ? (
+                        <span className="sender">
+                          <span className="tag tag-draft">Draft</span>
+                          {c.draft?.sent && (
+                            <span
+                              className={
+                                c.draft.sent === "kept_here"
+                                  ? "tag tag-warn tag-sent"
+                                  : "tag tag-sent"
+                              }
+                            >
+                              {sentTag(c.draft.sent)}
+                            </span>
+                          )}
+                          <span className={c.draft?.to.length ? "draft-to" : "draft-to none"}>
+                            <Marked text={who} terms={highlight} />
+                          </span>
+                        </span>
+                      ) : (
+                        <span
+                          className={named.warning ? "sender warn" : "sender"}
+                          {...(named.warning ? { title: lookAlikeText(named.warning) } : {})}
+                        >
+                          {named.warning && <Icon name="alert" size="sm" className="warn-i" />}
+                          <Marked text={named.text} terms={highlight} />
+                        </span>
+                      )}
                       {c.messageCount > 1 && (
                         <span className="thread-count" aria-hidden="true">
                           {c.messageCount}
@@ -579,7 +647,10 @@ export function MessageList({
                     </span>
                     <span className="msg-line">
                       <span className="subject">
-                        <Marked text={c.subject} terms={highlight} />
+                        <Marked
+                          text={c.draft && !c.subject ? "(No Subject)" : c.subject}
+                          terms={highlight}
+                        />
                       </span>
                       {(c.hasAttachments || c.flagged || c.answered || c.forwarded) && (
                         <span className="ind">

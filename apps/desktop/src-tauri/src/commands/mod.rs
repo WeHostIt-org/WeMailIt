@@ -20,7 +20,9 @@
 //!   `_settings`, `_set_settings`, `_reminders`, `_reminder_state`) in
 //!   [`calendar_write`], and meetings (`mail_calendar_event_answer`,
 //!   `mail_message_invitation`, `_answer`, `_update`, `_remove`) in
-//!   [`calendar_meeting`].
+//!   [`calendar_meeting`]; drafts saved on the server (`mail_drafts_folder`,
+//!   `mail_set_drafts_folder`, `mail_save_draft`, `mail_open_draft`) in
+//!   [`drafts`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -41,6 +43,7 @@ pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_write;
+pub mod drafts;
 pub mod error;
 pub mod filters;
 pub mod limits;
@@ -122,6 +125,10 @@ pub const COMMANDS: &[&str] = &[
     "mail_message_invitation_answer",
     "mail_message_invitation_update",
     "mail_message_invitation_remove",
+    "mail_drafts_folder",
+    "mail_set_drafts_folder",
+    "mail_save_draft",
+    "mail_open_draft",
     "account_list",
     "account_detect",
     "account_add",
@@ -256,6 +263,10 @@ mail_commands!(
     mail_message_invitation_answer,
     mail_message_invitation_update,
     mail_message_invitation_remove,
+    mail_drafts_folder,
+    mail_set_drafts_folder,
+    mail_save_draft,
+    mail_open_draft,
 );
 
 /// One Tauri command per account command, each a thin wrapper over

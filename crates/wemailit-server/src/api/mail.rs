@@ -1078,6 +1078,46 @@ mod access {
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 
+        /// Takes a draft save or Drafts folder change from the person's rate
+        /// limit (`mail_drafts`). Called first thing, before any id or the
+        /// body is looked at, so every request counts, also one that only
+        /// probes ids.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_drafts(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_drafts;
+            state
+                .throttle()
+                .hit(Scope::MailDrafts, &self.ctx.user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Takes a Drafts folder read or a draft opened for editing from the
+        /// person's rate limit for those (`mail_drafts_read`), apart from the
+        /// saves. Called first thing, like [`Self::count_drafts`].
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_draft_reads(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_drafts_read;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailDraftsRead,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
         /// Takes a Load Images request from the person's rate limit
         /// (`mail_images`). Called first thing, before the message is looked
         /// at, so every request counts, also one that only probes ids.
@@ -1745,6 +1785,33 @@ pub struct MailFolderView {
     pub last_synced_at: Option<i64>,
 }
 
+/// The view of a folder.
+pub(super) fn folder_view(f: wemailit_core::Folder) -> MailFolderView {
+    MailFolderView {
+        id: f.id.0.to_string(),
+        account_id: f.account_id.0.to_string(),
+        name: f.name,
+        delimiter: f.delimiter,
+        role: f.role.map(Into::into),
+        selectable: f.selectable,
+        total_count: f.total_count,
+        unread_count: f.unread_count,
+        last_synced_at: f.last_synced_at,
+    }
+}
+
+/// The view of an attachment.
+pub(super) fn attachment_view(a: wemailit_core::Attachment) -> MailAttachmentView {
+    MailAttachmentView {
+        forwardable: wemailit_core::forwardable(&a),
+        index: a.index,
+        filename: a.filename,
+        content_type: a.content_type,
+        size: a.size,
+        inline: a.inline,
+    }
+}
+
 /// An email address with an optional name.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct MailAddressView {
@@ -1754,7 +1821,7 @@ pub struct MailAddressView {
     pub address: String,
 }
 
-fn addresses(list: &[wemailit_core::EmailAddress]) -> Vec<MailAddressView> {
+pub(super) fn addresses(list: &[wemailit_core::EmailAddress]) -> Vec<MailAddressView> {
     list.iter()
         .map(|a| MailAddressView {
             name: a.name.clone(),
@@ -1791,6 +1858,40 @@ pub struct ConversationSummaryView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// In the account's Drafts folder only, where every row is one draft
+    /// message (two drafts of one conversation are two rows; key them by
+    /// `draft.messageId`): the draft, to open with `GET
+    /// /mail/messages/{messageId}/draft`. Copies WeMailIt replaced but could
+    /// not remove are not listed. Left out elsewhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftEntryView>,
+}
+
+/// A draft row of the Drafts folder.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftEntryView {
+    /// The draft message.
+    pub message_id: String,
+    /// Its subject.
+    pub subject: Option<String>,
+    /// Its first recipients (at most 5).
+    pub to: Vec<MailAddressView>,
+    /// Its message was sent, yet the draft is still here: `kept_here` (the
+    /// copy in Sent was not saved, so this is the copy of what was sent:
+    /// "Sent · Kept Here") or `removing` (removed at the next sync: "Sent ·
+    /// Removing"). `null` for a draft not sent.
+    pub sent: Option<DraftSentView>,
+}
+
+/// See [`DraftEntryView::sent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftSentView {
+    /// The copy in Sent was not saved; the draft stays.
+    KeptHere,
+    /// Being removed; tried again at the next sync.
+    Removing,
 }
 
 /// A page of conversations, newest first.
@@ -2095,21 +2196,7 @@ pub async fn folders(
         .list_folders(id)
         .await
         .map_err(|e| mail_error(&e))?;
-    Ok(Json(
-        list.into_iter()
-            .map(|f| MailFolderView {
-                id: f.id.0.to_string(),
-                account_id: f.account_id.0.to_string(),
-                name: f.name,
-                delimiter: f.delimiter,
-                role: f.role.map(Into::into),
-                selectable: f.selectable,
-                total_count: f.total_count,
-                unread_count: f.unread_count,
-                last_synced_at: f.last_synced_at,
-            })
-            .collect(),
-    ))
+    Ok(Json(list.into_iter().map(folder_view).collect()))
 }
 
 /// One page of conversations in a folder, newest first.
@@ -2155,6 +2242,15 @@ pub async fn conversations(
                 has_attachments: c.has_attachments,
                 latest_date: c.latest_date,
                 snippet: c.snippet,
+                draft: c.draft.map(|d| DraftEntryView {
+                    message_id: d.message.0.to_string(),
+                    subject: d.subject,
+                    to: addresses(&d.to),
+                    sent: d.sent.map(|s| match s {
+                        wemailit_core::DraftSentState::KeptHere => DraftSentView::KeptHere,
+                        _ => DraftSentView::Removing,
+                    }),
+                }),
             })
             .collect(),
         total: page.total,
@@ -2275,18 +2371,7 @@ pub async fn body(
         text: body.text,
         has_html: body.html.is_some(),
         html,
-        attachments: body
-            .attachments
-            .into_iter()
-            .map(|a| MailAttachmentView {
-                forwardable: wemailit_core::forwardable(&a),
-                index: a.index,
-                filename: a.filename,
-                content_type: a.content_type,
-                size: a.size,
-                inline: a.inline,
-            })
-            .collect(),
+        attachments: body.attachments.into_iter().map(attachment_view).collect(),
     }))
 }
 

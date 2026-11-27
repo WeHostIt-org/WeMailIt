@@ -219,6 +219,7 @@
   --suggest-max-h: 320px; /* address suggestions scroll beyond this */
   --editor-min-h: 200px;
   --editor-inline-min-h: 110px;
+  --original-max-h: 320px; /* Open Original's text scrolls beyond this */
   --dialog-w: 420px;
   --toast-w: 460px;
   --popout-w: 900px;

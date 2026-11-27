@@ -310,6 +310,57 @@ pub struct ConversationSummary {
     pub latest_date: Option<i64>,
     /// Snippet of the newest message.
     pub snippet: Option<String>,
+    /// Only when the listed folder is the account's Drafts folder, where each
+    /// row is one draft message (not a conversation): the draft the row
+    /// stands for.
+    pub draft: Option<DraftEntry>,
+}
+
+/// The draft a row of the Drafts folder stands for
+/// ([`ConversationSummary::draft`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DraftEntry {
+    /// The draft message (open it with
+    /// [`OwnerHandle::open_draft`](crate::OwnerHandle::open_draft)).
+    pub message: MessageId,
+    /// Its subject.
+    pub subject: Option<String>,
+    /// Who it is to (at most 5), as the row shows them instead of the sender.
+    pub to: Vec<EmailAddress>,
+    /// The draft's message was sent, yet the draft is still here: why.
+    /// Only for WeMailIt's own drafts.
+    pub sent: Option<DraftSentState>,
+}
+
+/// Why a draft whose message was sent is still in the Drafts folder
+/// ([`DraftEntry::sent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DraftSentState {
+    /// The copy in Sent was not saved: the draft stays as the person's copy
+    /// ("Sent · Kept Here").
+    KeptHere,
+    /// Removing it is still to be done; tried again at the next sync
+    /// ("Sent · Removing").
+    Removing,
+}
+
+impl DraftSentState {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::KeptHere => "kept_here",
+            Self::Removing => "removing",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Option<Self> {
+        match s {
+            "kept_here" => Some(Self::KeptHere),
+            "removing" => Some(Self::Removing),
+            _ => None,
+        }
+    }
 }
 
 /// Paging parameters. `limit` is capped at [`Paging::MAX_LIMIT`].

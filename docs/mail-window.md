@@ -22,15 +22,15 @@
 
 From left to right:
 
-| Area | What it shows |
-|---|---|
-| Module rail | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Only Mail is built; the others show a "Not Available Yet" page. |
-| Top bar | New Message, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account. |
-| Folder pane | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders. |
-| Message list | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button. |
-| Reading pane | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation. |
-| Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels. |
-| Status bar | Connection and storage, how many conversations are listed and the engine version. |
+| Area            | What it shows                                                                                                                                                                                                                                                                                                                                |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Module rail     | Mail, Calendar, Contacts, Tasks, Notes and, at the bottom, Settings. Only Mail is built; the others show a "Not Available Yet" page.                                                                                                                                                                                                         |
+| Top bar         | New Message, the search box (see [Searching](#searching)), sync status (the **Sync** button in the web client), density, theme and your account.                                                                                                                                                                                             |
+| Folder pane     | All Inboxes and Flagged across accounts, then each account's folders, then tags (when there are any). Mailcow accounts in the sample data also show **Quarantine**: messages the Mailcow spam filter is holding. Click an account address to collapse or expand its folders.                                                                 |
+| Message list    | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button. |
+| Reading pane    | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation.                                                                                                      |
+| Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels.                                                                                                                                    |
+| Status bar      | Connection and storage, how many conversations are listed and the engine version.                                                                                                                                                                                                                                                            |
 
 ## Your Mail in the Web Client
 
@@ -63,16 +63,16 @@ what is shown, silently; only the first load and a Sync you press show an error.
 
 The chip says so when:
 
-| Chip | Meaning |
-|---|---|
-| Still Syncing on the Server | The sync takes longer than 20 seconds and continues on the server. Press Sync again in a while. |
-| Partly Synced · Sync Again for More | The sync stopped at its time or message limit; the next one continues. |
-| Some Folders Not Synced | Some folders failed; they are tried again next time. Point at the chip for details. |
-| Sync Failed · 10:20 | A Sync you pressed failed. Press the chip for the reason (too many syncs in a short time, the mail server cannot be reached, or it no longer accepts your saved password), when mail last synced and when it is tried again, and **Sync Again**. |
-| 1 Account Not Synced | A background sync of that account failed. Press the chip for which account, when it is tried again, which accounts did sync, and **Sync Again**. The account's heading in the folder pane has a warning mark. |
-| Sign In Again | Web: the mail server no longer accepts the saved password of your account, so it is not synced in the background. Press the chip for **Sign In Again**. Shown also while other accounts sync; the account's heading has a key mark. |
-| Password Needed | Desktop app: the mail server no longer accepts the saved password of one of your accounts (also after a restart). Press the chip for **Change Password**, which opens over the mail window, or **Sync Again**. The other accounts keep syncing, and the chip stays while they do; the account's heading has a key mark. |
-| Offline · Synced 10:20 | No connection. Pressing it still tries once; when the connection is back the window syncs at once (unless you chose Only When I Press Sync). |
+| Chip                                | Meaning                                                                                                                                                                                                                                                                                                                 |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Still Syncing on the Server         | The sync takes longer than 20 seconds and continues on the server. Press Sync again in a while.                                                                                                                                                                                                                         |
+| Partly Synced · Sync Again for More | The sync stopped at its time or message limit; the next one continues.                                                                                                                                                                                                                                                  |
+| Some Folders Not Synced             | Some folders failed; they are tried again next time. Point at the chip for details.                                                                                                                                                                                                                                     |
+| Sync Failed · 10:20                 | A Sync you pressed failed. Press the chip for the reason (too many syncs in a short time, the mail server cannot be reached, or it no longer accepts your saved password), when mail last synced and when it is tried again, and **Sync Again**.                                                                        |
+| 1 Account Not Synced                | A background sync of that account failed. Press the chip for which account, when it is tried again, which accounts did sync, and **Sync Again**. The account's heading in the folder pane has a warning mark.                                                                                                           |
+| Sign In Again                       | Web: the mail server no longer accepts the saved password of your account, so it is not synced in the background. Press the chip for **Sign In Again**. Shown also while other accounts sync; the account's heading has a key mark.                                                                                     |
+| Password Needed                     | Desktop app: the mail server no longer accepts the saved password of one of your accounts (also after a restart). Press the chip for **Change Password**, which opens over the mail window, or **Sync Again**. The other accounts keep syncing, and the chip stays while they do; the account's heading has a key mark. |
+| Offline · Synced 10:20              | No connection. Pressing it still tries once; when the connection is back the window syncs at once (unless you chose Only When I Press Sync).                                                                                                                                                                            |
 
 A person can sync at most 20 times in 5 minutes, one sync at a time.
 
@@ -320,22 +320,60 @@ of the composer. What happens when a message is sent, and the limits, are descri
   file's size and the total against the server's limits, and says what to remove when
   something is too large; the message cannot be sent until it fits. If the message
   mentions an attachment ("attached") but has none, it asks before sending.
-- **Drafts are kept only in this browser tab.** A message you are writing survives
-  switching conversations, modules and the pop-out window, but is gone when you send or
-  discard it, sign out, reload or close the tab. Nothing is saved to the server or the
-  browser's storage; the composer says "Kept In This Tab".
+- **Drafts are saved on the server**, in the Drafts folder of the account in From (see
+  [Sending Mail](sending.md#drafts) for when and how). The indicator in the action row
+  says **Saving…** (only for a save that takes longer than half a second), **Saving In
+  10 Seconds** (the server asked a save you asked for to wait a few seconds), **Saved To
+  Drafts** with the time and the folder's name, **Could Not Save** (WeMailIt tries again
+  after 30 seconds, then every 2 minutes; Try Again tries now), or **Saved On This
+  Device Only** (offline, no Drafts folder yet, or the sample data). Click it for the
+  details. **Ctrl+S** saves at once. Until a save is confirmed the message stays in this
+  browser tab only, never in the browser's storage. If the account has no Drafts folder,
+  the composer asks once: **Create Drafts Folder** or **Choose A Folder** (Inbox, Sent,
+  Trash, Junk, Archive and the server's All and Flagged views cannot be chosen; a plain
+  folder, or one with a mark WeMailIt does not know such as `\Important`, can). If the
+  draft was changed on another device, both copies are kept and the composer says so
+  ("A Newer Copy Was Found"), with **Open The Other Copy** when the server names it: the
+  Drafts folder opens with that copy shown. If the saved copy was removed elsewhere, the
+  text is saved as a new draft and the composer says so.
+- **Files a saved draft no longer has** (the file or its copy was deleted elsewhere)
+  stay listed, marked **Not In Drafts Any More**, with a note naming them: attach them again or
+  remove them. The draft is not saved or sent until then.
+- **Closing** (× or Esc) a message with changes not yet in Drafts asks **Save Draft**
+  (the main button), **Discard Draft** or **Keep Writing**. A message already saved, or
+  an empty one, closes at once. Offline, the question says so: Save Draft keeps the
+  draft in this window and saves it to Drafts when you are back online, while the page
+  stays open. If Save Draft does not work, the question says why and offers **Try
+  Again**, **Discard Draft** or **Keep Writing**. **Discard** of a saved draft moves it
+  to Trash ("Draft Moved To Trash." with Undo for 10 seconds; it can still be moved back
+  from Trash after that); a draft never saved on the server says "Draft Discarded."
+  with Undo.
+- **Closing the window or signing out** first saves every open draft with changes, and
+  asks only when that does not work (**Close Anyway** or **Sign Out Anyway**, or Keep
+  Writing).
+- **The Drafts folder** lists each saved draft as its own row, by who it is to ("No
+  Recipients Yet" when there is nobody), with a red **Draft** tag; a draft already sent
+  is tagged **Sent · Kept Here** (the copy in Sent could not be saved, so the draft is
+  your copy; Save To Sent comes in a later round) or **Sent · Removing** (it leaves
+  Drafts at the next sync). A folder you chose as Drafts works the same way, and the
+  indicator's details show its own name. Choosing a draft shows it in the reading pane with
+  **Edit Draft**; double-click or Enter opens it in the composer, with its From,
+  recipients, subject, text, files and the line saying what it replies to or forwards,
+  with **Open Original** to read the original. A draft already open says **This Draft
+  Is Already Open**, and **Go To It** brings its composer forward. On a phone, tapping a
+  draft opens it in the composer straight away, or says why it could not.
 - **Pop Out** (the arrow button at the top right, or Shift+Ctrl+O) shows the message in
   a larger window on top of the mail window; the same button or shortcut brings it back.
 
 **While and after sending.** The composer shows "Sending To … Recipients…" and cannot
 be edited meanwhile. Then:
 
-| You see | Meaning |
-|---|---|
-| Message Sent / Reply Sent | The mail server accepted it for every recipient. The note says whether the copy is in Sent. |
-| Sent To 2 Of 4 Recipients | Some recipients were refused; the card lists each recipient with the server's reason. Nothing more is sent automatically. |
-| Not Sent: … | Nothing was sent (every recipient refused, sign-in refused, the mail server cannot be reached, too large, too many messages in a short time, server busy, or no password is saved for the mailbox because the mail server refused it or the administrator changed the mail server). Your message stays in the composer; fix it and press Send again. |
-| May Have Been Sent | The connection dropped after the message was handed over, so WeMailIt cannot tell. There is no Send button then: look in Sent, or ask a recipient, before writing it again. |
+| You see                   | Meaning                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Message Sent / Reply Sent | The mail server accepted it for every recipient. The note says whether the copy is in Sent.                                                                                                                                                                                                                                                          |
+| Sent To 2 Of 4 Recipients | Some recipients were refused; the card lists each recipient with the server's reason. Nothing more is sent automatically.                                                                                                                                                                                                                            |
+| Not Sent: …               | Nothing was sent (every recipient refused, sign-in refused, the mail server cannot be reached, too large, too many messages in a short time, server busy, or no password is saved for the mailbox because the mail server refused it or the administrator changed the mail server). Your message stays in the composer; fix it and press Send again. |
+| May Have Been Sent        | The connection dropped after the message was handed over, so WeMailIt cannot tell. There is no Send button then: look in Sent, or ask a recipient, before writing it again.                                                                                                                                                                          |
 
 ## Changing Mail
 
@@ -343,15 +381,15 @@ The reading pane's toolbar changes the open conversation, or every chosen conver
 when you have chosen several (see
 [Choosing Several Conversations](#choosing-several-conversations)):
 
-| Control | What it does |
-|---|---|
-| **Archive** (E) | Moves the conversation to its account's Archive folder. If the account has no Archive folder, it says "This account has no Archive folder." and nothing changes. Inside Archive it says "These messages are already in Archive." and nothing is sent. |
-| **Delete** (Delete key) | Moves the conversation to its account's Trash folder. Nothing is ever deleted permanently: in Trash, Delete says "These messages are already in Trash. WeMailIt does not delete mail permanently." |
-| **Junk** (Ctrl+Alt+J) | Moves the conversation to its account's Junk folder. Where the mail server allows it, the messages are also marked as junk so its spam filter learns. |
-| **Not Junk** (Ctrl+Alt+J) | Shown instead of Junk inside a Junk folder: moves the conversation back to its account's Inbox. |
-| **Move To** (V) | Opens a list of the account's folders under the button (see [Move To](#move-to)). |
-| **Mark Unread** (Shift+U) / **Mark Read** (Shift+I) | One button beside Flag; its icon and name say what it will do (an unread conversation shows Mark Read). A conversation you mark unread stays unread while it is open. |
-| **Flag** | Flags the conversation, or removes the flag (**Remove Flag**). The button shows whether it is flagged. |
+| Control                                             | What it does                                                                                                                                                                                                                                          |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Archive** (E)                                     | Moves the conversation to its account's Archive folder. If the account has no Archive folder, it says "This account has no Archive folder." and nothing changes. Inside Archive it says "These messages are already in Archive." and nothing is sent. |
+| **Delete** (Delete key)                             | Moves the conversation to its account's Trash folder. Nothing is ever deleted permanently: in Trash, Delete says "These messages are already in Trash. WeMailIt does not delete mail permanently."                                                    |
+| **Junk** (Ctrl+Alt+J)                               | Moves the conversation to its account's Junk folder. Where the mail server allows it, the messages are also marked as junk so its spam filter learns.                                                                                                 |
+| **Not Junk** (Ctrl+Alt+J)                           | Shown instead of Junk inside a Junk folder: moves the conversation back to its account's Inbox.                                                                                                                                                       |
+| **Move To** (V)                                     | Opens a list of the account's folders under the button (see [Move To](#move-to)).                                                                                                                                                                     |
+| **Mark Unread** (Shift+U) / **Mark Read** (Shift+I) | One button beside Flag; its icon and name say what it will do (an unread conversation shows Mark Read). A conversation you mark unread stays unread while it is open.                                                                                 |
+| **Flag**                                            | Flags the conversation, or removes the flag (**Remove Flag**). The button shows whether it is flagged.                                                                                                                                                |
 
 - **Only this folder.** A conversation stands for its messages in the folder you are
   looking at: archiving a conversation from the Inbox leaves your reply in Sent where it
@@ -462,15 +500,15 @@ Nothing is said when every message changed. Otherwise there is one sentence per 
 outcome, counted in messages (messages that were already gone from the mail server are
 not counted):
 
-| What happened | What it says (example) |
-|---|---|
-| Some could not be moved | "1 of 2 messages could not be moved to Archive. The list shows them as they are now." |
-| Copied but not removed | "2 of 7 messages were copied to Projects but could not be removed from Inbox, so they are in both folders now. The list shows them as they are now." |
-| Copied, still marked deleted | "1 of 7 messages is now in both Inbox and Projects, and the one in Inbox is still marked deleted on the mail server, so another mail program could remove it from Inbox. The copy in Projects stays. The list shows them as they are now." |
-| Connection lost during the move | "The connection to the mail server was lost while 1 of 2 messages were being moved to Trash: they may still be here. The next sync shows where they are." |
-| Several of these | "Not all of the 7 messages were moved to Projects:" with one line per kind ("3 were moved.", "2 are in both folders: …", "1 is in both folders and still marked deleted in Inbox. …", "1 may still be here: …"), then "The list shows them as they are now." |
-| Copies left in several folders (several conversations from a search, All Inboxes or Flagged) | Each sentence names the folders that kind came from, for example "3 of 4 messages were copied to Archive but could not be removed from INBOX, Projects and Work, so each of them is in two folders now. The list shows them as they are now." |
-| Some could not be marked | "1 of 3 messages could not be marked unread. The list shows them as they are now." |
+| What happened                                                                                | What it says (example)                                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Some could not be moved                                                                      | "1 of 2 messages could not be moved to Archive. The list shows them as they are now."                                                                                                                                                                        |
+| Copied but not removed                                                                       | "2 of 7 messages were copied to Projects but could not be removed from Inbox, so they are in both folders now. The list shows them as they are now."                                                                                                         |
+| Copied, still marked deleted                                                                 | "1 of 7 messages is now in both Inbox and Projects, and the one in Inbox is still marked deleted on the mail server, so another mail program could remove it from Inbox. The copy in Projects stays. The list shows them as they are now."                   |
+| Connection lost during the move                                                              | "The connection to the mail server was lost while 1 of 2 messages were being moved to Trash: they may still be here. The next sync shows where they are."                                                                                                    |
+| Several of these                                                                             | "Not all of the 7 messages were moved to Projects:" with one line per kind ("3 were moved.", "2 are in both folders: …", "1 is in both folders and still marked deleted in Inbox. …", "1 may still be here: …"), then "The list shows them as they are now." |
+| Copies left in several folders (several conversations from a search, All Inboxes or Flagged) | Each sentence names the folders that kind came from, for example "3 of 4 messages were copied to Archive but could not be removed from INBOX, Projects and Work, so each of them is in two folders now. The list shows them as they are now."                |
+| Some could not be marked                                                                     | "1 of 3 messages could not be marked unread. The list shows them as they are now."                                                                                                                                                                           |
 
 After any of these the list is loaded again to show the messages as they are now. The
 same sentences appear in the web client and in the desktop app.
@@ -498,7 +536,7 @@ The message list names each sender:
   message adds "Calls themselves “…” in this message" when the two differ.
 - **Not in your contacts**: the name the message gives, unless that name
   - matches the name of one of your contacts (upper and lower case, spaces and accents
-    are ignored, so "mira  OKAFOR" matches "Mira Okafor"),
+    are ignored, so "mira OKAFOR" matches "Mira Okafor"),
   - looks like a different email address ("support@example.com" sent from another
     address), or
   - mixes letters of different alphabets in one word (a Cyrillic "а" in a Latin name).
@@ -586,11 +624,11 @@ them or move the keyboard focus to them. Pressing them does nothing.
 
 The web client fits the window it is in, and changes as you resize it or turn a phone:
 
-| Window width | Layout |
-|---|---|
-| 1100 pixels and wider | Everything above: module rail, folder pane, list, reading pane, contact sidebar and status bar. |
-| 720 to 1099 pixels | The list and the reading pane. **Folders** (the three lines at the top left) opens a drawer with the modules, your folders, Theme, Density, your account and the status bar's details. In the reading pane, **More** holds Contact Details, Tag and Open In New Window, Junk and Flag when they do not fit, and Create Rule From This Message (server mail). |
-| Narrower than 720 pixels (a phone) | One screen at a time. |
+| Window width                       | Layout                                                                                                                                                                                                                                                                                                                                                       |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1100 pixels and wider              | Everything above: module rail, folder pane, list, reading pane, contact sidebar and status bar.                                                                                                                                                                                                                                                              |
+| 720 to 1099 pixels                 | The list and the reading pane. **Folders** (the three lines at the top left) opens a drawer with the modules, your folders, Theme, Density, your account and the status bar's details. In the reading pane, **More** holds Contact Details, Tag and Open In New Window, Junk and Flag when they do not fit, and Create Rule From This Message (server mail). |
+| Narrower than 720 pixels (a phone) | One screen at a time.                                                                                                                                                                                                                                                                                                                                        |
 
 On a phone:
 
@@ -641,34 +679,34 @@ storage (for example in a private window), the choice applies until you close th
 
 ## Keyboard Shortcuts
 
-| Keys | Action |
-|---|---|
-| Tab, Shift+Tab | Move between areas and controls. The focused control always shows a cyan outline. |
-| Down Arrow or J | Move to the next conversation in the list |
-| Up Arrow or K | Move to the previous conversation |
-| Home, End | Move to the first or last conversation |
-| Enter or Space | Open the focused conversation in the reading pane |
-| E | Archive the chosen conversations; with none chosen, the open one (not while typing) |
-| Delete | Move the chosen conversations to Trash; with none chosen, the open one (not while typing) |
-| Ctrl+Alt+J | Junk; Not Junk inside a Junk folder |
-| V | Move To (opens the folder list) |
-| Shift+U, Shift+I | Mark unread, mark read |
-| X | Choose or unchoose the focused conversation (Space still opens it) |
-| Shift+Up, Shift+Down | Choose from the conversation clicked last to the previous or next one (back towards it makes the choice smaller) |
-| Ctrl+A | Choose every listed conversation |
-| Escape in the list | End the choice (back to the conversation clicked last) |
-| Ctrl+Click, Shift+Click | Add or remove one row; choose a range of rows |
-| Menu, Shift+F10 | Open the right-click menu for the focused conversation; Up and Down move, Enter chooses, Escape closes |
-| Up, Down, Enter, Escape in Move To | Choose a folder, move there, close the list |
-| Ctrl+1 to Ctrl+5 | Switch to Mail, Calendar, Contacts, Tasks or Notes |
-| Ctrl+K | Go to the search box; in the composer's message text, Insert Link |
-| Enter in the search box | Search now, without waiting |
-| Ctrl+Enter | Send (in the composer) |
-| Escape | In the search box, end the search and go back to the folder; close the theme menu; in the composer, close a menu or suggestions, then close the message (asks first if it has text) |
-| Shift+Ctrl+O | Pop the composer out, or bring it back |
-| Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Space | Bold, italic, underline, clear formatting (Formatted messages) |
-| Ctrl+Shift+8, Ctrl+Shift+7, Ctrl+Shift+9 | Bulleted list, numbered list, quote (Formatted messages) |
-| Up/Down Arrow in the theme menu | Choose a theme option; Enter selects it |
+| Keys                                     | Action                                                                                                                                                                              |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tab, Shift+Tab                           | Move between areas and controls. The focused control always shows a cyan outline.                                                                                                   |
+| Down Arrow or J                          | Move to the next conversation in the list                                                                                                                                           |
+| Up Arrow or K                            | Move to the previous conversation                                                                                                                                                   |
+| Home, End                                | Move to the first or last conversation                                                                                                                                              |
+| Enter or Space                           | Open the focused conversation in the reading pane                                                                                                                                   |
+| E                                        | Archive the chosen conversations; with none chosen, the open one (not while typing)                                                                                                 |
+| Delete                                   | Move the chosen conversations to Trash; with none chosen, the open one (not while typing)                                                                                           |
+| Ctrl+Alt+J                               | Junk; Not Junk inside a Junk folder                                                                                                                                                 |
+| V                                        | Move To (opens the folder list)                                                                                                                                                     |
+| Shift+U, Shift+I                         | Mark unread, mark read                                                                                                                                                              |
+| X                                        | Choose or unchoose the focused conversation (Space still opens it)                                                                                                                  |
+| Shift+Up, Shift+Down                     | Choose from the conversation clicked last to the previous or next one (back towards it makes the choice smaller)                                                                    |
+| Ctrl+A                                   | Choose every listed conversation                                                                                                                                                    |
+| Escape in the list                       | End the choice (back to the conversation clicked last)                                                                                                                              |
+| Ctrl+Click, Shift+Click                  | Add or remove one row; choose a range of rows                                                                                                                                       |
+| Menu, Shift+F10                          | Open the right-click menu for the focused conversation; Up and Down move, Enter chooses, Escape closes                                                                              |
+| Up, Down, Enter, Escape in Move To       | Choose a folder, move there, close the list                                                                                                                                         |
+| Ctrl+1 to Ctrl+5                         | Switch to Mail, Calendar, Contacts, Tasks or Notes                                                                                                                                  |
+| Ctrl+K                                   | Go to the search box; in the composer's message text, Insert Link                                                                                                                   |
+| Enter in the search box                  | Search now, without waiting                                                                                                                                                         |
+| Ctrl+Enter                               | Send (in the composer)                                                                                                                                                              |
+| Escape                                   | In the search box, end the search and go back to the folder; close the theme menu; in the composer, close a menu or suggestions, then close the message (asks first if it has text) |
+| Shift+Ctrl+O                             | Pop the composer out, or bring it back                                                                                                                                              |
+| Ctrl+B, Ctrl+I, Ctrl+U, Ctrl+Space       | Bold, italic, underline, clear formatting (Formatted messages)                                                                                                                      |
+| Ctrl+Shift+8, Ctrl+Shift+7, Ctrl+Shift+9 | Bulleted list, numbered list, quote (Formatted messages)                                                                                                                            |
+| Up/Down Arrow in the theme menu          | Choose a theme option; Enter selects it                                                                                                                                             |
 
 In a web browser some Ctrl shortcuts (such as Ctrl+1) may switch browser tabs instead;
 they work in the desktop app.

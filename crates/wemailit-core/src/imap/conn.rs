@@ -215,6 +215,21 @@ pub(crate) struct Tagged {
     pub text: String,
     /// A `[COPYUID ...]` response code (RFC 4315), if present and well formed.
     pub copy_uid: Option<CopyUid>,
+    /// An `[APPENDUID <uidvalidity> <uid>]` response code (RFC 4315) naming
+    /// exactly one message, if present and well formed: `(uidvalidity, uid)`.
+    pub append_uid: Option<(u32, u32)>,
+}
+
+/// `(uidvalidity, uid)` of an `APPENDUID` code that names exactly one message
+/// (one `APPEND` stores one message; a set or a UID of 0 is not used).
+pub(crate) fn append_uid_of(code: &ResponseCode<'_>) -> Option<(u32, u32)> {
+    match code {
+        ResponseCode::AppendUid(validity, set) if *validity != 0 => match set.as_slice() {
+            [UidSetMember::Uid(uid)] if *uid != 0 => Some((*validity, *uid)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// A `COPYUID` response code: where copied or moved messages landed.
@@ -839,12 +854,14 @@ fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
         };
         let text = server_text(outcome.information.as_deref().unwrap_or(""));
         let copy_uid = outcome.code.as_ref().and_then(CopyUid::from_code);
+        let append_uid = outcome.code.as_ref().and_then(append_uid_of);
         return Ok(Some(Tagged {
             status,
             capabilities,
             code: response_code(rest),
             text,
             copy_uid,
+            append_uid,
         }));
     }
     // Fall back to the status word for completions the parser rejects.
@@ -862,6 +879,7 @@ fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
         code: response_code(rest),
         text: server_text(words.next().unwrap_or("")),
         copy_uid: None,
+        append_uid: None,
     }))
 }
 

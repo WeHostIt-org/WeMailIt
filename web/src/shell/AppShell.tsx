@@ -11,8 +11,9 @@ import {
 import { ChangePasswordDialog } from "../accounts/ChangePasswordDialog.tsx";
 import type { WindowCloseGuard } from "../api/tauri.ts";
 import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
-import type { ComposeServices } from "../compose/composeApi.ts";
+import type { ComposeLeave, ComposeServices } from "../compose/composeApi.ts";
 import { ComposeProvider } from "../compose/ComposeContext.tsx";
+import { MailLeaveDialog } from "../compose/DraftParts.tsx";
 import { PopOut } from "../compose/PopOut.tsx";
 import {
   ContactsNavContext,
@@ -110,7 +111,7 @@ export interface SettingsFrame {
   owner: Person | undefined;
   /** After the sync choice changed: the next sync time is asked again. */
   onSyncSaved: () => void;
-  /** After Settings → Calendar was saved: the calendar and the reminders read it again. */
+  /** After Settings â†’ Calendar was saved: the calendar and the reminders read it again. */
   onCalendarSaved: () => void;
 }
 
@@ -122,6 +123,11 @@ export const RECENT_USE_MS = 30 * 60 * 1000;
 
 const NO_ACCOUNTS: never[] = [];
 const NO_PROBLEMS: readonly SyncProblem[] = [];
+/**
+ * Counts the times the app asked to leave while messages were being saved, so a save that
+ * settles after Keep Writing (or after a newer ask) does nothing. Only read in callbacks.
+ */
+const mailLeaveSeq = { n: 0 };
 
 /** Module rail, top bar, the active module and the status bar. */
 export function AppShell({
@@ -212,13 +218,42 @@ export function AppShell({
       });
     else setModuleState(next);
   };
+  // Messages being written with changes not in Drafts yet (drafts round one): closing the
+  // window and signing out save them first, and ask only when that fails.
+  const [mailLeave, setMailLeave] = useState<ComposeLeave | null>(null);
+  const [mailLeaving, setMailLeaving] = useState<
+    | { phase: "saving"; n: number }
+    | { phase: "failed"; n: number; subjects: string[]; go: () => void; anyway: string }
+    | null
+  >(null);
+  /** Runs `go` once the open drafts are in Drafts; else asks (`anyway`: the button). */
+  const guardMail = (go: () => void, anyway: string) => {
+    if (!mailLeave) {
+      go();
+      return;
+    }
+    const n = ++mailLeaveSeq.n;
+    setMailLeaving({ phase: "saving", n });
+    const settle = (subjects: string[]) => {
+      if (mailLeaveSeq.n !== n) return;
+      if (subjects.length === 0) {
+        setMailLeaving(null);
+        go();
+      } else setMailLeaving({ phase: "failed", n, subjects, go, anyway });
+    };
+    mailLeave.save().then(settle, () => {
+      settle(["(No Subject)"]);
+    });
+  };
   // The desktop window's close goes through the same question while a draft is open; its
   // Discard Changes closes the window. Without a draft the window closes as usual.
-  const hasDraft = contactsDraft !== null || calendarDraft !== null;
+  const hasDraft = contactsDraft !== null || calendarDraft !== null || mailLeave !== null;
   const askBeforeClosing = useEffectEvent(() => {
     if (!windowClose) return;
     guardContacts(() => {
-      void windowClose.close();
+      guardMail(() => {
+        void windowClose.close();
+      }, "Close Anyway");
     });
   });
   useEffect(() => {
@@ -234,9 +269,11 @@ export function AppShell({
   const guardedAccount: AccountProps | undefined = account && {
     ...account,
     onSignOut: () => {
-      if (!contactsDraft && !calendarDraft) return account.onSignOut();
+      if (!contactsDraft && !calendarDraft && !mailLeave) return account.onSignOut();
       guardContacts(() => {
-        void account.onSignOut();
+        guardMail(() => {
+          void account.onSignOut();
+        }, "Sign Out Anyway");
       });
       // The menu goes back to how it was; the question decides.
       return Promise.reject(new LeaveCancelled());
@@ -284,7 +321,7 @@ export function AppShell({
   const [calendarOpened, setCalendarOpened] = useState(false);
   if (module === "calendar" && calendarClient && !calendarOpened) setCalendarOpened(true);
   const [calendarStatus, setCalendarStatus] = useState<CalendarStatusInfo | null>(null);
-  // Round two: a reminder's Open shows its event; Settings → Calendar saved is read again.
+  // Round two: a reminder's Open shows its event; Settings â†’ Calendar saved is read again.
   const [calendarShow, setCalendarShow] = useState<{
     eventId: string;
     occurrence: number;
@@ -432,7 +469,7 @@ export function AppShell({
   const switchModule = useEffectEvent((id: ModuleId) => {
     setModule(id);
   });
-  // Ctrl+1…5 switch modules, Ctrl+K goes to search.
+  // Ctrl+1â€¦5 switch modules, Ctrl+K goes to search.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Handled already, for example Ctrl+K (Insert Link) in the composer's text.
@@ -525,7 +562,12 @@ export function AppShell({
       <ContactsNavContext value={contactsNav}>
         <CalendarNavContext value={calendarNav}>
           <AccountMarksContext value={marks}>
-            <ComposeProvider services={compose} accounts={overview?.accounts ?? NO_ACCOUNTS}>
+            <ComposeProvider
+              services={compose}
+              accounts={overview?.accounts ?? NO_ACCOUNTS}
+              folders={overview?.folders}
+              onLeave={setMailLeave}
+            >
               <PopOut>
                 {module === "settings" && settings ? (
                   <div className="app app--settings" data-layout={layout.mode}>
@@ -592,7 +634,7 @@ export function AppShell({
                           {kept.error !== null ? (
                             <p role="alert">Cannot load mail: {kept.error}</p>
                           ) : (
-                            <p role="status">Loading Mail…</p>
+                            <p role="status">Loading Mailâ€¦</p>
                           )}
                         </main>
                       )
@@ -699,6 +741,21 @@ export function AppShell({
                       setContactsDiscard((n) => n + 1);
                       setCalendarDraft(null);
                       setCalendarDiscard((n) => n + 1);
+                      go();
+                    }}
+                  />
+                )}
+                {mailLeaving && (
+                  <MailLeaveDialog
+                    state={mailLeaving}
+                    onKeep={() => {
+                      mailLeaveSeq.n += 1;
+                      setMailLeaving(null);
+                    }}
+                    onLeave={() => {
+                      if (mailLeaving.phase !== "failed") return;
+                      const go = mailLeaving.go;
+                      setMailLeaving(null);
                       go();
                     }}
                   />

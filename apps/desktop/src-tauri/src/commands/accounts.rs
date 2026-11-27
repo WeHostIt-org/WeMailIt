@@ -1499,6 +1499,7 @@ async fn remove(host: &MailHost, args: AccountArgs) -> Result<(), CommandError> 
 #[cfg(test)]
 pub(super) fn example_errors() -> Vec<CommandError> {
     let mail = |code, message: &str| MailError {
+        retry_after: None,
         code,
         message: message.to_owned(),
         field: Some("imap.host"),
@@ -1743,6 +1744,7 @@ mod tests {
     #[test]
     fn statuses_follow_the_failure() {
         let err = |code| MailError {
+            retry_after: None,
             code,
             message: "x".into(),
             field: None,
@@ -1765,6 +1767,7 @@ mod tests {
     fn check_errors_carry_a_field_and_no_server_text() {
         let failure = |code, kind, message: &str| VerifyFailure {
             error: MailError {
+                retry_after: None,
                 code,
                 message: message.to_owned(),
                 field: None,
@@ -1823,6 +1826,7 @@ mod tests {
             );
         }
         let smtp = save_error(&MailError {
+            retry_after: None,
             code: MailCode::ConnectionFailed,
             message: "Could not connect to the mail server.".into(),
             field: None,

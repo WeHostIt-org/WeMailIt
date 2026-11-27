@@ -123,13 +123,17 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_message_invitation_answer",
     "mail_message_invitation_update",
     "mail_message_invitation_remove",
+    "mail_drafts_folder",
+    "mail_set_drafts_folder",
+    "mail_save_draft",
+    "mail_open_draft",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
 /// engine's message cap applies on top.
 pub const MAX_ACTION_IDS: usize = 1000;
 
-/// Largest arguments of every command but `mail_send`, `mail_save_filters`
+/// Largest arguments of every command but `mail_send`, `mail_save_draft`, `mail_save_filters`
 /// ([`super::filters::MAX_FILTERS_ARGS_BYTES`]) and `mail_apply_filter`
 /// ([`super::filters::MAX_APPLY_ARGS_BYTES`]), in bytes of JSON (the
 /// server's body limit for its other routes).
@@ -192,6 +196,8 @@ struct State {
     calendar: Window,
     calendar_sync: Window,
     calendar_write: Window,
+    drafts: Window,
+    drafts_read: Window,
     sending: bool,
     checking: bool,
     searching: usize,
@@ -470,6 +476,18 @@ impl MailHost {
         self.hit(|s| &mut s.calendar_write, |p| p.calendar_write)
     }
 
+    /// Counts one draft save or Drafts folder change, before anything is
+    /// looked at.
+    pub(super) fn hit_drafts(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.drafts, |p| p.drafts)
+    }
+
+    /// Counts one Drafts folder read or draft opened, before anything is
+    /// looked at (a window apart from the saves).
+    pub(super) fn hit_draft_reads(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.drafts_read, |p| p.drafts_read)
+    }
+
     /// One of the mail action slots (as `mail_set_flags` and `mail_move`).
     pub(super) fn action_slot(&self) -> Result<Slot, CommandError> {
         self.slot(SlotKind::Action)
@@ -674,7 +692,7 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
 
 async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
     let limit = match name {
-        "mail_send" => max_request_bytes(host.engine()?.limits()),
+        "mail_send" | "mail_save_draft" => max_request_bytes(host.engine()?.limits()),
         "mail_save_filters" => super::filters::MAX_FILTERS_ARGS_BYTES,
         "mail_apply_filter" => super::filters::MAX_APPLY_ARGS_BYTES,
         "mail_contact_create" | "mail_contact_update" => {
@@ -722,6 +740,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::calendar_meeting::CALENDAR_MEETING_COMMANDS.contains(&name) => {
             super::calendar_meeting::dispatch(host, name, args).await
+        }
+        name if super::drafts::DRAFTS_COMMANDS.contains(&name) => {
+            super::drafts::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }
@@ -1868,7 +1889,7 @@ async fn send(host: &MailHost, args: SendArgs) -> Result<SendResultView, Command
             DraftLinkKind::Forward => DraftLink::Forward(message),
         });
     }
-    let has_link = draft.link.is_some();
+    let has_link = (draft.link.is_some(), draft.saved_copy.is_some());
     let task_host = host.clone();
     let guard = host.inner.in_flight.start();
     let task: tokio::task::JoinHandle<Result<Sent, wemailit_core::MailError>> =
@@ -1891,7 +1912,13 @@ async fn send(host: &MailHost, args: SendArgs) -> Result<SendResultView, Command
                     // the app from exiting until it is.
                     tokio::spawn(async move {
                         let _guard: InFlightGuard = guard;
-                        let copy = SentCopyView::of(&outcome.sent_copy.outcome().await);
+                        let (copy, draft) = outcome.sent_copy.into_parts();
+                        let mut copy = SentCopyView::of(&copy.outcome().await);
+                        if let Some(draft) = draft {
+                            // Decided right after the Sent copy (as on the
+                            // server).
+                            copy.draft_removal = Some(draft.outcome().await.into());
+                        }
                         let recorded = task_host
                             .recorded_sent_copy(account_id, &key_text)
                             .and_then(Recorded::copy);
@@ -1979,6 +2006,7 @@ mod tests {
     fn a_background_sync_never_records_cannot_connect_nor_removes_a_password() {
         use wemailit_core::{AuthDetail, ErrorCode, MailError};
         let error = |code: ErrorCode, auth: Option<AuthDetail>| MailError {
+            retry_after: None,
             code,
             message: "x".to_owned(),
             field: None,

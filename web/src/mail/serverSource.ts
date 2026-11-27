@@ -112,6 +112,36 @@ const fromSeconds = (s: number | null | undefined) => new Date((s ?? 0) * 1000);
  * `gone` messages are counted in none. A report without per-message results (an older
  * server) falls back to its totals, with everything not done counted as failed.
  */
+const DRAFT_ROW = /^draft:([^:]+):(.+)$/;
+
+/** The list id of a Drafts row: its draft message and the conversation it belongs to. */
+export function draftRowId(conversationId: string, messageId: string): string {
+  return `draft:${messageId}:${conversationId}`;
+}
+
+/** A Drafts row's ids, or null for an ordinary conversation id. */
+export function parseDraftRowId(id: string): { messageId: string; conversationId: string } | null {
+  const m = DRAFT_ROW.exec(id);
+  return m?.[1] !== undefined && m[2] !== undefined
+    ? { messageId: m[1], conversationId: m[2] }
+    : null;
+}
+
+/** An action's ids: a Drafts row changes only its own draft message. */
+function byKind(ids: string[]): { messageIds?: string[]; conversationIds?: string[] } {
+  const messageIds: string[] = [];
+  const conversationIds: string[] = [];
+  for (const id of ids) {
+    const row = parseDraftRowId(id);
+    if (row) messageIds.push(row.messageId);
+    else conversationIds.push(id);
+  }
+  return {
+    ...(messageIds.length > 0 ? { messageIds } : {}),
+    ...(conversationIds.length > 0 || messageIds.length === 0 ? { conversationIds } : {}),
+  };
+}
+
 export function outcomeOf(report: ActionReportWire): ActionOutcome {
   const outcome: ActionOutcome = { ...NO_OUTCOME };
   if (report.results.length === 0 && report.done + report.failed + report.unknown > 0)
@@ -363,8 +393,14 @@ export class ServerMailSource implements MailSource {
     for (const p of c.participants) this.people?.add(p);
     const everyone = c.participants.map(person);
     const others = everyone.filter((p) => !own.has(p.address.toLowerCase()));
+    const draft = c.draft && typeof c.draft.messageId === "string" ? c.draft : null;
+    // Read defensively: older servers do not send it.
+    const sent: unknown = draft ? (draft as { sent?: unknown }).sent : null;
     return {
-      id: c.id,
+      // The Drafts folder lists one row per draft message: two drafts (both copies of a
+      // draft changed elsewhere, two replies) may share a conversation, so the row is
+      // named by its draft (`draftRowId`).
+      id: draft ? draftRowId(c.id, draft.messageId) : c.id,
       accountId: folder.accountId,
       folderId: folder.id,
       subject: c.subject?.trim() || "(No Subject)",
@@ -379,19 +415,31 @@ export class ServerMailSource implements MailSource {
       ...(c.answered ? { answered: true } : {}),
       ...(c.forwarded ? { forwarded: true } : {}),
       tagIds: [],
+      ...(draft
+        ? {
+            draft: {
+              messageId: draft.messageId,
+              to: (Array.isArray(draft.to) ? draft.to : []).map(person),
+              ...(sent === "kept_here" || sent === "removing" ? { sent } : {}),
+            },
+          }
+        : {}),
     };
   }
 
   async getMessages(conversationId: string, options?: ReadOptions): Promise<Message[]> {
-    const conv = await this.client.conversation(conversationId, options);
-    for (const m of conv.messages)
-      for (const p of [...m.from, ...m.to, ...m.cc]) this.people?.add(p);
-    return conv.messages.map((m) => {
+    // A Drafts row shows its own draft, not the whole conversation (Inbox messages too).
+    const row = parseDraftRowId(conversationId);
+    const conv = await this.client.conversation(row?.conversationId ?? conversationId, options);
+    const own = row ? conv.messages.filter((m) => m.id === row.messageId) : [];
+    const messages = row && own.length > 0 ? own : conv.messages;
+    for (const m of messages) for (const p of [...m.from, ...m.to, ...m.cc]) this.people?.add(p);
+    return messages.map((m) => {
       // Round three: read defensively until every server sends it.
       const invitation: unknown = (m as { hasInvitation?: unknown }).hasInvitation;
       return {
         id: m.id,
-        conversationId: conv.id,
+        conversationId: row ? conversationId : conv.id,
         from: person(m.from[0] ?? { address: "", name: "Unknown Sender" }),
         to: m.to.map(person),
         cc: m.cc.map(person),
@@ -442,7 +490,7 @@ export class ServerMailSource implements MailSource {
     change: { seen?: boolean; flagged?: boolean },
   ): Promise<ActionOutcome> {
     const report = await this.client.setFlags(selection.folderId, {
-      conversationIds: selection.conversationIds,
+      ...byKind(selection.conversationIds),
       ...change,
     });
     this.folderCache = null;
@@ -458,7 +506,7 @@ export class ServerMailSource implements MailSource {
     destination: MoveDestination,
   ): Promise<ActionOutcome> {
     const report = await this.client.moveMessages(selection.folderId, {
-      conversationIds: selection.conversationIds,
+      ...byKind(selection.conversationIds),
       ...(typeof destination === "string"
         ? { target: destination }
         : { targetFolderId: destination.folderId }),

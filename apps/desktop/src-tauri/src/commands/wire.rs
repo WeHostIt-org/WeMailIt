@@ -132,7 +132,7 @@ pub struct MailAddressView {
     pub address: String,
 }
 
-fn addresses(list: &[wemailit_core::EmailAddress]) -> Vec<MailAddressView> {
+pub(super) fn addresses(list: &[wemailit_core::EmailAddress]) -> Vec<MailAddressView> {
     list.iter()
         .map(|a| MailAddressView {
             name: a.name.clone(),
@@ -168,6 +168,33 @@ pub struct ConversationSummaryView {
     pub latest_date: Option<i64>,
     /// Start of the newest message's text.
     pub snippet: Option<String>,
+    /// In the Drafts folder only, one row per draft message: the draft.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftEntryView>,
+}
+
+/// `DraftEntryView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftEntryView {
+    /// The draft message.
+    pub message_id: String,
+    /// Its subject.
+    pub subject: Option<String>,
+    /// Its first recipients (at most 5).
+    pub to: Vec<MailAddressView>,
+    /// Sent, yet still here: `kept_here` or `removing`.
+    pub sent: Option<DraftSentView>,
+}
+
+/// `DraftSentView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftSentView {
+    /// The copy in Sent was not saved; the draft stays.
+    KeptHere,
+    /// Being removed; tried again at the next sync.
+    Removing,
 }
 
 impl From<wemailit_core::ConversationSummary> for ConversationSummaryView {
@@ -184,6 +211,15 @@ impl From<wemailit_core::ConversationSummary> for ConversationSummaryView {
             has_attachments: c.has_attachments,
             latest_date: c.latest_date,
             snippet: c.snippet,
+            draft: c.draft.map(|d| DraftEntryView {
+                message_id: d.message.0.to_string(),
+                subject: d.subject,
+                to: addresses(&d.to),
+                sent: d.sent.map(|s| match s {
+                    wemailit_core::DraftSentState::KeptHere => DraftSentView::KeptHere,
+                    _ => DraftSentView::Removing,
+                }),
+            }),
         }
     }
 }
@@ -320,6 +356,19 @@ pub struct MailAttachmentView {
     pub inline: bool,
     /// Can be sent along with a forward (not an inline `cid:` part).
     pub forwardable: bool,
+}
+
+impl From<wemailit_core::Attachment> for MailAttachmentView {
+    fn from(a: wemailit_core::Attachment) -> Self {
+        Self {
+            forwardable: wemailit_core::forwardable(&a),
+            index: a.index,
+            filename: a.filename,
+            content_type: a.content_type,
+            size: a.size,
+            inline: a.inline,
+        }
+    }
 }
 
 /// `MessageHtmlStatus`.
@@ -881,6 +930,34 @@ pub struct SentCopyView {
     pub folder_id: Option<String>,
     /// The stored copy, when saved and synced.
     pub message_id: Option<String>,
+    /// With a send that continued a saved draft: what became of it.
+    pub draft_removal: Option<DraftRemovalView>,
+}
+
+/// `DraftRemovalView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftRemovalView {
+    /// It left the Drafts folder.
+    Removed,
+    /// The copy in Sent was not saved: the draft stays.
+    KeptHere,
+    /// Not removed yet; tried again at the next sync.
+    Removing,
+    /// It could not be removed: it stays.
+    NotRemoved,
+}
+
+impl From<wemailit_core::DraftRemoval> for DraftRemovalView {
+    fn from(r: wemailit_core::DraftRemoval) -> Self {
+        use wemailit_core::DraftRemoval;
+        match r {
+            DraftRemoval::Removed => Self::Removed,
+            DraftRemoval::KeptHere => Self::KeptHere,
+            DraftRemoval::Removing => Self::Removing,
+            _ => Self::NotRemoved,
+        }
+    }
 }
 
 impl SentCopyView {
@@ -890,6 +967,7 @@ impl SentCopyView {
             status,
             folder_id: None,
             message_id: None,
+            draft_removal: None,
         }
     }
 
@@ -904,6 +982,7 @@ impl SentCopyView {
                 status: SentCopyStatus::Saved,
                 folder_id: Some(folder_id.0.to_string()),
                 message_id: message_id.map(|m| m.0.to_string()),
+                draft_removal: None,
             },
             SentCopy::NoSentFolder => Self::status(SentCopyStatus::NoSentFolder),
             SentCopy::Failed { .. } => Self::status(SentCopyStatus::Failed),
@@ -1218,6 +1297,35 @@ pub struct SendMessageRequest {
     /// Attachments of the forwarded message, by index.
     #[serde(default)]
     pub forward_attachments: Vec<u32>,
+    /// The saved draft the message was written in.
+    #[serde(default)]
+    pub draft: Option<SentDraftInput>,
+}
+
+/// `SentDraftInput`.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SentDraftInput {
+    /// The saved copy.
+    pub message_id: i64,
+    /// Required, may be `null`: the draft's WeMailIt id (`null` only for a
+    /// draft of another program). A copy WeMailIt wrote is used only when
+    /// its draft id is this one; any other reads like a missing draft.
+    #[serde(deserialize_with = "required_nullable")]
+    pub draft_id: Option<String>,
+    /// Files of the saved copy to send along, by index.
+    #[serde(default)]
+    pub kept_attachments: Vec<u32>,
+}
+
+/// A field that must be present but may be `null` (serde treats a missing
+/// `Option` as `None` unless it is read with a function of its own).
+fn required_nullable<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)
 }
 
 /// `{ accountId, idempotencyKey }`.
@@ -1229,4 +1337,282 @@ pub struct SentCopyArgs {
     pub account_id: i64,
     /// The send's idempotency key.
     pub idempotency_key: String,
+}
+
+// ---------------------------------------------------------------------------
+// Drafts
+// ---------------------------------------------------------------------------
+
+/// `DraftsFolderView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftsFolderView {
+    /// The account.
+    pub account_id: String,
+    /// The folder drafts are saved in; `null`: none.
+    pub folder: Option<MailFolderView>,
+    /// Whether the person chose it.
+    pub chosen: bool,
+}
+
+impl From<wemailit_core::DraftsFolder> for DraftsFolderView {
+    fn from(f: wemailit_core::DraftsFolder) -> Self {
+        Self {
+            account_id: f.account_id.0.to_string(),
+            folder: f.folder.map(Into::into),
+            chosen: f.chosen,
+        }
+    }
+}
+
+/// `DraftsFolderAction`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "snake_case")]
+pub enum DraftsFolderAction {
+    /// Make a folder "Drafts".
+    Create,
+    /// Use `folderId`.
+    Choose,
+}
+
+/// `DraftsFolderRequest`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DraftsFolderRequest {
+    /// Create or choose.
+    pub action: DraftsFolderAction,
+    /// The folder, with `choose`.
+    #[serde(default)]
+    pub folder_id: Option<i64>,
+}
+
+/// `{ accountId, request }` of `mail_set_drafts_folder`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetDraftsFolderArgs {
+    /// The account.
+    pub account_id: i64,
+    /// The server's `DraftsFolderRequest`.
+    pub request: DraftsFolderRequest,
+}
+
+/// `SaveDraftRequest`.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveDraftRequest {
+    /// The id the last save returned.
+    #[serde(default)]
+    pub draft_id: Option<String>,
+    /// The saved copy this save continues (its direct predecessor).
+    #[serde(default)]
+    pub saved_copy_id: Option<i64>,
+    /// The person asked for this save: never refused for the large-draft
+    /// pace.
+    #[serde(default)]
+    pub manual: bool,
+    /// Files of the saved copy to keep, by index.
+    #[serde(default)]
+    pub kept_attachments: Vec<u32>,
+    /// Only the account's own address.
+    #[serde(default)]
+    pub from: Option<AddressInput>,
+    /// To.
+    #[serde(default)]
+    pub to: Vec<AddressInput>,
+    /// Cc.
+    #[serde(default)]
+    pub cc: Vec<AddressInput>,
+    /// Bcc.
+    #[serde(default)]
+    pub bcc: Vec<AddressInput>,
+    /// Subject.
+    #[serde(default)]
+    pub subject: String,
+    /// The plain text.
+    #[serde(default)]
+    pub text: String,
+    /// An HTML alternative.
+    #[serde(default)]
+    pub html: Option<String>,
+    /// New files.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentInput>,
+    /// Reply or forward.
+    #[serde(default)]
+    pub link: Option<LinkInput>,
+    /// Files of the forwarded original (first save only).
+    #[serde(default)]
+    pub forward_attachments: Vec<u32>,
+}
+
+/// `{ accountId, request }` of `mail_save_draft`.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveDraftArgs {
+    /// The account.
+    pub account_id: i64,
+    /// The server's `SaveDraftRequest`.
+    pub request: SaveDraftRequest,
+}
+
+/// `DraftNoteView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftNoteView {
+    /// Changed elsewhere; both kept, this one a new draft.
+    NewerCopyElsewhere,
+    /// The saved copy is gone or not found; nothing removed, saved again.
+    RemovedElsewhere,
+}
+
+/// `OldCopyView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OldCopyView {
+    /// A first save.
+    None,
+    /// Replaced in one step.
+    Replaced,
+    /// Removed after the new copy was saved.
+    Removed,
+    /// Moved to Trash.
+    MovedToTrash,
+    /// Still there.
+    Kept,
+    /// Being removed.
+    Pending,
+}
+
+/// `DraftSavedView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftSavedView {
+    /// The draft's id.
+    pub draft_id: String,
+    /// The saved revision.
+    pub revision: u32,
+    /// The Drafts folder.
+    pub folder_id: String,
+    /// The saved copy (always given).
+    pub message_id: String,
+    /// When (Unix seconds).
+    pub saved_at: i64,
+    /// Something to tell the person.
+    pub note: Option<DraftNoteView>,
+    /// With `newer_copy_elsewhere`: the other copy, when stored here.
+    pub other_copy_id: Option<String>,
+    /// What became of the replaced copy.
+    pub old_copy: OldCopyView,
+    /// The saved copy's files.
+    pub attachments: Vec<MailAttachmentView>,
+}
+
+impl From<wemailit_core::DraftSaved> for DraftSavedView {
+    fn from(s: wemailit_core::DraftSaved) -> Self {
+        use wemailit_core::{DraftNote, OldCopy};
+        Self {
+            draft_id: s.draft_id,
+            revision: s.revision,
+            folder_id: s.folder_id.0.to_string(),
+            message_id: s.message_id.0.to_string(),
+            other_copy_id: s.other_copy.map(|m| m.0.to_string()),
+            saved_at: s.saved_at,
+            note: s.note.map(|n| match n {
+                DraftNote::RemovedElsewhere => DraftNoteView::RemovedElsewhere,
+                _ => DraftNoteView::NewerCopyElsewhere,
+            }),
+            old_copy: match s.old_copy {
+                OldCopy::None => OldCopyView::None,
+                OldCopy::Replaced => OldCopyView::Replaced,
+                OldCopy::Removed => OldCopyView::Removed,
+                OldCopy::MovedToTrash => OldCopyView::MovedToTrash,
+                OldCopy::Pending => OldCopyView::Pending,
+                _ => OldCopyView::Kept,
+            },
+            attachments: s.attachments.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+/// `OpenedLinkKindView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenedLinkKindView {
+    /// A reply.
+    Reply,
+    /// A forward.
+    Forward,
+}
+
+/// `OpenedLinkView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedLinkView {
+    /// Reply or forward.
+    pub kind: OpenedLinkKindView,
+    /// The original, when stored in the draft's account.
+    pub message_id: Option<String>,
+}
+
+/// `OpenedDraftView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedDraftView {
+    /// The draft message.
+    pub message_id: String,
+    /// Its account.
+    pub account_id: String,
+    /// Its WeMailIt draft id.
+    pub draft_id: Option<String>,
+    /// Its revision.
+    pub revision: Option<u32>,
+    /// To.
+    pub to: Vec<MailAddressView>,
+    /// Cc.
+    pub cc: Vec<MailAddressView>,
+    /// Bcc.
+    pub bcc: Vec<MailAddressView>,
+    /// Subject.
+    pub subject: String,
+    /// The text.
+    pub text: String,
+    /// The HTML as stored (not sanitised; only through the paste filter).
+    pub html: Option<String>,
+    /// Its files.
+    pub attachments: Vec<MailAttachmentView>,
+    /// The original it replies to or forwards.
+    pub link: Option<OpenedLinkView>,
+    /// `false`: encrypted or signed, read only.
+    pub editable: bool,
+}
+
+impl From<wemailit_core::OpenedDraft> for OpenedDraftView {
+    fn from(d: wemailit_core::OpenedDraft) -> Self {
+        Self {
+            message_id: d.message.0.to_string(),
+            account_id: d.account_id.0.to_string(),
+            draft_id: d.draft_id,
+            revision: d.revision,
+            to: addresses(&d.to),
+            cc: addresses(&d.cc),
+            bcc: addresses(&d.bcc),
+            subject: d.subject,
+            text: d.text,
+            html: d.html,
+            attachments: d.attachments.into_iter().map(Into::into).collect(),
+            link: d.link.map(|l| OpenedLinkView {
+                kind: match l.kind {
+                    wemailit_core::OpenedLinkKind::Reply => OpenedLinkKindView::Reply,
+                    wemailit_core::OpenedLinkKind::Forward => OpenedLinkKindView::Forward,
+                },
+                message_id: l.message.map(|m| m.0.to_string()),
+            }),
+            editable: d.editable,
+        }
+    }
 }

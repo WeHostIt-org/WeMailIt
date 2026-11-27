@@ -140,6 +140,13 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path.starts_with("/mail/messages/{messageId}/invitation/") {
         return Some(json!({ "revision": "\"1\"" }));
     }
+    // Drafts: choosing a folder, and a save continuing a saved copy.
+    if path == "/mail/accounts/{accountId}/drafts-folder" {
+        return Some(json!({ "action": "choose", "folderId": ids["folderId"] }));
+    }
+    if path == "/mail/accounts/{accountId}/drafts" {
+        return Some(json!({ "savedCopyId": ids["messageId"], "text": "Spy" }));
+    }
     let targets = json!({
         "messageIds": [ids["messageId"]],
         "conversationIds": [ids["conversationId"]],
@@ -210,6 +217,7 @@ async fn path_ids_not_found(
 }
 
 /// The routes with ids in the body.
+#[allow(clippy::too_many_lines)] // one case per route that names ids in its body
 async fn body_ids_not_found(c: &mut Client<'_>, ids: &HashMap<&'static str, String>) {
     // The contacts routes with ids in the body (deleting, restoring and
     // exporting contacts, contacts and lists as recipients) are "not found" for these ids like for ids that do
@@ -273,7 +281,81 @@ async fn body_ids_not_found(c: &mut Client<'_>, ids: &HashMap<&'static str, Stri
     let deleted = c.get("/api/v1/mail/calendars/deleted").await;
     assert_eq!(deleted.status, StatusCode::OK, "{}", deleted.body);
     assert_eq!(deleted.json()["items"], json!([]));
+
+    // Drafts, from an account of one's own: another's message as the saved
+    // copy (to save over, to send from) or another's folder as the Drafts
+    // folder reads exactly like one that does not exist, and nothing is
+    // saved, sent or chosen.
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    if let Some(own) = accounts[0]["id"].as_str() {
+        let before = c
+            .get(&format!("/api/v1/mail/accounts/{own}/drafts-folder"))
+            .await
+            .json();
+        // Without files kept from it, a saved copy that is not one's own is no
+        // predecessor: the text is saved as a new copy of one's own, nothing
+        // of the other person's is touched, and the answer is the same as for
+        // one that does not exist (ids aside).
+        let path = format!("/api/v1/mail/accounts/{own}/drafts");
+        let body = |id: &str| json!({ "savedCopyId": id, "text": "Spy" });
+        let foreign = c.post(&path, &body(&ids["messageId"])).await;
+        let absent = c.post(&path, &body("987654321")).await;
+        assert_eq!(foreign.status, absent.status, "{}", foreign.body);
+        if foreign.status == StatusCode::OK {
+            for r in [&foreign, &absent] {
+                assert_eq!(r.json()["note"], "removed_elsewhere", "{}", r.body);
+                assert_eq!(r.json()["oldCopy"], "none", "{}", r.body);
+            }
+        } else {
+            assert_eq!(foreign.status, StatusCode::CONFLICT, "{}", foreign.body);
+            assert_eq!(foreign.body, absent.body);
+        }
+        let cases: Vec<(String, BodyWith<'_>)> = vec![
+            (
+                format!("/api/v1/mail/accounts/{own}/drafts"),
+                Box::new(|id| json!({ "savedCopyId": id, "keptAttachments": [0], "text": "Spy" })),
+            ),
+            (
+                format!("/api/v1/mail/accounts/{own}/drafts-folder"),
+                Box::new(|id| json!({ "action": "choose", "folderId": id })),
+            ),
+        ];
+        for (path, body) in &cases {
+            let key = if path.ends_with("-folder") {
+                "folderId"
+            } else {
+                "messageId"
+            };
+            let foreign = c.post(path, &body(&ids[key])).await;
+            let absent = c.post(path, &body("987654321")).await;
+            // 422 (`savedCopyId` or `folderId` `not_found`), or 409 when the
+            // account has no Drafts folder: the same either way.
+            assert!(
+                matches!(
+                    foreign.status,
+                    StatusCode::UNPROCESSABLE_ENTITY | StatusCode::CONFLICT
+                ),
+                "{path}: {}",
+                foreign.body
+            );
+            assert_eq!(foreign.status, absent.status, "{path}");
+            assert_eq!(foreign.body, absent.body, "{path}");
+        }
+        // The copies saved above change the folder's counts, not the choice.
+        let after = c
+            .get(&format!("/api/v1/mail/accounts/{own}/drafts-folder"))
+            .await
+            .json();
+        assert_eq!(
+            before["folder"]["id"], after["folder"]["id"],
+            "no folder was chosen"
+        );
+        assert_eq!(before["chosen"], after["chosen"], "no folder was chosen");
+    }
 }
+
+/// A request body with the given id in it.
+type BodyWith<'a> = Box<dyn Fn(&str) -> Value + 'a>;
 
 /// Search (a route without ids in its path) finds none of that mail, and the
 /// ids as search scope are "not found" like ids that do not exist.
@@ -387,6 +469,9 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/messages/{messageId}/invitation/answer",
         "/mail/messages/{messageId}/invitation/update",
         "/mail/messages/{messageId}/invitation/remove",
+        "/mail/accounts/{accountId}/drafts-folder",
+        "/mail/accounts/{accountId}/drafts",
+        "/mail/messages/{messageId}/draft",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }

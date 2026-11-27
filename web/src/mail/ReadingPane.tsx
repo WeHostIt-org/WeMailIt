@@ -10,10 +10,12 @@ import {
   type RefObject,
 } from "react";
 
-import { useCompose } from "../compose/composeApi.ts";
+import { newComposerKey, useCompose } from "../compose/composeApi.ts";
 import { NEW_DRAFT, replyKey, withConversation } from "../compose/composeState.ts";
 import { Composer } from "../compose/Composer.tsx";
 import type { ReplyMode } from "../compose/replyDefaults.ts";
+import { DraftToastView } from "../compose/DraftParts.tsx";
+import { DraftCallout, DraftToolbar } from "./DraftPreview.tsx";
 import { PartialResult, PopPlaceholder, SentToast } from "../compose/SendResults.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -330,7 +332,12 @@ export function ReadingPane({
 }: ReadingPaneProps) {
   const compose = useCompose();
   const notice = compose.notice;
-  const toast = notice?.kind === "sent" ? <SentToast notice={notice} /> : null;
+  const toast = (
+    <>
+      {notice?.kind === "sent" && <SentToast notice={notice} />}
+      <DraftToastView />
+    </>
+  );
 
   // The phone's reading screen: Back, Archive, Delete, Mark Read or Unread and More on
   // top; Reply, Reply All and Forward at the bottom (view 3).
@@ -434,7 +441,7 @@ export function ReadingPane({
           {compose.popped === NEW_DRAFT ? (
             <PopPlaceholder />
           ) : (
-            <Composer key={NEW_DRAFT} draftKey={NEW_DRAFT} layout="docked" />
+            <Composer key={newComposerKey(compose)} draftKey={NEW_DRAFT} layout="docked" />
           )}
         </div>
       </article>
@@ -454,6 +461,27 @@ export function ReadingPane({
   const shown = multi ? null : conversation;
   const draft = shown ? compose.drafts.get(replyKey(shown.id)) : undefined;
   const enabled = multi || shown !== null;
+
+  // A saved draft: Edit Draft and Discard Draft instead of Reply and Forward (view 3).
+  if (shown?.draft && compose.savesDrafts)
+    return (
+      <article className="reader" data-mail-reader="true" aria-labelledby="conv-title">
+        <DraftToolbar conversation={shown} onDiscard={actions?.onDelete} />
+        {actions?.notice && (
+          <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+        )}
+        {movedAway && <MovedAwayNote />}
+        <DraftCallout conversation={shown} />
+        <Thread
+          key={shown.id}
+          conversation={shown}
+          owner={owner}
+          tags={tags}
+          listedByItself={listedByItself}
+        />
+        {toast}
+      </article>
+    );
 
   return (
     <article
@@ -698,6 +726,8 @@ function Thread({
   const compose = useCompose();
   const draftKey = replyKey(conversation.id);
   const hasDraft = compose.drafts.has(draftKey);
+  // A reply closed with Save Draft while offline stays on this device, not shown.
+  const showsDraft = hasDraft && compose.drafts.get(draftKey)?.parked !== true;
   // The conversation's messages load again only when the conversation itself changed (a
   // background sync brought a reply): the list row's count or date moved. Meanwhile, and
   // when such a reload fails, the messages shown stay (design/mockups/background-sync.html,
@@ -845,7 +875,7 @@ function Thread({
                 }}
               />
             ))}
-            {hasDraft && !phone && (
+            {showsDraft && !phone && (
               <div className="inline-reply">
                 {compose.popped === draftKey ? (
                   <PopPlaceholder />
@@ -890,7 +920,8 @@ function Thread({
           )}
         </div>
       )}
-      {!hasDraft && !phone && (
+      {/* Reply and Forward are not offered for a saved draft (drafts.html, view 3). */}
+      {!showsDraft && !phone && !(conversation.draft && compose.savesDrafts) && (
         <form
           className="quick-reply"
           aria-label="Quick Reply"

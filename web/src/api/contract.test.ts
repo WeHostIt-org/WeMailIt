@@ -232,6 +232,9 @@ describe("contract with api/openapi.json", () => {
       "/mail/search",
       "/mail/accounts/{accountId}/send",
       "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
+      "/mail/accounts/{accountId}/drafts",
+      "/mail/accounts/{accountId}/drafts-folder",
+      "/mail/messages/{messageId}/draft",
       "/mail/folders/{folderId}/flags",
       "/mail/folders/{folderId}/move",
       "/mail/sync-settings",
@@ -320,9 +323,14 @@ describe("contract with api/openapi.json", () => {
     // Snooze or Dismiss are WeMailIt's own. Calendar round three answers invitations (in the
     // calendar and from a message), brings an updated one into the calendar and removes a
     // cancelled one; each only on a button press, never when a message is opened.
+    // Drafts (round one): saving writes only the person's own draft into their Drafts
+    // folder (replacing the copy it saved before); the Drafts-folder choice creates or
+    // remembers one folder, only when the person asks.
     expect(mail.sort()).toEqual([
       "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
+      "POST /mail/accounts/{accountId}/drafts",
+      "POST /mail/accounts/{accountId}/drafts-folder",
       "POST /mail/accounts/{accountId}/filters/apply",
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
@@ -597,6 +605,200 @@ describe("contract with api/openapi.json", () => {
       replayed: true,
     });
     expect(fake.transmitted).toHaveLength(1);
+    expectContract(fake);
+  });
+
+  it("drafts: the folder, saving, opening, listing and sending a draft match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    fake.noDraftsFolder = true;
+    fake.plainFolder = true;
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    if (!mail.draftsFolder || !mail.setDraftsFolder || !mail.saveDraft || !mail.openDraft)
+      throw new Error("the HTTP client saves drafts");
+    const request = {
+      keptAttachments: [],
+      from: { name: "Me", address: FAKE_MAILBOX.email },
+      to: [{ name: "Bea", address: "bea@example.test" }],
+      cc: [],
+      bcc: [{ address: "me@example.test" }],
+      subject: "Plans",
+      text: "Draft text",
+      html: "<p>Draft text</p>",
+      attachments: [{ filename: "a.txt", contentType: "text/plain", contentBase64: "aGk=" }],
+      link: { kind: "reply" as const, messageId: "m1" },
+    };
+    // No Drafts folder: 409, then created only when asked.
+    expect((await mail.draftsFolder(accountId)).folder).toBeNull();
+    expect(await mail.saveDraft(accountId, request)).toEqual({ kind: "folderMissing" });
+    const trash = (await mail.folders(accountId)).find((f) => f.role === "trash")?.id ?? "";
+    await expect(
+      mail.setDraftsFolder(accountId, { action: "choose", folderId: trash }),
+    ).rejects.toBeInstanceOf(FieldsError);
+    const made = await mail.setDraftsFolder(accountId, { action: "create" });
+    expect(made).toMatchObject({ accountId, folder: { name: "Drafts" } });
+    // Save, then replace keeping the file by index.
+    const first = await mail.saveDraft(accountId, request);
+    if (first.kind !== "saved") throw new Error(first.kind);
+    expect(first.saved.attachments).toHaveLength(1);
+    const second = await mail.saveDraft(accountId, {
+      ...request,
+      draftId: first.saved.draftId,
+      savedCopyId: first.saved.messageId,
+      keptAttachments: [0],
+      attachments: [],
+    });
+    if (second.kind !== "saved") throw new Error(second.kind);
+    // Field problems and every kind of trouble.
+    expect(
+      await mail.saveDraft(accountId, {
+        ...request,
+        to: [{ address: "bea@example.test\r\nBcc: spy@example.test" }],
+        savedCopyId: "not-mine",
+      }),
+    ).toMatchObject({ kind: "invalid" });
+    fake.nextDraftSaves.push("full", "busy", "throttled", "unavailable", "refused");
+    const kinds = [];
+    for (let i = 0; i < 5; i++) kinds.push((await mail.saveDraft(accountId, request)).kind);
+    // A 502 with a code is shown with the server's words; only no answer at all is "network".
+    expect(kinds).toEqual(["mailboxFull", "busy", "busy", "failed", "failed"]);
+    expect(await mail.saveDraft("not-mine", request)).toMatchObject({
+      kind: "failed",
+      status: 404,
+    });
+    // Listed in the Drafts folder with its recipients; opened for the composer.
+    const drafts = made.folder?.id ?? "";
+    const listed = (await mail.conversations(drafts, { offset: 0, limit: 50 })).items;
+    const row = listed.find((c) => c.draft?.messageId === second.saved.messageId);
+    expect(row?.draft?.to).toEqual([{ name: "Bea", address: "bea@example.test" }]);
+    // Elsewhere a row has no draft.
+    const inbox = (await mail.folders(accountId)).find((f) => f.role === "inbox")?.id ?? "";
+    for (const c of (await mail.conversations(inbox, { offset: 0, limit: 50 })).items)
+      expect(c.draft ?? null).toBeNull();
+    const opened = await mail.openDraft(second.saved.messageId);
+    expect(opened).toMatchObject({ subject: "Plans", editable: true, attachments: [{ index: 0 }] });
+    await expect(mail.openDraft("m1")).rejects.toMatchObject({ status: 404 });
+    // Sent from the draft: a draft that is not one is refused; then it leaves Drafts.
+    const send = {
+      idempotencyKey: "from-draft",
+      to: [{ address: "bea@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Plans",
+      text: "Final",
+      attachments: [],
+    };
+    expect(
+      await mail.send(accountId, {
+        ...send,
+        idempotencyKey: "bad-draft",
+        draft: { messageId: "not-mine", draftId: null, keptAttachments: [] },
+      }),
+    ).toMatchObject({ kind: "invalid", fields: [{ field: "draft.messageId" }] });
+    // The draft is named by its copy and its draft id: another id reads like a missing draft.
+    expect(
+      await mail.send(accountId, {
+        ...send,
+        idempotencyKey: "other-draft-id",
+        draft: {
+          messageId: second.saved.messageId,
+          draftId: "0123456789abcdef0123456789abcdef",
+          keptAttachments: [],
+        },
+      }),
+    ).toMatchObject({
+      kind: "invalid",
+      fields: [{ field: "draft.messageId", code: "not_found" }],
+    });
+    expect(
+      await mail.send(accountId, {
+        ...send,
+        draft: {
+          messageId: second.saved.messageId,
+          draftId: second.saved.draftId,
+          keptAttachments: [0],
+        },
+      }),
+    ).toMatchObject({ kind: "sent", sentCopy: { draftRemoval: "removed" } });
+    expect(fake.transmitted.at(-1)?.files).toEqual(["a.txt"]);
+    expect(fake.savedDrafts(FAKE_MAILBOX.email).size).toBe(0);
+
+    // Round one fixes. A save the person asked for says so (`manual`).
+    const third = await mail.saveDraft(accountId, { ...request, manual: true });
+    if (third.kind !== "saved") throw new Error(third.kind);
+    expect(fake.draftManualSaves.at(-1)).toBe(true);
+    expect(typeof third.saved.messageId).toBe("string");
+    // A kept file the saved copy no longer has: refused by its place, nothing saved.
+    const before = fake.savedDrafts(FAKE_MAILBOX.email).size;
+    const missing = await mail.saveDraft(accountId, {
+      ...request,
+      draftId: third.saved.draftId,
+      savedCopyId: third.saved.messageId,
+      keptAttachments: [0, 7],
+      attachments: [],
+    });
+    expect(missing).toMatchObject({
+      kind: "invalid",
+      fields: [{ field: "keptAttachments[1]", code: "kept_file_missing" }],
+    });
+    expect(fake.savedDrafts(FAKE_MAILBOX.email).size).toBe(before);
+    // A saved copy that is gone: saved all the same, nothing removed, with a note.
+    fake.removeDraftElsewhere(FAKE_MAILBOX.email, third.saved.messageId);
+    const again = await mail.saveDraft(accountId, {
+      ...request,
+      draftId: third.saved.draftId,
+      savedCopyId: third.saved.messageId,
+      attachments: [],
+    });
+    expect(again).toMatchObject({
+      kind: "saved",
+      saved: { note: "removed_elsewhere", oldCopy: "none" },
+    });
+    // With files kept from it: refused, the saved copy named.
+    expect(
+      await mail.saveDraft(accountId, {
+        ...request,
+        savedCopyId: third.saved.messageId,
+        keptAttachments: [0],
+        attachments: [],
+      }),
+    ).toMatchObject({
+      kind: "invalid",
+      fields: [
+        { field: "savedCopyId", code: "not_found" },
+        { field: "keptAttachments[0]", code: "kept_file_missing" },
+      ],
+    });
+    // The copy in Sent failed: the draft stays, tagged in the Drafts list.
+    if (again.kind !== "saved") throw new Error(again.kind);
+    fake.sentCopyMode = "failed";
+    expect(
+      await mail.send(accountId, {
+        ...send,
+        idempotencyKey: "kept-here",
+        draft: {
+          messageId: again.saved.messageId,
+          draftId: again.saved.draftId,
+          keptAttachments: [],
+        },
+      }),
+    ).toMatchObject({ kind: "sent", sentCopy: { status: "failed", draftRemoval: "kept_here" } });
+    const tagged = (await mail.conversations(drafts, { offset: 0, limit: 50 })).items.find(
+      (c) => c.draft?.messageId === again.saved.messageId,
+    );
+    expect(tagged?.draft?.sent).toBe("kept_here");
+    // A folder with another special use is refused; a plain one can be chosen.
+    const folders = await mail.folders(accountId);
+    const sentFolder = folders.find((f) => f.role === "sent")?.id ?? "";
+    await expect(
+      mail.setDraftsFolder(accountId, { action: "choose", folderId: sentFolder }),
+    ).rejects.toBeInstanceOf(FieldsError);
+    const notes = folders.find((f) => (f.role ?? null) === null)?.id ?? "";
+    expect(
+      await mail.setDraftsFolder(accountId, { action: "choose", folderId: notes }),
+    ).toMatchObject({ chosen: true, folder: { id: notes } });
     expectContract(fake);
   });
 

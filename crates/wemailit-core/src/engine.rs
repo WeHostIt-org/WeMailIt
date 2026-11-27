@@ -64,14 +64,19 @@ mod calendar_write;
 mod contacts;
 mod contacts_write;
 mod dav;
+mod drafts;
+pub use drafts::{
+    DraftNote, DraftRemoval, DraftSaved, DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft,
+    OpenedLink, OpenedLinkKind, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
+};
 
 use crate::model::{
     Account, AccountId, AccountSyncReport, ActionReport, ActionSelection, AttachmentContent,
     CalendarEventId, Conversation, ConversationId, ConversationPage, DavCollectionId, DavItemId,
-    EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
-    HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId, MessageSummary,
-    MoveTarget, Paging, RecordedSyncOutcome, SearchPage, SearchQuery, SendReport, SentCopy,
-    SyncOutcome, FORWARDED_KEYWORD,
+    DraftSentState, EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole,
+    FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
+    MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, SearchPage, SearchQuery, SendReport,
+    SentCopy, SyncOutcome, FORWARDED_KEYWORD,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -1025,13 +1030,28 @@ pub struct SendOutcome {
 #[derive(Debug)]
 pub struct SentCopyHandle {
     rx: oneshot::Receiver<SentCopy>,
+    /// With a send that continued a saved draft: what became of the draft.
+    draft: Option<oneshot::Receiver<DraftRemoval>>,
 }
 
 impl SentCopyHandle {
     fn ready(copy: SentCopy) -> Self {
         let (tx, rx) = oneshot::channel();
         let _ = tx.send(copy);
-        Self { rx }
+        Self { rx, draft: None }
+    }
+
+    /// Splits off what becomes of the draft the message was written in
+    /// ([`Draft::saved_copy`]): `None` when it continued none (or the send
+    /// was replayed). It is decided after the Sent copy.
+    pub fn into_parts(self) -> (Self, Option<DraftRemovalHandle>) {
+        (
+            Self {
+                rx: self.rx,
+                draft: None,
+            },
+            self.draft.map(|rx| DraftRemovalHandle { rx }),
+        )
     }
 
     /// Waits for the save to finish. Never an error: a failure is
@@ -1043,6 +1063,21 @@ impl SentCopyHandle {
                 "WeMailIt stopped before the Sent copy was saved.",
             ),
         })
+    }
+}
+
+/// What becomes of the draft a sent message was written in
+/// ([`SentCopyHandle::into_parts`]).
+#[derive(Debug)]
+pub struct DraftRemovalHandle {
+    rx: oneshot::Receiver<DraftRemoval>,
+}
+
+impl DraftRemovalHandle {
+    /// Waits for it. A draft whose fate is not known (WeMailIt stopped)
+    /// reads as [`DraftRemoval::Removing`]: the next sync goes on with it.
+    pub async fn outcome(self) -> DraftRemoval {
+        self.rx.await.unwrap_or(DraftRemoval::Removing)
     }
 }
 
@@ -1608,6 +1643,9 @@ struct Inner {
     checks: Mutex<RateLimiter>,
     /// Idempotency keys whose send runs in this process.
     sends_in_flight: Mutex<HashSet<(AccountId, String)>>,
+    /// Drafts being saved, and when large ones were last saved
+    /// ([`drafts`]).
+    drafts: drafts::DraftState,
     /// Syncs that changed stored mail, per account ([`OwnerHandle::change_marker`]).
     changes: Mutex<HashMap<AccountId, u64>>,
     /// Load Images: the picture fetcher, the loads kept per owner and
@@ -1931,10 +1969,23 @@ fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
             reason: "the original's attachments can only be sent along with a forward".into(),
         });
     }
+    if !draft.kept_attachments.is_empty() && draft.saved_copy.is_none() {
+        return Err(Error::InvalidDraft {
+            field: "kept_attachments",
+            reason: "files can only be kept from a saved copy of the draft".into(),
+        });
+    }
+    if !crate::compose::duplicate_places(&draft.kept_attachments).is_empty() {
+        return Err(Error::InvalidDraft {
+            field: "kept_attachments",
+            reason: "a file of the saved draft is listed twice".into(),
+        });
+    }
     let count = draft
         .attachments
         .len()
-        .saturating_add(draft.forward_attachments.len());
+        .saturating_add(draft.forward_attachments.len())
+        .saturating_add(draft.kept_attachments.len());
     if count > limits.max_attachments {
         return Err(Error::InvalidDraft {
             field: "attachments",
@@ -2167,6 +2218,7 @@ impl Engine {
                 verify_connections,
                 checks,
                 sends_in_flight: Mutex::new(HashSet::new()),
+                drafts: drafts::DraftState::default(),
                 changes: Mutex::new(HashMap::new()),
                 pictures: Arc::new(pictures),
                 kept_loads: crate::remote_images::KeptLoads::default(),
@@ -3891,6 +3943,10 @@ impl Scope {
             .read(move |s| s.folders(&owner, account_id))
             .await?;
 
+        // Draft removals still to be done (after a send or a save whose
+        // removal failed), each checked again, before the folders are read:
+        // the sync then shows the result.
+        self.retire_pending(&mut session, account_id).await;
         let mut report = AccountSyncReport {
             account_id,
             folders: Vec::new(),
@@ -4005,19 +4061,23 @@ impl Scope {
         folder: FolderId,
         paging: Paging,
     ) -> Result<ConversationPage> {
+        let owner = self.owner.clone();
+        let info = self
+            .db()
+            .read(move |s| s.folder(&owner, folder))
+            .await?
+            .ok_or_else(|| folder_not_found(folder))?;
         if self.imap_only.is_some() {
-            let owner = self.owner.clone();
-            let info = self
-                .db()
-                .read(move |s| s.folder(&owner, folder))
-                .await?
-                .ok_or_else(|| folder_not_found(folder))?;
             self.check_visible(info.account_id, folder_not_found(folder))
                 .await?;
         }
+        let drafts = self
+            .find_drafts_folder(info.account_id)
+            .await?
+            .is_some_and(|d| d.folder.id == folder);
         let owner = self.owner.clone();
         self.db()
-            .read(move |s| s.conversations_in_folder(&owner, folder, paging))
+            .read(move |s| s.conversations_listing(&owner, folder, paging, drafts))
             .await?
             .ok_or_else(|| folder_not_found(folder))
     }
@@ -4666,6 +4726,7 @@ impl Scope {
             })
             .collect();
         let link = draft.link;
+        let saved_copy = draft.saved_copy;
         let result = Box::pin(self.submit(access, draft, calendar)).await;
         if let Some(key) = &key {
             self.record_send(account_id, key, &result).await;
@@ -4694,6 +4755,13 @@ impl Scope {
         // at once that the message went out. The copy's outcome is recorded and
         // handed on as soon as it is decided, while the mark goes on.
         let (tx, rx) = oneshot::channel();
+        let (draft_tx, draft_rx) = match saved_copy {
+            Some(_) => {
+                let (t, r) = oneshot::channel::<DraftRemoval>();
+                (Some(t), Some(r))
+            }
+            None => (None, None),
+        };
         let scope = self.clone();
         tokio::spawn(async move {
             let (copy_tx, copy_rx) = oneshot::channel::<SentCopy>();
@@ -4704,14 +4772,28 @@ impl Scope {
                 }
                 let _ = tx.send(copy);
             };
-            let save = Box::pin(scope.save_to_sent(account_id, &composed, link, |copy| {
-                let _ = copy_tx.send(copy);
-            }));
+            let save = Box::pin(scope.save_to_sent(
+                account_id,
+                &composed,
+                link,
+                saved_copy,
+                |copy| {
+                    let _ = copy_tx.send(copy);
+                },
+                |removal| {
+                    if let Some(t) = draft_tx {
+                        let _ = t.send(removal);
+                    }
+                },
+            ));
             tokio::join!(save, report);
         });
         Ok(SendOutcome {
             report,
-            sent_copy: SentCopyHandle { rx },
+            sent_copy: SentCopyHandle {
+                rx,
+                draft: draft_rx,
+            },
             replayed: false,
         })
     }
@@ -4880,6 +4962,24 @@ impl Scope {
         let account_id = account.id;
         let threading = self.threading_for(account_id, draft.link).await?;
         let mut draft = draft;
+        if let Some(copy) = draft.saved_copy {
+            // The saved draft must be this owner's, in a Drafts folder: any
+            // other id reads like a missing one, and nothing is sent.
+            let kept = std::mem::take(&mut draft.kept_attachments);
+            let room = self
+                .inner()
+                .limits
+                .max_draft_size
+                .saturating_sub(draft_size(&draft));
+            let draft_id = draft.saved_draft_id.take();
+            let files = self
+                .sent_draft_files(copy, draft_id.as_deref(), kept, room)
+                .await?;
+            let mut all = files;
+            all.append(&mut draft.attachments);
+            draft.attachments = all;
+            check_draft(&draft, &self.inner().limits)?;
+        }
         if !draft.forward_attachments.is_empty() {
             // `threading_for` found the original in this account; `check_draft`
             // allowed forwarded attachments only with a forward.
@@ -5020,7 +5120,9 @@ impl Scope {
         account_id: AccountId,
         composed: &Composed,
         link: Option<DraftLink>,
+        saved_copy: Option<MessageId>,
         done: impl FnOnce(SentCopy),
+        draft_done: impl FnOnce(DraftRemoval) + Send,
     ) {
         let failed = |err: &Error| {
             tracing::warn!(
@@ -5035,7 +5137,10 @@ impl Scope {
         };
         let access = match self.access(account_id, Access::SyncWait).await {
             Ok(access) => access,
-            Err(err) => return done(failed(&err)),
+            Err(err) => {
+                done(failed(&err));
+                return self.keep_sent_draft(saved_copy, draft_done).await;
+            }
         };
         let account = &access.account;
         let saved = access
@@ -5045,21 +5150,61 @@ impl Scope {
                 Ok((copy, session))
             })))
             .await;
-        let (copy, session) = match saved {
+        let (copy, mut session) = match saved {
             Ok((copy, session)) => (copy.unwrap_or_else(|err| failed(&err)), session),
             Err(err) => {
                 drop(access);
-                return done(failed(&err));
+                done(failed(&err));
+                return self.keep_sent_draft(saved_copy, draft_done).await;
             }
         };
-        let Some(link) = link else {
+        // The draft the message came from goes only now that the Sent copy
+        // is saved; without a Sent copy it stays.
+        let sent_saved = matches!(copy, SentCopy::Saved { .. });
+        let retire = saved_copy.filter(|_| sent_saved);
+        if link.is_none() && retire.is_none() {
             // Nothing to mark: the lock is free again before the outcome is
             // known, so a sync asked for right after it is not refused.
             session.logout().await;
             drop(access);
-            return done(copy);
-        };
+            done(copy);
+            return self.keep_sent_draft(saved_copy, draft_done).await;
+        }
         done(copy);
+        if let Some(draft) = retire {
+            let limit = self.inner().limits.flag_action_timeout;
+            let retired = access
+                .interruptible(async {
+                    tokio::time::timeout(
+                        limit,
+                        self.retire_after_send(&mut session, account.id, draft),
+                    )
+                    .await
+                    .map_err(|_| timed_out())
+                })
+                .await;
+            let removal = if let Ok(removal) = retired {
+                removal
+            } else if self.removal_marked(draft).await {
+                tracing::warn!(
+                    owner = %self.owner,
+                    account = %account_id,
+                    "retiring the sent message's draft was cut off; tried again at the next sync"
+                );
+                self.mark_sent_draft(draft, DraftSentState::Removing).await;
+                DraftRemoval::Removing
+            } else {
+                // Cut off before it was marked: nothing removes it later.
+                DraftRemoval::NotRemoved
+            };
+            draft_done(removal);
+        } else {
+            self.keep_sent_draft(saved_copy, draft_done).await;
+        }
+        let Some(link) = link else {
+            session.logout().await;
+            return;
+        };
         let limit = self.inner().limits.flag_action_timeout;
         let marked = access
             .interruptible(async {
@@ -5080,6 +5225,19 @@ impl Scope {
                 error = %err,
                 "marking the original as answered or forwarded failed"
             );
+        }
+    }
+
+    /// Without a Sent copy the draft a message was written in stays, as the
+    /// person's copy of what was sent ("Sent · Kept Here").
+    async fn keep_sent_draft(
+        &self,
+        saved_copy: Option<MessageId>,
+        draft_done: impl FnOnce(DraftRemoval) + Send,
+    ) {
+        if let Some(copy) = saved_copy {
+            self.mark_sent_draft(copy, DraftSentState::KeptHere).await;
+            draft_done(DraftRemoval::KeptHere);
         }
     }
 
@@ -6376,6 +6534,67 @@ owner_operations! {
     /// was transmitted (or an earlier send with the key was interrupted); it may
     /// have been sent. Do not resend automatically.
     SendMessage => fn send_message(account: AccountId, draft: Draft, key: Option<IdempotencyKey>) -> SendOutcome;
+
+    /// The account's Drafts folder (see [`drafts`](self::drafts)): the one
+    /// chosen, else the one the server marks `\Drafts`, else one named
+    /// "Drafts". From the stored folder list; contacts no server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account (also another owner's),
+    /// [`ErrorCode::Internal`] if the store fails.
+    DraftsFolderOf => fn drafts_folder(account: AccountId) -> DraftsFolder;
+
+    /// What to do when the account has no Drafts folder: make one on the
+    /// server ([`DraftsFolderChoice::Create`]; nothing is made when there
+    /// already is one) or use a folder of the account
+    /// ([`DraftsFolderChoice::Choose`], remembered).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account or folder (also another
+    /// owner's, or another account's folder), [`ErrorCode::InvalidInput`] for
+    /// a folder that cannot hold drafts (Trash, Junk, virtual folders),
+    /// [`ErrorCode::Refused`] when the server does not make the folder,
+    /// [`ErrorCode::Busy`] while the account syncs, connection errors.
+    SetDraftsFolder => fn set_drafts_folder(account: AccountId, choice: DraftsFolderChoice) -> DraftsFolder;
+
+    /// Saves `draft` in the Drafts folder of `account` (see
+    /// [`drafts`](self::drafts)): the new copy first (IMAP `APPEND` with
+    /// `\Draft \Seen`), then the copy named by [`Draft::saved_copy`] is
+    /// replaced (`REPLACE`) or removed, only when it is this engine's own copy
+    /// of this draft. A copy of the draft changed elsewhere is kept, and this
+    /// one is saved as a new draft ([`DraftNote::NewerCopyElsewhere`]).
+    ///
+    /// `draft_id` is the id the last save returned (`None` for a new draft).
+    /// No recipient is needed; the sending limits apply, and a draft over
+    /// [`LARGE_DRAFT`] is saved automatically at most every
+    /// [`LARGE_DRAFT_INTERVAL`] (`manual`: the person asked, at most every
+    /// [`MANUAL_LARGE_DRAFT_INTERVAL`]). The original's files of a forward ([`Draft::forward_attachments`]) are
+    /// copied into the draft at its first save; files of the saved copy are
+    /// kept with [`Draft::kept_attachments`]. One save per draft at a time.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, saved copy or linked
+    /// message (also another owner's, or a saved copy outside a Drafts
+    /// folder), [`ErrorCode::InvalidInput`], [`ErrorCode::TooLarge`],
+    /// [`ErrorCode::Refused`] with field [`crate::DRAFTS_FOLDER_FIELD`] when
+    /// the account has no Drafts folder (or for a read-only one),
+    /// [`ErrorCode::ServerRejected`] with field [`crate::MAILBOX_FULL_FIELD`]
+    /// when the mailbox is full, [`ErrorCode::Busy`] (being saved, saved too
+    /// recently, the account syncs), connection errors.
+    SaveDraft => fn save_draft(account: AccountId, draft_id: Option<String>, draft: Draft, manual: bool) -> DraftSaved;
+
+    /// A saved draft, read back for the composer: only a message in its
+    /// account's Drafts folder. Downloads it once if it is not stored.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown message, another owner's, or one
+    /// that is not in a Drafts folder; [`ErrorCode::TooLarge`] for a draft
+    /// larger than WeMailIt downloads; connection errors.
+    OpenDraft => fn open_draft(message: MessageId) -> OpenedDraft;
 
     /// Whether [`OwnerHandle::send_message`] with `key` from `account` would
     /// answer from an earlier send with that key (its report, `Busy` while it
