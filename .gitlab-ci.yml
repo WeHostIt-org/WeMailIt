@@ -186,9 +186,21 @@ rust:linux-containment:
 # `test-support` feature, which trusts test certificates). The marker string is
 # defined only by test-support code (wemailit_core::TEST_SUPPORT); the server
 # also refuses to start if it is present.
+#
+# This job asks which code is in the release build, not how fast it runs, so
+# it builds the release profile without link-time optimisation and with little
+# optimisation: the fully optimised build of wemailit-server (one codegen
+# unit, thin LTO) needed more memory and time than the runner has; it was
+# killed once and ran past an hour without output once. Less optimisation
+# removes less code, so the check is no weaker. The image build (Dockerfile)
+# still makes the fully optimised binary.
 rust:release-has-no-test-code:
   extends: .rust
   stage: test
+  variables:
+    CARGO_PROFILE_RELEASE_LTO: "off"
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
   script:
     - cargo build --release --locked -p wemailit-server
     - test -f target/release/wemailit-server
