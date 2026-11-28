@@ -105,11 +105,15 @@ release:plan:
     CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
     CARGO_TERM_COLOR: always
     # A build from nothing (new Cargo.lock, expired cache) once ran past the
-    # job's time limit. Incremental data and full debug info only make a CI
-    # build larger and slower; line tables keep file:line in panics.
+    # job's time limit, and the compiler was once killed for memory (SIGKILL)
+    # while building wemailit-core's tests with full debug info. Debug info and
+    # incremental data only make a CI build larger and slower; a failing test
+    # still names its file and line without them. Two compilers at once keep
+    # the largest crate from sharing the runner's memory with many others.
     CARGO_INCREMENTAL: "0"
-    CARGO_PROFILE_DEV_DEBUG: line-tables-only
-    CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
+    CARGO_BUILD_JOBS: "2"
   # Up to the runner's own maximum; a warm build needs a fraction of this.
   timeout: 2h
   cache:
