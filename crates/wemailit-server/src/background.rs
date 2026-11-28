@@ -87,6 +87,7 @@ use wemailit_core::background::{
 };
 use wemailit_core::calendar::CalendarBackground;
 use wemailit_core::contacts::ContactsBackground;
+use wemailit_core::watch::{WatchControl, Watched};
 use wemailit_core::{AccountId, AuthDetail, ErrorCode as MailCode};
 
 use crate::api::mail::{MailAccess, MailScope, SharedSyncResult};
@@ -99,6 +100,11 @@ pub const ACTIVE_WINDOW_SECONDS: i64 = 30 * 60;
 
 /// How often a running background sync checks that it is still allowed.
 pub const AUTH_RECHECK: Duration = Duration::from_secs(15);
+
+/// The longest an Inbox watcher whose person's access ended may take to end
+/// cleanly (`DONE`, then `LOGOUT`, each bounded by
+/// [`wemailit_core::watch::WATCH_STOP_WAIT`]) before it is dropped.
+const WATCH_END_WAIT: Duration = Duration::from_secs(12);
 
 /// The default of `WEMAILIT_BACKGROUND_SYNC_MINUTES`.
 pub const DEFAULT_MINUTES: u32 = 5;
@@ -127,6 +133,9 @@ impl BackgroundOptions {
         let mut schedule =
             BackgroundSyncConfig::every(Duration::from_secs(u64::from(minutes) * 60));
         schedule.max_parallel = (limits.max_connections / 4).max(1);
+        // One Inbox watcher per account, as many as the engine has watcher
+        // connections for.
+        schedule.max_watchers = limits.max_watchers;
         Some(Self {
             schedule,
             active_window: ACTIVE_WINDOW_SECONDS,
@@ -402,73 +411,13 @@ impl BackgroundHost for ServerHost {
     }
 
     async fn sync(&self, key: Key) -> Attempt {
-        // Checked again now: the person may have signed out since the list.
-        let people = match active_people(&self.state, self.active_window, Some(key.user)).await {
-            Ok(people) => people,
-            Err(err) => {
-                tracing::warn!(error = %err, "background sync: cannot read the active sessions");
-                return Attempt::Failed;
-            }
+        let (mail, started) = match self.open(key).await {
+            Ok(opened) => opened,
+            Err(attempt) => return attempt,
         };
-        let Some((person, reach)) = people.into_iter().next() else {
-            return Attempt::Skipped;
-        };
-        let Ok(owner) = crate::mail::owner_of(&person.public_id) else {
-            return Attempt::Skipped;
-        };
-        // Checked again too: they may have chosen "Only When I Press Sync".
-        match choice_of(&self.state, person.id).await {
-            Ok(SyncChoice::Manual) => return Attempt::Skipped,
-            Ok(_) => {}
-            Err(err) => {
-                tracing::warn!(error = %err, "background sync: cannot read a person's choice");
-                return Attempt::Busy;
-            }
-        }
-        let Ok(accounts) = self
-            .state
-            .engine()
-            .for_owner(owner.clone())
-            .accounts()
-            .await
-        else {
-            return Attempt::Failed;
-        };
-        let Some(account) = accounts.into_iter().find(|a| a.id == key.account) else {
-            return Attempt::Skipped;
-        };
-        let imap = account.config.imap.fingerprint();
-        let Some(scope) = reach.scope_for(&imap) else {
-            return Attempt::Skipped;
-        };
-        let owner_text = owner.as_str().to_owned();
-        let versions = match secret_versions(&self.state, &owner_text).await {
-            Ok(v) => v,
-            Err(err) => {
-                tracing::warn!(error = %err, "background sync: cannot read stored passwords");
-                return Attempt::Failed;
-            }
-        };
-        let Some(version) = versions
-            .iter()
-            .find(|(a, _)| *a == key.account.0)
-            .map(|(_, v)| *v)
-        else {
-            return Attempt::Skipped;
-        };
-        let now = self.state.clock().now();
-        let Ok(mail) = MailAccess::new(&self.state, &person, &scope, versions, now, None, None)
-        else {
-            return Attempt::Skipped;
-        };
+        let version = started.version;
         let Some(slot) = mail.begin_background_sync(key.account) else {
             return Attempt::Busy;
-        };
-        let started = Started {
-            key,
-            owner: owner_text,
-            imap,
-            version,
         };
         let work = async {
             tokio::select! {
@@ -500,9 +449,129 @@ impl BackgroundHost for ServerHost {
         }
         attempt
     }
+
+    /// The account's Inbox watched with IMAP IDLE
+    /// ([`wemailit_core::watch`]), under the same checks as a sync: checked
+    /// when it starts and again every `auth_recheck` while it runs (ended
+    /// cleanly when no longer allowed). A refused password is recorded as for
+    /// a background sync (`mail.background_password_refused`).
+    async fn watch(&self, key: Key, control: WatchControl) -> Watched {
+        let (mail, started) = match self.open(key).await {
+            Ok(opened) => opened,
+            Err(attempt) => {
+                return match attempt {
+                    Attempt::Busy => Watched::Busy,
+                    Attempt::Failed => Watched::Failed,
+                    _ => Watched::Skipped,
+                }
+            }
+        };
+        let (control, stopper) = control.with_stopper();
+        let watch = mail.mail().watch_inbox(key.account, control);
+        tokio::pin!(watch);
+        let (result, allowed) = tokio::select! {
+            result = &mut watch => (result, true),
+            () = self.until_not_allowed(&started) => {
+                // Ended cleanly (`DONE`, `LOGOUT`, each bounded), and dropped
+                // if it takes longer than those: the access has ended.
+                stopper.stop();
+                match tokio::time::timeout(WATCH_END_WAIT, &mut watch).await {
+                    Ok(result) => (result, false),
+                    Err(_) => return Watched::Skipped,
+                }
+            }
+        };
+        if let Err(e) = &result {
+            // Also when it ended because the access ended: a refusal that
+            // came at the same time is recorded, not lost.
+            if e.code == MailCode::AuthenticationFailed
+                && e.auth != Some(AuthDetail::NoSavedPassword)
+            {
+                mail.background_password_refused(key.account, e).await;
+                return Watched::PasswordRefused;
+            }
+        }
+        if allowed {
+            Watched::of(&result)
+        } else {
+            Watched::Skipped
+        }
+    }
 }
 
 impl ServerHost {
+    /// The checks before a background sync or watcher of `key`: the person
+    /// is active with a session that reaches the account (checked again now:
+    /// they may have signed out since the list), has not chosen "Only When I
+    /// Press Sync", and the account has a stored password. The person's mail
+    /// access and what it started with, or how the attempt went.
+    async fn open(&self, key: Key) -> Result<(MailAccess, Started), Attempt> {
+        let people = match active_people(&self.state, self.active_window, Some(key.user)).await {
+            Ok(people) => people,
+            Err(err) => {
+                tracing::warn!(error = %err, "background sync: cannot read the active sessions");
+                return Err(Attempt::Failed);
+            }
+        };
+        let Some((person, reach)) = people.into_iter().next() else {
+            return Err(Attempt::Skipped);
+        };
+        let Ok(owner) = crate::mail::owner_of(&person.public_id) else {
+            return Err(Attempt::Skipped);
+        };
+        // Checked again too: they may have chosen "Only When I Press Sync".
+        match choice_of(&self.state, person.id).await {
+            Ok(SyncChoice::Manual) => return Err(Attempt::Skipped),
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(error = %err, "background sync: cannot read a person's choice");
+                return Err(Attempt::Busy);
+            }
+        }
+        let Ok(accounts) = self
+            .state
+            .engine()
+            .for_owner(owner.clone())
+            .accounts()
+            .await
+        else {
+            return Err(Attempt::Failed);
+        };
+        let Some(account) = accounts.into_iter().find(|a| a.id == key.account) else {
+            return Err(Attempt::Skipped);
+        };
+        let imap = account.config.imap.fingerprint();
+        let Some(scope) = reach.scope_for(&imap) else {
+            return Err(Attempt::Skipped);
+        };
+        let owner_text = owner.as_str().to_owned();
+        let versions = match secret_versions(&self.state, &owner_text).await {
+            Ok(v) => v,
+            Err(err) => {
+                tracing::warn!(error = %err, "background sync: cannot read stored passwords");
+                return Err(Attempt::Failed);
+            }
+        };
+        let Some(version) = versions
+            .iter()
+            .find(|(a, _)| *a == key.account.0)
+            .map(|(_, v)| *v)
+        else {
+            return Err(Attempt::Skipped);
+        };
+        let now = self.state.clock().now();
+        let Ok(mail) = MailAccess::new(&self.state, &person, &scope, versions, now, None, None)
+        else {
+            return Err(Attempt::Skipped);
+        };
+        let started = Started {
+            key,
+            owner: owner_text,
+            imap,
+            version,
+        };
+        Ok((mail, started))
+    }
     /// The contacts sync of the account `started` synced the mail of, in the
     /// person's sync slot taken again: skipped when a Sync was pressed
     /// meanwhile (the slot is taken or a press waits), ended when one is

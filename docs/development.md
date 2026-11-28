@@ -2833,6 +2833,33 @@ Nothing here was tried against Mailcow's Dovecot; the fake IMAP server stands in
   superseded copies stay in Drafts, are hidden from the list, and are never a conflict;
   check that over many saves, and that a sync keeps them hidden.
 
+Inbox watching (IMAP IDLE) was also tried only against the fake server:
+
+- That Mailcow's Dovecot offers `IDLE` in the capabilities after login (expected), and
+  which untagged lines it sends during IDLE for new mail (`EXISTS`, `RECENT`), an
+  expunge (`EXPUNGE`, or `VANISHED` with QRESYNC enabled: the watcher does not enable
+  it), and a flag change from another client (`FETCH`), and how soon.
+- Dovecot's own IDLE keep-alive (`* OK Still here` every couple of minutes,
+  `imap_idle_notify_interval`) and its limit on an idle connection: the 25-minute
+  renewal must come before it; check a watcher left alone for an hour. With the
+  keep-alive the 4-minute silence limit (`IDLE_SILENCE`) never fires; without it the
+  watcher renews every 4 minutes (one `DONE`/`IDLE` round trip, no new sign-in).
+- Whether Dovecot ever ends an IDLE by itself with a tagged `OK` (handled: idled
+  again; more than 3 such ends in a row, each within a minute, fail the watcher).
+- `mail_max_userip_connections` (Mailcow: 20 per user and IP): one watcher per account
+  plus syncs, Sieve and other clients from the same address (a WeMailIt server behind
+  one IP with many people on one mailbox) must stay under it.
+- That fail2ban / Mailcow's netfilter never sees repeated logins from watchers: one
+  sign-in per watcher start, 30 s × 2ⁿ⁻¹ apart after drops of a watcher that was
+  idling, none after a refused password, and none before the next sync that works
+  after any other answer to the sign-in or a time-out. Check across a Dovecot restart
+  (every watcher drops and comes back).
+- That `DONE` and `LOGOUT` on shutdown and sign-out, and the dropped connection on
+  account removal, leave no connection open on the server (`doveadm who`).
+- How often WeMailIt's own changes (marking read, moving) cost an extra sync 30 s
+  later in daily use (`mail watcher reported a change` and `background sync` at
+  `debug`).
+
 ### Mail Actions
 
 `OwnerHandle` operations that change mail (`engine/actions.rs`; the SQL is in
@@ -2980,6 +3007,12 @@ server's `mail_secrets` table and the desktop app's Windows Credential Manager s
 | UIDs per `UID SEARCH` | 5 000 000 (`MAX_SEARCH_RESULTS`) | `imap/session.rs` |
 | Header-field bytes parsed per new message | 256 KiB (`MAX_HEADER_FIELDS_BYTES`) | `sync.rs` |
 | `References` kept per message | first + last 50 (`MAX_REFERENCES`); `In-Reply-To`: 10; Message-ID header input parsed: 64 KiB (`MAX_MESSAGE_ID_INPUT`) | `thread.rs` |
+| Inbox watcher (IDLE) connection | 64 KiB per response (its line and literals together); 1 MiB and 10 000 responses per command and per `IDLE` round (`Limits::WATCH`); more closes the connection | `imap/conn.rs` |
+| `IDLE` renewed (`DONE` and `IDLE` again) | every 25 min (`IDLE_REARM`, under the 29-minute server limit of RFC 2177), and after 4 min without a line from the server (`IDLE_SILENCE`) | `watch.rs` |
+| `IDLE` ended by the server itself (tagged `OK`) | idled again; more than 3 in a row (`IDLE_QUICK_ENDS`) each sooner than 1 min (`IDLE_QUICK_END`) fail the watcher | `watch.rs` |
+| Watcher set-up (connect, login, `EXAMINE INBOX`) / `+` to `IDLE` / `DONE` answered / `LOGOUT` | 2 min (`WATCH_SETUP_TIMEOUT`) / 30 s (`WATCH_IDLE_START`) / 5 s / 5 s (`WATCH_STOP_WAIT`) | `watch.rs` |
+| Server host's wait for a watcher whose person's access ended | 12 s (`WATCH_END_WAIT`), then dropped | `wemailit-server/src/background.rs` |
+| Change reports queued per watcher | 1 (coalesced; the queue holds `2 × max_watchers`) | `background.rs` |
 
 Configurable limits (`EngineLimits`, checked by `Engine::open`):
 
@@ -2999,6 +3032,7 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_accounts_per_owner` | 20 | `add_account` beyond it is `busy`, before any connection. |
 | `max_messages_per_account` | 250 000 | Messages stored per account. Sync stores the oldest new messages first (UID order) and stops at the cap (`FolderSyncReport::quota_reached`, `partial`); `UIDNEXT` stays at the first message not stored. A cap rather than a first-sync window, because a window would break the count-based expunge check, the empty-search safety check and the full-flag ranges, which all assume every UID below `UIDNEXT` is stored. |
 | `max_connections` / `max_connections_per_owner` | 64 / 4 | Mail-server connections (IMAP and SMTP) open at once, engine-wide and per owner. |
+| `max_watchers` / `max_watchers_per_owner` | 64 / 8 (`MAX_WATCHERS`, `MAX_WATCHERS_PER_OWNER`; each 1 to `MAX_CONCURRENCY`, per owner at most `max_watchers`) | Inbox watchers (IDLE connections) open at once, engine-wide and per owner, a pool separate from `max_connections` so a watcher never takes a sync's slot. No waiting: one more is `busy` at once (the background loop tries again after 5 minutes). The background loop also starts at most `BackgroundSyncConfig::max_watchers` (the server sets it to this). |
 | `max_verify_connections` | 8 | Connections for `verify_login` (Mailbox Login checks), a pool separate from `max_connections`, so checks and syncs cannot starve each other. |
 | `connection_wait` | 10 s | How long an operation waits for a connection slot before `busy`. |
 | `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
@@ -3151,6 +3185,114 @@ each host only says which accounts take part and how one is synced.
   It returns `Busy`; what it synced is kept, and the remembered display outcomes are
   not dropped (only a sync that ran to its end drops them). It is in
   `owner_operations!`, so the cross-owner test covers it.
+- **Inbox watching (IMAP IDLE).** `watch.rs` holds the rules and numbers,
+  `engine/inbox_watch.rs` the engine side, `Session::idle` the protocol. Each
+  candidate the loop may sync (ready, not parked, not missing) gets one watcher,
+  a task in a second `JoinSet` running `BackgroundHost::watch(key, WatchControl)`
+  (default: `Watched::NotOffered`, so a host without it watches nothing). The planner
+  (`Watches<K>`, pure like `Schedule`) starts a watcher only once a sync of the
+  account (background, or pressed: `ManualSyncs::synced`) worked with the credential
+  token the watcher would start with (`Watches::synced`), at most
+  `BackgroundSyncConfig::max_watchers` (default `MAX_WATCHERS`, 64; 0 turns watching
+  off), and stops those whose account left, was parked, turned not ready or got
+  another credential, by its `WatchStopper` (dropping it stops too). The hosts'
+  `watch` runs `OwnerHandle::watch_inbox(account, control)` after the same checks as
+  a background sync (the server: `ServerHost::open`, still allowed, Mail Server
+  trusted; it stops the watcher when the person's background sync ends,
+  `until_not_allowed`, waits at most `WATCH_END_WAIT`, 12 s, for it to end and still
+  records a refusal that came meanwhile; the desktop: nothing for **Only When I Press
+  Sync**, the password epoch kept). `watch_inbox` returns `Stopped` at once if it was
+  stopped before it started, connects only when the account's last sync saw `IDLE` in
+  the capabilities (`idle_offered`, kept in memory, forgotten on removal and on new
+  servers), listens to the gate's `settings` counter before it reads the account (a
+  server change saved meanwhile is never missed), takes a slot of its own limiter
+  (`max_watchers` / `max_watchers_per_owner`, never waited for: `busy`), signs in
+  with the stored password, opens the Inbox with `EXAMINE` (read-only) and compares
+  what it reports with the store (`inbox_behind`: `UIDVALIDITY`, `UIDNEXT`, then
+  `HIGHESTMODSEQ` when both have one, else the message count): different means mail
+  came while no watcher was connected, and one change is reported. Then it loops on
+  `IDLE` with `Limits::WATCH`: an `EXISTS`, `EXPUNGE`, `VANISHED` or `FETCH` (also
+  before the `+` and before `DONE` completes) calls the control's `changed`; after
+  `IDLE_REARM` (25 minutes) or `IDLE_SILENCE` (4 minutes without a line) it sends
+  `DONE` (answered within 5 s, else the connection is cut: a dead connection is
+  noticed this way, with no TCP keep-alive needed) and `IDLE` again; a tagged `OK`
+  from the server ends that IDLE and it idles again (`IdleEnd::ServerEnded`; more
+  than `IDLE_QUICK_ENDS`, 3, in a row within `IDLE_QUICK_END`, 1 min, each fail it).
+  On the wire it sends only `STARTTLS` (when used), `CAPABILITY`, `LOGIN` or
+  `AUTHENTICATE PLAIN`, `EXAMINE INBOX` (with `(CONDSTORE)` when offered, which
+  enables CONDSTORE for that session only), `IDLE`, `DONE` and `LOGOUT`; never
+  `SELECT`, `STORE`, `EXPUNGE`, `APPEND`, `COPY` or `MOVE`. The stop is raced against
+  every step: while waiting for the `+` (at most `WATCH_IDLE_START`, 30 s) and in the
+  middle of a response it marks the connection unusable and drops it (no `DONE` on a
+  half-read stream); while idling it ends with `DONE` and `LOGOUT` (each at most
+  `WATCH_STOP_WAIT`) when stopped (`WatchEnd::Stopped`) and when the account's
+  password or servers change (the `settings` counter moves, bumped after the password
+  is stored or deleted: `WatchEnd::Restart`), and drops the connection at once when
+  the account is removed (`not_found`; the removal waits for it like for a sync, so
+  it never waits on the server, and the desktop's password lock is not held for
+  long). A server without `IDLE` (or one that drops it later) is
+  `WatchEnd::NotOffered`. A failure before IDLE was reached after the password was
+  sent (a sign-in answer that is neither OK nor a refusal, a time-out, `EXAMINE` or
+  `IDLE` refused) is `WatchEnd::AwaitSync` (logged at `debug` with its code only);
+  before the password was sent (connect, TLS) it is the error. **Own changes**: the
+  engine's own connections mark `Gate::activity` before and after every `UID STORE`,
+  `UID MOVE`, `UID COPY` and `UID EXPUNGE` (`Session::mark_changes_in`, set in
+  `connect_imap`), and every change report carries that time. **Changes**: the loop
+  coalesces reports per watcher (`Report`: one queued at most, so the channel of
+  `2 × max_watchers` is never full and one account's flood cannot push out
+  another's) and `Schedule::changed(key, now, own)` notes the change (`Entry::change`,
+  the latest) and makes the account due after `watch_debounce` (2 s), never sooner
+  than `watch_min_gap` (30 s) after its last sync (background, or pressed:
+  `manual_synced` sets `last_end` too) or after `own`; a parked, not-ready or failing
+  account keeps its wait. The noted change is cleared only by a background sync that
+  started after it and worked; until then every background sync that ends `Synced` or
+  `Busy`, and every pressed sync (`manual_synced`), makes the account due
+  `watch_min_gap` after it instead of a full interval, so a change during a pressed
+  sync, or one a background sync gave way on, is never lost. **Endings** (`Watched`):
+  `Failed` (a watcher that had been idling dropped, timed out, got a bad answer)
+  waits `watch_retry` (`WATCH_RETRY`, 30 s) × 2ⁿ⁻¹ ± jitter, at most `max_backoff`; a
+  watcher that ran `WATCH_HEALTHY` (5 min) resets the count; `Stopped` may start again
+  at once; `NotOffered`, `Restart`, `AwaitSync` and `PasswordRefused` wait for the
+  account's next sync that works (`Watches::synced`), so a watcher never signs in
+  more often than syncs do and never with an untried password; `Busy` and `Skipped`
+  wait `WATCH_BUSY_RETRY` (5 min); `PasswordRefused` also parks the account like a
+  refused background sync (`Schedule::refused_while_watching`; the server logs
+  `mail.background_password_refused`, the desktop shows Password Needed and keeps the
+  password). Stopping the loop stops every watcher and waits at most
+  `2 × WATCH_STOP_WAIT` before dropping the rest. The server's
+  `stop_background_sync_of` (sign-out, a Mail Account sign-in with a new password)
+  also refreshes the candidates at once (`ManualSyncs::refresh`; asks while one is
+  queued join it), so the watcher ends without waiting for the next refresh; a
+  Settings → Mail change ends it at the next refresh (60 s on the server, 15 s on the
+  desktop), like it applies to background syncs. The over-nested-response warning
+  (`parse_response`) is logged at most once a minute per process, else at `debug`.
+- **Tests.** `watch_tests.rs` checks the planner (cap, start and stop, only after a
+  sync with the credential, `Stopped` again at once and `Restart` / `AwaitSync` after
+  a sync, backoff and its reset, not offered and refused), the schedule (debounce,
+  gap, backoff kept; a change during a pressed sync, one a background sync gave way
+  on and one before a failure never lost; WeMailIt's own change and a pressed sync
+  holding the next sync off by the gap) and the loop on paused time with a fake host
+  (a change runs a sync, an account out of background sync gets no watcher, a refresh
+  stops one at once and a burst of refreshes reads once, `max_watchers` 0, a refused
+  password parks without retrying until a new credential, a dropped watcher's backoff,
+  not offered until the next sync, 10 000 reports of one account never pushing out
+  another's, a new credential watched only after a sync with it, shutdown ends it).
+  `watch_engine_tests.rs` runs `watch_inbox` against the fake IMAP server
+  (`FakeConfig::idle`, `push_idle`, `drop_idle`, `idle_end_self`, `login_reply`):
+  changes reported and only read-only commands sent, no `IDLE` no connection, a stop
+  before the start, one sign-in for a refused password, `NO [UNAVAILABLE]` and `BAD`
+  waiting for a sync, a dropped connection, mail from before the first connection and
+  from during a reconnect reported on connecting (and nothing when synced), the own
+  change time in a report, a new password, new servers (`update_servers`) and a
+  removed password (`remove_password`) restarting, removal dropping the connection at
+  once without `DONE`, a server that keeps ending IDLE, the per-owner cap beside
+  syncs, the whole loop storing mail pushed during IDLE; and `Session::idle` over an
+  in-memory stream on paused time (renewal every 25 minutes; a silent server asked
+  again after 4 minutes and a dead one cut off 5 s later; a tagged `OK` ending IDLE
+  at once and a `NO` failing it, `BYE`, an oversized line, each asserting the error
+  and that it comes at once, with `DONE` answered; changes before the `+` and before
+  `DONE` completes; a stop while waiting for the `+` and in the middle of a response
+  sending nothing more; a `+` that never comes; an unanswered `DONE`).
 - **Tests.** `background_tests.rs` checks the schedule with exact instants (spread,
   jitter bounds, the backoff sequence and its reset, busy and skipped not counting,
   parking until the credential changes or the account turns ready again, parking

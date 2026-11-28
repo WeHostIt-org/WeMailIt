@@ -111,7 +111,7 @@ export interface SettingsFrame {
   owner: Person | undefined;
   /** After the sync choice changed: the next sync time is asked again. */
   onSyncSaved: () => void;
-  /** After Settings â†’ Calendar was saved: the calendar and the reminders read it again. */
+  /** After Settings → Calendar was saved: the calendar and the reminders read it again. */
   onCalendarSaved: () => void;
 }
 
@@ -321,7 +321,7 @@ export function AppShell({
   const [calendarOpened, setCalendarOpened] = useState(false);
   if (module === "calendar" && calendarClient && !calendarOpened) setCalendarOpened(true);
   const [calendarStatus, setCalendarStatus] = useState<CalendarStatusInfo | null>(null);
-  // Round two: a reminder's Open shows its event; Settings â†’ Calendar saved is read again.
+  // Round two: a reminder's Open shows its event; Settings → Calendar saved is read again.
   const [calendarShow, setCalendarShow] = useState<{
     eventId: string;
     occurrence: number;
@@ -469,7 +469,7 @@ export function AppShell({
   const switchModule = useEffectEvent((id: ModuleId) => {
     setModule(id);
   });
-  // Ctrl+1â€¦5 switch modules, Ctrl+K goes to search.
+  // Ctrl+1…5 switch modules, Ctrl+K goes to search.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Handled already, for example Ctrl+K (Insert Link) in the composer's text.
@@ -634,7 +634,7 @@ export function AppShell({
                           {kept.error !== null ? (
                             <p role="alert">Cannot load mail: {kept.error}</p>
                           ) : (
-                            <p role="status">Loading Mailâ€¦</p>
+                            <p role="status">Loading Mail…</p>
                           )}
                         </main>
                       )

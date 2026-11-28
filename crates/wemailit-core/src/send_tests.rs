@@ -1161,7 +1161,7 @@ fn forwarded_file_names_and_types_are_cleaned() {
     assert_eq!(forwarded_filename(Some("\u{7}"), pdf), "attachment");
     assert_eq!(forwarded_filename(None, pdf), "attachment");
     assert_eq!(
-        forwarded_filename(Some(&"ÃƒÂ©".repeat(300)), pdf)
+        forwarded_filename(Some(&"é".repeat(300)), pdf)
             .chars()
             .count(),
         crate::file_name::MAX_FILENAME_CHARS

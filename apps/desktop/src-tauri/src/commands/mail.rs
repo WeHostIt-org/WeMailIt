@@ -42,6 +42,7 @@ use wemailit_core::background::{
     CandidatesUnavailable, ManualSyncs, PressedSync, SharedResult, SyncChoice, SyncResult,
     SyncSlots,
 };
+use wemailit_core::watch::{WatchControl, Watched};
 use wemailit_core::{
     AccountId, ActionSelection, AuthDetail, ConversationId, DraftLink, Engine,
     ErrorCode as MailCode, FlagChange, FolderId, MessageId, MoveTarget, OwnerHandle, OwnerId,
@@ -1288,6 +1289,32 @@ impl BackgroundHost for DesktopSync {
             }
         }
         attempt
+    }
+
+    /// The account's Inbox watched with IMAP IDLE ([`wemailit_core::watch`]).
+    /// A refused password is recorded as for a background sync (Password
+    /// Needed, through [`MailHost::after_sync`]), so the account leaves
+    /// background sync until a new password is entered.
+    async fn watch(&self, account: AccountId, control: WatchControl) -> Watched {
+        let Some(host) = self.host() else {
+            return Watched::Skipped;
+        };
+        let Ok(mail) = host.mail() else {
+            return Watched::Skipped;
+        };
+        if host.sync_choice() == SyncChoice::Manual {
+            return Watched::Skipped;
+        }
+        let epoch = current_epoch(&host, account).await;
+        let result = mail.watch_inbox(account, control).await;
+        let watched = Watched::of(&result);
+        if watched == Watched::PasswordRefused {
+            if let Err(e) = &result {
+                host.after_sync(&mail, account, epoch, Err(e), SyncMode::Background)
+                    .await;
+            }
+        }
+        watched
     }
 }
 

@@ -1,4 +1,4 @@
-// Reminder notices and Settings â†’ Calendar: notices in the window, Snooze and Dismiss kept
+// Reminder notices and Settings → Calendar: notices in the window, Snooze and Dismiss kept
 // by WeMailIt, missed reminders, and the browser asked only at the person's own tick.
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -321,7 +321,7 @@ describe("reminder times", () => {
   });
 });
 
-describe("Settings â†’ Calendar", () => {
+describe("Settings → Calendar", () => {
   async function page(app: "web" | "desktop" = "web") {
     const fake = new FakeServer({ start: "signedOut" });
     await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);

@@ -1,9 +1,12 @@
 //! An authenticated IMAP session: connect (implicit TLS or STARTTLS), capabilities,
-//! login, `LIST`, `SELECT`, `UID SEARCH` and `UID FETCH`.
+//! login, `LIST`, `SELECT`, `UID SEARCH` and `UID FETCH`, and `IDLE` (RFC 2177)
+//! for inbox watching ([`Session::idle`]).
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::future::Future;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -17,8 +20,8 @@ use zeroize::Zeroizing;
 
 use super::conn::{
     append_uid_of, capability_strings, duplicate_uid, exceeds_nesting, parse_response,
-    top_level_uid, Command, Connection, CopyUid, Limits, Tagged, TaggedStatus, Untagged,
-    MAX_NESTING,
+    parse_tagged, top_level_uid, Command, Connection, CopyUid, Limits, Tagged, TaggedStatus,
+    Untagged, MAX_NESTING,
 };
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
@@ -30,6 +33,7 @@ use crate::secret::Secret;
 use crate::store::RemoteFolder;
 pub(crate) use crate::tls::Io;
 use crate::tls::TlsConfigCache;
+use crate::watch::Activity;
 
 /// Opens IMAP sessions. Holds the TLS configuration and the dialer that applies
 /// the [`ConnectPolicy`](crate::ConnectPolicy).
@@ -159,6 +163,9 @@ impl Connector {
             selected: false,
             unsolicited: Unsolicited::default(),
             permit: None,
+            activity: None,
+            idled: false,
+            idling: None,
         };
         match caps {
             Some(caps) => session.set_caps(caps),
@@ -431,6 +438,13 @@ pub(crate) struct Session {
     /// The connection's share of the engine's connection limits.
     #[allow(dead_code)] // held for its Drop
     permit: Option<ConnectionPermit>,
+    /// Where changing commands mark WeMailIt's own changes of the account's
+    /// mail ([`crate::watch::Activity`]).
+    activity: Option<Arc<Activity>>,
+    /// Whether an `IDLE` was accepted (`+`) on this connection.
+    idled: bool,
+    /// The tag of the `IDLE` that is on (no `DONE` sent yet).
+    idling: Option<String>,
 }
 
 impl std::fmt::Debug for Session {
@@ -582,6 +596,12 @@ impl Session {
     /// Keeps `permit` (a share of the connection limits) until the session ends.
     pub fn hold(&mut self, permit: ConnectionPermit) {
         self.permit = Some(permit);
+    }
+
+    /// Marks this connection's changing commands (`UID STORE`, `UID MOVE`,
+    /// `UID COPY`, `UID EXPUNGE`) in `activity`, before and after each.
+    pub fn mark_changes_in(&mut self, activity: Arc<Activity>) {
+        self.activity = Some(activity);
     }
 
     fn set_caps(&mut self, caps: Vec<String>) {
@@ -1269,6 +1289,11 @@ impl Session {
         let selected = self.selected;
         let unsolicited = &mut self.unsolicited;
         self.conn.set_limits(Limits::DEFAULT);
+        // Marked before (a watcher may hear of it before this connection
+        // has the completion) and after.
+        if let Some(activity) = &self.activity {
+            activity.note();
+        }
         let done = self
             .conn
             .run(cmd, literal_plus, &[], |u| match &u {
@@ -1290,7 +1315,11 @@ impl Session {
                 Untagged::Parsed(r) => Self::record_unsolicited(selected, unsolicited, r),
                 Untagged::Raw(_) => {}
             })
-            .await?;
+            .await;
+        if let Some(activity) = &self.activity {
+            activity.note();
+        }
+        let done = done?;
         if ambiguous {
             return Err(duplicate_uid());
         }
@@ -1303,9 +1332,225 @@ impl Session {
     }
 
     /// Ends the session politely. Errors are ignored: the connection is closed anyway.
+    /// A session still in `IDLE` (or whose connection is unusable) is only
+    /// dropped: `LOGOUT` is no answer to an `IDLE`.
     pub async fn logout(mut self) {
+        if self.idling.is_some() {
+            return;
+        }
         let _ = self.run(&Command::new("LOGOUT"), |_| {}).await;
     }
+
+    /// Bounds the server's responses for a session that only watches
+    /// ([`Limits::WATCH`]); for every following command.
+    pub fn limit_for_watching(&mut self) {
+        self.conn.set_limits(Limits::WATCH);
+    }
+
+    /// Whether the server accepted an `IDLE` on this connection (its `+`)
+    /// at least once.
+    pub fn has_idled(&self) -> bool {
+        self.idled
+    }
+
+    /// `IDLE` (RFC 2177) on the selected mailbox: until `times.until` or
+    /// `times.silence` without a line from the server (then `DONE`, waiting
+    /// at most `times.done_wait` for its completion, and
+    /// [`IdleEnd::Rearm`]), until the server ends it by itself with `OK`
+    /// ([`IdleEnd::ServerEnded`]), or until `stop` completes
+    /// ([`IdleEnd::Stopped`] with its output; the IDLE is then still on:
+    /// end it with [`Self::end_idle`], or drop the session). `changed` is
+    /// called for every change the server reports meanwhile (`EXISTS`,
+    /// `EXPUNGE`, `VANISHED`, `FETCH`), also before its `+` and before the
+    /// completion of `DONE`. `stop` is watched at every step: when it
+    /// completes while the server has not yet accepted `IDLE` (at most
+    /// `times.start_wait`), or in the middle of a response, the connection
+    /// is marked unusable instead (the stream position is unknown) and
+    /// [`IdleEnd::Stopped`] returned with no IDLE on. Sends nothing else: no
+    /// command that could change the mailbox.
+    ///
+    /// # Errors
+    ///
+    /// The server refused `IDLE` or failed it, said `BYE`, closed the
+    /// connection, sent too much, or did not accept `IDLE` or complete `DONE`
+    /// in time: the session is not usable for more IDLE then.
+    pub async fn idle<T>(
+        &mut self,
+        times: IdleTimes,
+        stop: impl Future<Output = T>,
+        changed: &mut (dyn FnMut() + Send),
+    ) -> Result<IdleEnd<T>> {
+        tokio::pin!(stop);
+        let mut saw = false;
+        let started = tokio::select! {
+            biased;
+            out = &mut stop => Err(out),
+            result = self.conn.idle_start(times.start_wait, |u| saw |= Self::is_change(&u)) => Ok(result),
+        };
+        let tag = match started {
+            Ok(result) => result?,
+            Err(out) => {
+                // Whether `IDLE` went out or its `+` was half read is not
+                // known: nothing more on this connection.
+                self.conn.mark_broken();
+                return Ok(IdleEnd::Stopped(out));
+            }
+        };
+        self.idled = true;
+        self.idling = Some(tag.clone());
+        if std::mem::take(&mut saw) {
+            changed();
+        }
+        let mut heard = tokio::time::Instant::now();
+        loop {
+            let wake = times.until.min(heard + times.silence);
+            let waited = tokio::select! {
+                biased;
+                out = &mut stop => Err(out),
+                ready = self.conn.idle_wait(wake) => Ok(ready),
+            };
+            match waited {
+                Err(out) => return Ok(IdleEnd::Stopped(out)),
+                Ok(ready) => {
+                    if !ready? {
+                        self.end_idle(times.done_wait, changed).await?;
+                        return Ok(IdleEnd::Rearm);
+                    }
+                }
+            }
+            // Something came: read it whole, unless the stop comes first.
+            let read = tokio::select! {
+                biased;
+                raw = self.conn.read_response() => Ok(raw),
+                out = &mut stop => Err(out),
+            };
+            let raw = match read {
+                Ok(raw) => raw?,
+                Err(out) => {
+                    self.idling = None;
+                    self.conn.mark_broken();
+                    return Ok(IdleEnd::Stopped(out));
+                }
+            };
+            heard = tokio::time::Instant::now();
+            if let Some(done) = parse_tagged(&raw, &tag)? {
+                // The server ended the IDLE by itself.
+                self.idling = None;
+                done.ok_or_fail("IDLE")?;
+                return Ok(IdleEnd::ServerEnded);
+            }
+            match parse_response(&raw) {
+                Some(Response::Data {
+                    status: Status::Bye,
+                    ..
+                }) => {
+                    self.idling = None;
+                    self.conn.mark_broken();
+                    return Err(Error::Io {
+                        context: "watching the mailbox",
+                        message: "the server closed the session".into(),
+                    });
+                }
+                Some(response) => {
+                    if Self::is_change(&Untagged::Parsed(response)) {
+                        changed();
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Ends the `IDLE` that [`Self::idle`] left on ([`IdleEnd::Stopped`])
+    /// with `DONE`, waiting at most `done_wait` for its completion; changes
+    /// reported before it go to `changed`. Does nothing without one.
+    ///
+    /// # Errors
+    ///
+    /// The completion did not come in time, was not `OK`, or the connection
+    /// failed: it is unusable then.
+    pub async fn end_idle(
+        &mut self,
+        done_wait: Duration,
+        changed: &mut (dyn FnMut() + Send),
+    ) -> Result<()> {
+        let Some(tag) = self.idling.take() else {
+            return Ok(());
+        };
+        let mut saw = false;
+        let done = tokio::time::timeout(
+            done_wait,
+            self.conn.idle_done(&tag, |u| saw |= Self::is_change(&u)),
+        )
+        .await;
+        if saw {
+            changed();
+        }
+        let Ok(done) = done else {
+            self.conn.mark_broken();
+            return Err(Error::Timeout("ending IDLE"));
+        };
+        done?.ok_or_fail("IDLE")?;
+        Ok(())
+    }
+
+    /// Whether an untagged response reports a change of the selected mailbox.
+    fn is_change(response: &Untagged<'_>) -> bool {
+        matches!(
+            response,
+            Untagged::Parsed(
+                Response::MailboxData(MailboxDatum::Exists(_))
+                    | Response::Expunge(_)
+                    | Response::Vanished { .. }
+                    | Response::Fetch(..)
+            )
+        )
+    }
+
+    /// A session over `io` that is past the greeting, with capabilities
+    /// `caps` (tests drive the other end).
+    #[cfg(test)]
+    pub(crate) fn over(io: Box<dyn Io>, caps: &[&str]) -> Self {
+        let mut session = Self {
+            conn: Connection::new(io, Duration::from_secs(60)),
+            caps: HashSet::new(),
+            qresync_enabled: false,
+            selected: false,
+            unsolicited: Unsolicited::default(),
+            permit: None,
+            activity: None,
+            idled: false,
+            idling: None,
+        };
+        session.set_caps(caps.iter().map(|c| (*c).to_owned()).collect());
+        session
+    }
+}
+
+/// The times of one [`Session::idle`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IdleTimes {
+    /// When it is ended and started again at the latest.
+    pub until: tokio::time::Instant,
+    /// How long without a line from the server ends it and starts it again.
+    pub silence: Duration,
+    /// The longest wait for the server to accept `IDLE`.
+    pub start_wait: Duration,
+    /// The longest wait for the completion of `DONE`.
+    pub done_wait: Duration,
+}
+
+/// How one [`Session::idle`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdleEnd<T> {
+    /// Its time was up, or the server was silent too long: ended with
+    /// `DONE`, IDLE again (servers may drop an IDLE after 30 minutes, RFC
+    /// 2177).
+    Rearm,
+    /// The server ended it by itself with `OK`: IDLE again.
+    ServerEnded,
+    /// The stop signal came, with what it said.
+    Stopped(T),
 }
 
 /// Whether a raw untagged response is `* <number> FETCH ...`.

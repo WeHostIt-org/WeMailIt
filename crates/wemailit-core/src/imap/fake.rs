@@ -6,6 +6,11 @@
 //! `CHANGEDSINCE` and `VANISHED`), `APPEND` (with `APPENDUID`), `NOOP` and `LOGOUT`. CONDSTORE, QRESYNC,
 //! SPECIAL-USE, `AUTH=PLAIN`, implicit TLS and STARTTLS are switchable so tests can
 //! exercise every client path. Tests mutate the mailboxes between syncs.
+//!
+//! `IDLE` is offered only with [`FakeConfig::idle`]; during IDLE a test can
+//! push untagged lines ([`FakeServer::push_idle`]) or drop the connection
+//! ([`FakeServer::drop_idle`]), and wait for the server's state
+//! ([`FakeServer::wait_for`]). A refused login is `login_reply`.
 
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
@@ -79,6 +84,10 @@ pub(crate) struct FakeConfig {
     pub replace: bool,
     /// Announces `CREATE-SPECIAL-USE` (RFC 6154): `CREATE ... (USE (\Drafts))`.
     pub create_special_use: bool,
+    /// Announces and implements `IDLE` (RFC 2177): tests push untagged lines
+    /// into it ([`FakeServer::push_idle`]) or drop it
+    /// ([`FakeServer::drop_idle`]).
+    pub idle: bool,
 }
 
 impl Default for FakeConfig {
@@ -95,6 +104,7 @@ impl Default for FakeConfig {
             uidplus: true,
             replace: false,
             create_special_use: false,
+            idle: false,
         }
     }
 }
@@ -332,6 +342,21 @@ pub(crate) struct FakeState {
     pub size_offset: i64,
     /// `RFC822.SIZE` is left out of every `FETCH` answer.
     pub omit_size: bool,
+    /// Untagged lines (without CRLF) sent once, to the first connection in
+    /// `IDLE` that wakes ([`FakeServer::push_idle`]; tests run one watcher).
+    pub idle_push: Vec<String>,
+    /// Connections in `IDLE` close without an answer, once each, while set
+    /// ([`FakeServer::drop_idle`]).
+    pub idle_drop: bool,
+    /// `IDLE` is ended by the server itself (tagged `OK`) right after its
+    /// `+` and what was pushed, while set.
+    pub idle_end_self: bool,
+    /// Connections in `IDLE` now.
+    pub idling: usize,
+    /// `IDLE` commands answered with `+` so far.
+    pub idles: usize,
+    /// Wakes the connections in `IDLE` (a push or a drop).
+    pub idle_wake: Arc<tokio::sync::Notify>,
 }
 
 impl FakeState {
@@ -537,6 +562,38 @@ impl FakeServer {
         })
     }
 
+    /// Sends the untagged `line` (without CRLF, e.g. `* 4 EXISTS`) to the
+    /// connection in `IDLE` (now, or as soon as one is).
+    pub fn push_idle(&self, line: &str) {
+        let wake = self.with(|s| {
+            s.idle_push.push(line.to_owned());
+            s.idle_wake.clone()
+        });
+        wake.notify_waiters();
+    }
+
+    /// Closes the connections in `IDLE` without an answer (and the next ones
+    /// that start IDLE while `drop` stays set).
+    pub fn drop_idle(&self, drop: bool) {
+        let wake = self.with(|s| {
+            s.idle_drop = drop;
+            s.idle_wake.clone()
+        });
+        wake.notify_waiters();
+    }
+
+    /// Waits (in real time, at most 20 s) until `check` holds for the state.
+    pub async fn wait_for(&self, what: &str, check: impl Fn(&FakeState) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.with(|s| check(s)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake IMAP server never saw: {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// The UIDs in a mailbox, ascending.
     pub fn uids(&self, mailbox: &str) -> Vec<u32> {
         self.with(|s| {
@@ -692,6 +749,9 @@ fn capabilities(config: &FakeConfig, conn: &Conn) -> String {
     }
     if config.create_special_use {
         caps.push("CREATE-SPECIAL-USE");
+    }
+    if config.idle {
+        caps.push("IDLE");
     }
     caps.join(" ")
 }
@@ -966,6 +1026,12 @@ async fn session<S: Io>(
                 }
             }
             _ if failing.is_some() => status = failing.unwrap_or_default(),
+            "IDLE" if config.idle && conn.selected.is_some() => {
+                let Some(done) = idle(io, state).await? else {
+                    return Ok(End::Closed);
+                };
+                status = done;
+            }
             "UID STORE" => {
                 let mut st = state.lock().unwrap();
                 (out, status) = uid_store(&mut st, config, conn, args);
@@ -1029,6 +1095,80 @@ async fn session<S: Io>(
         response.extend_from_slice(format!("{tag} {status}\r\n").as_bytes());
         io.get_mut().write_all(&response).await?;
         io.get_mut().flush().await?;
+    }
+}
+
+/// `IDLE` after its `+`: sends what tests push until the client says `DONE`
+/// (then the completion's status) or a drop is asked for (then `None`: the
+/// connection closes without an answer).
+async fn idle<S: Io>(
+    io: &mut BufReader<S>,
+    state: &Mutex<FakeState>,
+) -> std::io::Result<Option<String>> {
+    io.get_mut().write_all(b"+ idling\r\n").await?;
+    io.get_mut().flush().await?;
+    let wake = {
+        let mut st = state.lock().unwrap();
+        st.idling += 1;
+        st.idles += 1;
+        st.idle_wake.clone()
+    };
+    let result = idle_loop(io, state, &wake).await;
+    state.lock().unwrap().idling -= 1;
+    result
+}
+
+async fn idle_loop<S: Io>(
+    io: &mut BufReader<S>,
+    state: &Mutex<FakeState>,
+    wake: &tokio::sync::Notify,
+) -> std::io::Result<Option<String>> {
+    loop {
+        // Enabled before the state is read: a push after that is seen.
+        let woken = wake.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
+        let (lines, drop, end_self) = {
+            let mut st = state.lock().unwrap();
+            (
+                std::mem::take(&mut st.idle_push),
+                st.idle_drop,
+                st.idle_end_self,
+            )
+        };
+        if drop {
+            return Ok(None);
+        }
+        for line in lines {
+            io.get_mut()
+                .write_all(format!("{line}\r\n").as_bytes())
+                .await?;
+        }
+        io.get_mut().flush().await?;
+        if end_self {
+            return Ok(Some("OK IDLE ended by the server".into()));
+        }
+        // `fill_buf` reads nothing away, so a push meanwhile loses no input.
+        let closed = tokio::select! {
+            buf = io.fill_buf() => buf?.is_empty(),
+            () = &mut woken => continue,
+        };
+        if closed {
+            return Ok(None);
+        }
+        let Some(line) = read_command(io).await? else {
+            return Ok(None);
+        };
+        state
+            .lock()
+            .unwrap()
+            .commands
+            .push(String::from_utf8_lossy(&line).to_string());
+        return Ok(Some(if line.eq_ignore_ascii_case(b"DONE") {
+            "OK IDLE terminated".into()
+        } else {
+            "BAD expected DONE".into()
+        }));
     }
 }
 

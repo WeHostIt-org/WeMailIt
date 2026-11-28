@@ -72,6 +72,42 @@ mail (the sync chip's "last synced" time moves on).
   first time 10 to 40 seconds after it starts, and 10 to 55 seconds after an account is
   added. A Sync you press that works counts as the account's sync: the next background
   sync comes one interval after it.
+- **New mail at once.** When the mail server offers it (IMAP IDLE; Mailcow and most
+  servers do), WeMailIt keeps one more connection open per account that syncs in the
+  background, and the server says on it when something changes in the **Inbox**: new
+  mail, a message removed, or a message marked read or flagged (in another mail
+  program, or in WeMailIt itself). The account then syncs a few seconds later, the
+  same way the background sync does, instead of waiting for the next interval; the mail
+  window shows the new mail the next time it asks (within about a minute, see below).
+  Changes close together lead to one sync, and an account syncs this way no sooner than
+  30 seconds after its last sync (one in the background or a Sync you press) and after
+  the last change WeMailIt itself made to its mail (marking read, moving, deleting):
+  the server reports those back too, and they cost at most one sync 30 seconds later.
+  A change is never lost: one reported while the account syncs, or while a Sync you
+  pressed runs, is followed by one more sync 30 seconds after it. Mail that came while
+  the connection was not open (before it opened the first time, or while it was opened
+  again) is noticed when it opens: the account then syncs once too. Nothing is changed
+  on the mail server through this connection: it only listens (the Inbox is opened
+  read-only). It opens only after a sync of the account worked with its current
+  password, and it follows background sync exactly: there is none for an account that
+  is not synced in the background (**Only When I Press Sync**, the web server's
+  background sync turned off, a person who has not used WeMailIt for 30 minutes, an
+  account waiting after a refused password), and it ends when background sync of the
+  account ends, when you sign out, when the account is removed and when its password or
+  servers change (it opens again after the next sync with the new ones). Choosing
+  **Only When I Press Sync** ends it within a minute on the web server and within 15
+  seconds in the desktop app. If the connection drops it is opened again after 30
+  seconds, then a minute, two, and so on, at most an hour apart; a connection that went
+  silent (a router that forgot it, a computer that slept) is noticed within about 4
+  minutes. If the mail server answers the sign-in on it with anything but OK (also
+  "try later" answers), or does not answer in time, it is not tried again before the
+  account's next sync that works, so it never signs in more often than syncs do; a
+  password the server refuses on it is handled like a refused background sync (see
+  **When it fails**), never tried again by itself. Folders other than the Inbox still
+  sync at the usual interval. A server that does not offer IMAP IDLE syncs every few
+  minutes as before. On the web server, by default, at most 64 such connections are
+  open in all and 8 per person (the administrator can change both), apart from the
+  connections syncs use; the desktop app watches at most 8 accounts.
 - **Your choice.** In **Settings → Mail** choose **Every 5 Minutes**, **Every 15
   Minutes**, **Every 30 Minutes** or **Only When I Press Sync**. The choice is saved at
   once ("Saved") and kept: on the web server for you, for all your accounts; in the
@@ -387,9 +423,11 @@ kept, until a new password is entered or a Sync you press works.
 ## Not Supported Yet
 
 - Sending mail: see [Sending mail](sending.md) (engine only, too).
-- Push notifications for new mail (IMAP IDLE). Mail arrives when a sync runs (in the
-  background every few minutes, or when you press Sync); the mail window learns of it
-  within about a minute (see [Background Sync](#background-sync)).
+- Notifications for new mail on your phone, in the browser or on the desktop. New mail
+  in the Inbox is synced within seconds when the mail server offers IMAP IDLE (see
+  **New mail at once** in [Background Sync](#background-sync)), but WeMailIt shows it
+  only in an open mail window, which learns of it within about a minute. Other folders
+  are not watched: they sync at the usual interval.
 - A choice per account: the choice in Settings → Mail is for all accounts.
 - Searching on the mail server (IMAP SEARCH), for mail that is not synced yet. Only the
   local copy is searched.

@@ -94,10 +94,27 @@
 //! - **What a window shows** ([`StatusBoard`]): the loop publishes, per
 //!   account, whether a background sync of it runs and when it is due next,
 //!   for the hosts to answer "is it syncing, and when next".
+//! - **Inbox watching** ([`BackgroundHost::watch`], [`crate::watch`]): every
+//!   candidate that is ready, not parked and whose last sync worked with its
+//!   current credential (and saw `IDLE`) gets one watcher (at most
+//!   [`BackgroundSyncConfig::max_watchers`] in all). A change it reports makes
+//!   the account due after [`BackgroundSyncConfig::watch_debounce`], never
+//!   sooner than [`BackgroundSyncConfig::watch_min_gap`] after its last sync
+//!   (background or pressed) or WeMailIt's own last change of its mail ended;
+//!   the sync then runs here like any other (same slots, limits and backoff).
+//!   Until a background sync that started after the change worked, every sync
+//!   that ends makes the account due that gap later again, so no change is
+//!   lost. A watcher whose password is refused parks the account exactly like
+//!   a sync whose password is refused; one that drops while idling waits
+//!   `watch_retry × 2ⁿ⁻¹` (jittered, at most `max_backoff`) before connecting
+//!   again; one that failed before reaching IDLE waits for the next sync that
+//!   works. Leaving the candidates, being parked, and stopping the loop end the
+//!   watcher.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::hash::Hash;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -105,6 +122,7 @@ use tokio::sync::{mpsc, oneshot, watch, Notify};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
+use crate::watch::{WatchControl, WatchStopper, WatchTiming, Watched, Watches};
 use crate::{AccountId, AccountSyncReport, AuthDetail, Error, ErrorCode, MailError};
 
 /// How often an account syncs by itself unless the host says otherwise.
@@ -165,6 +183,20 @@ pub struct BackgroundSyncConfig {
     pub refresh: Duration,
     /// Syncs running at once (one per group on top). Default 1.
     pub max_parallel: usize,
+    /// Accounts watched with IMAP IDLE at once ([`crate::watch`]); 0 watches
+    /// none. Default [`crate::watch::MAX_WATCHERS`].
+    pub max_watchers: usize,
+    /// The wait after a watcher reported a change before the account's sync
+    /// is due. Default [`crate::watch::WATCH_DEBOUNCE`].
+    pub watch_debounce: Duration,
+    /// The least time between the end of an account's sync (or of WeMailIt's
+    /// own change of its mail) and one made due by a change. Default
+    /// [`crate::watch::WATCH_MIN_GAP`].
+    pub watch_min_gap: Duration,
+    /// The wait before a watcher that failed while idling starts again,
+    /// doubled per failure in a row up to `max_backoff`. Default
+    /// [`crate::watch::WATCH_RETRY`].
+    pub watch_retry: Duration,
 }
 
 impl Default for BackgroundSyncConfig {
@@ -185,6 +217,10 @@ impl BackgroundSyncConfig {
             max_backoff: MAX_BACKOFF.max(interval),
             refresh: REFRESH,
             max_parallel: 1,
+            max_watchers: crate::watch::MAX_WATCHERS,
+            watch_debounce: crate::watch::WATCH_DEBOUNCE,
+            watch_min_gap: crate::watch::WATCH_MIN_GAP,
+            watch_retry: crate::watch::WATCH_RETRY,
         }
     }
 
@@ -194,8 +230,12 @@ impl BackgroundSyncConfig {
     ///
     /// The name of the first number out of range: a zero interval, refresh or
     /// busy wait, a jitter over [`MAX_JITTER_PERCENT`], a longest wait below
-    /// the interval, or no sync at a time.
+    /// the interval, no sync at a time, or no wait before a failed watcher
+    /// starts again.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.watch_retry.is_zero() {
+            return Err("watch_retry");
+        }
         if self.interval.is_zero() {
             return Err("interval");
         }
@@ -459,15 +499,21 @@ impl Attempt {
     pub fn of(result: &SyncResult) -> Self {
         match result {
             Ok(_) => Self::Synced,
-            Err(e) => match e.code {
-                ErrorCode::Busy => Self::Busy,
-                ErrorCode::NotFound => Self::Skipped,
-                ErrorCode::AuthenticationFailed if e.auth == Some(AuthDetail::NoSavedPassword) => {
-                    Self::Skipped
-                }
-                ErrorCode::AuthenticationFailed => Self::PasswordRefused,
-                _ => Self::Failed,
-            },
+            Err(e) => Self::of_error(e),
+        }
+    }
+
+    /// How an account sync (or a watcher, [`crate::watch::Watched::of`])
+    /// that failed with `e` went: as [`Self::of`].
+    pub fn of_error(e: &MailError) -> Self {
+        match e.code {
+            ErrorCode::Busy => Self::Busy,
+            ErrorCode::NotFound => Self::Skipped,
+            ErrorCode::AuthenticationFailed if e.auth == Some(AuthDetail::NoSavedPassword) => {
+                Self::Skipped
+            }
+            ErrorCode::AuthenticationFailed => Self::PasswordRefused,
+            _ => Self::Failed,
         }
     }
 }
@@ -504,6 +550,11 @@ struct Entry {
     /// Its wait after a successful sync: the config's interval, or the
     /// candidate's own when longer.
     interval: Duration,
+    /// When its last sync (background or pressed) ended.
+    last_end: Option<Instant>,
+    /// When a watcher last reported a change, until a background sync that
+    /// started after it worked.
+    change: Option<Instant>,
 }
 
 impl Entry {
@@ -519,6 +570,8 @@ struct Started {
     group: String,
     /// The credential token it started with (parked with this if refused).
     credential: u64,
+    /// When it started.
+    at: Instant,
 }
 
 /// Due times of the accounts taking part (see the module docs). Pure: every
@@ -595,6 +648,8 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
                         group: c.group,
                         absent_since: None,
                         interval,
+                        last_end: None,
+                        change: None,
                     },
                 );
             }
@@ -632,6 +687,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
             let started = Started {
                 group: entry.group.clone(),
                 credential: entry.credential,
+                at: now,
             };
             self.running.insert(key.clone(), started);
             taken.push(key);
@@ -650,6 +706,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         let interval = entry.interval;
         let cap = self.config.max_backoff.max(interval);
         let failures = entry.failures;
+        let started_at = started.as_ref().map(|s| s.at);
         let credential = started.map_or(entry.credential, |s| s.credential);
         let (wait, failures) = match attempt {
             Attempt::Synced => (self.jittered(interval), 0),
@@ -663,6 +720,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
                 )
             }
         };
+        let min_gap = self.config.watch_min_gap;
         let mut group = None;
         if let Some(entry) = self.entries.get_mut(key) {
             entry.due = now + wait;
@@ -672,6 +730,18 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
             entry.failures = failures;
             if attempt == Attempt::PasswordRefused {
                 entry.parked = Some(credential);
+            }
+            entry.last_end = Some(now);
+            if let Some(change) = entry.change {
+                if attempt == Attempt::Synced && started_at.is_some_and(|at| at >= change) {
+                    // Started after the change: it read what changed.
+                    entry.change = None;
+                } else if matches!(attempt, Attempt::Synced | Attempt::Busy) {
+                    // Reported while it synced (it may have read the Inbox
+                    // before), or it gave way: once more, after the gap. A
+                    // failure keeps its backoff; the change stays noted.
+                    entry.due = entry.due.min(now + min_gap);
+                }
             }
         }
         if let Some(group) = group {
@@ -707,20 +777,105 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
 
     /// A sync of `key` the person pressed worked: failures reset, unparked,
     /// and (unless a background sync of it runs, which sets its own time) due
-    /// again one interval from now.
+    /// again one interval from now, or, while a change a watcher reported is
+    /// not yet covered by a background sync (it may have come after the
+    /// pressed sync read the Inbox), [`BackgroundSyncConfig::watch_min_gap`]
+    /// from now.
     pub fn manual_synced(&mut self, key: &K, now: Instant) {
         let running = self.running.contains_key(key);
         let Some(interval) = self.entries.get(key).map(|e| e.interval) else {
             return;
         };
         let wait = self.jittered(interval);
+        let gap = self.config.watch_min_gap;
         if let Some(entry) = self.entries.get_mut(key) {
             entry.failures = 0;
             entry.parked = None;
+            entry.last_end = Some(now);
             if !running {
                 entry.due = now + wait;
+                if entry.change.is_some() {
+                    entry.due = entry.due.min(now + gap);
+                }
             }
         }
+    }
+
+    /// A watcher reported a change of `key`'s Inbox ([`crate::watch`]);
+    /// `own` is when WeMailIt itself last changed the account's mail on the
+    /// server, if it did. The change is noted until a background sync that
+    /// started after it worked. Its sync is due after
+    /// [`BackgroundSyncConfig::watch_debounce`], but never sooner than
+    /// [`BackgroundSyncConfig::watch_min_gap`] after its last sync or `own`
+    /// ended, and never later than it was due anyway. While it syncs, it is
+    /// due that gap after the sync instead. An account that is not startable
+    /// (parked, not ready, missing) or waits after failures keeps its wait:
+    /// a change never bypasses the backoff.
+    pub fn changed(&mut self, key: &K, now: Instant, own: Option<Instant>) {
+        let running = self.running.contains_key(key);
+        let (debounce, gap) = (self.config.watch_debounce, self.config.watch_min_gap);
+        let Some(entry) = self.entries.get_mut(key) else {
+            return;
+        };
+        // The latest: covered only by a sync that started after it.
+        entry.change = Some(now);
+        if running || !entry.startable() || entry.failures > 0 {
+            return;
+        }
+        let mut at = now + debounce;
+        if let Some(quiet) = entry.last_end.max(own) {
+            at = at.max(quiet + gap);
+        }
+        entry.due = entry.due.min(at);
+    }
+
+    /// The credential `key` is synced with now: the one its running
+    /// background sync started with, else the candidate's.
+    pub fn credential_of(&self, key: &K) -> Option<u64> {
+        self.running
+            .get(key)
+            .map(|s| s.credential)
+            .or_else(|| self.entries.get(key).map(|e| e.credential))
+    }
+
+    /// The watcher of `key`, started with `credential`, met a refused
+    /// password: parked as after a background sync whose password was
+    /// refused ([`Attempt::PasswordRefused`]), unless the credential changed
+    /// since (a new password was stored meanwhile) or a sync of it runs
+    /// (which books its own result).
+    pub fn refused_while_watching(&mut self, key: &K, now: Instant, credential: u64) {
+        if self.running.contains_key(key) {
+            return;
+        }
+        let Some(entry) = self.entries.get(key) else {
+            return;
+        };
+        if entry.credential != credential || entry.parked.is_some() {
+            return;
+        }
+        let (interval, failures) = (entry.interval, entry.failures.saturating_add(1));
+        let cap = self.config.max_backoff.max(interval);
+        let wait = self.jittered(self.backoff(interval, failures)).min(cap);
+        if let Some(entry) = self.entries.get_mut(key) {
+            entry.failures = failures;
+            entry.parked = Some(credential);
+            entry.due = now + wait;
+        }
+    }
+
+    /// The accounts a watcher may watch now, each with its credential: those
+    /// that may be synced (ready, listed, not parked).
+    pub fn watchable(&self) -> Vec<(K, u64)> {
+        self.entries
+            .iter()
+            .filter(|(_, e)| e.startable())
+            .map(|(k, e)| (k.clone(), e.credential))
+            .collect()
+    }
+
+    /// Whether `key` is held (also while missing from the candidates).
+    pub fn holds(&self, key: &K) -> bool {
+        self.entries.contains_key(key)
     }
 
     /// When the next account can be started, if any: the earliest due time of
@@ -809,14 +964,7 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
 
     /// `base` varied by up to ±`jitter_percent`.
     fn jittered(&mut self, base: Duration) -> Duration {
-        let base_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX);
-        let span = base_ms / 100 * u64::from(self.config.jitter_percent)
-            + base_ms % 100 * u64::from(self.config.jitter_percent) / 100;
-        if span == 0 {
-            return base;
-        }
-        let offset = self.next_random() % (span.saturating_mul(2).saturating_add(1));
-        Duration::from_millis(base_ms.saturating_sub(span).saturating_add(offset))
+        jittered_by(base, self.config.jitter_percent, &mut self.rng)
     }
 
     /// A random duration in `0..limit` (zero for a zero limit).
@@ -825,17 +973,28 @@ impl<K: Clone + Eq + Hash> Schedule<K> {
         if ms == 0 {
             return Duration::ZERO;
         }
-        Duration::from_millis(self.next_random() % ms)
+        Duration::from_millis(split_mix(&mut self.rng) % ms)
     }
+}
 
-    /// `SplitMix64`: small, fast and good enough to spread syncs apart.
-    fn next_random(&mut self) -> u64 {
-        self.rng = self.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.rng;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+/// `base` varied by up to ±`percent`, drawing from `rng` ([`split_mix`]).
+pub(crate) fn jittered_by(base: Duration, percent: u32, rng: &mut u64) -> Duration {
+    let base_ms = u64::try_from(base.as_millis()).unwrap_or(u64::MAX);
+    let span = base_ms / 100 * u64::from(percent) + base_ms % 100 * u64::from(percent) / 100;
+    if span == 0 {
+        return base;
     }
+    let offset = split_mix(rng) % (span.saturating_mul(2).saturating_add(1));
+    Duration::from_millis(base_ms.saturating_sub(span).saturating_add(offset))
+}
+
+/// `SplitMix64`: small, fast and good enough to spread syncs apart.
+fn split_mix(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }
 
 /// What a host gives background sync (see the module docs).
@@ -856,6 +1015,20 @@ pub trait BackgroundHost: Send + Sync + 'static {
     /// Syncs one account through the host's own sync path. The loop logs one
     /// `debug` line per sync; [`BackgroundSlot::finish`] logs a failure.
     fn sync(&self, key: Self::Key) -> impl Future<Output = Attempt> + Send;
+
+    /// Watches one account's Inbox for changes ([`crate::watch`]) until
+    /// `control` says stop, through
+    /// [`crate::OwnerHandle::watch_inbox`] after the host's own checks
+    /// (as for [`Self::sync`]); a refused password is recorded as the host
+    /// records one of a background sync. The default watches nothing.
+    fn watch(
+        &self,
+        key: Self::Key,
+        control: crate::watch::WatchControl,
+    ) -> impl Future<Output = crate::watch::Watched> + Send {
+        drop((key, control));
+        std::future::ready(crate::watch::Watched::NotOffered)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1421,13 +1594,32 @@ impl<T: Clone> Join<T> {
 /// loop has stopped.
 #[derive(Debug, Clone)]
 pub struct ManualSyncs<K> {
-    tx: mpsc::UnboundedSender<K>,
+    tx: mpsc::UnboundedSender<Told<K>>,
+    /// A refresh is queued and not yet taken by the loop: more asks join it.
+    refresh_queued: Arc<AtomicBool>,
+}
+
+/// What [`ManualSyncs`] tells the loop.
+#[derive(Debug)]
+enum Told<K> {
+    Synced(K),
+    Refresh,
 }
 
 impl<K> ManualSyncs<K> {
     /// A pressed sync of `key` worked.
     pub fn synced(&self, key: K) {
-        let _ = self.tx.send(key);
+        let _ = self.tx.send(Told::Synced(key));
+    }
+
+    /// Asks the loop to read the candidates again now rather than at the
+    /// next refresh: a person signed out, so their watchers end at once.
+    /// Asks while one is queued join it (one read of the candidates).
+    pub fn refresh(&self) {
+        if !self.refresh_queued.swap(true, Ordering::SeqCst) && self.tx.send(Told::Refresh).is_err()
+        {
+            self.refresh_queued.store(false, Ordering::SeqCst);
+        }
     }
 
     /// Whether the loop it reports to has stopped.
@@ -1480,12 +1672,20 @@ impl<K: Clone + Eq + Hash + Send + Sync + 'static> BackgroundSync<K> {
         }
         let (stop, stopped) = oneshot::channel();
         let (tx, manual) = mpsc::unbounded_channel();
+        let refresh_queued = Arc::new(AtomicBool::new(false));
         let status = StatusBoard::new();
-        let task = runtime.spawn(run(host, config, seed, stopped, manual, status.clone()));
+        let task = runtime.spawn(run(
+            host,
+            config,
+            seed,
+            stopped,
+            (manual, refresh_queued.clone()),
+            status.clone(),
+        ));
         Self {
             stop: Some(stop),
             task: Some(task),
-            manual: ManualSyncs { tx },
+            manual: ManualSyncs { tx, refresh_queued },
             status,
         }
     }
@@ -1527,15 +1727,176 @@ impl<K> Drop for BackgroundSync<K> {
     }
 }
 
+/// The change reports of one watcher, coalesced: however many changes the
+/// server reports, at most one report of the watcher waits for the loop.
+#[derive(Default)]
+struct Report {
+    /// A report is queued and not yet taken by the loop.
+    queued: AtomicBool,
+    /// The latest "WeMailIt changed it itself at" of the reports since.
+    own: Mutex<Option<Instant>>,
+}
+
+impl Report {
+    /// Notes a change; whether the caller should queue a report.
+    fn note(&self, own: Option<Instant>) -> bool {
+        {
+            let mut kept = self
+                .own
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *kept = (*kept).max(own);
+        }
+        !self.queued.swap(true, Ordering::SeqCst)
+    }
+
+    /// Takes the report (the loop): the next change queues a new one.
+    fn take(&self) -> Option<Instant> {
+        self.queued.store(false, Ordering::SeqCst);
+        self.own
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// The watchers the loop runs ([`crate::watch`]).
+struct Watchers<K> {
+    plan: Watches<K>,
+    tasks: JoinSet<Watched>,
+    keys: HashMap<tokio::task::Id, K>,
+    stoppers: HashMap<K, WatchStopper>,
+    /// The reports of the running watchers.
+    reports: HashMap<K, Arc<Report>>,
+    /// Holds at most one report per watcher (room for `max` and more), so
+    /// one account's flood can never push another's report out.
+    changes: mpsc::Sender<K>,
+    max: usize,
+}
+
+impl<K: Clone + Eq + Hash + Send + Sync + 'static> Watchers<K> {
+    /// The loop took the report of `key`: when WeMailIt itself last changed
+    /// its mail, as the reports since said.
+    fn take_report(&mut self, key: &K) -> Option<Instant> {
+        let own = self.reports.get(key).and_then(|r| r.take());
+        if !self.stoppers.contains_key(key) {
+            // Its watcher has ended: nothing more comes from it.
+            self.reports.remove(key);
+        }
+        own
+    }
+
+    /// Starts and stops watchers for what `schedule` holds now.
+    fn update<H: BackgroundHost<Key = K>>(&mut self, host: &Arc<H>, schedule: &Schedule<K>) {
+        if self.max == 0 {
+            return;
+        }
+        let plan = self.plan.plan(
+            Instant::now(),
+            &schedule.watchable(),
+            |k| schedule.holds(k),
+            self.max,
+        );
+        for key in plan.stop {
+            if let Some(stopper) = self.stoppers.get(&key) {
+                stopper.stop();
+            }
+        }
+        for (key, _) in plan.start {
+            let changes = self.changes.clone();
+            let reported = key.clone();
+            let report = Arc::new(Report::default());
+            let noted = report.clone();
+            let (control, stopper) = WatchControl::new(move |own| {
+                if noted.note(own) && changes.try_send(reported.clone()).is_err() {
+                    // The loop has stopped (the queue has room for every
+                    // watcher): the next change tries again.
+                    noted.queued.store(false, Ordering::SeqCst);
+                }
+            });
+            self.reports.insert(key.clone(), report);
+            let task_host = host.clone();
+            let task_key = key.clone();
+            let handle = self
+                .tasks
+                .spawn(async move { task_host.watch(task_key, control).await });
+            self.keys.insert(handle.id(), key.clone());
+            self.stoppers.insert(key, stopper);
+        }
+    }
+
+    /// Books a watcher that ended; parks its account after a refused
+    /// password.
+    fn ended(
+        &mut self,
+        done: Result<(tokio::task::Id, Watched), tokio::task::JoinError>,
+        schedule: &mut Schedule<K>,
+    ) {
+        let (id, outcome) = match done {
+            Ok(done) => done,
+            // A panicking host watch counts as a failure.
+            Err(err) => (err.id(), Watched::Failed),
+        };
+        let Some(key) = self.keys.remove(&id) else {
+            return;
+        };
+        self.stoppers.remove(&key);
+        // A report it queued last is still taken (and counted) by the loop.
+        if let Some(report) = self.reports.remove(&key) {
+            if report.queued.load(Ordering::SeqCst) {
+                self.reports.insert(key.clone(), report);
+            }
+        }
+        tracing::debug!(outcome = outcome.as_str(), "mail watcher ended");
+        let now = Instant::now();
+        if let Some(credential) = self.plan.finished(&key, now, outcome) {
+            schedule.refused_while_watching(&key, now, credential);
+        }
+    }
+
+    /// Asks every watcher to end cleanly, waits at most
+    /// [`crate::watch::WATCH_STOP_WAIT`] (twice: `DONE`, then `LOGOUT`) and
+    /// ends the rest.
+    async fn stop(mut self) {
+        for stopper in self.stoppers.values() {
+            stopper.stop();
+        }
+        let wait = crate::watch::WATCH_STOP_WAIT.saturating_mul(2);
+        let _ = tokio::time::timeout(wait, async {
+            while self.tasks.join_next().await.is_some() {}
+        })
+        .await;
+        self.tasks.shutdown().await;
+    }
+}
+
 async fn run<H: BackgroundHost>(
     host: Arc<H>,
     config: BackgroundSyncConfig,
     seed: u64,
     mut stopped: oneshot::Receiver<()>,
-    mut manual: mpsc::UnboundedReceiver<H::Key>,
+    (mut manual, refresh_queued): (mpsc::UnboundedReceiver<Told<H::Key>>, Arc<AtomicBool>),
     status: StatusBoard<H::Key>,
 ) {
     let refresh = config.refresh;
+    // One report per watcher at most, for watchers running and ending.
+    let (changes, mut reported) = mpsc::channel(config.max_watchers.saturating_mul(2).max(1));
+    let mut watchers = Watchers {
+        plan: Watches::new(
+            WatchTiming {
+                retry: config.watch_retry,
+                max_backoff: config.max_backoff,
+                jitter_percent: config.jitter_percent,
+            },
+            seed.rotate_left(17) ^ 0x5741_5443_4845_5253,
+        ),
+        tasks: JoinSet::new(),
+        keys: HashMap::new(),
+        stoppers: HashMap::new(),
+        reports: HashMap::new(),
+        changes,
+        max: config.max_watchers,
+    };
     let mut schedule = Schedule::new(config, seed);
     let mut tasks: JoinSet<Attempt> = JoinSet::new();
     let mut keys: HashMap<tokio::task::Id, H::Key> = HashMap::new();
@@ -1561,10 +1922,14 @@ async fn run<H: BackgroundHost>(
             let handle = tasks.spawn(async move { task_host.sync(task_key).await });
             keys.insert(handle.id(), key);
         }
+        watchers.update(&host, &schedule);
         status.publish(schedule.snapshot());
-        let wake = schedule
+        let mut wake = schedule
             .next_wake()
             .map_or(next_refresh, |at| at.min(next_refresh));
+        if let Some(at) = watchers.plan.next_wake(Instant::now()) {
+            wake = wake.min(at);
+        }
         tokio::select! {
             _ = &mut stopped => break,
             Some(done) = tasks.join_next_with_id(), if !tasks.is_empty() => {
@@ -1575,15 +1940,42 @@ async fn run<H: BackgroundHost>(
                 };
                 if let Some(key) = keys.remove(&id) {
                     tracing::debug!(outcome = attempt.as_str(), "background sync");
-                    schedule.finish(&key, Instant::now(), attempt);
+                    let now = Instant::now();
+                    let credential = schedule.credential_of(&key);
+                    schedule.finish(&key, now, attempt);
+                    if let (Attempt::Synced, Some(credential)) = (attempt, credential) {
+                        watchers.plan.synced(&key, now, credential);
+                    }
                 }
             }
-            Some(key) = manual.recv() => schedule.manual_synced(&key, Instant::now()),
+            Some(done) = watchers.tasks.join_next_with_id(), if !watchers.tasks.is_empty() => {
+                watchers.ended(done, &mut schedule);
+            }
+            Some(key) = reported.recv() => {
+                tracing::debug!("mail watcher reported a change");
+                let own = watchers.take_report(&key);
+                schedule.changed(&key, Instant::now(), own);
+            }
+            Some(told) = manual.recv() => match told {
+                Told::Synced(key) => {
+                    let now = Instant::now();
+                    schedule.manual_synced(&key, now);
+                    if let Some(credential) = schedule.credential_of(&key) {
+                        watchers.plan.synced(&key, now, credential);
+                    }
+                }
+                Told::Refresh => {
+                    refresh_queued.store(false, Ordering::SeqCst);
+                    next_refresh = Instant::now();
+                }
+            },
             () = tokio::time::sleep_until(wake) => {}
         }
     }
-    // Ends the syncs that still run (dropping one keeps what it synced).
+    // Ends the syncs that still run (dropping one keeps what it synced), and
+    // the watchers cleanly (`DONE`, `LOGOUT`).
     tasks.shutdown().await;
+    watchers.stop().await;
     status.publish(HashMap::new());
     tracing::debug!("background sync stopped");
 }

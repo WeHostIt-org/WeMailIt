@@ -201,6 +201,10 @@ async fn attempt(
             .sync_account_in_background(ids.account)
             .await
             .map(drop)],
+        Operation::WatchInbox => vec![handle
+            .watch_inbox(ids.account, crate::watch::WatchControl::new(|_| {}).0)
+            .await
+            .map(drop)],
         Operation::SyncFolder => vec![handle.sync_folder(ids.folder).await.map(drop)],
         Operation::ListConversations => vec![handle
             .list_conversations(ids.folder, Paging::first(10))

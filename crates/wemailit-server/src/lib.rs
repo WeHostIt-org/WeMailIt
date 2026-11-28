@@ -368,6 +368,17 @@ impl AppState {
                 .sync_slots
                 .stop_background(&owner.as_str().to_owned());
         }
+        // Their accounts are read again at once: Inbox watchers of accounts
+        // no longer reached end now, not at the next refresh.
+        if let Some(running) = self
+            .inner
+            .background
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            running.manual.refresh();
+        }
     }
 
     /// Whether a sync (pressed or in the background) of the person with public

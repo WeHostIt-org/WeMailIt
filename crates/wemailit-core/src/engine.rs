@@ -65,6 +65,7 @@ mod contacts;
 mod contacts_write;
 mod dav;
 mod drafts;
+mod inbox_watch;
 pub use drafts::{
     DraftNote, DraftRemoval, DraftSaved, DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft,
     OpenedLink, OpenedLinkKind, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
@@ -267,6 +268,15 @@ pub struct EngineLimits {
     /// counted apart from `max_connections`: checks never take connections from
     /// syncs, and syncs never from checks. Default: 8.
     pub max_verify_connections: usize,
+    /// Connections open at once for watching Inboxes with IMAP IDLE
+    /// ([`OwnerHandle::watch_inbox`]), counted apart from `max_connections`:
+    /// a watcher, which holds its connection for as long as it watches, never
+    /// takes one from syncs, sending or reading. Default:
+    /// [`crate::watch::MAX_WATCHERS`] (64).
+    pub max_watchers: usize,
+    /// Such connections per owner; at most `max_watchers`. Default:
+    /// [`crate::watch::MAX_WATCHERS_PER_OWNER`] (8).
+    pub max_watchers_per_owner: usize,
     /// How long an operation waits for a free connection slot before failing as
     /// busy. Default: 10 seconds.
     pub connection_wait: Duration,
@@ -423,6 +433,8 @@ impl Default for EngineLimits {
             max_connections: 64,
             max_connections_per_owner: 4,
             max_verify_connections: 8,
+            max_watchers: crate::watch::MAX_WATCHERS,
+            max_watchers_per_owner: crate::watch::MAX_WATCHERS_PER_OWNER,
             connection_wait: Duration::from_secs(10),
             account_checks_per_owner: 5,
             account_check_interval: Duration::from_mins(1),
@@ -513,32 +525,7 @@ impl EngineLimits {
                 format!("must be between 1 and {MAX_RESPONSE} bytes"),
             ));
         }
-        for (field, value) in [
-            ("limits.max_body_fetches", self.max_body_fetches),
-            (
-                "limits.max_body_fetches_per_account",
-                self.max_body_fetches_per_account,
-            ),
-            ("limits.max_connections", self.max_connections),
-            (
-                "limits.max_connections_per_owner",
-                self.max_connections_per_owner,
-            ),
-            ("limits.max_verify_connections", self.max_verify_connections),
-        ] {
-            if value == 0 || value > Self::MAX_CONCURRENCY {
-                return Err(Error::invalid_config(
-                    field,
-                    format!("must be between 1 and {}", Self::MAX_CONCURRENCY),
-                ));
-            }
-        }
-        if self.max_connections_per_owner > self.max_connections {
-            return Err(Error::invalid_config(
-                "limits.max_connections_per_owner",
-                "must not exceed limits.max_connections",
-            ));
-        }
+        self.validate_concurrency()?;
         if self.sync_timeout.is_zero() || self.sync_timeout < self.sync_budget {
             return Err(Error::invalid_config(
                 "limits.sync_timeout",
@@ -589,6 +576,45 @@ impl EngineLimits {
             return Err(Error::invalid_config(
                 "limits.send_key_retention",
                 "must be at least one second",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The body-fetch, connection and watcher slots.
+    fn validate_concurrency(&self) -> Result<()> {
+        for (field, value) in [
+            ("limits.max_body_fetches", self.max_body_fetches),
+            (
+                "limits.max_body_fetches_per_account",
+                self.max_body_fetches_per_account,
+            ),
+            ("limits.max_connections", self.max_connections),
+            (
+                "limits.max_connections_per_owner",
+                self.max_connections_per_owner,
+            ),
+            ("limits.max_verify_connections", self.max_verify_connections),
+            ("limits.max_watchers", self.max_watchers),
+            ("limits.max_watchers_per_owner", self.max_watchers_per_owner),
+        ] {
+            if value == 0 || value > Self::MAX_CONCURRENCY {
+                return Err(Error::invalid_config(
+                    field,
+                    format!("must be between 1 and {}", Self::MAX_CONCURRENCY),
+                ));
+            }
+        }
+        if self.max_connections_per_owner > self.max_connections {
+            return Err(Error::invalid_config(
+                "limits.max_connections_per_owner",
+                "must not exceed limits.max_connections",
+            ));
+        }
+        if self.max_watchers_per_owner > self.max_watchers {
+            return Err(Error::invalid_config(
+                "limits.max_watchers_per_owner",
+                "must not exceed limits.max_watchers",
             ));
         }
         Ok(())
@@ -1389,6 +1415,13 @@ struct Gate {
     /// ([`OwnerHandle::sync_account_in_background`]). A count, not a bump, so a
     /// wait that ended before a background sync took the lock never ends it.
     lock_waiters: watch::Sender<usize>,
+    /// Bumped when the account's IMAP password or servers change: a watcher
+    /// signed in with the old ones ends and starts again
+    /// ([`OwnerHandle::watch_inbox`]).
+    settings: watch::Sender<u64>,
+    /// When the engine's own connections last changed the account's mail
+    /// on the server: its watcher's change reports say so.
+    activity: Arc<crate::watch::Activity>,
 }
 
 /// Longest wait for an engine-wide display slot ([`EngineLimits::max_html_renders`]).
@@ -1639,6 +1672,12 @@ struct Inner {
     /// Connections of password checks ([`Engine::verify_login`]), apart from
     /// `connections`.
     verify_connections: Arc<ConnectionLimiter>,
+    /// Connections of Inbox watchers ([`OwnerHandle::watch_inbox`]), apart
+    /// from `connections`; never waited for.
+    watch_connections: Arc<ConnectionLimiter>,
+    /// Whether each account's last sync found the `IDLE` capability (absent:
+    /// no sync since the engine started, or its servers changed).
+    idle_offered: Mutex<HashMap<AccountId, bool>>,
     /// Credential checks per owner.
     checks: Mutex<RateLimiter>,
     /// Idempotency keys whose send runs in this process.
@@ -2173,6 +2212,12 @@ impl Engine {
             verify_slots,
             limits.connection_wait,
         ));
+        let watch_slots = limits.max_watchers.clamp(1, EngineLimits::MAX_CONCURRENCY);
+        let watch_connections = Arc::new(ConnectionLimiter::new(
+            watch_slots,
+            limits.max_watchers_per_owner.clamp(1, watch_slots),
+            Duration::ZERO,
+        ));
         let (limits_html_burst, limits_html_interval) =
             (limits.html_render_burst.max(1), limits.html_render_interval);
         let checks = Mutex::new(RateLimiter::new(
@@ -2216,6 +2261,8 @@ impl Engine {
                 html_worker,
                 connections,
                 verify_connections,
+                watch_connections,
+                idle_offered: Mutex::new(HashMap::new()),
                 checks,
                 sends_in_flight: Mutex::new(HashSet::new()),
                 drafts: drafts::DraftState::default(),
@@ -2547,6 +2594,8 @@ impl Engine {
                     bodies: Arc::new(Semaphore::new(per_account)),
                     removing: watch::Sender::new(false),
                     lock_waiters: watch::Sender::new(0),
+                    settings: watch::Sender::new(0),
+                    activity: Arc::default(),
                 })
             })
             .clone();
@@ -2897,7 +2946,21 @@ impl Scope {
             .await
             .map_err(Error::connect("IMAP"))?;
         session.hold(permit);
+        if let Some(activity) = self.activity_of(account.id) {
+            session.mark_changes_in(activity);
+        }
         Ok(session)
+    }
+
+    /// Where the account's own changes are marked ([`Gate::activity`]),
+    /// when its gate exists (it does under [`Self::access`]).
+    fn activity_of(&self, id: AccountId) -> Option<Arc<crate::watch::Activity>> {
+        self.inner()
+            .gates
+            .lock()
+            .ok()?
+            .get(&id)
+            .map(|gate| gate.activity.clone())
     }
 
     /// Opens a signed-in session with the filter service of `account`'s mail
@@ -3470,9 +3533,16 @@ impl Scope {
             return Err(Error::invalid_config("password", "must not be empty"));
         }
         let access = self.access(account, Access::Shared).await?;
-        access
+        let result = access
             .interruptible(self.secret_set(account, SecretKind::ImapPassword, password))
-            .await
+            .await;
+        // A watcher signed in with the old password starts again.
+        access
+            .gate
+            .gate
+            .settings
+            .send_modify(|n| *n = n.wrapping_add(1));
+        result
     }
 
     pub(crate) async fn set_smtp_password(
@@ -3496,7 +3566,7 @@ impl Scope {
 
     pub(crate) async fn remove_password(&self, account: AccountId, kind: SecretKind) -> Result<()> {
         let access = self.access(account, Access::Shared).await?;
-        access
+        let result = access
             .interruptible(async {
                 self.secret_delete(account, kind).await?;
                 // The store checks its own deletes; read back once more so a store
@@ -3514,7 +3584,17 @@ impl Scope {
                 );
                 Ok(())
             })
-            .await
+            .await;
+        if kind == SecretKind::ImapPassword {
+            // A watcher signed in with it ends; after the delete, so one that
+            // starts again finds no password.
+            access
+                .gate
+                .gate
+                .settings
+                .send_modify(|n| *n = n.wrapping_add(1));
+        }
+        result
     }
 
     pub(crate) async fn record_sync_outcome(
@@ -3718,6 +3798,14 @@ impl Scope {
                 )
             }))
             .await?;
+        // A watcher of the old servers ends and waits for a sync of the new
+        // ones to tell whether they offer IDLE.
+        self.forget_idle(account);
+        access
+            .gate
+            .gate
+            .settings
+            .send_modify(|n| *n = n.wrapping_add(1));
         drop(access);
         let Some((config, mail_removed)) = saved else {
             return Err(account_not_found(account));
@@ -3782,6 +3870,7 @@ impl Scope {
         self.inner().kept_loads.forget_owner(&self.owner);
         self.forget_contacts_run(id);
         self.forget_calendar_run(id);
+        self.forget_idle(id);
         tracing::info!(owner = %self.owner, account = %id, "account removed");
         Ok(())
     }
@@ -3930,6 +4019,7 @@ impl Scope {
         let limits = &self.inner().limits;
         let budget = SyncBudget::new(limits.sync_budget);
         let mut session = self.login(account).await?;
+        self.note_idle(account_id, session.has("IDLE"));
         session.enable_qresync().await?;
         let remote = session.list().await?;
         check_folder_list(&remote)?;
@@ -5778,6 +5868,39 @@ owner_operations! {
     /// As [`OwnerHandle::sync_account`]; [`ErrorCode::Busy`] also when it gave
     /// way.
     SyncAccountInBackground => fn sync_account_in_background(account: AccountId) -> AccountSyncReport;
+
+    /// Watches the account's Inbox with IMAP IDLE (RFC 2177) until `control`
+    /// says stop, calling its change report for every change the server
+    /// announces (new mail, expunges, flag changes), with when the engine
+    /// itself last changed the account's mail on the server; see
+    /// [`crate::watch`]. It syncs nothing itself: the background loop makes
+    /// the account's background sync due. One connection of its own (counted
+    /// against [`EngineLimits::max_watchers`] and
+    /// [`EngineLimits::max_watchers_per_owner`], never waited for) that signs
+    /// in, opens the Inbox read-only (`EXAMINE`; one change is reported when
+    /// it differs from what the store knows) and sends nothing but `IDLE`,
+    /// `DONE` and `LOGOUT` after that; the IDLE is renewed every
+    /// [`crate::watch::IDLE_REARM`] and after [`crate::watch::IDLE_SILENCE`]
+    /// without a line. Without connecting at all it returns
+    /// [`crate::watch::WatchEnd::Stopped`] when stopped already and
+    /// [`crate::watch::WatchEnd::NotOffered`] unless the account's last sync
+    /// found the `IDLE` capability. Ends with `DONE` and `LOGOUT` when asked
+    /// to stop ([`crate::watch::WatchEnd::Stopped`]) and when the account's
+    /// IMAP password or servers change
+    /// ([`crate::watch::WatchEnd::Restart`]);
+    /// [`crate::watch::WatchEnd::AwaitSync`] when it failed after sending the
+    /// password and before it reached IDLE.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, also when it is
+    /// removed meanwhile (its connection is dropped at once, and its removal
+    /// waits for that); [`ErrorCode::Busy`] when no watcher connection is
+    /// free; [`ErrorCode::AuthenticationFailed`] when the password is missing
+    /// or refused (never retried here); connection, time-out and server
+    /// errors otherwise (before the password was sent, or once it idled),
+    /// also when the server says `BYE` or keeps ending the IDLE at once.
+    WatchInbox => fn watch_inbox(account: AccountId, control: crate::watch::WatchControl) -> crate::watch::WatchEnd;
 
     /// Synchronises one folder.
     ///

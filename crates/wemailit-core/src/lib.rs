@@ -32,6 +32,8 @@
 //! - [`file_name`]: safe names for attachments that are saved.
 //! - [`background`]: when accounts sync by themselves (background sync),
 //!   shared by the server and the desktop app.
+//! - [`watch`]: new mail arrives promptly: the Inbox watched with IMAP IDLE,
+//!   which makes the account's background sync due.
 //! - [`frame_document`]: the document and headers of the reading pane's mail
 //!   frame, shared by the server and the desktop app.
 //! - [`sieve`]: mail filter rules and WeMailIt's Sieve scripts (writer and
@@ -85,6 +87,7 @@ mod store;
 mod sync;
 pub mod thread;
 mod tls;
+pub mod watch;
 
 pub use compose::{
     check_forward_attachments, duplicate_places, forward_not_found, forward_refusal, forwardable,
@@ -178,6 +181,8 @@ mod owner_tests;
 mod send_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_engine_tests;
 
 /// The engine's crate version, as recorded in `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
