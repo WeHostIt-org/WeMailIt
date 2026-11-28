@@ -6,6 +6,11 @@
 //! `CHANGEDSINCE` and `VANISHED`), `APPEND` (with `APPENDUID`), `NOOP` and `LOGOUT`. CONDSTORE, QRESYNC,
 //! SPECIAL-USE, `AUTH=PLAIN`, implicit TLS and STARTTLS are switchable so tests can
 //! exercise every client path. Tests mutate the mailboxes between syncs.
+//!
+//! `IDLE` is offered only with [`FakeConfig::idle`]; during IDLE a test can
+//! push untagged lines ([`FakeServer::push_idle`]) or drop the connection
+//! ([`FakeServer::drop_idle`]), and wait for the server's state
+//! ([`FakeServer::wait_for`]). A refused login is `login_reply`.
 
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
@@ -75,6 +80,14 @@ pub(crate) struct FakeConfig {
     pub move_ext: bool,
     /// Announces `UIDPLUS` (`UID EXPUNGE`, `COPYUID`, `APPENDUID`).
     pub uidplus: bool,
+    /// Announces and implements `REPLACE` (RFC 8508).
+    pub replace: bool,
+    /// Announces `CREATE-SPECIAL-USE` (RFC 6154): `CREATE ... (USE (\Drafts))`.
+    pub create_special_use: bool,
+    /// Announces and implements `IDLE` (RFC 2177): tests push untagged lines
+    /// into it ([`FakeServer::push_idle`]) or drop it
+    /// ([`FakeServer::drop_idle`]).
+    pub idle: bool,
 }
 
 impl Default for FakeConfig {
@@ -89,6 +102,9 @@ impl Default for FakeConfig {
             password: "correct \"horse\" battery\\staple".into(),
             move_ext: true,
             uidplus: true,
+            replace: false,
+            create_special_use: false,
+            idle: false,
         }
     }
 }
@@ -265,6 +281,7 @@ pub(crate) enum SearchStyle {
 
 /// Shared server state.
 #[derive(Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // independent test switches
 pub(crate) struct FakeState {
     pub mailboxes: Vec<FakeMailbox>,
     pub search_style: SearchStyle,
@@ -297,8 +314,11 @@ pub(crate) struct FakeState {
     /// `(verb, status)`: the next command with that verb is answered with `status`
     /// (for example `NO [NOPERM] Permission denied`) without being carried out, once.
     pub fail: Vec<(String, String)>,
-    /// `PERMANENTFLAGS` leaves out `\*` (keywords such as `$Junk` cannot be stored).
-    pub no_keywords: bool,
+    /// What `SELECT` reports as `PERMANENTFLAGS`.
+    pub permanent_flags: PermanentFlags,
+    /// `UID STORE` is carried out but answered without the untagged `FETCH`
+    /// (a server that does not report the new flags).
+    pub silent_store: bool,
     /// `(verb, status)`: the next command with that verb **is** carried out, then
     /// answered with `status` (a server that refuses after doing part of it), once.
     pub fail_after: Vec<(String, String)>,
@@ -312,6 +332,31 @@ pub(crate) struct FakeState {
     /// instead of the true one, e.g. `[COPYUID 1000 3 1] ` (with the trailing
     /// space), once.
     pub copyuid_override: Option<String>,
+    /// `APPEND` and `UID REPLACE` answer without an `APPENDUID` code (a server
+    /// without UIDPLUS, or one that leaves it out).
+    pub omit_appenduid: bool,
+    /// `CREATE` is refused with this status, once.
+    pub fail_create: Option<String>,
+    /// Added to every `RFC822.SIZE` reported (a server that stores messages
+    /// with other line endings or rewritten headers than it was sent).
+    pub size_offset: i64,
+    /// `RFC822.SIZE` is left out of every `FETCH` answer.
+    pub omit_size: bool,
+    /// Untagged lines (without CRLF) sent once, to the first connection in
+    /// `IDLE` that wakes ([`FakeServer::push_idle`]; tests run one watcher).
+    pub idle_push: Vec<String>,
+    /// Connections in `IDLE` close without an answer, once each, while set
+    /// ([`FakeServer::drop_idle`]).
+    pub idle_drop: bool,
+    /// `IDLE` is ended by the server itself (tagged `OK`) right after its
+    /// `+` and what was pushed, while set.
+    pub idle_end_self: bool,
+    /// Connections in `IDLE` now.
+    pub idling: usize,
+    /// `IDLE` commands answered with `+` so far.
+    pub idles: usize,
+    /// Wakes the connections in `IDLE` (a push or a drop).
+    pub idle_wake: Arc<tokio::sync::Notify>,
 }
 
 impl FakeState {
@@ -323,6 +368,20 @@ impl FakeState {
                 .iter()
                 .any(|(u, p)| user == u.as_bytes() && password == p.as_bytes())
     }
+}
+
+/// What `SELECT` says in `PERMANENTFLAGS` (see [`FakeState::permanent_flags`]).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PermanentFlags {
+    /// The system flags and `\*` (every flag and keyword is kept).
+    #[default]
+    All,
+    /// Leaves out `\*` (keywords such as `$Junk` cannot be stored).
+    NoKeywords,
+    /// Leaves out `\Answered`.
+    NoAnswered,
+    /// No `PERMANENTFLAGS` at all (a minimal server).
+    Missing,
 }
 
 /// A stalled command (see [`FakeState::hold`]).
@@ -503,6 +562,38 @@ impl FakeServer {
         })
     }
 
+    /// Sends the untagged `line` (without CRLF, e.g. `* 4 EXISTS`) to the
+    /// connection in `IDLE` (now, or as soon as one is).
+    pub fn push_idle(&self, line: &str) {
+        let wake = self.with(|s| {
+            s.idle_push.push(line.to_owned());
+            s.idle_wake.clone()
+        });
+        wake.notify_waiters();
+    }
+
+    /// Closes the connections in `IDLE` without an answer (and the next ones
+    /// that start IDLE while `drop` stays set).
+    pub fn drop_idle(&self, drop: bool) {
+        let wake = self.with(|s| {
+            s.idle_drop = drop;
+            s.idle_wake.clone()
+        });
+        wake.notify_waiters();
+    }
+
+    /// Waits (in real time, at most 20 s) until `check` holds for the state.
+    pub async fn wait_for(&self, what: &str, check: impl Fn(&FakeState) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !self.with(|s| check(s)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake IMAP server never saw: {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     /// The UIDs in a mailbox, ascending.
     pub fn uids(&self, mailbox: &str) -> Vec<u32> {
         self.with(|s| {
@@ -653,6 +744,15 @@ fn capabilities(config: &FakeConfig, conn: &Conn) -> String {
     if config.special_use {
         caps.push("SPECIAL-USE");
     }
+    if config.replace {
+        caps.push("REPLACE");
+    }
+    if config.create_special_use {
+        caps.push("CREATE-SPECIAL-USE");
+    }
+    if config.idle {
+        caps.push("IDLE");
+    }
     caps.join(" ")
 }
 
@@ -738,6 +838,11 @@ async fn session<S: Io>(
                 let mailbox = take_string(args)
                     .map_or_default(|(m, _)| String::from_utf8_lossy(&m).to_string());
                 format!("APPEND {mailbox}")
+            } else if verb == "UID REPLACE" {
+                let (uid, rest) = take_string(args).unwrap_or_default();
+                let mailbox = take_string(rest)
+                    .map_or_default(|(m, _)| String::from_utf8_lossy(&m).to_string());
+                format!("UID REPLACE {} {mailbox}", String::from_utf8_lossy(&uid))
             } else {
                 format!("{verb}{args_text}")
             });
@@ -886,13 +991,27 @@ async fn session<S: Io>(
                         out,
                         "* FLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft)\r\n\
                          * {} EXISTS\r\n* 0 RECENT\r\n\
-                         * OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n\
-                         * OK [PERMANENTFLAGS (\\Answered \\Flagged \\Deleted \\Seen \\Draft{})] Limited\r\n",
+                         * OK [UIDVALIDITY {}] UIDs valid\r\n* OK [UIDNEXT {}] Predicted next UID\r\n",
                         mb.messages.len(),
                         mb.uidvalidity,
                         mb.uidnext,
-                        if st.no_keywords { "" } else { " \\*" }
                     );
+                    if st.permanent_flags != PermanentFlags::Missing {
+                        let _ = write!(
+                            out,
+                            "* OK [PERMANENTFLAGS ({}\\Flagged \\Deleted \\Seen \\Draft{})] Limited\r\n",
+                            if st.permanent_flags == PermanentFlags::NoAnswered {
+                                ""
+                            } else {
+                                "\\Answered "
+                            },
+                            if st.permanent_flags == PermanentFlags::NoKeywords {
+                                ""
+                            } else {
+                                " \\*"
+                            }
+                        );
+                    }
                     if config.condstore {
                         let _ =
                             write!(out, "* OK [HIGHESTMODSEQ {}] Highest\r\n", mb.highestmodseq);
@@ -907,9 +1026,18 @@ async fn session<S: Io>(
                 }
             }
             _ if failing.is_some() => status = failing.unwrap_or_default(),
+            "IDLE" if config.idle && conn.selected.is_some() => {
+                let Some(done) = idle(io, state).await? else {
+                    return Ok(End::Closed);
+                };
+                status = done;
+            }
             "UID STORE" => {
                 let mut st = state.lock().unwrap();
                 (out, status) = uid_store(&mut st, config, conn, args);
+                if st.silent_store {
+                    out.clear();
+                }
             }
             "UID COPY" | "UID MOVE" => {
                 let mut st = state.lock().unwrap();
@@ -926,6 +1054,14 @@ async fn session<S: Io>(
             "APPEND" => {
                 let mut st = state.lock().unwrap();
                 status = append(&mut st, args);
+            }
+            "UID REPLACE" if config.replace => {
+                let mut st = state.lock().unwrap();
+                (out, status) = uid_replace(&mut st, conn, args);
+            }
+            "CREATE" => {
+                let mut st = state.lock().unwrap();
+                status = create(&mut st, config, args);
             }
             "UID FETCH" => {
                 let st = state.lock().unwrap();
@@ -962,6 +1098,80 @@ async fn session<S: Io>(
     }
 }
 
+/// `IDLE` after its `+`: sends what tests push until the client says `DONE`
+/// (then the completion's status) or a drop is asked for (then `None`: the
+/// connection closes without an answer).
+async fn idle<S: Io>(
+    io: &mut BufReader<S>,
+    state: &Mutex<FakeState>,
+) -> std::io::Result<Option<String>> {
+    io.get_mut().write_all(b"+ idling\r\n").await?;
+    io.get_mut().flush().await?;
+    let wake = {
+        let mut st = state.lock().unwrap();
+        st.idling += 1;
+        st.idles += 1;
+        st.idle_wake.clone()
+    };
+    let result = idle_loop(io, state, &wake).await;
+    state.lock().unwrap().idling -= 1;
+    result
+}
+
+async fn idle_loop<S: Io>(
+    io: &mut BufReader<S>,
+    state: &Mutex<FakeState>,
+    wake: &tokio::sync::Notify,
+) -> std::io::Result<Option<String>> {
+    loop {
+        // Enabled before the state is read: a push after that is seen.
+        let woken = wake.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
+        let (lines, drop, end_self) = {
+            let mut st = state.lock().unwrap();
+            (
+                std::mem::take(&mut st.idle_push),
+                st.idle_drop,
+                st.idle_end_self,
+            )
+        };
+        if drop {
+            return Ok(None);
+        }
+        for line in lines {
+            io.get_mut()
+                .write_all(format!("{line}\r\n").as_bytes())
+                .await?;
+        }
+        io.get_mut().flush().await?;
+        if end_self {
+            return Ok(Some("OK IDLE ended by the server".into()));
+        }
+        // `fill_buf` reads nothing away, so a push meanwhile loses no input.
+        let closed = tokio::select! {
+            buf = io.fill_buf() => buf?.is_empty(),
+            () = &mut woken => continue,
+        };
+        if closed {
+            return Ok(None);
+        }
+        let Some(line) = read_command(io).await? else {
+            return Ok(None);
+        };
+        state
+            .lock()
+            .unwrap()
+            .commands
+            .push(String::from_utf8_lossy(&line).to_string());
+        return Ok(Some(if line.eq_ignore_ascii_case(b"DONE") {
+            "OK IDLE terminated".into()
+        } else {
+            "BAD expected DONE".into()
+        }));
+    }
+}
+
 /// `APPEND <mailbox> [(<flags>)] [<date>] <literal>`.
 fn append(st: &mut FakeState, args: &[u8]) -> String {
     if st.fail_append {
@@ -989,9 +1199,20 @@ fn append(st: &mut FakeState, args: &[u8]) -> String {
     let Some((raw, _)) = take_string(&rest[start..]) else {
         return "BAD bad literal".into();
     };
+    let omit = st.omit_appenduid;
     let Some(mb) = st.mailboxes.iter_mut().find(|m| m.name == name) else {
         return "NO [TRYCREATE] Mailbox doesn't exist".into();
     };
+    let uid = store_message(mb, flags, raw);
+    if omit {
+        "OK APPEND completed".into()
+    } else {
+        format!("OK [APPENDUID {} {uid}] APPEND completed", mb.uidvalidity)
+    }
+}
+
+/// Adds a message to `mb`; returns its UID.
+fn store_message(mb: &mut FakeMailbox, flags: Vec<String>, raw: Vec<u8>) -> u32 {
     let (envelope, bodystructure) = describe(&raw);
     let uid = mb.uidnext;
     mb.uidnext += 1;
@@ -1004,7 +1225,88 @@ fn append(st: &mut FakeState, args: &[u8]) -> String {
         envelope,
         bodystructure,
     });
-    format!("OK [APPENDUID {} {uid}] APPEND completed", mb.uidvalidity)
+    uid
+}
+
+/// `UID REPLACE <uid> <mailbox> (<flags>) <literal>` (RFC 8508): appends the
+/// new message to `<mailbox>`, then removes `<uid>` from the selected mailbox
+/// (and nothing else).
+fn uid_replace(st: &mut FakeState, conn: &Conn, args: &[u8]) -> (String, String) {
+    if let Err(status) = writable(st, conn) {
+        return (String::new(), status);
+    }
+    let Some((uid, rest)) = take_string(args) else {
+        return (String::new(), "BAD missing UID".into());
+    };
+    let Some(uid) = String::from_utf8_lossy(&uid).parse::<u32>().ok() else {
+        return (String::new(), "BAD bad UID".into());
+    };
+    let rest = rest.strip_prefix(b" ").unwrap_or(rest);
+    let Some((name, rest)) = take_string(rest) else {
+        return (String::new(), "BAD missing mailbox".into());
+    };
+    let name = String::from_utf8_lossy(&name).to_string();
+    let rest = rest.strip_prefix(b" ").unwrap_or(rest);
+    let (flags, rest) = match rest.strip_prefix(b"(") {
+        Some(inner) => {
+            let end = inner.iter().position(|&b| b == b')').unwrap_or(inner.len());
+            let flags: Vec<String> = String::from_utf8_lossy(&inner[..end])
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
+            (flags, &inner[(end + 1).min(inner.len())..])
+        }
+        None => (Vec::new(), rest),
+    };
+    let Some(start) = rest.windows(4).position(|w| w == b"\0LIT") else {
+        return (String::new(), "BAD missing message literal".into());
+    };
+    let Some((raw, _)) = take_string(&rest[start..]) else {
+        return (String::new(), "BAD bad literal".into());
+    };
+    let omit = st.omit_appenduid;
+    let Some(target) = st.mailboxes.iter_mut().find(|m| m.name == name) else {
+        return (String::new(), "NO [TRYCREATE] Mailbox doesn't exist".into());
+    };
+    let new_uid = store_message(target, flags, raw);
+    let validity = target.uidvalidity;
+    let mut out = String::new();
+    if !omit {
+        let _ = write!(
+            out,
+            "* OK [APPENDUID {validity} {new_uid}] Replacement message\r\n"
+        );
+    }
+    let Ok(source) = writable(st, conn) else {
+        return (out, "NO [NONEXISTENT] Mailbox is gone".into());
+    };
+    remove_messages(source, conn, &mut out, |m| m.uid == uid);
+    (out, "OK REPLACE completed".into())
+}
+
+/// `CREATE <mailbox> [(USE (<flags>))]`.
+fn create(st: &mut FakeState, config: &FakeConfig, args: &[u8]) -> String {
+    if let Some(status) = st.fail_create.take() {
+        return status;
+    }
+    let Some((name, rest)) = take_string(args) else {
+        return "BAD missing mailbox".into();
+    };
+    let name = String::from_utf8_lossy(&name).to_string();
+    if st.mailboxes.iter().any(|m| m.name == name) {
+        return "NO [ALREADYEXISTS] Mailbox exists".into();
+    }
+    let rest = String::from_utf8_lossy(rest).to_ascii_uppercase();
+    let special_use = if rest.contains("USE") {
+        if !config.create_special_use {
+            return "BAD USE not supported".into();
+        }
+        rest.contains("\\DRAFTS").then_some("\\Drafts")
+    } else {
+        None
+    };
+    st.mailboxes.push(FakeMailbox::new(&name, special_use));
+    "OK CREATE completed".into()
 }
 
 /// A minimal `ENVELOPE` and `BODYSTRUCTURE` for an appended message.
@@ -1052,15 +1354,31 @@ fn describe(raw: &[u8]) -> (String, String) {
         raw_header(HeaderName::MessageId),
     );
     let text = "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)";
-    let attachments = m.attachments().count();
-    let bodystructure = if attachments == 0 {
+    // A calendar part is described as what it is (inline, as servers report an
+    // invitation's `text/calendar` part); any other part as an attachment.
+    let parts: Vec<&str> = m
+        .attachments()
+        .map(|a| {
+            let calendar = a.content_type().is_some_and(|c| {
+                c.ctype().eq_ignore_ascii_case("text")
+                    && c.subtype()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("calendar"))
+            });
+            if calendar {
+                "(\"TEXT\" \"CALENDAR\" (\"CHARSET\" \"UTF-8\" \"METHOD\" \"REQUEST\") NIL NIL \
+                 \"7BIT\" 10 1 NIL NIL NIL NIL)"
+            } else {
+                "(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 10 NIL \
+                 (\"ATTACHMENT\" NIL) NIL NIL)"
+            }
+        })
+        .collect();
+    let bodystructure = if parts.is_empty() {
         text.to_owned()
     } else {
-        let att = "(\"APPLICATION\" \"OCTET-STREAM\" NIL NIL NIL \"BASE64\" 10 NIL \
-                   (\"ATTACHMENT\" NIL) NIL NIL)";
         format!(
             "({text}{} \"MIXED\" (\"BOUNDARY\" \"b\") NIL NIL NIL)",
-            att.repeat(attachments)
+            parts.concat()
         )
     };
     (envelope, bodystructure)
@@ -1078,17 +1396,38 @@ fn uid_search(st: &FakeState, conn: &Conn, args: &str) -> (String, String) {
     };
     let max = mb.messages.iter().map(|m| m.uid).max().unwrap_or(0);
     let criteria = args.trim().to_ascii_uppercase();
-    let ranges = if criteria == "ALL" {
+    // `HEADER <field> "<text>"`: a case-insensitive substring of the field's
+    // value, as RFC 3501 says.
+    let header = criteria.strip_prefix("HEADER ").and_then(|rest| {
+        let (field, text) = rest.split_once(' ')?;
+        let text = text.trim().trim_matches('"').to_ascii_lowercase();
+        Some((format!("{}:", field.to_ascii_lowercase()), text))
+    });
+    let ranges = if criteria == "ALL" || header.is_some() {
         vec![(1, u32::MAX)]
     } else if let Some(set) = criteria.strip_prefix("UID ") {
         parse_set(set, max)
     } else {
         Vec::new()
     };
+    let has_header = |m: &FakeMessage| {
+        let Some((field, text)) = &header else {
+            return true;
+        };
+        let split = m
+            .raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map_or(m.raw.len(), |p| p + 4);
+        String::from_utf8_lossy(&m.raw[..split])
+            .to_ascii_lowercase()
+            .split("\r\n")
+            .any(|l| l.starts_with(field.as_str()) && l[field.len()..].contains(text.as_str()))
+    };
     let uids: Vec<u32> = mb
         .messages
         .iter()
-        .filter(|m| in_set(&ranges, m.uid))
+        .filter(|m| in_set(&ranges, m.uid) && has_header(m))
         .map(|m| m.uid)
         .collect();
     let mut out = String::new();
@@ -1114,8 +1453,11 @@ fn uid_search(st: &FakeState, conn: &Conn, args: &str) -> (String, String) {
     (out, "OK SEARCH done".into())
 }
 
-fn header_fields(header: &[u8]) -> Vec<u8> {
-    let wanted = ["references:", "content-type:", "content-transfer-encoding:"];
+fn header_fields(header: &[u8], names: &[String]) -> Vec<u8> {
+    let wanted: Vec<String> = names
+        .iter()
+        .map(|n| format!("{}:", n.to_ascii_lowercase()))
+        .collect();
     let header = String::from_utf8_lossy(header).to_string();
     let mut picked = String::new();
     let mut keep = false;
@@ -1132,6 +1474,7 @@ fn header_fields(header: &[u8]) -> Vec<u8> {
     picked.into_bytes()
 }
 
+#[allow(clippy::too_many_lines)] // one branch per fetch item
 fn uid_fetch(
     st: &FakeState,
     config: &FakeConfig,
@@ -1195,8 +1538,9 @@ fn uid_fetch(
         if rest.contains("INTERNALDATE") {
             attrs.push("INTERNALDATE \"03-Jun-2024 10:00:05 +0000\"".into());
         }
-        if rest.contains("RFC822.SIZE") {
-            attrs.push(format!("RFC822.SIZE {}", m.raw.len()));
+        if rest.contains("RFC822.SIZE") && !st.omit_size {
+            let size = i64::try_from(m.raw.len()).unwrap_or(i64::MAX) + st.size_offset;
+            attrs.push(format!("RFC822.SIZE {}", size.max(0)));
         }
         if rest.contains("ENVELOPE") {
             attrs.push(format!("ENVELOPE {}", m.envelope));
@@ -1210,11 +1554,16 @@ fn uid_fetch(
             .windows(4)
             .position(|w| w == b"\r\n\r\n")
             .map_or(m.raw.len(), |p| p + 4);
-        let mut sections: Vec<(&str, Vec<u8>)> = Vec::new();
-        if rest.contains("BODY.PEEK[HEADER.FIELDS") {
+        let mut sections: Vec<(String, Vec<u8>)> = Vec::new();
+        if let Some(i) = rest.find("BODY.PEEK[HEADER.FIELDS (") {
+            let list = &rest[i + 25..];
+            let names: Vec<String> = list[..list.find(')').unwrap_or(list.len())]
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect();
             sections.push((
-                "BODY[HEADER.FIELDS (REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING)]",
-                header_fields(&m.raw[..split]),
+                format!("BODY[HEADER.FIELDS ({})]", names.join(" ")),
+                header_fields(&m.raw[..split], &names),
             ));
         }
         if let Some(i) = rest.find("BODY.PEEK[TEXT]<0.") {
@@ -1224,10 +1573,10 @@ fn uid_fetch(
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(0);
             let text = &m.raw[split..];
-            sections.push(("BODY[TEXT]<0>", text[..n.min(text.len())].to_vec()));
+            sections.push(("BODY[TEXT]<0>".into(), text[..n.min(text.len())].to_vec()));
         }
         if rest.contains("BODY.PEEK[]") {
-            sections.push(("BODY[]", m.raw.clone()));
+            sections.push(("BODY[]".into(), m.raw.clone()));
         }
         for (name, data) in sections {
             out.extend_from_slice(format!(" {name} {{{}}}\r\n", data.len()).as_bytes());

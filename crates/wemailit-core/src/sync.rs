@@ -104,7 +104,7 @@ const SNIPPET_FETCH: u32 = 2048;
 /// parsed. Longer headers are cut at a line boundary.
 pub(crate) const MAX_HEADER_FIELDS_BYTES: usize = 256 * 1024;
 
-fn new_message_items(condstore: bool, bodystructure: bool) -> String {
+pub(crate) fn new_message_items(condstore: bool, bodystructure: bool) -> String {
     format!(
         "UID FLAGS INTERNALDATE RFC822.SIZE ENVELOPE{}{} \
          BODY.PEEK[HEADER.FIELDS (REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING)] \
@@ -154,6 +154,7 @@ pub(crate) fn to_new_message(f: &Fetched) -> NewMessage {
         size: f.size.unwrap_or(0),
         has_attachments: f.has_attachments.unwrap_or(false),
         snippet: partial.snippet,
+        has_invitation: f.has_calendar,
     }
 }
 

@@ -89,6 +89,33 @@ If you change `ports` to listen on all interfaces, keep `WEMAILIT_TRUSTED_PROXIE
 limited to your proxy's address. Otherwise anyone on your network could fake their
 client address.
 
+### Filters And Port 4190
+
+Settings → Filters (see [Filters](filters.md)) keeps its rules on the mail server over
+ManageSieve. For that, the WeMailIt server must be able to reach **your mail host on TCP
+port 4190** (ManageSieve with STARTTLS), in addition to the IMAP and SMTP ports it
+already uses. Open 4190 from the WeMailIt server to the mail host in your firewall.
+
+- WeMailIt connects to port 4190 **only on the same host as the account's IMAP server**,
+  never on another port, whatever the administrator allows for mail ports (4190 is not
+  added to the mail port list, and the mail port list does not widen it).
+- **Another filter host.** If the mail server runs ManageSieve on another host, set
+  **Sieve Host** for the Mail Server in Admin → Mail Server. Filters then use that host,
+  on port 4190, for every Mailbox Login account; it must pass the same connection rules
+  as the mail server (the administrator's allow rules, no private or loopback addresses
+  unless **Private Network** allows them). Because the saved mail passwords would be sent
+  there, changing it asks for Confirm It Is You while Mailbox Login uses the Mail Server,
+  deletes the stored mail passwords (everyone signs in again), and is written to the
+  audit log (`mail.trust_withdrawn` with `filterServerChanged`).
+- In the desktop app, each account can have its own filter host and port (Settings →
+  Accounts → Server Settings → **Filters (ManageSieve)**); a new host is confirmed first.
+- Without it, Filters shows **Filters Are Not Available On This Server**. Mail, sync and
+  sending carry on as before.
+- Mailcow serves ManageSieve on port 4190 by default. WeMailIt only talks to it over an
+  encrypted connection: a server that does not offer STARTTLS is treated like one
+  without a filter service (Filters shows **Filters Are Not Available On This Server**),
+  and a certificate that does not verify is shown as an error of the filter service.
+
 ### Mail Server Brute-Force Protection
 
 Every Mailbox Login check is an IMAP login **from the WeMailIt server's address**, for
@@ -162,6 +189,8 @@ start with a message naming the variable.
 | `WEMAILIT_MAILBOX_LOGIN_CONCURRENCY` | `4` | Mailbox Login password checks running at once, whole server (1–64) |
 | `WEMAILIT_MAILBOX_LOGIN_MAX_PEOPLE` | `1000` | Most people Mailbox Login creates automatically (1–1000000). When reached, a Mailbox Login for a new address gets the usual `401` and an `auth.mailbox_people_limit` audit entry; people already created keep signing in. |
 | `WEMAILIT_SSO_MAX_PEOPLE` | `1000` | Most people Single Sign-On creates (1–1000000). When reached, a sign-in with a new identity is refused (`auth.sso_refused`, reason `people_limit`); people already linked keep signing in. See [Sign-In](sign-in.md#single-sign-on). |
+| `WEMAILIT_BACKGROUND_SYNC_MINUTES` | `5` | How often, in minutes, the server syncs each account by itself (0–1440; `0` turns background sync off). Only the accounts of people seen in the last 30 minutes are synced, and background syncs use at most a quarter of `WEMAILIT_MAIL_MAX_CONNECTIONS`. See [Mail sync: Background Sync](mail-sync.md#background-sync). |
+| `WEMAILIT_IMAGES_DENY` | unset | Extra addresses **Load Images** never fetches pictures from: a comma-separated list of IPv4 and IPv6 addresses and CIDR ranges, for example `203.0.113.7, 2001:db8:5::/48`. **List the server's own public addresses** (and any public address of your network that should never be fetched from, such as a router's or a NAS's): private, loopback and cloud metadata addresses are always refused, but a picture address that points back at the server's own public address is not otherwise known to be yours. The list can only refuse more, never allow anything. A wrong entry stops the server at start with a message naming it. See [Mail Window: Loading Remote Images](mail-window.md#loading-remote-images). |
 
 **HTML mail.** Each time a formatted (HTML) message is prepared for display, the server
 cleans it in a short-lived helper process: the same `wemailit-server` executable,
@@ -257,6 +286,23 @@ docker compose exec wemailit wemailit-server reset-two-step dana@example.com --r
 
 Then sign in with the password and set it up again. See
 [Two-Step Verification](sign-in.md#two-step-verification).
+
+### Install WeMailIt On Your Phone Or Computer
+
+The web client can be installed as an app, so it opens in its own window with its own
+icon. It only works when the server is reached over HTTPS (behind your reverse proxy).
+Open WeMailIt in the browser, then:
+
+- **Android (Chrome):** open the browser menu and choose **Install App** (or **Add To
+  Home Screen**).
+- **iPhone and iPad (Safari):** tap **Share**, then **Add To Home Screen**.
+- **Windows, macOS and Linux (Chrome or Edge):** click the install icon at the right of
+  the address bar, or choose **Install WeMailIt** in the browser menu.
+
+The installed app is the same web client and needs the server: it does not keep mail for
+reading offline (without a connection it shows **WeMailIt Cannot Reach The Server**),
+it does not show new-mail notifications yet, and the layout is not yet made for phone
+screens.
 
 ## Desktop App
 

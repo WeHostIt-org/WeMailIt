@@ -31,6 +31,29 @@ ammonia = { version = "4.2.5", default-features = false }
 html5ever = { version = "0.40", default-features = false }
 cssparser = { version = "0.38", default-features = false }
 url = "2"
+# Load Images (src/remote_images.rs): the same HTTP/1 client the server's
+# single sign-on uses (already in the workspace), over connections the engine
+# vets and opens itself. No HTTP client crate with its own resolver, proxy or
+# cookie handling.
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util.workspace = true
+# DAV (src/dav/xml.rs): WebDAV multistatus answers. Pure Rust, no DTD or
+# entity expansion of its own, namespace-aware; already in the workspace
+# lockfile (through Tauri's plist). No default features (no encodings).
+quick-xml = { version = "0.42", default-features = false }
+# Contacts (src/contacts/mod.rs, `fold`): NFKC/NFD and the general category
+# of a character, so look-alike names fold the same way. Both are already in
+# the workspace lockfile (through `url` → `idna_adapter`); compiled data only.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
+# Calendars (src/calendar/): time zones of events (IANA names, POSIX rules
+# made from a VTIMEZONE) and the clock changes between local time and UTC.
+# Already in the workspace lockfile (through serde_with), with its bundled
+# copy of the time-zone database (jiff-tzdb), used always so a server
+# image without /usr/share/zoneinfo still knows every zone; the system
+# database is read first where it exists.
+jiff = { version = "0.2.46", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-zoneinfo"] }
 
 # The HTML worker's limits (see src/html_worker.rs): setrlimit on Linux, a Job
 # Object that kills the worker with the server on Windows. `rustix` (Linux

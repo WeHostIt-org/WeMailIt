@@ -11,6 +11,7 @@
 //! - [`api`]: the JSON API under `/api/v1`, route access classes, CSRF, handlers.
 //! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
 //!   password store, owners and the connect policy.
+//! - [`background`]: background mail sync for people who use WeMailIt now.
 //! - [`store`]: the server's own SQLite database (users, sessions, settings, audit log).
 //! - [`crypto`]: master key ring, encryption of stored secrets, tokens.
 //! - [`password`]: Argon2id hashing and the password policy.
@@ -25,6 +26,7 @@
 //! - [`serve`]: the connection loop (header timeout, connection cap).
 
 pub mod api;
+pub mod background;
 pub mod clock;
 pub mod config;
 pub mod crypto;
@@ -136,8 +138,11 @@ struct Inner {
     /// Mailbox Login checks running or waiting, per client address throttle key.
     mailbox_clients: Mutex<std::collections::HashMap<String, usize>>,
     mail_options: MailOptions,
-    /// Owners with a sync started from the API that has not finished.
-    syncing: Mutex<HashSet<String>>,
+    /// One sync at a time per owner, pressed or in the background.
+    sync_slots: wemailit_core::background::SyncSlots<String, api::mail::SharedSyncResult>,
+    /// Background sync while it runs: where Syncs that worked are reported,
+    /// what it publishes for the mail window, and its interval.
+    background: Mutex<Option<background::Running>>,
     /// Users with a send request in progress (one at a time per person).
     sending: Mutex<HashSet<i64>>,
     /// Attachment downloads in progress, per user (see `api::mail`).
@@ -216,6 +221,7 @@ impl AppState {
         engine_options.limits = options.mail.limits.clone();
         engine_options.policy = policy;
         engine_options.html_worker = options.mail.html_worker.clone();
+        engine_options.picture_deny = options.mail.picture_deny.clone();
         engine_options.test_hooks = options.mail.test_hooks.clone();
         // Test builds only: the engine's test hooks (never in a release build) may
         // trust a test certificate; the single sign-on client uses the same.
@@ -238,7 +244,8 @@ impl AppState {
                 search_permits: Arc::new(tokio::sync::Semaphore::new(mail::SEARCHES_SERVER_WIDE)),
                 mailbox_clients: Mutex::new(std::collections::HashMap::new()),
                 mail_options: options.mail,
-                syncing: Mutex::new(HashSet::new()),
+                sync_slots: wemailit_core::background::SyncSlots::new(),
+                background: Mutex::new(None),
                 sending: Mutex::new(HashSet::new()),
                 downloading: Mutex::new(std::collections::HashMap::new()),
                 searching: Mutex::new(std::collections::HashMap::new()),
@@ -307,9 +314,99 @@ impl AppState {
         &self.inner.mail_options
     }
 
-    /// Owners with an API sync in progress.
-    pub(crate) fn syncing(&self) -> &Mutex<HashSet<String>> {
-        &self.inner.syncing
+    /// The owners' sync slots (pressed and background syncs).
+    pub(crate) fn sync_slots(
+        &self,
+    ) -> &wemailit_core::background::SyncSlots<String, api::mail::SharedSyncResult> {
+        &self.inner.sync_slots
+    }
+
+    /// A Sync of `account` that person `user` pressed worked (for the
+    /// background sync schedule, if it runs).
+    pub(crate) fn report_manual_sync(&self, user: i64, account: wemailit_core::AccountId) {
+        if let Some(running) = self
+            .inner
+            .background
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            running.manual.synced(background::Key { user, account });
+        }
+    }
+
+    /// Background sync as it runs now (`None` when it does not): its
+    /// interval and what it publishes for the mail window.
+    pub(crate) fn background_status(&self) -> Option<background::Running> {
+        self.inner
+            .background
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|r| !r.manual.is_closed())
+            .cloned()
+    }
+
+    /// Drops the pictures Load Images keeps for the person with public id
+    /// `public_id` (and the documents made with them) when a session of
+    /// theirs signs out: the cheap hook there is. Other sessions of theirs
+    /// then show the message with images blocked until Load Images again.
+    pub(crate) fn forget_loaded_images_of(&self, public_id: &str) {
+        if let Ok(owner) = mail::owner_of(public_id) {
+            self.inner.engine.forget_loaded_images(&owner);
+        }
+    }
+
+    /// Ends the running background sync of the person with public id
+    /// `public_id`, if any (it is tried again later, when it is checked from
+    /// the start): when they sign out, and when Mailbox Login stores a new
+    /// mailbox password for them (the running sync started with the old one;
+    /// a Sync that joined it then runs itself).
+    pub(crate) fn stop_background_sync_of(&self, public_id: &str) {
+        if let Ok(owner) = mail::owner_of(public_id) {
+            self.inner
+                .sync_slots
+                .stop_background(&owner.as_str().to_owned());
+        }
+        // Their accounts are read again at once: Inbox watchers of accounts
+        // no longer reached end now, not at the next refresh.
+        if let Some(running) = self
+            .inner
+            .background
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            running.manual.refresh();
+        }
+    }
+
+    /// Whether a sync (pressed or in the background) of the person with public
+    /// id `public_id` runs now (tests).
+    #[doc(hidden)]
+    pub fn sync_running_for(&self, public_id: &str) -> bool {
+        mail::owner_of(public_id)
+            .is_ok_and(|owner| self.inner.sync_slots.is_running(&owner.as_str().to_owned()))
+    }
+
+    /// How many Syncs of the person with public id `public_id` wait for their
+    /// running background sync now (tests).
+    #[doc(hidden)]
+    pub fn joined_background_syncs(&self, public_id: &str) -> usize {
+        mail::owner_of(public_id).map_or(0, |owner| {
+            self.inner.sync_slots.joined(&owner.as_str().to_owned())
+        })
+    }
+
+    /// How many Syncs the person with public id `public_id` pressed wait for
+    /// their sync slot now (tests).
+    #[doc(hidden)]
+    pub fn waiting_syncs(&self, public_id: &str) -> usize {
+        mail::owner_of(public_id).map_or(0, |owner| {
+            self.inner
+                .sync_slots
+                .waiting_presses(&owner.as_str().to_owned())
+        })
     }
 
     /// Users with a send request in progress.
@@ -412,6 +509,64 @@ impl AppState {
                 }
             }
         })
+    }
+
+    /// Starts background mail sync ([`background`]) with `options`, inside the
+    /// Tokio runtime. The caller keeps the handle and stops it
+    /// ([`wemailit_core::background::BackgroundSync::stop`]) before the server
+    /// ends, so no sync outlives the engine; dropping it aborts the syncs.
+    ///
+    /// # Errors
+    ///
+    /// When background sync already runs for this state (it can be started
+    /// again once that one has stopped).
+    pub fn start_background_sync(
+        &self,
+        options: &background::BackgroundOptions,
+    ) -> anyhow::Result<wemailit_core::background::BackgroundSync<background::Key>> {
+        let mut current = self
+            .inner
+            .background
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current.as_ref().is_some_and(|r| !r.manual.is_closed()) {
+            anyhow::bail!("background mail sync already runs");
+        }
+        let running = background::spawn(self, options);
+        *current = Some(background::Running {
+            manual: running.manual_syncs(),
+            status: running.status(),
+            interval: options.schedule.interval,
+        });
+        Ok(running)
+    }
+
+    /// Starts background mail sync every `minutes`
+    /// (`WEMAILIT_BACKGROUND_SYNC_MINUTES`) with the engine's `limits`, as
+    /// the server binary does: `0` starts nothing (`None`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::start_background_sync`].
+    pub fn start_configured_background_sync(
+        &self,
+        minutes: u32,
+        limits: &wemailit_core::EngineLimits,
+    ) -> anyhow::Result<Option<wemailit_core::background::BackgroundSync<background::Key>>> {
+        background::BackgroundOptions::every_minutes(minutes, limits)
+            .map(|o| self.start_background_sync(&o))
+            .transpose()
+    }
+
+    /// Whether background mail sync runs for this state (tests).
+    #[doc(hidden)]
+    pub fn background_sync_running(&self) -> bool {
+        self.inner
+            .background
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .is_some_and(|r| !r.manual.is_closed())
     }
 
     /// Rebuilds the mail engine's connect policy from the stored settings. Called
@@ -657,8 +812,9 @@ fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> 
     Ok(())
 }
 
-/// Whether a request is `POST /api/v1/mail/accounts/{id}/send` (the only route
-/// with a longer time limit and its own body limit).
+/// Whether a request is `POST /api/v1/mail/accounts/{id}/send` or `POST
+/// /api/v1/mail/accounts/{id}/drafts` (the only routes with a longer time limit
+/// and their own body limit: both carry a whole message).
 pub(crate) fn is_send_request(method: &axum::http::Method, path: &str) -> bool {
     if method != axum::http::Method::POST {
         return false;
@@ -667,7 +823,7 @@ pub(crate) fn is_send_request(method: &axum::http::Method, path: &str) -> bool {
         return false;
     };
     match rest.split_once('/') {
-        Some((id, "send")) => !id.is_empty(),
+        Some((id, "send" | "drafts")) => !id.is_empty(),
         _ => false,
     }
 }
@@ -696,8 +852,9 @@ async fn request_timeout(
 ///   `index.html` so client-side routing works.
 /// - Every response carries the security headers from [`headers`].
 /// - Every request must be answered within [`serve::REQUEST_TIMEOUT`] (else `408`),
-///   except `POST /api/v1/mail/accounts/{accountId}/send`, which may carry a large
-///   body and wait for the mail server: [`serve::SEND_REQUEST_TIMEOUT`].
+///   except `POST /api/v1/mail/accounts/{accountId}/send` and `.../drafts`, which
+///   may carry a large body and wait for the mail server:
+///   [`serve::SEND_REQUEST_TIMEOUT`].
 /// - Responses under `/api/v1` that did not come from the classified route table are
 ///   replaced by a `500` ([`api::require_classified`]).
 /// - `5xx` responses are logged at `ERROR`, except the expected `501 not available

@@ -8,7 +8,21 @@
 //! - The mail commands ([`mail::MAIL_COMMANDS`]): the local owner's mail, see
 //!   [`mail`]. Each takes one JSON object of arguments; wrong or unknown fields
 //!   are refused, and every error has the server's `{code, message, fields?}`
-//!   shape ([`error::CommandError`]).
+//!   shape ([`error::CommandError`]). The Filters commands among them
+//!   (`mail_filters`, `mail_save_filters`, `mail_apply_filter`) are in
+//!   [`filters`]; the Contacts commands (`mail_address_books`,
+//!   `mail_contacts_*`, `mail_contact`) in [`contacts`], their changes
+//!   (`mail_contact_create`, `_update`, `_copy`, `mail_contacts_delete`,
+//!   `_deleted`, `_restore`, `_export`) in [`contacts_write`]; the Calendar
+//!   commands (`mail_calendars`, `mail_calendar_*`) in [`calendar`], their
+//!   changes, Settings → Calendar and reminders (`mail_calendar_event_editor`,
+//!   `_create`, `_update`, `_delete`, `mail_calendar_deleted`, `_restore`,
+//!   `_settings`, `_set_settings`, `_reminders`, `_reminder_state`) in
+//!   [`calendar_write`], and meetings (`mail_calendar_event_answer`,
+//!   `mail_message_invitation`, `_answer`, `_update`, `_remove`) in
+//!   [`calendar_meeting`]; drafts saved on the server (`mail_drafts_folder`,
+//!   `mail_set_drafts_folder`, `mail_save_draft`, `mail_open_draft`) in
+//!   [`drafts`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
@@ -16,14 +30,27 @@
 //!   `mail_save_attachment`, which asks where to save with the native Save
 //!   dialog and writes the file from Rust, see [`attachments`]. Same argument and
 //!   error rules; it takes no path or file name.
+//! - The window commands ([`window::WINDOW_COMMANDS`]): `window_close_guard`
+//!   and `window_close`, so closing the main window asks "Discard Your
+//!   Changes?" while a contact has changes not saved; and
+//!   `window_request_attention`, which flashes the taskbar button when a
+//!   reminder is due while the window is not in front; see [`window`].
 
 pub mod accounts;
 pub mod attachments;
+pub mod calendar;
+pub mod calendar_meeting;
+pub mod calendar_write;
+pub mod contacts;
+pub mod contacts_write;
+pub mod drafts;
 pub mod error;
+pub mod filters;
 pub mod limits;
 pub mod mail;
 pub mod send;
 pub mod sent_copies;
+pub mod window;
 pub mod wire;
 
 #[cfg(test)]
@@ -48,12 +75,60 @@ pub const COMMANDS: &[&str] = &[
     "mail_conversation",
     "mail_search",
     "mail_body",
+    "mail_load_images",
     "mail_limits",
     "mail_sync_account",
     "mail_set_flags",
     "mail_move",
     "mail_send",
     "mail_sent_copy",
+    "mail_sync_settings",
+    "mail_set_sync_settings",
+    "mail_sync_status",
+    "mail_filters",
+    "mail_save_filters",
+    "mail_apply_filter",
+    "mail_address_books",
+    "mail_contacts_sync",
+    "mail_contacts_sync_status",
+    "mail_contacts_query",
+    "mail_contact",
+    "mail_contacts_complete",
+    "mail_contacts_senders",
+    "mail_contacts_forget_recent",
+    "mail_contacts_recipients",
+    "mail_contact_create",
+    "mail_contact_update",
+    "mail_contact_copy",
+    "mail_contacts_delete",
+    "mail_contacts_deleted",
+    "mail_contacts_restore",
+    "mail_contacts_export",
+    "mail_calendars",
+    "mail_calendar_sync",
+    "mail_calendar_sync_status",
+    "mail_calendar_set_shown",
+    "mail_calendar_events",
+    "mail_calendar_event",
+    "mail_calendar_event_editor",
+    "mail_calendar_event_create",
+    "mail_calendar_event_update",
+    "mail_calendar_event_delete",
+    "mail_calendar_deleted",
+    "mail_calendar_restore",
+    "mail_calendar_settings",
+    "mail_calendar_set_settings",
+    "mail_calendar_reminders",
+    "mail_calendar_reminder_state",
+    "mail_calendar_event_answer",
+    "mail_message_invitation",
+    "mail_message_invitation_answer",
+    "mail_message_invitation_update",
+    "mail_message_invitation_remove",
+    "mail_drafts_folder",
+    "mail_set_drafts_folder",
+    "mail_save_draft",
+    "mail_open_draft",
     "account_list",
     "account_detect",
     "account_add",
@@ -61,7 +136,11 @@ pub const COMMANDS: &[&str] = &[
     "account_change_password",
     "account_remove",
     "account_update_servers",
+    "account_set_filter_server",
     "mail_save_attachment",
+    "window_close_guard",
+    "window_close",
+    "window_request_attention",
 ];
 
 /// Returns the engine name and version. Works also when the engine did not start.
@@ -134,12 +213,60 @@ mail_commands!(
     mail_conversation,
     mail_search,
     mail_body,
+    mail_load_images,
     mail_limits,
     mail_sync_account,
     mail_set_flags,
     mail_move,
     mail_send,
     mail_sent_copy,
+    mail_sync_settings,
+    mail_set_sync_settings,
+    mail_sync_status,
+    mail_filters,
+    mail_save_filters,
+    mail_apply_filter,
+    mail_address_books,
+    mail_contacts_sync,
+    mail_contacts_sync_status,
+    mail_contacts_query,
+    mail_contact,
+    mail_contacts_complete,
+    mail_contacts_senders,
+    mail_contacts_forget_recent,
+    mail_contacts_recipients,
+    mail_contact_create,
+    mail_contact_update,
+    mail_contact_copy,
+    mail_contacts_delete,
+    mail_contacts_deleted,
+    mail_contacts_restore,
+    mail_contacts_export,
+    mail_calendars,
+    mail_calendar_sync,
+    mail_calendar_sync_status,
+    mail_calendar_set_shown,
+    mail_calendar_events,
+    mail_calendar_event,
+    mail_calendar_event_editor,
+    mail_calendar_event_create,
+    mail_calendar_event_update,
+    mail_calendar_event_delete,
+    mail_calendar_deleted,
+    mail_calendar_restore,
+    mail_calendar_settings,
+    mail_calendar_set_settings,
+    mail_calendar_reminders,
+    mail_calendar_reminder_state,
+    mail_calendar_event_answer,
+    mail_message_invitation,
+    mail_message_invitation_answer,
+    mail_message_invitation_update,
+    mail_message_invitation_remove,
+    mail_drafts_folder,
+    mail_set_drafts_folder,
+    mail_save_draft,
+    mail_open_draft,
 );
 
 /// One Tauri command per account command, each a thin wrapper over
@@ -173,6 +300,7 @@ account_commands!(
     account_change_password,
     account_remove,
     account_update_servers,
+    account_set_filter_server,
 );
 
 /// The `mail_save_attachment` command (see [`attachments`]).
@@ -190,10 +318,64 @@ pub async fn mail_save_attachment(
     attachments::dispatch(&host, "mail_save_attachment", args).await
 }
 
+/// The `window_close_guard` command (see [`window`]): while `guarded`,
+/// closing the main window is held and the page told through
+/// `on_close_requested`.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects these by value.
+pub fn window_close_guard(
+    window: tauri::Window,
+    guard: State<'_, window::CloseGuard>,
+    guarded: bool,
+    on_close_requested: tauri::ipc::Channel<()>,
+) {
+    if window.label() == crate::MAIN_WINDOW {
+        guard.set(guarded, on_close_requested);
+    }
+}
+
+/// The `window_close` command (see [`window`]): after Discard Changes, the
+/// guard is dropped and the main window closed the usual way.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects these by value.
+pub fn window_close(window: tauri::Window, guard: State<'_, window::CloseGuard>) {
+    if window.label() != crate::MAIN_WINDOW {
+        return;
+    }
+    guard.clear();
+    if window.close().is_err() {
+        tracing::warn!(
+            code = "window_close_failed",
+            "the window could not be closed"
+        );
+    }
+}
+
+/// The `window_request_attention` command (see [`window`]): a reminder is
+/// due; the main window's taskbar button flashes when it is not in front.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects the window by value.
+pub fn window_request_attention(window: tauri::Window) {
+    if window.label() != crate::MAIN_WINDOW {
+        return;
+    }
+    let focused = window.is_focused().unwrap_or(false);
+    let Some(kind) = window::attention(focused) else {
+        return;
+    };
+    if window.request_user_attention(Some(kind)).is_err() {
+        tracing::debug!(
+            code = "window_attention_failed",
+            "the taskbar button could not flash"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        accounts::ACCOUNT_COMMANDS, attachments::ATTACHMENT_COMMANDS, mail::MAIL_COMMANDS, COMMANDS,
+        accounts::ACCOUNT_COMMANDS, attachments::ATTACHMENT_COMMANDS, mail::MAIL_COMMANDS,
+        window::WINDOW_COMMANDS, COMMANDS,
     };
 
     #[test]
@@ -228,13 +410,18 @@ mod tests {
         assert_eq!(capability["windows"], serde_json::json!(["main"]));
         assert!(capability.get("remote").is_none());
         assert!(capability.get("webviews").is_none());
-        // Then the mail commands, the account commands and the attachment
-        // command, in order.
+        // Then the mail commands, the account commands, the attachment
+        // command and the window commands, in order.
         let mail_end = 2 + MAIL_COMMANDS.len();
         let accounts_end = mail_end + ACCOUNT_COMMANDS.len();
+        let attachments_end = accounts_end + ATTACHMENT_COMMANDS.len();
         assert_eq!(&COMMANDS[2..mail_end], MAIL_COMMANDS);
         assert_eq!(&COMMANDS[mail_end..accounts_end], ACCOUNT_COMMANDS);
-        assert_eq!(&COMMANDS[accounts_end..], ATTACHMENT_COMMANDS);
+        assert_eq!(
+            &COMMANDS[accounts_end..attachments_end],
+            ATTACHMENT_COMMANDS
+        );
+        assert_eq!(&COMMANDS[attachments_end..], WINDOW_COMMANDS);
     }
 
     /// The window may call the app's own commands and nothing else: no

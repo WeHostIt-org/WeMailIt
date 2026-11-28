@@ -26,7 +26,14 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use super::calendar as cal;
+use super::calendar_meeting as mtg;
+use super::calendar_write as cwr;
+use super::contacts as ct;
+use super::contacts_write as cw;
+use super::drafts as drf;
 use super::error::{CommandError, FieldError};
+use super::filters as flt;
 use super::mail::MAIL_COMMANDS;
 use super::wire::*;
 
@@ -59,6 +66,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
     ),
     ("mail_search", "post", "/mail/search", 200),
     ("mail_body", "get", "/mail/messages/{messageId}/body", 200),
+    (
+        "mail_load_images",
+        "post",
+        "/mail/messages/{messageId}/images",
+        200,
+    ),
     ("mail_limits", "get", "/mail/limits", 200),
     (
         "mail_sync_account",
@@ -78,6 +91,238 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "mail_sent_copy",
         "get",
         "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
+        200,
+    ),
+    ("mail_sync_settings", "get", "/mail/sync-settings", 200),
+    ("mail_set_sync_settings", "put", "/mail/sync-settings", 200),
+    ("mail_sync_status", "get", "/mail/sync-status", 200),
+    (
+        "mail_filters",
+        "get",
+        "/mail/accounts/{accountId}/filters",
+        200,
+    ),
+    (
+        "mail_save_filters",
+        "put",
+        "/mail/accounts/{accountId}/filters",
+        200,
+    ),
+    (
+        "mail_apply_filter",
+        "post",
+        "/mail/accounts/{accountId}/filters/apply",
+        200,
+    ),
+    ("mail_address_books", "get", "/mail/address-books", 200),
+    (
+        "mail_contacts_sync",
+        "post",
+        "/mail/accounts/{accountId}/contacts/sync",
+        200,
+    ),
+    (
+        "mail_contacts_sync_status",
+        "get",
+        "/mail/accounts/{accountId}/contacts/sync",
+        200,
+    ),
+    ("mail_contacts_query", "post", "/mail/contacts/query", 200),
+    ("mail_contact", "get", "/mail/contacts/{contactId}", 200),
+    (
+        "mail_contacts_complete",
+        "post",
+        "/mail/contacts/complete",
+        200,
+    ),
+    (
+        "mail_contacts_senders",
+        "post",
+        "/mail/contacts/senders",
+        200,
+    ),
+    (
+        "mail_contacts_forget_recent",
+        "post",
+        "/mail/contacts/recent/forget",
+        200,
+    ),
+    (
+        "mail_contacts_recipients",
+        "post",
+        "/mail/contacts/recipients",
+        200,
+    ),
+    (
+        "mail_contact_create",
+        "post",
+        "/mail/address-books/{bookId}/contacts",
+        200,
+    ),
+    (
+        "mail_contact_update",
+        "put",
+        "/mail/contacts/{contactId}",
+        200,
+    ),
+    (
+        "mail_contact_copy",
+        "post",
+        "/mail/contacts/{contactId}/copy",
+        200,
+    ),
+    ("mail_contacts_delete", "post", "/mail/contacts/delete", 200),
+    (
+        "mail_contacts_deleted",
+        "get",
+        "/mail/contacts/deleted",
+        200,
+    ),
+    (
+        "mail_contacts_restore",
+        "post",
+        "/mail/contacts/deleted/restore",
+        200,
+    ),
+    ("mail_contacts_export", "post", "/mail/contacts/export", 200),
+    ("mail_calendars", "get", "/mail/calendars", 200),
+    (
+        "mail_calendar_sync",
+        "post",
+        "/mail/accounts/{accountId}/calendars/sync",
+        200,
+    ),
+    (
+        "mail_calendar_sync_status",
+        "get",
+        "/mail/accounts/{accountId}/calendars/sync",
+        200,
+    ),
+    (
+        "mail_calendar_set_shown",
+        "post",
+        "/mail/calendars/{calendarId}/shown",
+        200,
+    ),
+    ("mail_calendar_events", "get", "/mail/calendars/events", 200),
+    (
+        "mail_calendar_event",
+        "get",
+        "/mail/calendars/events/{eventId}",
+        200,
+    ),
+    (
+        "mail_calendar_event_editor",
+        "get",
+        "/mail/calendars/events/{eventId}/editor",
+        200,
+    ),
+    (
+        "mail_calendar_event_create",
+        "post",
+        "/mail/calendars/{calendarId}/events",
+        200,
+    ),
+    (
+        "mail_calendar_event_update",
+        "put",
+        "/mail/calendars/events/{eventId}",
+        200,
+    ),
+    (
+        "mail_calendar_event_delete",
+        "post",
+        "/mail/calendars/events/{eventId}/delete",
+        200,
+    ),
+    (
+        "mail_calendar_deleted",
+        "get",
+        "/mail/calendars/deleted",
+        200,
+    ),
+    (
+        "mail_calendar_restore",
+        "post",
+        "/mail/calendars/deleted/restore",
+        200,
+    ),
+    (
+        "mail_calendar_settings",
+        "get",
+        "/mail/calendar-settings",
+        200,
+    ),
+    (
+        "mail_calendar_set_settings",
+        "put",
+        "/mail/calendar-settings",
+        200,
+    ),
+    (
+        "mail_calendar_reminders",
+        "get",
+        "/mail/calendars/reminders",
+        200,
+    ),
+    (
+        "mail_calendar_reminder_state",
+        "post",
+        "/mail/calendars/reminders/state",
+        204,
+    ),
+    (
+        "mail_calendar_event_answer",
+        "post",
+        "/mail/calendars/events/{eventId}/answer",
+        200,
+    ),
+    (
+        "mail_message_invitation",
+        "get",
+        "/mail/messages/{messageId}/invitation",
+        200,
+    ),
+    (
+        "mail_message_invitation_answer",
+        "post",
+        "/mail/messages/{messageId}/invitation/answer",
+        200,
+    ),
+    (
+        "mail_message_invitation_update",
+        "post",
+        "/mail/messages/{messageId}/invitation/update",
+        200,
+    ),
+    (
+        "mail_message_invitation_remove",
+        "post",
+        "/mail/messages/{messageId}/invitation/remove",
+        200,
+    ),
+    (
+        "mail_drafts_folder",
+        "get",
+        "/mail/accounts/{accountId}/drafts-folder",
+        200,
+    ),
+    (
+        "mail_set_drafts_folder",
+        "post",
+        "/mail/accounts/{accountId}/drafts-folder",
+        200,
+    ),
+    (
+        "mail_save_draft",
+        "post",
+        "/mail/accounts/{accountId}/drafts",
+        200,
+    ),
+    (
+        "mail_open_draft",
+        "get",
+        "/mail/messages/{messageId}/draft",
         200,
     ),
 ];
@@ -299,12 +544,12 @@ fn type_of(value: &Value) -> &'static str {
 }
 
 /// Ids as the server takes them: every integer under a key ending in `Id` or
-/// `Ids` becomes a string.
+/// `Ids`, or named `ids`, becomes a string.
 fn ids_as_strings(value: &mut Value) {
     match value {
         Value::Object(map) => {
             for (key, v) in map.iter_mut() {
-                if key.ends_with("Id") || key.ends_with("Ids") {
+                if key.ends_with("Id") || key.ends_with("Ids") || key == "ids" {
                     stringify_ints(v);
                 } else {
                     ids_as_strings(v);
@@ -369,9 +614,17 @@ fn summary(full: bool) -> ConversationSummaryView {
         message_count: 2,
         unread_count: 1,
         flagged: false,
+        answered: full,
+        forwarded: false,
         has_attachments: full,
         latest_date: full.then_some(1_700_000_000),
         snippet: full.then(|| "Hi".into()),
+        draft: full.then(|| DraftEntryView {
+            message_id: "15".into(),
+            subject: Some("Plans".into()),
+            to: vec![address(Some("Bea"))],
+            sent: Some(DraftSentView::KeptHere),
+        }),
     }
 }
 
@@ -389,8 +642,10 @@ fn message(full: bool) -> MailMessageView {
             answered: false,
             flagged: full,
             draft: false,
+            forwarded: full,
         },
         has_attachments: full,
+        has_invitation: full.then_some(true),
         snippet: full.then(|| "Hi".into()),
         size: 1234,
     }
@@ -407,6 +662,8 @@ fn search_page(full: bool) -> SearchPageView {
             message_count: 1,
             unread_count: 0,
             flagged: full,
+            answered: false,
+            forwarded: full,
             has_attachments: false,
             latest_date: full.then_some(1_700_000_000),
             snippet: full.then(|| "Hi".into()),
@@ -433,6 +690,7 @@ fn body(full: bool) -> MessageBodyView {
             content_type: "application/pdf".into(),
             size: 10,
             inline: false,
+            forwardable: true,
         }],
     }
 }
@@ -458,6 +716,7 @@ fn sent_copy(full: bool) -> SentCopyView {
             status: SentCopyStatus::Saved,
             folder_id: Some("4".into()),
             message_id: Some("30".into()),
+            draft_removal: Some(DraftRemovalView::Removing),
         }
     } else {
         SentCopyView::status(SentCopyStatus::Pending)
@@ -482,8 +741,1415 @@ fn send_result(full: bool) -> SendResultView {
     }
 }
 
+/// A rule with every kind of condition and action.
+fn filter_rule() -> flt::FilterRule {
+    use flt::{FilterAction as A, FilterCondition as C, FilterTextOp as T};
+    flt::FilterRule {
+        id: "r1".into(),
+        name: "Invoices".into(),
+        enabled: true,
+        match_kind: flt::FilterMatch::Any,
+        conditions: vec![
+            C::From {
+                op: T::Contains,
+                value: "billing@".into(),
+            },
+            C::ToOrCc {
+                op: T::Is,
+                value: "me@example.org".into(),
+            },
+            C::Subject {
+                op: T::BeginsWith,
+                value: "Invoice".into(),
+            },
+            C::Header {
+                header: "List-Id".into(),
+                op: T::EndsWith,
+                value: ".example".into(),
+            },
+            C::Header {
+                header: "X-Tag".into(),
+                op: T::MatchesPattern,
+                value: "a*".into(),
+            },
+            C::Size {
+                op: flt::FilterSizeOp::LargerThan,
+                amount: 10,
+                unit: flt::FilterSizeUnit::Mb,
+            },
+            C::Size {
+                op: flt::FilterSizeOp::SmallerThan,
+                amount: 5,
+                unit: flt::FilterSizeUnit::Kb,
+            },
+            C::HasAttachment {},
+        ],
+        actions: vec![
+            A::MoveTo {
+                folder: "Invoices".into(),
+            },
+            A::CopyTo {
+                folder: "Archive".into(),
+            },
+            A::MarkRead {},
+            A::Flag {},
+            A::MoveToTrash {
+                folder: "Trash".into(),
+            },
+            A::ForwardTo {
+                address: "a@example.net".into(),
+            },
+        ],
+        stop: true,
+    }
+}
+
+fn filters_view(full: bool) -> flt::FiltersView {
+    let account = wemailit_core::AccountId(1);
+    let host = "mail.example.org".to_owned();
+    if !full {
+        return flt::FiltersView::new(account, host, flt::FiltersStatus::Unavailable);
+    }
+    flt::FiltersView {
+        version: Some("none".into()),
+        editable: true,
+        rules: vec![filter_rule()],
+        code: vec!["# wemailit:rule {}\nif true {\n  keep;\n}".into()],
+        port: 4190,
+        custom_server: true,
+        made_elsewhere: Some(flt::MadeElsewhereView {
+            script_name: "roundcube".into(),
+            reason: flt::ElsewhereReason::NewerFormat,
+            format_version: Some(9),
+            text: Some("keep;".into()),
+            forwards_mail: true,
+        }),
+        scripts: vec![flt::FilterScriptView {
+            name: "wemailit".into(),
+            active: true,
+        }],
+        attachments: true,
+        max_redirects: Some(1),
+        forward_limit: Some(flt::ForwardLimitView {
+            forwarding_rules: 2,
+            max_redirects: 1,
+        }),
+        ..flt::FiltersView::new(account, host, flt::FiltersStatus::Ready)
+    }
+}
+
+fn filter_apply_result(full: bool, outcome: flt::FilterApplyOutcome) -> flt::FilterApplyResult {
+    flt::FilterApplyResult {
+        outcome,
+        folder_id: "3".into(),
+        folder_name: "INBOX".into(),
+        total: 40,
+        scanned: 40,
+        matched: 12,
+        changed: if full { 12 } else { 0 },
+        failed: u32::from(full),
+        remaining: 0,
+        partly_changed: u32::from(full),
+        cap: 1000,
+        not_applied: if full {
+            vec![
+                flt::FilterNotApplied::ForwardTo,
+                flt::FilterNotApplied::CopyTo,
+            ]
+        } else {
+            Vec::new()
+        },
+        header: full.then(|| "List-Id".into()),
+        missing_folder: full.then(|| "Receipts".into()),
+    }
+}
+
+fn filters_save_result(full: bool) -> flt::FiltersSaveResult {
+    if !full {
+        return flt::FiltersSaveResult::outcome(flt::FiltersSaveOutcome::ChangedElsewhere);
+    }
+    flt::FiltersSaveResult {
+        filters: Some(filters_view(true)),
+        warnings: true,
+        missing_extensions: vec!["mime".into()],
+        over_quota: true,
+        script_name: Some("wemailit-previous".into()),
+        ..flt::FiltersSaveResult::outcome(flt::FiltersSaveOutcome::Saved)
+    }
+}
+
+fn label(kind: &str, custom: bool) -> ct::LabelView {
+    ct::LabelView {
+        kind: kind.into(),
+        custom: custom.then(|| "Studio".into()),
+    }
+}
+
+/// A contacts sync: every optional field filled (`full`), or idle.
+fn contacts_sync(full: bool, outcome: ct::ContactsOutcomeName) -> ct::ContactsSyncView {
+    ct::ContactsSyncView {
+        state: if full {
+            ct::ContactsSyncStateName::Finished
+        } else {
+            ct::ContactsSyncStateName::Idle
+        },
+        contacts: 3,
+        started_at: full.then_some(1_700_000_000),
+        finding: false,
+        books_done: 1,
+        books_total: 2,
+        finished_at: full.then_some(1_700_000_010),
+        outcome: full.then_some(outcome),
+        complete: full,
+        tried: if full {
+            vec![ct::TriedView {
+                url: "https://mail.example.com/.well-known/carddav".into(),
+                reason: "not_found".into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        reason: full.then(|| "unreachable".into()),
+        limit: full.then(|| "account".into()),
+        error_code: full.then(|| "busy".into()),
+        error_message: full.then(|| "Busy.".into()),
+        running: full,
+        background: full,
+        last_synced_at: full.then_some(1_700_000_010),
+    }
+}
+
+fn contact_summary(full: bool) -> ct::ContactSummaryView {
+    ct::ContactSummaryView {
+        id: "21".into(),
+        book_id: "4".into(),
+        account_id: "1".into(),
+        name: "Mira Okafor".into(),
+        listed_name: "Okafor, Mira".into(),
+        letter: "O".into(),
+        email: full.then(|| "mira@example.com".into()),
+        company: String::new(),
+        read_only: full,
+        list: full,
+        members: if full { 2 } else { 0 },
+    }
+}
+
+fn contact_view(full: bool) -> ct::ContactView {
+    ct::ContactView {
+        summary: contact_summary(full),
+        book_name: "Personal".into(),
+        card: full.then(|| ct::CardView {
+            version: "4.0".into(),
+            old_version: false,
+            formatted_name: "Mira Okafor".into(),
+            name: ct::NamePartsView {
+                family: "Okafor".into(),
+                given: "Mira".into(),
+                additional: String::new(),
+                prefix: String::new(),
+                suffix: String::new(),
+            },
+            nickname: String::new(),
+            company: "Okafor Design".into(),
+            title: "Designer".into(),
+            emails: vec![ct::CardEmailView {
+                label: label("work", false),
+                address: "mira@example.com".into(),
+            }],
+            phones: vec![ct::CardPhoneView {
+                label: label("custom", true),
+                text: "+44 20 7946 0958".into(),
+                dial: Some("+442079460958".into()),
+            }],
+            addresses: vec![ct::CardAddressView {
+                label: label("home", false),
+                street: "1 High Street".into(),
+                locality: "London".into(),
+                region: String::new(),
+                code: "N1".into(),
+                country: "United Kingdom".into(),
+            }],
+            birthday: Some(ct::BirthdayView {
+                year: Some(1990),
+                month: 4,
+                day: 2,
+            }),
+            websites: vec!["https://example.com/".into()],
+            note: "Met at the fair.".into(),
+            has_photo: true,
+            photo: Some("data:image/png;base64,iVBORw0KGgo=".into()),
+            photo_problem: Some("too_large".into()),
+            unknown_count: 1,
+            unknown: vec!["X-SOMETHING".into()],
+        }),
+        unreadable: full.then(|| "encoding".into()),
+        revision: full.then(|| "\"etag-1\"".into()),
+        editable: !full,
+        not_editable: full.then(|| "read_only_book".into()),
+        fields: full.then(fields_view),
+        locked_fields: if full {
+            vec!["note".into()]
+        } else {
+            Vec::new()
+        },
+        list: full.then(|| ct::ListView {
+            members: vec![
+                ct::ListMemberView {
+                    contact_id: Some("22".into()),
+                    name: "Quinn".into(),
+                    address: None,
+                },
+                ct::ListMemberView {
+                    contact_id: None,
+                    name: String::new(),
+                    address: Some("team@example.org".into()),
+                },
+            ],
+            not_found: 1,
+            nested: 1,
+            more: 0,
+        }),
+    }
+}
+
+/// The editor's fields of a card (`fields` and `merged`).
+fn fields_view() -> ct::ContactFieldsView {
+    ct::ContactFieldsView {
+        given: "Mira".into(),
+        family: "Okafor".into(),
+        additional: String::new(),
+        nickname: String::new(),
+        company: "Okafor Design".into(),
+        title: "Designer".into(),
+        emails: vec![ct::FieldEntryView {
+            label: label("work", false),
+            value: "mira@example.com".into(),
+        }],
+        phones: vec![ct::FieldEntryView {
+            label: label("custom", true),
+            value: "+44 20 7946 0958".into(),
+        }],
+        addresses: vec![ct::AddressEntryView {
+            label: label("home", false),
+            street: "1 High Street".into(),
+            locality: "London".into(),
+            region: String::new(),
+            code: "N1".into(),
+            country: "United Kingdom".into(),
+        }],
+        birthday: Some(ct::BirthdayView {
+            year: None,
+            month: 4,
+            day: 2,
+        }),
+        website: "https://example.com/".into(),
+        note: "Met at the fair.".into(),
+    }
+}
+
+fn fields_request(full: bool) -> cw::ContactFieldsRequest {
+    let label = |kind: &str| cw::LabelRequest {
+        kind: kind.into(),
+        custom: (kind == "custom").then(|| "Studio".into()),
+    };
+    if !full {
+        return cw::ContactFieldsRequest {
+            given: "Mira".into(),
+            ..cw::ContactFieldsRequest::default()
+        };
+    }
+    cw::ContactFieldsRequest {
+        given: "Mira".into(),
+        family: "Okafor".into(),
+        additional: "Ada".into(),
+        nickname: "Mi".into(),
+        company: "Okafor Design".into(),
+        title: "Designer".into(),
+        emails: vec![cw::EntryRequest {
+            label: label("work"),
+            value: "mira@example.com".into(),
+        }],
+        phones: vec![cw::EntryRequest {
+            label: label("custom"),
+            value: "+44 20 7946 0958".into(),
+        }],
+        addresses: vec![cw::AddressRequest {
+            label: label("home"),
+            street: "1 High Street".into(),
+            locality: "London".into(),
+            region: "Greater London".into(),
+            code: "N1".into(),
+            country: "United Kingdom".into(),
+        }],
+        birthday: Some(cw::BirthdayRequest {
+            year: Some(1990),
+            month: 4,
+            day: 2,
+        }),
+        website: "https://example.com/".into(),
+        note: "Met at the fair.".into(),
+    }
+}
+
+fn save_view(full: bool, outcome: &'static str) -> cw::ContactSaveView {
+    cw::ContactSaveView {
+        outcome,
+        contact: full.then(|| contact_view(true)),
+        kept: full,
+        merged: full.then(fields_view),
+    }
+}
+
+/// Results of the contacts change commands (`mail_contacts_export` answers
+/// the desktop's own `{ saved, count, skipped }`; see
+/// `export_answers_what_the_server_view_counts`).
+#[allow(clippy::too_many_lines)] // one result per command
+fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        all.extend([
+            (
+                "mail_contact_create",
+                200,
+                to_value(save_view(full, "saved")),
+                full,
+            ),
+            (
+                "mail_contact_update",
+                200,
+                to_value(save_view(full, "changed")),
+                full,
+            ),
+            (
+                "mail_contact_copy",
+                200,
+                to_value(save_view(full, "saved")),
+                full,
+            ),
+            (
+                "mail_contacts_delete",
+                200,
+                to_value(cw::DeleteResultsView {
+                    results: vec![cw::DeleteResultView {
+                        id: "21".into(),
+                        outcome: "deleted",
+                        deleted_id: full.then(|| "5".into()),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_deleted",
+                200,
+                to_value(cw::DeletedContactsView {
+                    items: vec![cw::DeletedContactView {
+                        id: "5".into(),
+                        name: "Mira Okafor".into(),
+                        email: full.then(|| "mira@example.com".into()),
+                        book_id: "4".into(),
+                        book_name: "Personal".into(),
+                        account: "1".into(),
+                        deleted_at: 1_700_000_000,
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_restore",
+                200,
+                to_value(cw::RestoreResultsView {
+                    results: vec![cw::RestoreResultView {
+                        id: "5".into(),
+                        outcome: "restored",
+                        contact_id: full.then(|| "22".into()),
+                    }],
+                }),
+                full,
+            ),
+        ]);
+    }
+    // Every outcome is one the contract knows.
+    for outcome in ["saved", "changed", "gone"] {
+        all.push((
+            "mail_contact_update",
+            200,
+            to_value(save_view(false, outcome)),
+            false,
+        ));
+    }
+    for outcome in [
+        "deleted",
+        "changed",
+        "gone",
+        "unavailable",
+        "not_tried",
+        "copy_not_kept",
+    ] {
+        let view = cw::DeleteResultsView {
+            results: vec![cw::DeleteResultView {
+                id: "21".into(),
+                outcome,
+                deleted_id: None,
+            }],
+        };
+        all.push(("mail_contacts_delete", 200, to_value(view), false));
+    }
+    for outcome in [
+        "restored",
+        "exists",
+        "book_gone",
+        "unavailable",
+        "not_tried",
+    ] {
+        let view = cw::RestoreResultsView {
+            results: vec![cw::RestoreResultView {
+                id: "5".into(),
+                outcome,
+                contact_id: None,
+            }],
+        };
+        all.push(("mail_contacts_restore", 200, to_value(view), false));
+    }
+    all
+}
+
+fn contacts_write_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_contact_create",
+            json!({
+                "bookId": 4,
+                "request": to_value(cw::CreateContactRequest { fields: fields_request(true) }),
+            }),
+        ),
+        (
+            "mail_contact_update",
+            json!({
+                "contactId": 21,
+                "request": to_value(cw::UpdateContactRequest {
+                    revision: "\"etag-1\"".into(),
+                    base: fields_request(true),
+                    fields: fields_request(true),
+                }),
+            }),
+        ),
+        (
+            "mail_contact_copy",
+            json!({
+                "contactId": 21,
+                "request": to_value(cw::CopyContactRequest { book_id: 4 }),
+            }),
+        ),
+        (
+            "mail_contacts_delete",
+            json!({ "request": to_value(cw::IdsRequest { ids: vec![21, 22] }) }),
+        ),
+        ("mail_contacts_deleted", to_value(NoArgs {})),
+        (
+            "mail_contacts_restore",
+            json!({ "request": to_value(cw::IdsRequest { ids: vec![5] }) }),
+        ),
+        (
+            "mail_contacts_export",
+            json!({
+                "request": to_value(cw::ExportRequest { ids: Some(vec![21]), book_id: Some(4) }),
+            }),
+        ),
+    ]
+}
+
+#[allow(clippy::too_many_lines)] // one result per contacts command
+fn contacts_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        all.extend([
+            (
+                "mail_address_books",
+                200,
+                to_value(ct::AddressBooksView {
+                    accounts: vec![ct::AccountBooksView {
+                        account_id: "1".into(),
+                        books: vec![ct::AddressBookView {
+                            id: "4".into(),
+                            account_id: "1".into(),
+                            name: "Personal".into(),
+                            read_only: full,
+                            personal: !full,
+                            contacts: 3,
+                            last_synced_at: full.then_some(1_700_000_000),
+                        }],
+                        sync: contacts_sync(full, ct::ContactsOutcomeName::Synced),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_sync",
+                200,
+                to_value(contacts_sync(full, ct::ContactsOutcomeName::NoneFound)),
+                full,
+            ),
+            (
+                "mail_contacts_sync_status",
+                200,
+                to_value(contacts_sync(full, ct::ContactsOutcomeName::Failed)),
+                full,
+            ),
+            (
+                "mail_contacts_query",
+                200,
+                to_value(ct::ContactPageView {
+                    items: vec![contact_summary(full)],
+                    total: 1,
+                    offset: 0,
+                    limit: 200,
+                }),
+                full,
+            ),
+            ("mail_contact", 200, to_value(contact_view(full)), full),
+            (
+                "mail_contacts_complete",
+                200,
+                to_value(ct::CompletionView {
+                    contacts: vec![ct::CompletionContactView {
+                        contact_id: "21".into(),
+                        name: "Mira Okafor".into(),
+                        address: "mira@example.com".into(),
+                        label: full.then(|| label("work", false)),
+                        book_name: "Personal".into(),
+                        last_sent_at: full.then_some(1_700_000_000),
+                    }],
+                    lists: vec![ct::CompletionListView {
+                        contact_id: "23".into(),
+                        name: "Team".into(),
+                        members: 2,
+                        book_name: "Personal".into(),
+                    }],
+                    recent: vec![ct::RecentAddressView {
+                        address: "quinn@example.org".into(),
+                        name: full.then(|| "Quinn".into()),
+                        last_sent_at: 1_700_000_000,
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_senders",
+                200,
+                to_value(ct::SendersView {
+                    senders: vec![ct::SenderMatchView {
+                        address: "mira@example.com".into(),
+                        saved: full.then(|| ct::SavedSenderView {
+                            contact_id: "21".into(),
+                            name: "Mira Okafor".into(),
+                            book_name: "Personal".into(),
+                            read_only: full,
+                        }),
+                        name_clash: full.then(|| ct::NameClashView {
+                            contact_id: "21".into(),
+                            name: "Mira Okafor".into(),
+                            addresses: vec!["mira@example.com".into()],
+                        }),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_contacts_forget_recent",
+                200,
+                to_value(ct::ForgottenView { forgotten: 1 }),
+                full,
+            ),
+            (
+                "mail_contacts_recipients",
+                200,
+                to_value(ct::RecipientsView {
+                    recipients: vec![ct::RecipientView {
+                        name: "Mira Okafor".into(),
+                        address: "mira@example.com".into(),
+                    }],
+                    without_address: 1,
+                    not_found: 0,
+                    nested: 1,
+                    more: 2,
+                    truncated: full,
+                }),
+                full,
+            ),
+        ]);
+    }
+    // Every state and outcome is one the contract knows.
+    for outcome in [
+        ct::ContactsOutcomeName::Synced,
+        ct::ContactsOutcomeName::NoneFound,
+        ct::ContactsOutcomeName::SignInRefused,
+        ct::ContactsOutcomeName::Unavailable,
+        ct::ContactsOutcomeName::TooLargeToKeep,
+        ct::ContactsOutcomeName::Failed,
+    ] {
+        all.push((
+            "mail_contacts_sync_status",
+            200,
+            to_value(contacts_sync(true, outcome)),
+            true,
+        ));
+    }
+    let mut running = contacts_sync(false, ct::ContactsOutcomeName::Synced);
+    running.state = ct::ContactsSyncStateName::Running;
+    all.push(("mail_contacts_sync", 200, to_value(running), false));
+    all
+}
+
+fn calendar_sync(full: bool, outcome: cal::CalendarOutcomeName) -> cal::CalendarSyncView {
+    cal::CalendarSyncView {
+        state: if full {
+            cal::CalendarSyncStateName::Finished
+        } else {
+            cal::CalendarSyncStateName::Idle
+        },
+        events: 3,
+        started_at: full.then_some(1_700_000_000),
+        finding: false,
+        calendars_done: 1,
+        calendars_total: 2,
+        finished_at: full.then_some(1_700_000_010),
+        outcome: full.then_some(outcome),
+        complete: full,
+        tried: if full {
+            vec![ct::TriedView {
+                url: "https://mail.example.com/.well-known/caldav".into(),
+                reason: "not_found".into(),
+            }]
+        } else {
+            Vec::new()
+        },
+        reason: full.then(|| "unreachable".into()),
+        limit: full.then(|| "account".into()),
+        error_code: full.then(|| "busy".into()),
+        error_message: full.then(|| "Busy.".into()),
+        running: full,
+        background: full,
+        last_synced_at: full.then_some(1_700_000_010),
+        failed_calendars: if full { vec!["8".into()] } else { Vec::new() },
+    }
+}
+
+fn calendar_view(full: bool) -> cal::CalendarView {
+    cal::CalendarView {
+        id: "7".into(),
+        account_id: "1".into(),
+        name: "Work".into(),
+        color_index: 2,
+        server_color: full.then(|| "#3366cc".into()),
+        read_only: full,
+        shown: true,
+        events: 4,
+        last_synced_at: full.then_some(1_700_000_000),
+    }
+}
+
+fn person(full: bool) -> cal::PersonView {
+    cal::PersonView {
+        name: full.then(|| "Mira".into()),
+        address: full.then(|| "mira@example.com".into()),
+        you: full,
+        status: full.then_some(cal::PartStatName::Accepted),
+        role: full.then_some(cal::RoleName::Chair),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // One entry per command.
+fn calendar_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        all.extend([
+            (
+                "mail_calendars",
+                200,
+                to_value(cal::CalendarsView {
+                    found: full,
+                    accounts: vec![cal::AccountCalendarsView {
+                        account_id: "1".into(),
+                        calendars: vec![calendar_view(full)],
+                        sync: calendar_sync(full, cal::CalendarOutcomeName::Synced),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_sync",
+                200,
+                to_value(calendar_sync(full, cal::CalendarOutcomeName::NoneFound)),
+                full,
+            ),
+            (
+                "mail_calendar_sync_status",
+                200,
+                to_value(calendar_sync(full, cal::CalendarOutcomeName::Failed)),
+                full,
+            ),
+            (
+                "mail_calendar_set_shown",
+                200,
+                to_value(calendar_view(full)),
+                full,
+            ),
+            (
+                "mail_calendar_events",
+                200,
+                to_value(cal::EventRangeView {
+                    from: 1_700_000_000,
+                    to: 1_700_604_800,
+                    time_zone: "Europe/Berlin".into(),
+                    occurrences: vec![cal::OccurrenceView {
+                        key: "12:1700003600".into(),
+                        event_id: "12".into(),
+                        calendar_id: "7".into(),
+                        account_id: "1".into(),
+                        summary: "Stand-up".into(),
+                        location: "Room 2".into(),
+                        start: 1_700_003_600,
+                        end: 1_700_005_400,
+                        all_day: full,
+                        start_date: full.then(|| "2023-11-14".into()),
+                        end_date: full.then(|| "2023-11-15".into()),
+                        time_zone: full.then(|| "Europe/Berlin".into()),
+                        status: cal::EventStatusName::Tentative,
+                        free: full,
+                        repeats: full,
+                        changed: full,
+                        rule_unsupported: full,
+                        read_only: full,
+                        my_answer: full.then_some(cal::PartStatName::Tentative),
+                        declined: full,
+                    }],
+                    truncated: full,
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_event",
+                200,
+                to_value(cal::EventView {
+                    id: "12".into(),
+                    calendar_id: "7".into(),
+                    account_id: "1".into(),
+                    calendar_name: "Work".into(),
+                    read_only: full,
+                    summary: "Stand-up".into(),
+                    location: "Room 2".into(),
+                    description: "Notes".into(),
+                    status: cal::EventStatusName::Cancelled,
+                    free: full,
+                    start: 1_700_003_600,
+                    end: 1_700_005_400,
+                    all_day: full,
+                    start_date: full.then(|| "2023-11-14".into()),
+                    end_date: full.then(|| "2023-11-15".into()),
+                    time_zone: full.then(|| "Europe/Berlin".into()),
+                    organizer: full.then(|| person(true)),
+                    attendees: vec![person(full)],
+                    attendees_more: 0,
+                    rule: full.then(|| cal::RuleView {
+                        frequency: cal::FrequencyName::Weekly,
+                        interval: 1,
+                        count: Some(10),
+                        until: Some(1_710_000_000),
+                        until_date: Some("2024-03-09".into()),
+                        by_day: vec!["MO".into(), "-1FR".into()],
+                        by_month_day: vec![-1],
+                        by_month: vec![3],
+                        by_set_pos: vec![1],
+                    }),
+                    rule_unsupported: full,
+                    exceptions: 1,
+                    changed: full,
+                    original_start: full.then_some(1_700_003_600),
+                    start_local: full.then(|| "2023-11-14T09:00:00".into()),
+                    original_start_local: full.then(|| "2023-11-14".into()),
+                    role: if full {
+                        cal::MeetingRoleName::Attendee
+                    } else {
+                        cal::MeetingRoleName::None
+                    },
+                    my_answer: full.then_some(cal::PartStatName::NeedsAction),
+                    declined: false,
+                    replies_by: full.then_some(cal::RepliesByName::Wemailit),
+                    revision: full.then(|| "\"1\"".into()),
+                }),
+                full,
+            ),
+        ]);
+    }
+    for outcome in [
+        cal::CalendarOutcomeName::SignInRefused,
+        cal::CalendarOutcomeName::Unavailable,
+        cal::CalendarOutcomeName::TooLargeToKeep,
+    ] {
+        all.push((
+            "mail_calendar_sync_status",
+            200,
+            to_value(calendar_sync(true, outcome)),
+            true,
+        ));
+    }
+    let mut running = calendar_sync(false, cal::CalendarOutcomeName::Synced);
+    running.state = cal::CalendarSyncStateName::Running;
+    running.finding = true;
+    all.push(("mail_calendar_sync", 200, to_value(running), false));
+    all
+}
+
+fn calendar_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        ("mail_calendars", to_value(NoArgs {})),
+        (
+            "mail_calendar_sync",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_calendar_sync_status",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_calendar_set_shown",
+            to_value(cal::ShownArgs {
+                calendar_id: 7,
+                request: cal::ShownRequest { shown: false },
+            }),
+        ),
+        (
+            "mail_calendar_events",
+            to_value(cal::EventsArgs {
+                from: 1_700_000_000,
+                to: 1_700_604_800,
+                time_zone: "Europe/Berlin".into(),
+                show_declined: true,
+            }),
+        ),
+        (
+            "mail_calendar_event",
+            to_value(cal::EventArgs { event_id: 12 }),
+        ),
+    ]
+}
+
+fn event_fields(full: bool) -> cwr::EventFieldsView {
+    cwr::EventFieldsView {
+        summary: "Stand-up".into(),
+        location: "Room 2".into(),
+        description: "Notes".into(),
+        all_day: false,
+        start_date: "2026-03-30".into(),
+        start_time: "09:00".into(),
+        end_date: "2026-03-30".into(),
+        end_time: "09:15".into(),
+        start_zone: full.then(|| "Europe/Berlin".into()),
+        end_zone: full.then(|| "Europe/Berlin".into()),
+        repeat: if full {
+            cwr::RepeatView {
+                kind: "rule".into(),
+                frequency: Some("weekly".into()),
+                interval: Some(1),
+                by_day: vec!["MO".into()],
+                by_month_day: vec![30],
+                until: Some("2026-12-31".into()),
+                count: Some(10),
+            }
+        } else {
+            cwr::RepeatView {
+                kind: "none".into(),
+                ..cwr::RepeatView::default()
+            }
+        },
+        reminder: full.then_some(15),
+        free: full,
+        attendees: if full {
+            vec!["bo@example.com".into()]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn event_editor(full: bool) -> cwr::EventEditorView {
+    cwr::EventEditorView {
+        event_id: "12".into(),
+        series_event_id: full.then(|| "11".into()),
+        calendar_id: "7".into(),
+        account_id: "1".into(),
+        calendar_name: "Work".into(),
+        scope: "occurrence".into(),
+        occurrence: full.then_some(1_700_003_600),
+        revision: full.then(|| "\"1\"".into()),
+        editable: !full,
+        not_editable: full.then(|| "meeting".into()),
+        reason: full.then(|| "Meetings are changed in round three.".into()),
+        fields: full.then(|| event_fields(true)),
+        locked: if full {
+            vec!["calendar".into()]
+        } else {
+            Vec::new()
+        },
+        changed_days: if full {
+            vec!["2026-04-06".into()]
+        } else {
+            Vec::new()
+        },
+        removed_days: 1,
+        sends_updates: full,
+    }
+}
+
+fn calendar_settings_view(full: bool) -> cwr::CalendarSettingsView {
+    cwr::CalendarSettingsView {
+        timed_reminder: full.then_some(15),
+        all_day_reminder: "day_before".into(),
+        system_notifications: full,
+        sound: full,
+        week_start: "monday".into(),
+        open_in: "work_week".into(),
+        work_days: vec!["MO".into(), "TU".into()],
+        work_start: "08:00".into(),
+        work_end: "18:00".into(),
+        time_zone: full.then(|| "Europe/Berlin".into()),
+    }
+}
+
+#[allow(clippy::too_many_lines)] // One entry per command.
+fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let save = cwr::EventSaveView {
+            outcome: if full { "changed" } else { "saved" }.into(),
+            event_id: full.then(|| "12".into()),
+            kept: full,
+            current: full.then(|| event_editor(true)),
+        };
+        all.extend([
+            (
+                "mail_calendar_event_editor",
+                200,
+                to_value(event_editor(full)),
+                full,
+            ),
+            ("mail_calendar_event_create", 200, to_value(&save), full),
+            ("mail_calendar_event_update", 200, to_value(&save), full),
+            (
+                "mail_calendar_event_delete",
+                200,
+                to_value(cwr::EventDeleteView {
+                    outcome: "deleted".into(),
+                    deleted_id: full.then(|| "3".into()),
+                    current: full.then(|| event_editor(false)),
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_deleted",
+                200,
+                to_value(cwr::DeletedEventsView {
+                    items: vec![cwr::DeletedEventView {
+                        id: "3".into(),
+                        summary: "Stand-up".into(),
+                        start: 1_700_003_600,
+                        all_day: full,
+                        start_date: full.then(|| "2023-11-14".into()),
+                        calendar_id: "7".into(),
+                        calendar_name: "Work".into(),
+                        account: "1".into(),
+                        deleted_at: 1_700_000_000,
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_restore",
+                200,
+                to_value(cwr::EventRestoresView {
+                    results: vec![cwr::EventRestoreView {
+                        id: "3".into(),
+                        outcome: "restored".into(),
+                        event_id: full.then(|| "12".into()),
+                    }],
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_settings",
+                200,
+                to_value(calendar_settings_view(full)),
+                full,
+            ),
+            (
+                "mail_calendar_set_settings",
+                200,
+                to_value(calendar_settings_view(full)),
+                full,
+            ),
+            (
+                "mail_calendar_reminders",
+                200,
+                to_value(cwr::RemindersView {
+                    items: vec![cwr::ReminderView {
+                        key: "12@1700003600".into(),
+                        event_id: "12".into(),
+                        occurrence: 1_700_003_600,
+                        calendar_id: "7".into(),
+                        calendar_name: "Work".into(),
+                        summary: "Stand-up".into(),
+                        location: "Room 2".into(),
+                        start: 1_700_003_600,
+                        end: 1_700_005_400,
+                        all_day: full,
+                        start_date: full.then(|| "2023-11-14".into()),
+                        alarm_at: 1_700_002_700,
+                        snoozed: full,
+                    }],
+                }),
+                full,
+            ),
+        ]);
+    }
+    all
+}
+
+fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_calendar_event_editor",
+            to_value(cwr::EditorArgs {
+                event_id: 12,
+                occurrence: Some(1_700_003_600),
+            }),
+        ),
+        (
+            "mail_calendar_event_create",
+            to_value(cwr::CalendarRequestArgs {
+                calendar_id: 7,
+                request: cwr::CreateEventRequest {
+                    fields: event_fields(true),
+                },
+            }),
+        ),
+        (
+            "mail_calendar_event_update",
+            to_value(cwr::EventRequestArgs {
+                event_id: 12,
+                request: cwr::UpdateEventRequest {
+                    occurrence: Some(1_700_003_600),
+                    revision: "\"1\"".into(),
+                    base: event_fields(true),
+                    fields: event_fields(true),
+                },
+            }),
+        ),
+        (
+            "mail_calendar_event_delete",
+            to_value(cwr::EventRequestArgs {
+                event_id: 12,
+                request: cwr::DeleteEventRequest {
+                    occurrence: Some(1_700_003_600),
+                    series: false,
+                    revision: "\"1\"".into(),
+                    tell: false,
+                },
+            }),
+        ),
+        ("mail_calendar_deleted", to_value(NoArgs {})),
+        (
+            "mail_calendar_restore",
+            to_value(cwr::RequestArgs {
+                request: cwr::DeletedIdsRequest { ids: vec![3] },
+            }),
+        ),
+        ("mail_calendar_settings", to_value(NoArgs {})),
+        (
+            "mail_calendar_set_settings",
+            to_value(cwr::RequestArgs {
+                request: calendar_settings_view(true),
+            }),
+        ),
+        (
+            "mail_calendar_reminders",
+            to_value(cal::EventsArgs {
+                from: 1_700_000_000,
+                to: 1_700_086_400,
+                time_zone: "Europe/Berlin".into(),
+                show_declined: false,
+            }),
+        ),
+        (
+            "mail_calendar_reminder_state",
+            to_value(cwr::RequestArgs {
+                request: cwr::ReminderStateRequest {
+                    event_id: 12,
+                    occurrence: 1_700_003_600,
+                    action: "snooze".into(),
+                    until: Some(1_700_003_000),
+                },
+            }),
+        ),
+    ]
+}
+
+fn contacts_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        ("mail_address_books", to_value(NoArgs {})),
+        (
+            "mail_contacts_sync",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_contacts_sync_status",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_contacts_query",
+            to_value(ct::QueryArgs {
+                request: ct::ContactQueryRequest {
+                    show: ct::ContactShowName::People,
+                    q: "mira".into(),
+                    account_id: Some(1),
+                    book_id: Some(4),
+                    sort: ct::ContactSortName::LastName,
+                    offset: 0,
+                    limit: Some(50),
+                },
+            }),
+        ),
+        ("mail_contact", to_value(ct::ContactArgs { contact_id: 21 })),
+        (
+            "mail_contacts_complete",
+            to_value(ct::CompleteArgs {
+                request: ct::CompleteRequest {
+                    q: "mi".into(),
+                    limit: Some(8),
+                },
+            }),
+        ),
+        (
+            "mail_contacts_senders",
+            to_value(ct::SendersArgs {
+                request: ct::SendersRequest {
+                    senders: vec![ct::SenderRequest {
+                        address: "mira@example.com".into(),
+                        name: Some("Mira".into()),
+                    }],
+                },
+            }),
+        ),
+        (
+            "mail_contacts_forget_recent",
+            to_value(ct::ForgetArgs {
+                request: ct::ForgetRecentRequest {
+                    address: Some("quinn@example.org".into()),
+                    all: false,
+                },
+            }),
+        ),
+        (
+            "mail_contacts_recipients",
+            to_value(ct::RecipientsArgs {
+                request: ct::RecipientsRequest { ids: vec![21, 23] },
+            }),
+        ),
+    ]
+}
+
+fn invitation(full: bool) -> mtg::InvitationView {
+    mtg::InvitationView {
+        message_id: "55".into(),
+        account_id: "1".into(),
+        method: "request".into(),
+        kind: if full { "update" } else { "new" }.into(),
+        junk: full,
+        summary: "Design Review".into(),
+        location: "Room 4".into(),
+        start: 1_795_164_600,
+        end: 1_795_168_200,
+        all_day: full,
+        start_date: full.then(|| "2026-11-25".into()),
+        end_date: full.then(|| "2026-11-26".into()),
+        time_zone: full.then(|| "Europe/Berlin".into()),
+        repeats: full,
+        occurrence: full,
+        organizer: mtg::InvitationOrganizerView {
+            name: full.then(|| "Ana Silva".into()),
+            address: full.then(|| "ana@example.com".into()),
+        },
+        sender_address: full.then(|| "ana@example.com".into()),
+        sender_matches: full,
+        sender_verified: full,
+        outdated: !full,
+        times_known: full,
+        attendee_count: 4,
+        you_answer_as: full.then(|| "me@example.com".into()),
+        addressed_to_you: full,
+        your_answer: full.then_some(cal::PartStatName::Accepted),
+        event: full.then(|| mtg::InvitationEventView {
+            event_id: "9".into(),
+            calendar_id: "3".into(),
+            calendar_name: "Work".into(),
+            revision: Some("\"etag\"".into()),
+            cancelled: false,
+            read_only: false,
+        }),
+        changes: full.then(|| mtg::InvitationChangesView {
+            summary: "Old title".into(),
+            location: "Old room".into(),
+            start: 1_795_160_000,
+            end: 1_795_163_600,
+            all_day: false,
+            start_date: Some("2026-11-24".into()),
+            end_date: Some("2026-11-25".into()),
+            time_changed: true,
+        }),
+        conflicts: vec![mtg::ConflictView {
+            event_id: "7".into(),
+            summary: "Lunch".into(),
+            start: 1_795_164_600,
+            end: 1_795_166_400,
+            all_day: full,
+            start_date: full.then(|| "2026-11-25".into()),
+            end_date: full.then(|| "2026-11-26".into()),
+        }],
+        reply: full.then(|| mtg::InvitationReplyView {
+            name: Some("Bo".into()),
+            address: "bo@example.com".into(),
+            answer: cal::PartStatName::Declined,
+            recorded: true,
+            tally: mtg::TallyView {
+                accepted: 2,
+                tentative: 0,
+                declined: 1,
+                waiting: 1,
+            },
+        }),
+        calendars: vec![mtg::InvitationCalendarView {
+            id: "3".into(),
+            name: "Work".into(),
+        }],
+        reply_by: full.then_some(cal::RepliesByName::Server),
+        actions: mtg::InvitationActionsView {
+            answer: full,
+            update: full,
+            remove: full,
+        },
+        reason: full.then(|| "In Junk.".into()),
+    }
+}
+
+fn meeting_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let action = to_value(mtg::InvitationActionView {
+            outcome: if full { "deleted" } else { "not_added" }.into(),
+            reply: if full { "failed" } else { "not_sent" }.into(),
+            reply_error: full.then(|| "The mail server refused it.".into()),
+            added: full,
+            sent: false,
+            event_id: full.then(|| "9".into()),
+            deleted_id: full.then(|| "4".into()),
+            invitation: full.then(|| invitation(true)),
+        });
+        all.extend([
+            (
+                "mail_calendar_event_answer",
+                200,
+                to_value(mtg::EventAnswerView {
+                    outcome: "saved".into(),
+                    reply: if full { "by_server" } else { "not_sent" }.into(),
+                    reply_error: None,
+                    sent: full,
+                    event_id: full.then(|| "12".into()),
+                }),
+                full,
+            ),
+            (
+                "mail_message_invitation",
+                200,
+                to_value(mtg::MessageInvitationView {
+                    invitation: full.then(|| invitation(false)),
+                }),
+                full,
+            ),
+            (
+                "mail_message_invitation",
+                200,
+                to_value(mtg::MessageInvitationView {
+                    invitation: Some(invitation(full)),
+                }),
+                full,
+            ),
+            ("mail_message_invitation_answer", 200, action.clone(), full),
+            ("mail_message_invitation_update", 200, action.clone(), full),
+            ("mail_message_invitation_remove", 200, action, full),
+        ]);
+    }
+    all
+}
+
+fn meeting_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_calendar_event_answer",
+            to_value(cwr::EventRequestArgs {
+                event_id: 12,
+                request: mtg::EventAnswerRequest {
+                    answer: "tentative".into(),
+                    revision: "\"1\"".into(),
+                    send_reply: false,
+                },
+            }),
+        ),
+        (
+            "mail_message_invitation",
+            to_value(mtg::InvitationArgs {
+                message_id: 55,
+                time_zone: Some("Europe/Berlin".into()),
+            }),
+        ),
+        (
+            "mail_message_invitation_answer",
+            to_value(mtg::MessageRequestArgs {
+                message_id: 55,
+                request: mtg::InvitationAnswerRequest {
+                    answer: "accepted".into(),
+                    send_reply: true,
+                    comment: "See you".into(),
+                    calendar_id: Some(mtg::BodyId::Number(3)),
+                    revision: Some("\"etag\"".into()),
+                },
+            }),
+        ),
+        (
+            "mail_message_invitation_update",
+            to_value(mtg::MessageRequestArgs {
+                message_id: 55,
+                request: mtg::InvitationChangeRequest {
+                    revision: "\"etag\"".into(),
+                    confirm_unverified: true,
+                },
+            }),
+        ),
+        (
+            "mail_message_invitation_remove",
+            to_value(mtg::MessageRequestArgs {
+                message_id: 55,
+                request: mtg::InvitationChangeRequest {
+                    revision: "\"etag\"".into(),
+                    confirm_unverified: true,
+                },
+            }),
+        ),
+    ]
+}
+
 /// Results of each command: (command, status, value, every optional field
 /// filled).
+#[allow(clippy::too_many_lines)] // One entry per command.
 fn results() -> Vec<(&'static str, u16, Value, bool)> {
     let limits = wemailit_core::EngineLimits::default();
     let mut all = Vec::new();
@@ -524,6 +2190,30 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
             ("mail_search", 200, to_value(search_page(full)), full),
             ("mail_body", 200, to_value(body(full)), full),
             (
+                "mail_load_images",
+                200,
+                to_value(RemoteImagesView {
+                    total: 4,
+                    loaded: 2,
+                    failed: 2,
+                    left_out: u32::from(!full),
+                    reasons: if full {
+                        vec![
+                            PictureFailureView::NotFound,
+                            PictureFailureView::NotPicture,
+                            PictureFailureView::TooLarge,
+                            PictureFailureView::TimedOut,
+                            PictureFailureView::Unreachable,
+                            PictureFailureView::Limited,
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    asked: full,
+                }),
+                full,
+            ),
+            (
                 "mail_limits",
                 200,
                 to_value(MailLimitsView::of(&limits)),
@@ -533,7 +2223,113 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
             ("mail_move", 200, to_value(action_report(full)), full),
             ("mail_send", 200, to_value(send_result(full)), full),
             ("mail_sent_copy", 200, to_value(sent_copy(full)), full),
+            (
+                "mail_sync_settings",
+                200,
+                to_value(SyncSettingsView::of(
+                    wemailit_core::background::SyncChoice::Every15,
+                    super::mail::BACKGROUND_SYNC_INTERVAL,
+                )),
+                full,
+            ),
+            (
+                "mail_set_sync_settings",
+                200,
+                to_value(SyncSettingsView::of(
+                    wemailit_core::background::SyncChoice::Manual,
+                    super::mail::BACKGROUND_SYNC_INTERVAL,
+                )),
+                full,
+            ),
+            (
+                "mail_sync_status",
+                200,
+                to_value(SyncStatusView {
+                    running: !full,
+                    next_sync_at: full.then_some(1_700_000_300),
+                    last_synced_at: full.then_some(1_700_000_000),
+                    interval_minutes: full.then_some(5),
+                    change_marker: "1700000000000001".to_owned(),
+                    problems: if full {
+                        vec![
+                            SyncProblemView {
+                                account_id: "7".to_owned(),
+                                problem: SyncProblemCode::NotSynced,
+                                next_try_at: Some(1_700_000_600),
+                            },
+                            SyncProblemView {
+                                account_id: "8".to_owned(),
+                                problem: SyncProblemCode::PasswordRefused,
+                                next_try_at: None,
+                            },
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                }),
+                full,
+            ),
+            ("mail_filters", 200, to_value(filters_view(full)), full),
+            (
+                "mail_save_filters",
+                200,
+                to_value(filters_save_result(full)),
+                full,
+            ),
+            (
+                "mail_apply_filter",
+                200,
+                to_value(filter_apply_result(full, flt::FilterApplyOutcome::Applied)),
+                full,
+            ),
         ]);
+    }
+    // Every status, reason and outcome is one the contract knows.
+    for status in [
+        flt::FiltersStatus::Ready,
+        flt::FiltersStatus::Unavailable,
+        flt::FiltersStatus::SignInRefused,
+    ] {
+        let view = flt::FiltersView::new(wemailit_core::AccountId(2), String::new(), status);
+        all.push(("mail_filters", 200, to_value(view), false));
+    }
+    for reason in [
+        flt::ElsewhereReason::TooLarge,
+        flt::ElsewhereReason::NotUtf8,
+        flt::ElsewhereReason::NotWemailit,
+        flt::ElsewhereReason::OlderFormat,
+        flt::ElsewhereReason::NewerFormat,
+        flt::ElsewhereReason::Changed,
+    ] {
+        let mut view = filters_view(true);
+        if let Some(made) = view.made_elsewhere.as_mut() {
+            made.reason = reason;
+        }
+        all.push(("mail_filters", 200, to_value(view), true));
+    }
+    for outcome in [
+        flt::FiltersSaveOutcome::Saved,
+        flt::FiltersSaveOutcome::ChangedElsewhere,
+        flt::FiltersSaveOutcome::ReadOnly,
+        flt::FiltersSaveOutcome::MissingExtensions,
+        flt::FiltersSaveOutcome::NotAccepted,
+        flt::FiltersSaveOutcome::NoSpace,
+        flt::FiltersSaveOutcome::NameTaken,
+        flt::FiltersSaveOutcome::Unavailable,
+        flt::FiltersSaveOutcome::SignInRefused,
+    ] {
+        let result = flt::FiltersSaveResult::outcome(outcome);
+        all.push(("mail_save_filters", 200, to_value(result), false));
+    }
+    for outcome in [
+        flt::FilterApplyOutcome::Counted,
+        flt::FilterApplyOutcome::Applied,
+        flt::FilterApplyOutcome::CannotCheck,
+        flt::FilterApplyOutcome::NothingToApply,
+        flt::FilterApplyOutcome::FolderMissing,
+    ] {
+        let result = filter_apply_result(false, outcome);
+        all.push(("mail_apply_filter", 200, to_value(result), false));
     }
     all.push((
         "mail_sync_account",
@@ -553,12 +2349,19 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
         to_value(SyncResultView::running()),
         true,
     ));
+    all.extend(contacts_results());
+    all.extend(contacts_write_results());
+    all.extend(calendar_results());
+    all.extend(calendar_write_results());
+    all.extend(meeting_results());
+    all.extend(drafts_results());
     all
 }
 
 /// Arguments of each command with every field given.
+#[allow(clippy::too_many_lines)] // One entry per command.
 fn full_arguments() -> Vec<(&'static str, Value)> {
-    vec![
+    let mut all = vec![
         ("mail_accounts", to_value(NoArgs {})),
         ("mail_folders", to_value(AccountArgs { account_id: 1 })),
         (
@@ -586,6 +2389,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
             }),
         ),
         ("mail_body", to_value(MessageArgs { message_id: 11 })),
+        ("mail_load_images", to_value(MessageArgs { message_id: 11 })),
         ("mail_limits", to_value(NoArgs {})),
         ("mail_sync_account", to_value(AccountArgs { account_id: 1 })),
         (
@@ -637,8 +2441,14 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                         content_base64: "aGk=".into(),
                     }],
                     link: Some(LinkInput {
-                        kind: DraftLinkKind::Reply,
+                        kind: DraftLinkKind::Forward,
                         message_id: 11,
+                    }),
+                    forward_attachments: vec![0, 2],
+                    draft: Some(SentDraftInput {
+                        message_id: 15,
+                        draft_id: Some("0123456789abcdef0123456789abcdef".into()),
+                        kept_attachments: vec![1],
                     }),
                 },
             }),
@@ -650,10 +2460,258 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                 idempotency_key: "k-1".into(),
             }),
         ),
+        ("mail_sync_settings", to_value(NoArgs {})),
+        (
+            "mail_set_sync_settings",
+            to_value(SyncSettingsArgs {
+                request: SyncSettingsRequest {
+                    choice: SyncChoiceName::Every30,
+                },
+            }),
+        ),
+        ("mail_sync_status", to_value(NoArgs {})),
+        ("mail_filters", to_value(AccountArgs { account_id: 1 })),
+        (
+            "mail_save_filters",
+            to_value(flt::SaveFiltersArgs {
+                account_id: 1,
+                request: flt::FiltersSaveRequest {
+                    version: "none".into(),
+                    rules: vec![filter_rule()],
+                },
+            }),
+        ),
+        (
+            "mail_apply_filter",
+            to_value(flt::ApplyFilterArgs {
+                account_id: 1,
+                request: flt::FilterApplyRequest {
+                    mode: flt::FilterApplyMode::Apply,
+                    rule: filter_rule(),
+                },
+            }),
+        ),
+    ];
+    all.extend(contacts_arguments());
+    all.extend(contacts_write_arguments());
+    all.extend(calendar_arguments());
+    all.extend(calendar_write_arguments());
+    all.extend(meeting_arguments());
+    all.extend(drafts_arguments());
+    all
+}
+
+fn attachment(full: bool) -> MailAttachmentView {
+    MailAttachmentView {
+        index: 0,
+        filename: full.then(|| "plan.pdf".into()),
+        content_type: "application/pdf".into(),
+        size: 10,
+        inline: false,
+        forwardable: true,
+    }
+}
+
+fn drafts_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let place = to_value(DraftsFolderView {
+            account_id: "1".into(),
+            folder: full.then(|| folder(true)),
+            chosen: full,
+        });
+        all.extend([
+            ("mail_drafts_folder", 200, place.clone(), full),
+            ("mail_set_drafts_folder", 200, place, full),
+            (
+                "mail_save_draft",
+                200,
+                to_value(DraftSavedView {
+                    draft_id: "0123456789abcdef0123456789abcdef".into(),
+                    revision: 2,
+                    folder_id: "4".into(),
+                    message_id: "15".into(),
+                    saved_at: 1_700_000_000,
+                    note: full.then_some(DraftNoteView::NewerCopyElsewhere),
+                    other_copy_id: full.then(|| "14".into()),
+                    old_copy: if full {
+                        OldCopyView::Removed
+                    } else {
+                        OldCopyView::None
+                    },
+                    attachments: vec![attachment(full)],
+                }),
+                full,
+            ),
+            (
+                "mail_open_draft",
+                200,
+                to_value(OpenedDraftView {
+                    message_id: "15".into(),
+                    account_id: "1".into(),
+                    draft_id: full.then(|| "0123456789abcdef0123456789abcdef".into()),
+                    revision: full.then_some(2),
+                    to: vec![address(Some("Bea"))],
+                    cc: Vec::new(),
+                    bcc: Vec::new(),
+                    subject: "Plans".into(),
+                    text: "Hi".into(),
+                    html: full.then(|| "<p>Hi</p>".into()),
+                    attachments: vec![attachment(full)],
+                    link: full.then_some(OpenedLinkView {
+                        kind: OpenedLinkKindView::Forward,
+                        message_id: Some("11".into()),
+                    }),
+                    editable: full,
+                }),
+                full,
+            ),
+        ]);
+    }
+    // Every note, old-copy outcome and link kind is one the contract knows.
+    for (note, old) in [
+        (DraftNoteView::RemovedElsewhere, OldCopyView::Replaced),
+        (DraftNoteView::NewerCopyElsewhere, OldCopyView::MovedToTrash),
+        (DraftNoteView::NewerCopyElsewhere, OldCopyView::Kept),
+        (DraftNoteView::NewerCopyElsewhere, OldCopyView::Pending),
+    ] {
+        all.push((
+            "mail_save_draft",
+            200,
+            to_value(DraftSavedView {
+                draft_id: "0123456789abcdef0123456789abcdef".into(),
+                revision: 1,
+                folder_id: "4".into(),
+                message_id: "16".into(),
+                saved_at: 1,
+                note: Some(note),
+                other_copy_id: None,
+                old_copy: old,
+                attachments: Vec::new(),
+            }),
+            false,
+        ));
+    }
+    let mut reply = all
+        .iter()
+        .find(|(c, _, _, full)| *c == "mail_open_draft" && *full)
+        .map_or_else(Value::default, |(_, _, v, _)| v.clone());
+    reply["link"]["kind"] = to_value(OpenedLinkKindView::Reply);
+    all.push(("mail_open_draft", 200, reply, true));
+    all
+}
+
+fn drafts_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_drafts_folder",
+            to_value(AccountArgs { account_id: 1 }),
+        ),
+        (
+            "mail_set_drafts_folder",
+            to_value(SetDraftsFolderArgs {
+                account_id: 1,
+                request: DraftsFolderRequest {
+                    action: DraftsFolderAction::Choose,
+                    folder_id: Some(4),
+                },
+            }),
+        ),
+        (
+            "mail_save_draft",
+            to_value(SaveDraftArgs {
+                account_id: 1,
+                request: SaveDraftRequest {
+                    draft_id: Some("0123456789abcdef0123456789abcdef".into()),
+                    saved_copy_id: Some(15),
+                    manual: true,
+                    kept_attachments: vec![0],
+                    from: Some(AddressInput {
+                        name: Some("Ada".into()),
+                        address: "ada@example.com".into(),
+                    }),
+                    to: vec![AddressInput {
+                        name: None,
+                        address: "bob@example.com".into(),
+                    }],
+                    cc: Vec::new(),
+                    bcc: vec![AddressInput {
+                        name: None,
+                        address: "hidden@example.com".into(),
+                    }],
+                    subject: "Plans".into(),
+                    text: "Hi".into(),
+                    html: Some("<p>Hi</p>".into()),
+                    attachments: vec![AttachmentInput {
+                        filename: "a.txt".into(),
+                        content_type: "text/plain".into(),
+                        content_base64: "aGk=".into(),
+                    }],
+                    link: Some(LinkInput {
+                        kind: DraftLinkKind::Reply,
+                        message_id: 11,
+                    }),
+                    forward_attachments: vec![2],
+                },
+            }),
+        ),
+        ("mail_open_draft", to_value(MessageArgs { message_id: 15 })),
     ]
 }
 
 /// Every error the commands build (the engine's mapped ones included).
+/// The drafts answers of their own, and the fields a save names.
+fn drafts_errors() -> Vec<CommandError> {
+    use wemailit_core::{ErrorCode as C, MailError};
+    let mut all = vec![drf::drafts_folder_missing(), drf::mailbox_full()];
+    for (code, field) in [
+        (C::Refused, wemailit_core::DRAFTS_FOLDER_FIELD),
+        (C::ServerRejected, wemailit_core::MAILBOX_FULL_FIELD),
+        (C::InvalidInput, "draft_id"),
+        (C::InvalidInput, wemailit_core::KEPT_FILES_FIELD),
+        (C::TooLarge, wemailit_core::KEPT_FILES_FIELD),
+        (C::NotFound, wemailit_core::SAVED_COPY_FIELD),
+        (C::Busy, wemailit_core::DRAFT_PACE_FIELD),
+        (C::Busy, wemailit_core::DRAFT_MANUAL_PACE_FIELD),
+        (C::InvalidInput, "forward_attachments"),
+        (C::TooLarge, "draft"),
+    ] {
+        let problem = if code == C::TooLarge {
+            wemailit_core::ForwardProblem::TooLarge
+        } else {
+            wemailit_core::ForwardProblem::NotFound
+        };
+        let err = MailError {
+            retry_after: (code == C::Busy).then_some(97),
+            code,
+            message: "x".into(),
+            field: Some(field),
+            rejected: Vec::new(),
+            auth: None,
+            forward: if field == wemailit_core::KEPT_FILES_FIELD
+                || field == wemailit_core::SAVED_COPY_FIELD
+            {
+                vec![(0, problem)]
+            } else {
+                Vec::new()
+            },
+        };
+        all.push(drf::save_error(
+            &err,
+            false,
+            &wemailit_core::EngineLimits::default(),
+        ));
+        all.push(super::send::send_error(
+            &err,
+            &[],
+            (false, true),
+            &wemailit_core::EngineLimits::default(),
+        ));
+    }
+    all
+}
+
+#[allow(clippy::too_many_lines)] // one error of each kind, as listed
 fn errors() -> Vec<CommandError> {
     use wemailit_core::{ErrorCode as C, MailError};
     let mut all = vec![
@@ -672,6 +2730,7 @@ fn errors() -> Vec<CommandError> {
         CommandError::internal(),
         CommandError::engine_not_running(),
         super::send::link_not_found(),
+        super::mail::images_in_junk(),
     ];
     all.extend(super::accounts::example_errors());
     for code in [
@@ -688,16 +2747,75 @@ fn errors() -> Vec<CommandError> {
         C::Refused,
     ] {
         let err = MailError {
+            retry_after: None,
             code,
             message: "x".into(),
             field: None,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
         };
         all.push(super::error::mail_error(&err));
         all.push(super::error::action_error(&err));
-        all.push(super::send::send_error(&err, &[], false));
+        all.push(super::send::send_error(
+            &err,
+            &[],
+            (false, false),
+            &wemailit_core::EngineLimits::default(),
+        ));
+        all.push(super::send::send_error(
+            &err,
+            &[],
+            (true, true),
+            &wemailit_core::EngineLimits::default(),
+        ));
+        all.push(drf::save_error(
+            &err,
+            false,
+            &wemailit_core::EngineLimits::default(),
+        ));
+        all.push(drf::save_error(
+            &err,
+            true,
+            &wemailit_core::EngineLimits::default(),
+        ));
+        all.push(flt::filters_error(&err, false));
+        all.push(flt::filters_error(&err, true));
+        all.push(flt::apply_error(&err));
+        all.push(cw::write_error(&err));
+        all.push(cwr::write_error(&err));
     }
+    // The fields of meetings name themselves.
+    for field in ["tell", "answer", "comment", "calendarId", "attendees"] {
+        all.push(cwr::write_error(&MailError {
+            retry_after: None,
+            code: C::InvalidInput,
+            message: "x".into(),
+            field: Some(field),
+            rejected: Vec::new(),
+            auth: None,
+            forward: Vec::new(),
+        }));
+    }
+    for field in ["folder", "filters.rule"] {
+        all.push(flt::apply_error(&MailError {
+            retry_after: None,
+            code: C::InvalidInput,
+            message: "x".into(),
+            field: Some(field),
+            rejected: Vec::new(),
+            auth: None,
+            forward: Vec::new(),
+        }));
+    }
+    all.extend(drafts_errors());
+
+    // Rule problems, as `mail_save_filters` reports them.
+    let mut bad: wemailit_core::sieve::Rule = filter_rule().into();
+    bad.name = String::new();
+    let problems = wemailit_core::sieve::validate_rules(&[bad]).unwrap_err();
+    all.push(flt::invalid_rules(&problems));
+    all.push(flt::invalid_rule(&problems));
     all
 }
 
@@ -727,11 +2845,31 @@ fn every_result_matches_the_contract_and_has_every_field() {
         assert_clean(&checker.result(command, status, &value, full));
         covered.insert(command);
     }
+    // Export answers `{ saved, count, skipped }` (the file is saved by the app).
+    covered.insert("mail_contacts_export");
+    // A reminder dismissed or snoozed answers `null` (the server's 204).
+    covered.insert("mail_calendar_reminder_state");
     assert_eq!(
         covered.len(),
         MAIL_COMMANDS.len(),
         "a command has no result example"
     );
+}
+
+#[test]
+fn export_answers_what_the_server_view_counts() {
+    let checker = Checker::new();
+    let reference = json!({ "$ref": "#/components/schemas/ContactsExportView" });
+    let schema = checker.resolve(&reference);
+    let saved = to_value(cw::ExportSavedView {
+        saved: true,
+        count: 3,
+        skipped: 1,
+    });
+    assert_eq!(saved, json!({ "saved": true, "count": 3, "skipped": 1 }));
+    for key in ["count", "skipped"] {
+        assert_clean(&checker.check(&saved[key], &schema["properties"][key], key, true));
+    }
 }
 
 #[test]
@@ -775,6 +2913,60 @@ fn every_argument_matches_the_request_with_ids_as_strings() {
     }
 }
 
+/// The desktop's own parse of one of [`the_smallest_arguments_match_too`]'s arguments.
+fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
+    match command {
+        "mail_conversations" => serde_json::from_value::<ConversationsArgs>(args.clone()).map(drop),
+        "mail_search" => serde_json::from_value::<SearchArgs>(args.clone()).map(drop),
+        "mail_set_flags" => serde_json::from_value::<FlagsArgs>(args.clone()).map(drop),
+        "mail_move" => serde_json::from_value::<MoveArgs>(args.clone()).map(drop),
+        "mail_filters" => serde_json::from_value::<AccountArgs>(args.clone()).map(drop),
+        "mail_save_filters" => {
+            serde_json::from_value::<flt::SaveFiltersArgs>(args.clone()).map(drop)
+        }
+        "mail_apply_filter" => {
+            serde_json::from_value::<flt::ApplyFilterArgs>(args.clone()).map(drop)
+        }
+        "mail_contacts_query" => serde_json::from_value::<ct::QueryArgs>(args.clone()).map(drop),
+        "mail_contacts_complete" => {
+            serde_json::from_value::<ct::CompleteArgs>(args.clone()).map(drop)
+        }
+        "mail_contacts_senders" => {
+            serde_json::from_value::<ct::SendersArgs>(args.clone()).map(drop)
+        }
+        "mail_contacts_forget_recent" => {
+            serde_json::from_value::<ct::ForgetArgs>(args.clone()).map(drop)
+        }
+        "mail_contacts_recipients" => {
+            serde_json::from_value::<ct::RecipientsArgs>(args.clone()).map(drop)
+        }
+        "mail_contact_create" => {
+            serde_json::from_value::<cw::CreateContactRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_contact_update" => {
+            serde_json::from_value::<cw::UpdateContactRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_contacts_export" => {
+            serde_json::from_value::<cw::ExportRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_calendar_event_delete" => {
+            serde_json::from_value::<cwr::DeleteEventRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_calendar_event_answer" => {
+            serde_json::from_value::<mtg::EventAnswerRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_message_invitation_answer" => {
+            serde_json::from_value::<mtg::InvitationAnswerRequest>(args["request"].clone())
+                .map(drop)
+        }
+        "mail_save_draft" => serde_json::from_value::<SaveDraftArgs>(args.clone()).map(drop),
+        "mail_set_drafts_folder" => {
+            serde_json::from_value::<SetDraftsFolderArgs>(args.clone()).map(drop)
+        }
+        _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
+    }
+}
+
 #[test]
 fn the_smallest_arguments_match_too() {
     let checker = Checker::new();
@@ -793,18 +2985,75 @@ fn the_smallest_arguments_match_too() {
             "mail_send",
             json!({ "accountId": 1, "request": { "idempotencyKey": "k", "text": "" } }),
         ),
+        ("mail_filters", json!({ "accountId": 1 })),
+        (
+            "mail_save_filters",
+            json!({ "accountId": 1, "request": { "version": "none", "rules": [] } }),
+        ),
+        (
+            "mail_apply_filter",
+            json!({ "accountId": 1, "request": { "mode": "count", "rule": to_value(filter_rule()) } }),
+        ),
+        ("mail_contacts_query", json!({ "request": {} })),
+        ("mail_contacts_complete", json!({ "request": { "q": "m" } })),
+        (
+            "mail_contacts_senders",
+            json!({ "request": { "senders": [] } }),
+        ),
+        (
+            "mail_contacts_forget_recent",
+            json!({ "request": { "all": true } }),
+        ),
+        (
+            "mail_contacts_recipients",
+            json!({ "request": { "ids": [21] } }),
+        ),
+        (
+            "mail_contact_create",
+            json!({ "bookId": 4, "request": { "fields": {} } }),
+        ),
+        (
+            "mail_contact_update",
+            json!({ "contactId": 21, "request": { "revision": "e", "base": {}, "fields": {} } }),
+        ),
+        (
+            "mail_contact_create",
+            json!({ "bookId": 4, "request": { "fields": to_value(fields_request(false)) } }),
+        ),
+        (
+            "mail_contacts_export",
+            json!({ "request": { "bookId": 4 } }),
+        ),
+        (
+            "mail_calendar_event_delete",
+            json!({ "eventId": 12, "request": { "revision": "e" } }),
+        ),
+        (
+            "mail_calendar_event_answer",
+            json!({ "eventId": 12, "request": { "answer": "declined", "revision": "e" } }),
+        ),
+        (
+            "mail_message_invitation_answer",
+            json!({ "messageId": 55, "request": { "answer": "declined" } }),
+        ),
+        (
+            "mail_message_invitation_answer",
+            json!({ "messageId": 55, "request": { "answer": "accepted", "calendarId": "3" } }),
+        ),
+        ("mail_save_draft", json!({ "accountId": 1, "request": {} })),
+        (
+            "mail_set_drafts_folder",
+            json!({ "accountId": 1, "request": { "action": "create" } }),
+        ),
+        (
+            "mail_send",
+            json!({ "accountId": 1, "request": { "idempotencyKey": "k", "text": "",
+                "draft": { "messageId": 15, "draftId": null } } }),
+        ),
     ];
     for (command, args) in minimal {
         // The desktop accepts them...
-        let parsed = match command {
-            "mail_conversations" => {
-                serde_json::from_value::<ConversationsArgs>(args.clone()).map(drop)
-            }
-            "mail_search" => serde_json::from_value::<SearchArgs>(args.clone()).map(drop),
-            "mail_set_flags" => serde_json::from_value::<FlagsArgs>(args.clone()).map(drop),
-            "mail_move" => serde_json::from_value::<MoveArgs>(args.clone()).map(drop),
-            _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
-        };
+        let parsed = parse_minimal(command, &args);
         assert!(parsed.is_ok(), "{command}: {parsed:?}");
         // ...and so does the server.
         let mut args = args;
@@ -889,6 +3138,10 @@ fn the_account_commands_share_the_server_shapes() {
         state: Some(AccountStateView {
             status: AccountStatus::Connected,
             at: 1_700_000_000,
+        }),
+        filter_server: Some(super::accounts::FilterServerView {
+            host: "sieve.example.com".into(),
+            port: 4190,
         }),
     });
     // The server's account fields, exactly.

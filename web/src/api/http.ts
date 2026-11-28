@@ -29,6 +29,7 @@ import {
   type AccountClient,
   type AccountSecurity,
   type AccountSetupConfirmResult,
+  type AddressBookWire,
   type AdminClient,
   type ApiClients,
   type AuthClient,
@@ -60,7 +61,67 @@ import {
   type TwoStepSettings,
   type TwoStepSetup,
   type CompleteSetupResult,
+  type AddressBooksWire,
+  type CalendarSyncWire,
+  type CalendarWire,
+  type CalendarsWire,
+  type EventRangeRequest,
+  type EventRangeWire,
+  type EventWire,
+  type CalendarSettingsWire,
+  type DeletedEventWire,
+  type EventChangeWire,
+  type EventDeleteRequestWire,
+  type EventDeleteWire,
+  type EventEditorWire,
+  type EventFieldsWire,
+  type EventRestoreWire,
+  type EventSaveWire,
+  type EventAnswerRequestWire,
+  type EventAnswerWire,
+  type InvitationActionWire,
+  type InvitationAnswerRequestWire,
+  type InvitationChangeRequestWire,
+  type InvitationWire,
+  type MyAnswer,
+  type ReminderWire,
+  type CompletionListWire,
+  type CompletionWire,
+  type ContactCardWire,
+  type ContactListWire,
+  type ContactSummaryWire,
+  type RecipientsWire,
+  type ContactDeleteResultWire,
+  type ContactFieldsWire,
+  type ContactLabelWire,
+  type ContactPageWire,
+  type ContactQueryWire,
+  type ContactRestoreResultWire,
+  type ContactSaveWire,
+  type ContactWire,
+  type ContactsExportTarget,
+  type ContactsExportWire,
+  type ContactsSyncWire,
+  type DeletedContactWire,
+  type DraftNoteWire,
+  type DraftRemovalWire,
+  type DraftSavedWire,
+  type DraftsFolderRequestWire,
+  type DraftsFolderWire,
+  type MailAttachmentWire,
+  type OldCopyWire,
+  type OpenedDraftWire,
+  type SaveDraftRequestWire,
+  type SaveDraftResult,
+  type SenderMatchWire,
+  type SenderQueryWire,
+  FieldsError,
   type FieldProblem,
+  type FilterApplyRequestWire,
+  type FilterApplyResultWire,
+  type FiltersSaveRequestWire,
+  type FiltersSaveResultWire,
+  type FiltersWire,
   type FlagsRequestWire,
   type LoginKind,
   type LoginResult,
@@ -71,8 +132,15 @@ import {
   type MailClient,
   type MailFolderWire,
   type MailLimits,
+  type ReadOptions,
+  type SyncChoice,
+  type SyncSettingsWire,
+  type SyncStatusWire,
   type MessageBodyWire,
   type MessageHtmlWire,
+  type PictureFailureWire,
+  type RemoteImagesWire,
+  type ReplyState,
   type SearchPageWire,
   type SearchParamsWire,
   type MethodAvailability,
@@ -94,6 +162,12 @@ import {
 export const API_BASE = "/api/v1";
 
 const CSRF_HEADER = "X-CSRF-Token";
+
+/**
+ * Sent (as `1`) on the mail reads the window makes by itself (`ReadOptions.byItself`): the
+ * server then does not count them as the person being active.
+ */
+export const PASSIVE_HEADER = "X-Passive-Request";
 
 /**
  * Which CSRF token a request needs: the setup session's, the session's, the pending
@@ -147,6 +221,29 @@ export function parseHtmlStatus(value: unknown): MessageHtmlWire | null {
     status,
     remoteImagesBlocked: count(value.remoteImagesBlocked),
     imagesRemoved: count(value.imagesRemoved),
+  };
+}
+
+const PICTURE_FAILURES: readonly PictureFailureWire[] = [
+  "not_found",
+  "not_picture",
+  "too_large",
+  "timed_out",
+  "unreachable",
+  "limited",
+];
+
+/** A `RemoteImagesView`, or null when it is not one (unknown reasons are dropped). */
+export function parseRemoteImages(value: unknown): RemoteImagesWire | null {
+  if (!isObject(value) || !Array.isArray(value.reasons)) return null;
+  const reasons = PICTURE_FAILURES.filter((r) => (value.reasons as unknown[]).includes(r));
+  return {
+    total: count(value.total),
+    loaded: count(value.loaded),
+    failed: count(value.failed),
+    leftOut: count(value.leftOut),
+    reasons,
+    asked: value.asked === true,
   };
 }
 
@@ -240,8 +337,18 @@ class Transport {
     return null;
   }
 
-  async request(method: Method, path: string, csrf: Csrf, body?: unknown): Promise<Reply> {
+  async request(
+    method: Method,
+    path: string,
+    csrf: Csrf,
+    body?: unknown,
+    options?: ReadOptions,
+  ): Promise<Reply> {
     const headers: Record<string, string> = { Accept: "application/json" };
+    // Only on reads: the server ignores it everywhere but its marked routes (GET reads,
+    // and the POST sender check, which changes nothing but carries addresses in its body).
+    if (options?.byItself === true && (method === "GET" || method === "POST"))
+      headers[PASSIVE_HEADER] = "1";
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (csrf !== "none") {
       const token = this.tokens[csrf];
@@ -1198,6 +1305,8 @@ export interface MailTexts {
   authenticationFailed: string;
   /** A send refused with `mail_authentication_failed`. */
   sendAuthenticationFailed: string;
+  /** Load Images refused because the engine is busy (`mail_busy`). */
+  imagesBusy: string;
 }
 
 export const SERVER_MAIL_TEXTS: MailTexts = {
@@ -1205,6 +1314,7 @@ export const SERVER_MAIL_TEXTS: MailTexts = {
     "The mail server no longer accepts the saved password. Sign out and sign in with your Mail Account again.",
   sendAuthenticationFailed:
     "No password is saved for this mailbox: the mail server refused it, or the administrator changed the mail server. Nothing was sent.",
+  imagesBusy: "Images were not loaded: the server is busy.",
 };
 
 /** A failed mail reply as an `ApiError` whose message can be shown as it is. */
@@ -1258,8 +1368,20 @@ function sentCopyOf(body: unknown): SentCopyWire | null {
   if (!isObject(body)) return null;
   const status = SENT_COPY_STATUSES.find((s) => s === body.status);
   if (!status) return null;
-  return { status, folderId: str(body.folderId) ?? null, messageId: str(body.messageId) ?? null };
+  return {
+    status,
+    folderId: str(body.folderId) ?? null,
+    messageId: str(body.messageId) ?? null,
+    draftRemoval: DRAFT_REMOVALS.find((r) => r === body.draftRemoval) ?? null,
+  };
 }
+
+const DRAFT_REMOVALS: readonly DraftRemovalWire[] = [
+  "removed",
+  "kept_here",
+  "removing",
+  "not_removed",
+];
 
 /** The answer to a send request, by status and error code (see `send`). */
 function sendResult(reply: Reply, texts: MailTexts): SendResult {
@@ -1345,18 +1467,181 @@ function sendResult(reply: Reply, texts: MailTexts): SendResult {
   }
 }
 
+/** `MailAttachmentView[]`, dropping entries that are not one. */
+function attachmentsOf(value: unknown): MailAttachmentWire[] {
+  return (objects(value) ?? []).flatMap((a) =>
+    typeof a.index === "number" && typeof a.size === "number"
+      ? [
+          {
+            index: a.index,
+            filename: str(a.filename) ?? null,
+            contentType: str(a.contentType) ?? "application/octet-stream",
+            size: a.size,
+            inline: a.inline === true,
+            forwardable: a.forwardable === true,
+          },
+        ]
+      : [],
+  );
+}
+
+/** `MailAddressView[]`, dropping entries without an address. */
+function addressesOf(value: unknown): { name: string | null; address: string }[] {
+  return (objects(value) ?? []).flatMap((a) => {
+    const address = str(a.address);
+    return address === undefined ? [] : [{ name: str(a.name) ?? null, address }];
+  });
+}
+
+/** A `DraftsFolderView`, or null when it is not one. */
+function draftsFolderOf(body: unknown): DraftsFolderWire | null {
+  if (!isObject(body)) return null;
+  const accountId = str(body.accountId);
+  if (accountId === undefined) return null;
+  const folder = isObject(body.folder) && str(body.folder.id) !== undefined ? body.folder : null;
+  return {
+    accountId,
+    folder: folder as MailFolderWire | null,
+    chosen: body.chosen === true,
+  };
+}
+
+const DRAFT_NOTES: readonly DraftNoteWire[] = ["newer_copy_elsewhere", "removed_elsewhere"];
+const OLD_COPIES: readonly OldCopyWire[] = [
+  "none",
+  "replaced",
+  "removed",
+  "moved_to_trash",
+  "kept",
+  "pending",
+];
+
+/** A `DraftSavedView`, or null when it is not one. Unknown notes read as the careful one. */
+export function draftSavedOf(body: unknown): DraftSavedWire | null {
+  if (!isObject(body)) return null;
+  const draftId = str(body.draftId);
+  const folderId = str(body.folderId);
+  const messageId = str(body.messageId);
+  if (
+    draftId === undefined ||
+    folderId === undefined ||
+    messageId === undefined ||
+    typeof body.savedAt !== "number"
+  )
+    return null;
+  const note =
+    body.note === null || body.note === undefined
+      ? null
+      : (DRAFT_NOTES.find((n) => n === body.note) ?? "newer_copy_elsewhere");
+  return {
+    draftId,
+    revision: typeof body.revision === "number" ? body.revision : 0,
+    folderId,
+    messageId,
+    savedAt: body.savedAt,
+    note,
+    otherCopyId: str(body.otherCopyId) ?? null,
+    oldCopy: OLD_COPIES.find((c) => c === body.oldCopy) ?? "kept",
+    attachments: attachmentsOf(body.attachments),
+  };
+}
+
+/** An `OpenedDraftView`, or null when it is not one. The HTML is passed on unchanged. */
+function openedDraftOf(body: unknown): OpenedDraftWire | null {
+  if (!isObject(body)) return null;
+  const messageId = str(body.messageId);
+  const accountId = str(body.accountId);
+  if (messageId === undefined || accountId === undefined) return null;
+  const link = isObject(body.link) ? body.link : null;
+  const kind = link?.kind === "reply" || link?.kind === "forward" ? link.kind : null;
+  return {
+    messageId,
+    accountId,
+    draftId: str(body.draftId) ?? null,
+    revision: typeof body.revision === "number" ? body.revision : null,
+    to: addressesOf(body.to),
+    cc: addressesOf(body.cc),
+    bcc: addressesOf(body.bcc),
+    subject: str(body.subject) ?? "",
+    text: str(body.text) ?? "",
+    html: str(body.html) ?? null,
+    attachments: attachmentsOf(body.attachments),
+    link: link && kind ? { kind, messageId: str(link.messageId) ?? null } : null,
+    editable: body.editable !== false,
+  };
+}
+
+/** The answer to a draft save, by status and error code (see `saveDraft`). */
+function saveDraftResult(reply: Reply, texts: MailTexts): SaveDraftResult {
+  const code = errorCode(reply.body);
+  if (reply.status === 200) {
+    const saved = draftSavedOf(reply.body);
+    return saved
+      ? { kind: "saved", saved }
+      : { kind: "failed", message: "Unexpected answer from the server.", status: 200 };
+  }
+  switch (reply.status) {
+    case 400:
+      return { kind: "invalid", fields: errorFields(reply.body) };
+    case 409:
+      if (code === "drafts_folder_missing") return { kind: "folderMissing" };
+      break;
+    case 413:
+      return { kind: "tooLarge" };
+    case 422:
+      if (code === "validation_failed") return { kind: "invalid", fields: errorFields(reply.body) };
+      if (code === "mail_action_refused")
+        return {
+          kind: "failed",
+          message: errorMessage(reply.body) || "The mail server refused the draft.",
+          status: 422,
+        };
+      if (code === "mail_authentication_failed")
+        return { kind: "failed", message: texts.authenticationFailed, status: 422 };
+      break;
+    case 429:
+      return {
+        kind: "busy",
+        retryAfterSeconds: retryAfter(reply),
+        throttled: code !== "mail_busy",
+      };
+    case 507:
+      return { kind: "mailboxFull" };
+    case 404:
+      return {
+        kind: "failed",
+        message: "This account is no longer available.",
+        status: 404,
+      };
+    default:
+      // A proxy's page, a timeout: the server did not answer as itself.
+      if (reply.status === 408 || (reply.status >= 500 && code === undefined))
+        return { kind: "network" };
+  }
+  return {
+    kind: "failed",
+    message: mailFailure(reply, "Saving the draft", texts).message,
+    status: reply.status,
+  };
+}
+
 /**
  * How each mail operation reaches the engine, as a `Reply`: over HTTP here
  * (`HttpMailExchange`), through Tauri's `invoke` in the desktop app (`api/tauri.ts`).
  * `ReplyMailClient` reads the replies, so both clients show the same texts.
  */
 export interface MailExchange {
-  accounts(): Promise<Reply>;
-  folders(accountId: string): Promise<Reply>;
-  conversations(folderId: string, page: { offset: number; limit: number }): Promise<Reply>;
+  accounts(options?: ReadOptions): Promise<Reply>;
+  folders(accountId: string, options?: ReadOptions): Promise<Reply>;
+  conversations(
+    folderId: string,
+    page: { offset: number; limit: number },
+    options?: ReadOptions,
+  ): Promise<Reply>;
   search(request: SearchParamsWire): Promise<Reply>;
-  conversation(conversationId: string): Promise<Reply>;
+  conversation(conversationId: string, options?: ReadOptions): Promise<Reply>;
   body(messageId: string): Promise<Reply>;
+  loadImages(messageId: string): Promise<Reply>;
   attachment(messageId: string, index: number): Promise<Reply & { file: Blob | null }>;
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply>;
   moveMessages(folderId: string, request: MoveRequestWire): Promise<Reply>;
@@ -1364,30 +1649,97 @@ export interface MailExchange {
   /** Throws when the request may or may not have reached the engine. */
   send(accountId: string, request: SendRequestWire): Promise<Reply>;
   sentCopy(accountId: string, idempotencyKey: string): Promise<Reply>;
+  draftsFolder(accountId: string): Promise<Reply>;
+  setDraftsFolder(accountId: string, request: DraftsFolderRequestWire): Promise<Reply>;
+  /** Throws when the server could not be reached. */
+  saveDraft(accountId: string, request: SaveDraftRequestWire): Promise<Reply>;
+  openDraft(messageId: string): Promise<Reply>;
   syncAccount(accountId: string): Promise<Reply>;
+  syncSettings(): Promise<Reply>;
+  setSyncSettings(choice: SyncChoice): Promise<Reply>;
+  syncStatus(): Promise<Reply>;
+  filters(accountId: string): Promise<Reply>;
+  saveFilters(accountId: string, request: FiltersSaveRequestWire): Promise<Reply>;
+  applyFilter(accountId: string, request: FilterApplyRequestWire): Promise<Reply>;
+  addressBooks(options?: ReadOptions): Promise<Reply>;
+  syncContacts(accountId: string): Promise<Reply>;
+  contactsSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply>;
+  queryContacts(request: ContactQueryWire): Promise<Reply>;
+  contact(contactId: string): Promise<Reply>;
+  completeAddresses(request: { q: string; limit?: number }): Promise<Reply>;
+  checkSenders(request: { senders: SenderQueryWire[] }, options?: ReadOptions): Promise<Reply>;
+  forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply>;
+  contactRecipients(request: { ids: string[] }): Promise<Reply>;
+  createContact(bookId: string, request: { fields: ContactFieldsWire }): Promise<Reply>;
+  updateContact(
+    contactId: string,
+    request: { revision: string; base: ContactFieldsWire; fields: ContactFieldsWire },
+  ): Promise<Reply>;
+  deleteContacts(request: { ids: string[] }): Promise<Reply>;
+  copyContact(contactId: string, request: { bookId: string }): Promise<Reply>;
+  deletedContacts(options?: ReadOptions): Promise<Reply>;
+  restoreContacts(request: { ids: string[] }): Promise<Reply>;
+  exportContacts(request: ContactsExportTarget): Promise<Reply>;
+  calendars(options?: ReadOptions): Promise<Reply>;
+  syncCalendars(accountId: string): Promise<Reply>;
+  calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply>;
+  setCalendarShown(calendarId: string, request: { shown: boolean }): Promise<Reply>;
+  events(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
+  event(eventId: string, options?: ReadOptions): Promise<Reply>;
+  eventEditor(eventId: string, occurrence: number | null): Promise<Reply>;
+  createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply>;
+  updateEvent(eventId: string, request: EventChangeWire): Promise<Reply>;
+  deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<Reply>;
+  deletedEvents(): Promise<Reply>;
+  restoreEvents(request: { ids: string[] }): Promise<Reply>;
+  calendarSettings(): Promise<Reply>;
+  setCalendarSettings(request: CalendarSettingsWire): Promise<Reply>;
+  reminders(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
+  setReminderState(request: ReminderStateRequestWire): Promise<Reply>;
+  answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply>;
+  messageInvitation(messageId: string, timeZone?: string): Promise<Reply>;
+  answerInvitation(messageId: string, request: InvitationAnswerRequestWire): Promise<Reply>;
+  updateInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply>;
+  removeInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply>;
+}
+
+/** The body of a reminder dismissed or snoozed. */
+export interface ReminderStateRequestWire {
+  eventId: string;
+  occurrence: number;
+  action: "dismiss" | "snooze";
+  until?: number | null;
 }
 
 class HttpMailExchange implements MailExchange {
   constructor(private readonly http: Transport) {}
 
-  accounts(): Promise<Reply> {
-    return this.http.request("GET", "/mail/accounts", "none");
+  accounts(options?: ReadOptions): Promise<Reply> {
+    return this.http.request("GET", "/mail/accounts", "none", undefined, options);
   }
 
-  folders(accountId: string): Promise<Reply> {
+  folders(accountId: string, options?: ReadOptions): Promise<Reply> {
     return this.http.request(
       "GET",
       `/mail/accounts/${encodeURIComponent(accountId)}/folders`,
       "none",
+      undefined,
+      options,
     );
   }
 
-  conversations(folderId: string, page: { offset: number; limit: number }): Promise<Reply> {
+  conversations(
+    folderId: string,
+    page: { offset: number; limit: number },
+    options?: ReadOptions,
+  ): Promise<Reply> {
     const query = `offset=${String(page.offset)}&limit=${String(page.limit)}`;
     return this.http.request(
       "GET",
       `/mail/folders/${encodeURIComponent(folderId)}/conversations?${query}`,
       "none",
+      undefined,
+      options,
     );
   }
 
@@ -1395,16 +1747,26 @@ class HttpMailExchange implements MailExchange {
     return this.http.request("POST", "/mail/search", "session", request);
   }
 
-  conversation(conversationId: string): Promise<Reply> {
+  conversation(conversationId: string, options?: ReadOptions): Promise<Reply> {
     return this.http.request(
       "GET",
       `/mail/conversations/${encodeURIComponent(conversationId)}`,
       "none",
+      undefined,
+      options,
     );
   }
 
   body(messageId: string): Promise<Reply> {
     return this.http.request("GET", `/mail/messages/${encodeURIComponent(messageId)}/body`, "none");
+  }
+
+  loadImages(messageId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/images`,
+      "session",
+    );
   }
 
   attachment(messageId: string, index: number): Promise<Reply & { file: Blob | null }> {
@@ -1452,6 +1814,40 @@ class HttpMailExchange implements MailExchange {
     );
   }
 
+  draftsFolder(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/drafts-folder`,
+      "none",
+    );
+  }
+
+  setDraftsFolder(accountId: string, request: DraftsFolderRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/drafts-folder`,
+      "session",
+      request,
+    );
+  }
+
+  saveDraft(accountId: string, request: SaveDraftRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/drafts`,
+      "session",
+      request,
+    );
+  }
+
+  openDraft(messageId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/messages/${encodeURIComponent(messageId)}/draft`,
+      "none",
+    );
+  }
+
   syncAccount(accountId: string): Promise<Reply> {
     return this.http.request(
       "POST",
@@ -1459,11 +1855,315 @@ class HttpMailExchange implements MailExchange {
       "session",
     );
   }
+
+  syncSettings(): Promise<Reply> {
+    return this.http.request("GET", "/mail/sync-settings", "none");
+  }
+
+  setSyncSettings(choice: SyncChoice): Promise<Reply> {
+    return this.http.request("PUT", "/mail/sync-settings", "session", { choice });
+  }
+
+  syncStatus(): Promise<Reply> {
+    return this.http.request("GET", "/mail/sync-status", "none");
+  }
+
+  filters(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/filters`,
+      "none",
+    );
+  }
+
+  saveFilters(accountId: string, request: FiltersSaveRequestWire): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/accounts/${encodeURIComponent(accountId)}/filters`,
+      "session",
+      request,
+    );
+  }
+
+  applyFilter(accountId: string, request: FilterApplyRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/filters/apply`,
+      "session",
+      request,
+    );
+  }
+
+  addressBooks(options?: ReadOptions): Promise<Reply> {
+    return this.http.request("GET", "/mail/address-books", "none", undefined, options);
+  }
+
+  syncContacts(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/contacts/sync`,
+      "session",
+    );
+  }
+
+  contactsSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/contacts/sync`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  queryContacts(request: ContactQueryWire): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/query", "session", request);
+  }
+
+  contact(contactId: string): Promise<Reply> {
+    return this.http.request("GET", `/mail/contacts/${encodeURIComponent(contactId)}`, "none");
+  }
+
+  completeAddresses(request: { q: string; limit?: number }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/complete", "session", request);
+  }
+
+  checkSenders(request: { senders: SenderQueryWire[] }, options?: ReadOptions): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/senders", "session", request, options);
+  }
+
+  forgetRecent(request: { address?: string; all?: boolean }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/recent/forget", "session", request);
+  }
+
+  contactRecipients(request: { ids: string[] }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/recipients", "session", request);
+  }
+
+  createContact(bookId: string, request: { fields: ContactFieldsWire }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/address-books/${encodeURIComponent(bookId)}/contacts`,
+      "session",
+      request,
+    );
+  }
+
+  updateContact(
+    contactId: string,
+    request: { revision: string; base: ContactFieldsWire; fields: ContactFieldsWire },
+  ): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/contacts/${encodeURIComponent(contactId)}`,
+      "session",
+      request,
+    );
+  }
+
+  deleteContacts(request: { ids: string[] }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/delete", "session", request);
+  }
+
+  copyContact(contactId: string, request: { bookId: string }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/contacts/${encodeURIComponent(contactId)}/copy`,
+      "session",
+      request,
+    );
+  }
+
+  deletedContacts(options?: ReadOptions): Promise<Reply> {
+    return this.http.request("GET", "/mail/contacts/deleted", "none", undefined, options);
+  }
+
+  restoreContacts(request: { ids: string[] }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/deleted/restore", "session", request);
+  }
+
+  exportContacts(request: ContactsExportTarget): Promise<Reply> {
+    return this.http.request("POST", "/mail/contacts/export", "session", request);
+  }
+
+  calendars(options?: ReadOptions): Promise<Reply> {
+    return this.http.request("GET", "/mail/calendars", "none", undefined, options);
+  }
+
+  syncCalendars(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/accounts/${encodeURIComponent(accountId)}/calendars/sync`,
+      "session",
+    );
+  }
+
+  calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/calendars/sync`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  setCalendarShown(calendarId: string, request: { shown: boolean }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/shown`,
+      "session",
+      request,
+    );
+  }
+
+  events(range: EventRangeRequest, options?: ReadOptions): Promise<Reply> {
+    const query = new URLSearchParams({
+      from: String(range.from),
+      to: String(range.to),
+      timeZone: range.timeZone,
+    });
+    // Sent only when asked: the server's default leaves declined meetings out.
+    if (range.showDeclined === true) query.set("showDeclined", "true");
+    return this.http.request(
+      "GET",
+      `/mail/calendars/events?${query.toString()}`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  event(eventId: string, options?: ReadOptions): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  eventEditor(eventId: string, occurrence: number | null): Promise<Reply> {
+    const query = occurrence === null ? "" : `?occurrence=${String(occurrence)}`;
+    return this.http.request(
+      "GET",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}/editor${query}`,
+      "none",
+    );
+  }
+
+  createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/${encodeURIComponent(calendarId)}/events`,
+      "session",
+      request,
+    );
+  }
+
+  updateEvent(eventId: string, request: EventChangeWire): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}`,
+      "session",
+      request,
+    );
+  }
+
+  deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}/delete`,
+      "session",
+      request,
+    );
+  }
+
+  deletedEvents(): Promise<Reply> {
+    return this.http.request("GET", "/mail/calendars/deleted", "none");
+  }
+
+  restoreEvents(request: { ids: string[] }): Promise<Reply> {
+    return this.http.request("POST", "/mail/calendars/deleted/restore", "session", request);
+  }
+
+  calendarSettings(): Promise<Reply> {
+    return this.http.request("GET", "/mail/calendar-settings", "none");
+  }
+
+  setCalendarSettings(request: CalendarSettingsWire): Promise<Reply> {
+    return this.http.request("PUT", "/mail/calendar-settings", "session", request);
+  }
+
+  reminders(range: EventRangeRequest, options?: ReadOptions): Promise<Reply> {
+    const query = new URLSearchParams({
+      from: String(range.from),
+      to: String(range.to),
+      timeZone: range.timeZone,
+    });
+    return this.http.request(
+      "GET",
+      `/mail/calendars/reminders?${query.toString()}`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  setReminderState(request: ReminderStateRequestWire): Promise<Reply> {
+    return this.http.request("POST", "/mail/calendars/reminders/state", "session", request);
+  }
+
+  answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}/answer`,
+      "session",
+      request,
+    );
+  }
+
+  messageInvitation(messageId: string, timeZone?: string): Promise<Reply> {
+    const query = timeZone === undefined ? "" : `?${new URLSearchParams({ timeZone }).toString()}`;
+    return this.http.request(
+      "GET",
+      `/mail/messages/${encodeURIComponent(messageId)}/invitation${query}`,
+      "none",
+    );
+  }
+
+  answerInvitation(messageId: string, request: InvitationAnswerRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/invitation/answer`,
+      "session",
+      request,
+    );
+  }
+
+  updateInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/invitation/update`,
+      "session",
+      request,
+    );
+  }
+
+  removeInvitation(messageId: string, request: InvitationChangeRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/invitation/remove`,
+      "session",
+      request,
+    );
+  }
 }
 
 export interface ReplyMailClientOptions {
   /** The frame document's address; null when the client cannot serve one (text is shown). */
-  htmlUrl: (messageId: string) => string | null;
+  htmlUrl: (messageId: string, withImages: boolean) => string | null;
   texts?: MailTexts;
 }
 
@@ -1488,16 +2188,16 @@ export class ReplyMailClient implements MailClient {
   }
 
   /** GET /mail/accounts → 200 `MailAccountView[]`. */
-  async accounts(): Promise<MailAccountWire[]> {
-    const list = objects(await this.get(this.exchange.accounts(), "Loading accounts")) as
+  async accounts(options?: ReadOptions): Promise<MailAccountWire[]> {
+    const list = objects(await this.get(this.exchange.accounts(options), "Loading accounts")) as
       MailAccountWire[] | null;
     if (!list) throw new ApiError("Unexpected accounts from the server", 200);
     return list;
   }
 
   /** GET /mail/accounts/{id}/folders → 200 `MailFolderView[]`; 404 not yours or gone. */
-  async folders(accountId: string): Promise<MailFolderWire[]> {
-    const body = await this.get(this.exchange.folders(accountId), "Loading folders");
+  async folders(accountId: string, options?: ReadOptions): Promise<MailFolderWire[]> {
+    const body = await this.get(this.exchange.folders(accountId, options), "Loading folders");
     const list = objects(body) as MailFolderWire[] | null;
     if (!list) throw new ApiError("Unexpected folders from the server", 200);
     return list;
@@ -1507,9 +2207,10 @@ export class ReplyMailClient implements MailClient {
   async conversations(
     folderId: string,
     page: { offset: number; limit: number },
+    options?: ReadOptions,
   ): Promise<ConversationPageWire> {
     const body = await this.get(
-      this.exchange.conversations(folderId, page),
+      this.exchange.conversations(folderId, page, options),
       "Loading conversations",
     );
     if (!isObject(body) || objects(body.items) === null)
@@ -1563,9 +2264,9 @@ export class ReplyMailClient implements MailClient {
   }
 
   /** GET /mail/conversations/{id} → 200 `ConversationView`. */
-  async conversation(conversationId: string): Promise<ConversationWire> {
+  async conversation(conversationId: string, options?: ReadOptions): Promise<ConversationWire> {
     const body = await this.get(
-      this.exchange.conversation(conversationId),
+      this.exchange.conversation(conversationId, options),
       "Loading the conversation",
     );
     if (!isObject(body) || objects(body.messages) === null)
@@ -1584,9 +2285,29 @@ export class ReplyMailClient implements MailClient {
     return { ...(body as unknown as MessageBodyWire), html: parseHtmlStatus(body.html) };
   }
 
-  /** GET /mail/messages/{id}/html: the frame document, loaded only by the sandboxed frame. */
-  htmlUrl(messageId: string): string | null {
-    return this.options.htmlUrl(messageId);
+  /**
+   * GET /mail/messages/{id}/html (or `.../html/with-images`): the frame document,
+   * loaded only by the sandboxed frame.
+   */
+  htmlUrl(messageId: string, withImages = false): string | null {
+    return this.options.htmlUrl(messageId, withImages);
+  }
+
+  /**
+   * POST /mail/messages/{id}/images → 200 `RemoteImagesView`; 409 `conflict` in Junk;
+   * 429 `mail_busy` (another load, or the server is busy) or `rate_limited`; 404 gone or
+   * not yours. The request names the message only.
+   */
+  async loadImages(messageId: string): Promise<RemoteImagesWire> {
+    const reply = await this.exchange.loadImages(messageId);
+    const code = errorCode(reply.body);
+    if (reply.status === 409) throw new ApiError("Images are never loaded in Junk.", 409, code);
+    if (reply.status === 429 && code === "mail_busy")
+      throw new ApiError(this.texts.imagesBusy, 429, "mail_busy");
+    if (reply.status !== 200) throw mailFailure(reply, "Loading images", this.texts);
+    const report = parseRemoteImages(reply.body);
+    if (!report) throw new ApiError("Unexpected answer from the server", 200);
+    return report;
   }
 
   /**
@@ -1716,6 +2437,88 @@ export class ReplyMailClient implements MailClient {
     return copy;
   }
 
+  /** GET /mail/accounts/{id}/drafts-folder → 200 `DraftsFolderView`; 404 not yours. */
+  async draftsFolder(accountId: string): Promise<DraftsFolderWire> {
+    const body = await this.get(this.exchange.draftsFolder(accountId), "Finding the Drafts folder");
+    const view = draftsFolderOf(body);
+    if (!view) throw new ApiError("Unexpected answer from the server", 200);
+    return view;
+  }
+
+  /**
+   * POST /mail/accounts/{id}/drafts-folder `DraftsFolderRequest` → 200 `DraftsFolderView`;
+   * 422 `validation_failed` on `folderId` (a `FieldsError`) or `mail_action_refused`
+   * (the mail server's refusal in WeMailIt's words); 429 busy or too many.
+   */
+  async setDraftsFolder(
+    accountId: string,
+    request: DraftsFolderRequestWire,
+  ): Promise<DraftsFolderWire> {
+    const reply = await this.exchange.setDraftsFolder(accountId, request);
+    const code = errorCode(reply.body);
+    if (reply.status === 200) {
+      const view = draftsFolderOf(reply.body);
+      if (!view) throw new ApiError("Unexpected answer from the server", 200);
+      return view;
+    }
+    if (reply.status === 422 && code === "validation_failed") {
+      const fields = errorFields(reply.body);
+      throw new FieldsError(
+        fields[0]?.message ?? "Drafts cannot be saved in that folder.",
+        422,
+        code,
+        fields,
+      );
+    }
+    if (reply.status === 422 && code === "mail_action_refused")
+      throw new ApiError(
+        errorMessage(reply.body) || "The mail server did not make the folder.",
+        422,
+        code,
+      );
+    if (reply.status === 429)
+      throw new ApiError(
+        code === "mail_busy"
+          ? "Your mail is being synced. Wait a moment and try again."
+          : "Too many changes in a short time. Wait a moment and try again.",
+        429,
+        code,
+      );
+    throw mailFailure(reply, "Setting the Drafts folder", this.texts);
+  }
+
+  /**
+   * POST /mail/accounts/{id}/drafts `SaveDraftRequest` → 200 `DraftSavedView`. Never
+   * throws: every answer is a `SaveDraftResult` (no connection is `network`).
+   */
+  async saveDraft(accountId: string, request: SaveDraftRequestWire): Promise<SaveDraftResult> {
+    let reply: Reply;
+    try {
+      reply = await this.exchange.saveDraft(accountId, request);
+    } catch {
+      return { kind: "network" };
+    }
+    return saveDraftResult(reply, this.texts);
+  }
+
+  /** GET /mail/messages/{id}/draft → 200 `OpenedDraftView`; 404 no such draft of yours. */
+  async openDraft(messageId: string): Promise<OpenedDraftWire> {
+    const reply = await this.exchange.openDraft(messageId);
+    if (reply.status === 404)
+      throw new ApiError(
+        "This draft is no longer in Drafts. It may have been sent or deleted elsewhere.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status === 413)
+      throw new ApiError("This draft is larger than the server opens.", 413, errorCode(reply.body));
+    if (reply.status !== 200 || reply.body === null)
+      throw mailFailure(reply, "Opening the draft", this.texts);
+    const draft = openedDraftOf(reply.body);
+    if (!draft) throw new ApiError("Unexpected draft from the server", 200);
+    return draft;
+  }
+
   /**
    * POST /mail/accounts/{id}/sync → 200 `SyncResultView` (completed) or 202 (still
    * running); 409 `sync_in_progress`; 429; 422/502/504 the mail server's answer.
@@ -1745,6 +2548,1795 @@ export class ReplyMailClient implements MailClient {
       };
     throw mailFailure(reply, "Syncing", this.texts);
   }
+
+  /** GET /mail/sync-settings → 200 `SyncSettingsView`. */
+  async syncSettings(): Promise<SyncSettingsWire> {
+    return syncSettingsOf(
+      await this.get(this.exchange.syncSettings(), "Loading the sync settings"),
+    );
+  }
+
+  /**
+   * PUT /mail/sync-settings `SyncSettingsRequest` → 200 `SyncSettingsView`; 422
+   * `not_offered` (more often than the server syncs) with its own text; 429.
+   */
+  async setSyncSettings(choice: SyncChoice): Promise<SyncSettingsWire> {
+    const reply = await this.exchange.setSyncSettings(choice);
+    if (reply.status === 200) return syncSettingsOf(reply.body);
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed")
+      throw new ApiError(
+        errorFields(reply.body)[0]?.message ?? "This choice cannot be saved.",
+        422,
+        "validation_failed",
+      );
+    if (reply.status === 403 && errorCode(reply.body) === "partial_mail_access")
+      throw new ApiError(PARTIAL_MAIL_ACCESS, 403, "partial_mail_access");
+    throw mailFailure(reply, "Saving the sync setting", this.texts);
+  }
+
+  /** GET /mail/sync-status → 200 `SyncStatusView`. */
+  async syncStatus(): Promise<SyncStatusWire> {
+    const body = await this.get(this.exchange.syncStatus(), "Checking for new mail");
+    const time = (v: unknown) => v === null || (typeof v === "number" && Number.isFinite(v));
+    if (
+      !isObject(body) ||
+      typeof body.running !== "boolean" ||
+      !time(body.nextSyncAt) ||
+      !time(body.lastSyncedAt) ||
+      !(body.intervalMinutes === null || typeof body.intervalMinutes === "number") ||
+      typeof body.changeMarker !== "string" ||
+      !(objects(body.problems)?.every(isSyncProblem) ?? false)
+    )
+      throw new ApiError("Unexpected sync status from the server", 200);
+    return body as unknown as SyncStatusWire;
+  }
+
+  /**
+   * GET /mail/accounts/{id}/filters → 200 `FiltersView` (also for a server without a
+   * filter service, or one that refuses the sign-in: see `status`).
+   */
+  async filters(accountId: string): Promise<FiltersWire> {
+    const reply = await this.exchange.filters(accountId);
+    if (reply.status === 200) return filtersOf(reply.body);
+    throw filtersFailure(reply, "Loading the filters", this.texts, false);
+  }
+
+  /**
+   * PUT /mail/accounts/{id}/filters `FiltersSaveRequest` → 200 `FiltersSaveResult` (every
+   * refusal by the mail server is an `outcome`); 422 `validation_failed` is a
+   * `FieldsError` with the paths of the rules' problems.
+   */
+  async saveFilters(
+    accountId: string,
+    request: FiltersSaveRequestWire,
+  ): Promise<FiltersSaveResultWire> {
+    const reply = await this.exchange.saveFilters(accountId, {
+      version: request.version,
+      rules: request.rules,
+    });
+    if (reply.status === 200) {
+      const body = reply.body;
+      if (
+        !isObject(body) ||
+        typeof body.outcome !== "string" ||
+        !FILTER_OUTCOMES.includes(body.outcome as FiltersSaveResultWire["outcome"]) ||
+        typeof body.warnings !== "boolean" ||
+        typeof body.overQuota !== "boolean" ||
+        !Array.isArray(body.missingExtensions)
+      )
+        throw new ApiError("Unexpected answer from the server", 200);
+      const filters =
+        body.filters === null || body.filters === undefined ? null : filtersOf(body.filters);
+      if (body.outcome === "saved" && filters === null)
+        throw new ApiError("Unexpected answer from the server", 200);
+      return {
+        outcome: body.outcome as FiltersSaveResultWire["outcome"],
+        filters,
+        warnings: body.warnings,
+        missingExtensions: body.missingExtensions.filter((e): e is string => typeof e === "string"),
+        overQuota: body.overQuota,
+        scriptName: str(body.scriptName) ?? null,
+      };
+    }
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed")
+      throw new FieldsError(
+        "Some rules need attention. Nothing was saved.",
+        422,
+        "validation_failed",
+        errorFields(reply.body),
+      );
+    if (reply.status === 400)
+      throw new ApiError(
+        "The server could not read these rules. Nothing was saved.",
+        400,
+        errorCode(reply.body),
+      );
+    throw filtersFailure(reply, "Saving the filters", this.texts, true);
+  }
+
+  /**
+   * POST /mail/accounts/{id}/filters/apply `FilterApplyRequest` → 200 `FilterApplyResult`
+   * (what cannot be done is an `outcome`); 422 `validation_failed` is a `FieldsError`.
+   */
+  async applyFilter(
+    accountId: string,
+    request: FilterApplyRequestWire,
+  ): Promise<FilterApplyResultWire> {
+    const reply = await this.exchange.applyFilter(accountId, {
+      mode: request.mode,
+      rule: request.rule,
+    });
+    if (reply.status === 200) return applyResultOf(reply.body);
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed")
+      throw new FieldsError(
+        errorFields(reply.body).some((f) => f.code === "no_inbox")
+          ? "This account has no Inbox WeMailIt knows of yet. Sync the account, then try again."
+          : "This rule needs attention first. Nothing was changed.",
+        422,
+        "validation_failed",
+        errorFields(reply.body),
+      );
+    if (reply.status === 429 && errorCode(reply.body) === "rate_limited")
+      throw new ApiError(
+        "Too many requests to apply rules. Wait a moment and try again.",
+        429,
+        "rate_limited",
+      );
+    if (reply.status === 429 && errorCode(reply.body) === "mail_busy")
+      throw new ApiError(
+        "Other changes to your mail are still being made. Wait a moment and try again.",
+        429,
+        "mail_busy",
+      );
+    if (reply.status === 400)
+      throw new ApiError(
+        "The server could not read this rule. Nothing was changed.",
+        400,
+        errorCode(reply.body),
+      );
+    throw filtersFailure(reply, "Applying the rule", this.texts, true);
+  }
+
+  /** GET /mail/address-books → 200 `AddressBooksView`. */
+  async addressBooks(options?: ReadOptions): Promise<AddressBooksWire> {
+    const reply = await this.exchange.addressBooks(options);
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading the address books", this.texts);
+    const body = reply.body;
+    const accounts = objects(isObject(body) ? body.accounts : null);
+    if (
+      !accounts?.every(
+        (a) =>
+          typeof a.accountId === "string" &&
+          (objects(a.books)?.every(isAddressBook) ?? false) &&
+          isContactsSync(a.sync),
+      )
+    )
+      throw new ApiError("Unexpected address books from the server", 200);
+    return {
+      accounts: (body as AddressBooksWire).accounts.map((a) => ({
+        ...a,
+        books: personalOnce(a.books),
+        sync: contactsSyncOf(a.sync),
+      })),
+    };
+  }
+
+  /** POST /mail/accounts/{id}/contacts/sync → 200 `ContactsSyncView`. */
+  async syncContacts(accountId: string): Promise<ContactsSyncWire> {
+    const reply = await this.exchange.syncContacts(accountId);
+    if (reply.status === 429 && errorCode(reply.body) === "rate_limited")
+      throw new ApiError(
+        "Contacts were synced many times in a short while. Wait a few minutes and try again.",
+        429,
+        "rate_limited",
+      );
+    if (reply.status !== 200) throw contactsFailure(reply, "Syncing contacts", this.texts);
+    return contactsSyncOf(reply.body);
+  }
+
+  /** GET /mail/accounts/{id}/contacts/sync → 200 `ContactsSyncView`. */
+  async contactsSyncStatus(accountId: string, options?: ReadOptions): Promise<ContactsSyncWire> {
+    const reply = await this.exchange.contactsSyncStatus(accountId, options);
+    if (reply.status !== 200)
+      throw contactsFailure(reply, "Checking the contacts sync", this.texts);
+    return contactsSyncOf(reply.body);
+  }
+
+  /** POST /mail/contacts/query `ContactQueryRequest` → 200 `ContactPageView`. */
+  async queryContacts(query: ContactQueryWire): Promise<ContactPageWire> {
+    const request: ContactQueryWire = {};
+    if (query.show !== undefined && query.show !== "all") request.show = query.show;
+    if (query.q !== undefined) request.q = query.q;
+    if (query.accountId !== undefined) request.accountId = query.accountId;
+    if (query.bookId !== undefined) request.bookId = query.bookId;
+    if (query.sort !== undefined) request.sort = query.sort;
+    if (query.offset !== undefined) request.offset = query.offset;
+    if (query.limit !== undefined) request.limit = query.limit;
+    const reply = await this.exchange.queryContacts(request);
+    if (reply.status === 422)
+      throw new ApiError("Use at most 200 characters and 10 words.", 422, errorCode(reply.body));
+    if (reply.status === 404)
+      throw new ApiError(
+        "This address book is no longer available. Sync contacts to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading contacts", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !(objects(body.items)?.every(isContactSummary) ?? false) ||
+      typeof body.total !== "number" ||
+      typeof body.offset !== "number"
+    )
+      throw new ApiError("Unexpected contacts from the server", 200);
+    const page = body as unknown as ContactPageWire;
+    return { ...page, items: page.items.map(summaryOf) };
+  }
+
+  /** GET /mail/contacts/{id} → 200 `ContactView`. */
+  async contact(contactId: string): Promise<ContactWire> {
+    const reply = await this.exchange.contact(contactId);
+    if (reply.status === 404)
+      throw new ApiError(
+        "This contact is no longer available. Sync contacts to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading the contact", this.texts);
+    return contactOf(reply.body);
+  }
+
+  /** POST /mail/contacts/complete `CompleteRequest` → 200 `CompletionView`. */
+  async completeAddresses(q: string, limit?: number): Promise<CompletionWire> {
+    const request: { q: string; limit?: number } = { q };
+    if (limit !== undefined) request.limit = limit;
+    const reply = await this.exchange.completeAddresses(request);
+    if (reply.status !== 200) throw contactsFailure(reply, "Suggesting addresses", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !(
+        objects(body.contacts)?.every(
+          (c) =>
+            typeof c.contactId === "string" &&
+            typeof c.name === "string" &&
+            typeof c.address === "string" &&
+            typeof c.bookName === "string",
+        ) ?? false
+      ) ||
+      !(
+        objects(body.recent)?.every(
+          (r) => typeof r.address === "string" && typeof r.lastSentAt === "number",
+        ) ?? false
+      )
+    )
+      throw new ApiError("Unexpected suggestions from the server", 200);
+    // An older server has no lists group: none.
+    const lists = body.lists === undefined ? [] : objects(body.lists);
+    if (
+      !lists?.every(
+        (l) =>
+          typeof l.contactId === "string" &&
+          typeof l.name === "string" &&
+          typeof l.members === "number" &&
+          typeof l.bookName === "string",
+      )
+    )
+      throw new ApiError("Unexpected suggestions from the server", 200);
+    return {
+      ...(body as unknown as CompletionWire),
+      lists: lists as unknown as CompletionListWire[],
+    };
+  }
+
+  /**
+   * POST /mail/contacts/recipients `{ ids }` → 200 `RecipientsView`: each person's first
+   * address and every member of each list, each address once. 404: a contact or list is gone.
+   */
+  async contactRecipients(ids: string[]): Promise<RecipientsWire> {
+    const reply = await this.exchange.contactRecipients({ ids });
+    if (reply.status === 404)
+      throw new ApiError(
+        "A contact or list is no longer available. Sync contacts to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status === 422)
+      throw new ApiError("Choose 1 to 500 contacts and lists.", 422, errorCode(reply.body));
+    if (reply.status !== 200) throw contactsFailure(reply, "Adding the recipients", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !(
+        objects(body.recipients)?.every(
+          (r) => typeof r.name === "string" && typeof r.address === "string",
+        ) ?? false
+      ) ||
+      typeof body.withoutAddress !== "number" ||
+      typeof body.notFound !== "number" ||
+      !(body.nested === undefined || typeof body.nested === "number") ||
+      !(body.more === undefined || typeof body.more === "number") ||
+      typeof body.truncated !== "boolean"
+    )
+      throw new ApiError("Unexpected recipients from the server", 200);
+    // An older server sends neither `nested` nor `more`: none.
+    return {
+      ...(body as unknown as RecipientsWire),
+      nested: typeof body.nested === "number" ? body.nested : 0,
+      more: typeof body.more === "number" ? body.more : 0,
+    };
+  }
+
+  /** POST /mail/contacts/senders `SendersRequest` → 200 `SendersView`. */
+  async checkSenders(
+    senders: SenderQueryWire[],
+    options?: ReadOptions,
+  ): Promise<SenderMatchWire[]> {
+    const reply = await this.exchange.checkSenders(
+      {
+        senders: senders.map((s) =>
+          s.name ? { address: s.address, name: s.name } : { address: s.address },
+        ),
+      },
+      options,
+    );
+    if (reply.status !== 200) throw contactsFailure(reply, "Checking senders", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.senders : null);
+    if (!list?.every((m) => typeof m.address === "string"))
+      throw new ApiError("Unexpected sender check from the server", 200);
+    return list as unknown as SenderMatchWire[];
+  }
+
+  /** POST /mail/contacts/recent/forget → 200 `ForgottenView`. */
+  async forgetRecent(address: string | null): Promise<number> {
+    const reply = await this.exchange.forgetRecent(address === null ? { all: true } : { address });
+    if (reply.status !== 200) throw contactsFailure(reply, "Forgetting the address", this.texts);
+    const body = reply.body;
+    if (!isObject(body) || typeof body.forgotten !== "number")
+      throw new ApiError("Unexpected answer from the server", 200);
+    return body.forgotten;
+  }
+
+  /**
+   * POST /mail/address-books/{id}/contacts `{ fields }` → 200 `ContactSaveView`; 422
+   * `validation_failed` is a `FieldsError` with the fields' paths (`emails.0.value`), 422
+   * `mail_action_refused` a read-only book; 404 a book that is gone.
+   */
+  async createContact(bookId: string, fields: ContactFieldsWire): Promise<ContactSaveWire> {
+    const reply = await this.exchange.createContact(bookId, { fields });
+    if (reply.status === 200) return contactSaveOf(reply.body);
+    throw contactWriteFailure(reply, "Saving the contact", this.texts, "book");
+  }
+
+  /** PUT /mail/contacts/{id} `{ revision, base, fields }` → 200 `ContactSaveView`. */
+  async updateContact(
+    contactId: string,
+    revision: string,
+    base: ContactFieldsWire,
+    fields: ContactFieldsWire,
+  ): Promise<ContactSaveWire> {
+    const reply = await this.exchange.updateContact(contactId, { revision, base, fields });
+    if (reply.status === 200) return contactSaveOf(reply.body);
+    throw contactWriteFailure(reply, "Saving the contact", this.texts, "contact");
+  }
+
+  /** POST /mail/contacts/delete `{ ids }` → 200 `{ results }` (one per contact). */
+  async deleteContacts(ids: string[]): Promise<ContactDeleteResultWire[]> {
+    const reply = await this.exchange.deleteContacts({ ids });
+    if (reply.status !== 200)
+      throw contactWriteFailure(reply, "Deleting contacts", this.texts, "contact");
+    const list = objects(isObject(reply.body) ? reply.body.results : null);
+    if (
+      !list?.every(
+        (r) =>
+          typeof r.id === "string" &&
+          DELETE_OUTCOMES.includes(r.outcome as string) &&
+          (r.deletedId === undefined || r.deletedId === null || typeof r.deletedId === "string"),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((r) => ({
+      id: r.id as string,
+      outcome: r.outcome as ContactDeleteResultWire["outcome"],
+      deletedId: typeof r.deletedId === "string" ? r.deletedId : null,
+    }));
+  }
+
+  /** POST /mail/contacts/{id}/copy `{ bookId }` → 200 `ContactSaveView`. */
+  async copyContact(contactId: string, bookId: string): Promise<ContactSaveWire> {
+    const reply = await this.exchange.copyContact(contactId, { bookId });
+    if (reply.status === 200) return contactSaveOf(reply.body);
+    throw contactWriteFailure(reply, "Copying the contact", this.texts, "contact");
+  }
+
+  /** GET /mail/contacts/deleted → 200 `{ items }` (Recently Deleted). */
+  async deletedContacts(options?: ReadOptions): Promise<DeletedContactWire[]> {
+    const reply = await this.exchange.deletedContacts(options);
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading Recently Deleted", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.items : null);
+    if (
+      !list?.every(
+        (d) =>
+          typeof d.id === "string" &&
+          typeof d.name === "string" &&
+          typeof d.bookId === "string" &&
+          typeof d.bookName === "string" &&
+          typeof d.deletedAt === "number" &&
+          (d.email === undefined || d.email === null || typeof d.email === "string"),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((d) => ({
+      id: d.id as string,
+      name: d.name as string,
+      email: typeof d.email === "string" ? d.email : null,
+      bookId: d.bookId as string,
+      bookName: d.bookName as string,
+      account: typeof d.account === "string" ? d.account : "",
+      deletedAt: d.deletedAt as number,
+    }));
+  }
+
+  /** POST /mail/contacts/deleted/restore `{ ids }` → 200 `{ results }`. */
+  async restoreContacts(ids: string[]): Promise<ContactRestoreResultWire[]> {
+    const reply = await this.exchange.restoreContacts({ ids });
+    if (reply.status !== 200)
+      throw contactWriteFailure(reply, "Restoring contacts", this.texts, "deleted");
+    const list = objects(isObject(reply.body) ? reply.body.results : null);
+    if (
+      !list?.every(
+        (r) =>
+          typeof r.id === "string" &&
+          RESTORE_OUTCOMES.includes(r.outcome as string) &&
+          (r.contactId === undefined || r.contactId === null || typeof r.contactId === "string"),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((r) => ({
+      id: r.id as string,
+      outcome: r.outcome as ContactRestoreResultWire["outcome"],
+      contactId: typeof r.contactId === "string" ? r.contactId : null,
+    }));
+  }
+
+  /**
+   * POST /mail/contacts/export `{ ids }` or `{ bookId }` → 200 `{ fileName, vcard, count }`
+   * (the desktop app saves the file itself and answers `{ saved, count }`).
+   */
+  async exportContacts(target: ContactsExportTarget): Promise<ContactsExportWire> {
+    const reply = await this.exchange.exportContacts(
+      "ids" in target ? { ids: target.ids } : { bookId: target.bookId },
+    );
+    if (reply.status === 413)
+      throw new ApiError(
+        "These contacts are more than WeMailIt exports at once. Export fewer.",
+        413,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200)
+      throw contactWriteFailure(reply, "Exporting contacts", this.texts, "contact");
+    const body = reply.body;
+    const skipped = isObject(body) && typeof body.skipped === "number" ? body.skipped : 0;
+    if (isObject(body) && typeof body.count === "number" && typeof body.saved === "boolean")
+      return { kind: "saved", saved: body.saved, count: body.count, skipped };
+    if (
+      !isObject(body) ||
+      typeof body.vcard !== "string" ||
+      typeof body.count !== "number" ||
+      typeof body.fileName !== "string"
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return {
+      kind: "file",
+      fileName: vcfName(body.fileName),
+      vcard: body.vcard,
+      count: body.count,
+      skipped,
+    };
+  }
+
+  /** GET /mail/calendars → 200 `CalendarsView`. */
+  async calendars(options?: ReadOptions): Promise<CalendarsWire> {
+    const reply = await this.exchange.calendars(options);
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading the calendars", this.texts);
+    const body = reply.body;
+    const accounts = objects(isObject(body) ? body.accounts : null);
+    if (
+      !isObject(body) ||
+      typeof body.found !== "boolean" ||
+      !accounts?.every(
+        (a) =>
+          typeof a.accountId === "string" &&
+          (objects(a.calendars)?.every(isCalendar) ?? false) &&
+          isCalendarSync(a.sync),
+      )
+    )
+      throw new ApiError("Unexpected calendars from the server", 200);
+    return {
+      found: body.found,
+      accounts: (body as unknown as CalendarsWire).accounts.map((a) => ({
+        ...a,
+        sync: calendarSyncOf(a.sync),
+      })),
+    };
+  }
+
+  /** POST /mail/accounts/{id}/calendars/sync → 200 `CalendarSyncView`. */
+  async syncCalendars(accountId: string): Promise<CalendarSyncWire> {
+    const reply = await this.exchange.syncCalendars(accountId);
+    if (reply.status === 429 && errorCode(reply.body) === "rate_limited")
+      throw new ApiError(
+        "Calendars were synced many times in a short while. Wait a few minutes and try again.",
+        429,
+        "rate_limited",
+      );
+    if (reply.status !== 200) throw calendarFailure(reply, "Syncing calendars", this.texts);
+    return calendarSyncOf(reply.body);
+  }
+
+  /** GET /mail/accounts/{id}/calendars/sync → 200 `CalendarSyncView`. */
+  async calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<CalendarSyncWire> {
+    const reply = await this.exchange.calendarSyncStatus(accountId, options);
+    if (reply.status !== 200)
+      throw calendarFailure(reply, "Checking the calendar sync", this.texts);
+    return calendarSyncOf(reply.body);
+  }
+
+  /** POST /mail/calendars/{id}/shown `{shown}` → 200 `CalendarView`. */
+  async setCalendarShown(calendarId: string, shown: boolean): Promise<CalendarWire> {
+    const reply = await this.exchange.setCalendarShown(calendarId, { shown });
+    if (reply.status === 404)
+      throw new ApiError(
+        "This calendar is no longer available. Sync calendars to bring the list up to date.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200)
+      throw calendarFailure(
+        reply,
+        shown ? "Showing the calendar" : "Hiding the calendar",
+        this.texts,
+      );
+    if (!isObject(reply.body) || !isCalendar(reply.body))
+      throw new ApiError("Unexpected calendar from the server", 200);
+    return reply.body as unknown as CalendarWire;
+  }
+
+  /** GET /mail/calendars/events?from&to&timeZone → 200 `EventRangeView`. */
+  async events(range: EventRangeRequest, options?: ReadOptions): Promise<EventRangeWire> {
+    const reply = await this.exchange.events(range, options);
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading the events", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      typeof body.truncated !== "boolean" ||
+      !(objects(body.occurrences)?.every(isOccurrence) ?? false)
+    )
+      throw new ApiError("Unexpected events from the server", 200);
+    return body as unknown as EventRangeWire;
+  }
+
+  /** GET /mail/calendars/events/{id} → 200 `EventView`. */
+  async event(eventId: string, options?: ReadOptions): Promise<EventWire> {
+    const reply = await this.exchange.event(eventId, options);
+    if (reply.status === 404)
+      throw new ApiError(
+        "This event is no longer in the calendar. It may have been changed or removed on the server.",
+        404,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading the event", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      typeof body.id !== "string" ||
+      typeof body.summary !== "string" ||
+      typeof body.description !== "string" ||
+      typeof body.calendarName !== "string" ||
+      !EVENT_STATUSES.includes(body.status as string) ||
+      !(objects(body.attendees)?.every(isPerson) ?? false) ||
+      !(body.organizer === undefined || body.organizer === null || isPerson(body.organizer))
+    )
+      throw new ApiError("Unexpected event from the server", 200);
+    return body as unknown as EventWire;
+  }
+
+  /** GET /mail/calendars/events/{id}/editor?occurrence → 200 `EventEditorView`. */
+  async eventEditor(eventId: string, occurrence?: number | null): Promise<EventEditorWire> {
+    const reply = await this.exchange.eventEditor(eventId, occurrence ?? null);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Opening the event", this.texts, "event");
+    return editorOf(reply.body);
+  }
+
+  /** POST /mail/calendars/{id}/events `{ fields }` → 200 `EventSaveView`. */
+  async createEvent(calendarId: string, fields: EventFieldsWire): Promise<EventSaveWire> {
+    const reply = await this.exchange.createEvent(calendarId, { fields });
+    if (reply.status === 200) return eventSaveOf(reply.body);
+    throw eventWriteFailure(reply, "Saving the event", this.texts, "calendar");
+  }
+
+  /** PUT /mail/calendars/events/{id} `{ occurrence, revision, base, fields }` → 200. */
+  async updateEvent(eventId: string, change: EventChangeWire): Promise<EventSaveWire> {
+    const reply = await this.exchange.updateEvent(eventId, change);
+    if (reply.status === 200) return eventSaveOf(reply.body);
+    throw eventWriteFailure(reply, "Saving the event", this.texts, "event");
+  }
+
+  /** POST /mail/calendars/events/{id}/delete `{ occurrence, series, revision }` → 200. */
+  async deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<EventDeleteWire> {
+    const reply = await this.exchange.deleteEvent(eventId, request);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Deleting the event", this.texts, "event");
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !EVENT_DELETE_OUTCOMES.includes(body.outcome as string) ||
+      !isOptionalString(body.deletedId)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return {
+      outcome: body.outcome as EventDeleteWire["outcome"],
+      deletedId: typeof body.deletedId === "string" ? body.deletedId : null,
+      current: isObject(body.current) ? editorOf(body.current) : null,
+    };
+  }
+
+  /** GET /mail/calendars/deleted → 200 `{ items }`. */
+  async deletedEvents(): Promise<DeletedEventWire[]> {
+    const reply = await this.exchange.deletedEvents();
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading Recently Deleted", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.items : null);
+    if (
+      !list?.every(
+        (d) =>
+          typeof d.id === "string" &&
+          typeof d.summary === "string" &&
+          typeof d.start === "number" &&
+          typeof d.allDay === "boolean" &&
+          typeof d.calendarId === "string" &&
+          typeof d.calendarName === "string" &&
+          typeof d.deletedAt === "number" &&
+          isOptionalString(d.startDate),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list as unknown as DeletedEventWire[];
+  }
+
+  /** POST /mail/calendars/deleted/restore `{ ids }` → 200 `{ results }`. */
+  async restoreEvents(ids: string[]): Promise<EventRestoreWire[]> {
+    const reply = await this.exchange.restoreEvents({ ids });
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Restoring events", this.texts, "deleted");
+    const list = objects(isObject(reply.body) ? reply.body.results : null);
+    if (
+      !list?.every(
+        (r) =>
+          typeof r.id === "string" &&
+          EVENT_RESTORE_OUTCOMES.includes(r.outcome as string) &&
+          isOptionalString(r.eventId),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((r) => ({
+      id: r.id as string,
+      outcome: r.outcome as EventRestoreWire["outcome"],
+      eventId: typeof r.eventId === "string" ? r.eventId : null,
+    }));
+  }
+
+  /** GET /mail/calendar-settings → 200 `CalendarSettingsView`. */
+  async calendarSettings(): Promise<CalendarSettingsWire> {
+    const reply = await this.exchange.calendarSettings();
+    if (reply.status !== 200)
+      throw calendarFailure(reply, "Loading Settings → Calendar", this.texts);
+    return calendarSettingsOf(reply.body);
+  }
+
+  /** PUT /mail/calendar-settings → 200 `CalendarSettingsView`. */
+  async setCalendarSettings(settings: CalendarSettingsWire): Promise<CalendarSettingsWire> {
+    const reply = await this.exchange.setCalendarSettings(settings);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Saving Settings → Calendar", this.texts, "settings");
+    return calendarSettingsOf(reply.body);
+  }
+
+  /** GET /mail/calendars/reminders?from&to&timeZone → 200 `{ items }`. */
+  async reminders(range: EventRangeRequest, options?: ReadOptions): Promise<ReminderWire[]> {
+    const reply = await this.exchange.reminders(range, options);
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading reminders", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.items : null);
+    if (
+      !list?.every(
+        (r) =>
+          typeof r.key === "string" &&
+          typeof r.eventId === "string" &&
+          typeof r.occurrence === "number" &&
+          typeof r.summary === "string" &&
+          typeof r.location === "string" &&
+          typeof r.calendarName === "string" &&
+          typeof r.start === "number" &&
+          typeof r.end === "number" &&
+          typeof r.alarmAt === "number" &&
+          typeof r.allDay === "boolean" &&
+          typeof r.snoozed === "boolean",
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list as unknown as ReminderWire[];
+  }
+
+  /** POST /mail/calendars/reminders/state → 204. */
+  async setReminderState(
+    eventId: string,
+    occurrence: number,
+    action: "dismiss" | "snooze",
+    until?: number | null,
+  ): Promise<void> {
+    const reply = await this.exchange.setReminderState({
+      eventId,
+      occurrence,
+      action,
+      ...(action === "snooze" ? { until: until ?? null } : {}),
+    });
+    if (reply.status !== 204 && reply.status !== 200)
+      throw eventWriteFailure(reply, "Saving the reminder", this.texts, "event");
+  }
+
+  /** POST /mail/calendars/events/{id}/answer `{ answer, revision, sendReply }` → 200. */
+  async answerEvent(eventId: string, request: EventAnswerRequestWire): Promise<EventAnswerWire> {
+    const reply = await this.exchange.answerEvent(eventId, request);
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Saving your answer", this.texts, "event");
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !["saved", "changed", "gone"].includes(body.outcome as string) ||
+      typeof body.sent !== "boolean" ||
+      !isOptionalString(body.eventId) ||
+      !isOptionalReply(body.reply) ||
+      !isOptionalString(body.replyError)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return {
+      outcome: body.outcome as EventAnswerWire["outcome"],
+      ...(isReplyState(body.reply) ? { reply: body.reply } : {}),
+      replyError: strOrNull(body.replyError),
+      sent: body.sent,
+      eventId: typeof body.eventId === "string" ? body.eventId : null,
+    };
+  }
+
+  /**
+   * GET /mail/messages/{id}/invitation?timeZone → 200 `{ invitation }` (null: none).
+   * `timeZone`: the viewer's zone (all-day conflicts are the viewer's own days).
+   */
+  async messageInvitation(messageId: string, timeZone?: string): Promise<InvitationWire | null> {
+    const reply = await this.exchange.messageInvitation(messageId, timeZone);
+    if (reply.status !== 200) throw invitationFailure(reply, "Reading the invitation", this.texts);
+    if (!isObject(reply.body)) throw new ApiError("Unexpected invitation from the server", 200);
+    const inv = reply.body.invitation;
+    if (inv === null || inv === undefined) return null;
+    return invitationOf(inv);
+  }
+
+  /** POST /mail/messages/{id}/invitation/answer → 200 `InvitationActionView`. */
+  async answerInvitation(
+    messageId: string,
+    request: InvitationAnswerRequestWire,
+  ): Promise<InvitationActionWire> {
+    const reply = await this.exchange.answerInvitation(messageId, request);
+    if (reply.status !== 200) throw invitationFailure(reply, "Sending your answer", this.texts);
+    return invitationActionOf(reply.body);
+  }
+
+  /** POST /mail/messages/{id}/invitation/update `{ revision }` → 200. */
+  async updateInvitation(
+    messageId: string,
+    request: InvitationChangeRequestWire,
+  ): Promise<InvitationActionWire> {
+    const reply = await this.exchange.updateInvitation(messageId, request);
+    if (reply.status !== 200) throw invitationFailure(reply, "Updating your calendar", this.texts);
+    return invitationActionOf(reply.body);
+  }
+
+  /** POST /mail/messages/{id}/invitation/remove `{ revision }` → 200. */
+  async removeInvitation(
+    messageId: string,
+    request: InvitationChangeRequestWire,
+  ): Promise<InvitationActionWire> {
+    const reply = await this.exchange.removeInvitation(messageId, request);
+    if (reply.status !== 200)
+      throw invitationFailure(reply, "Removing the event from your calendar", this.texts);
+    return invitationActionOf(reply.body);
+  }
+}
+
+const INVITATION_KINDS = ["new", "current", "update", "cancel", "reply"];
+const INVITATION_METHODS = ["request", "cancel", "reply"];
+const MY_ANSWERS = ["accepted", "tentative", "declined", "needs_action"];
+const INVITATION_OUTCOMES = [
+  "saved",
+  "sent",
+  "changed",
+  "gone",
+  "deleted",
+  "unavailable",
+  "copy_not_kept",
+  "not_added",
+];
+const REPLY_STATES = ["sent", "not_sent", "failed", "by_server"];
+
+const isReplyState = (v: unknown): v is ReplyState => REPLY_STATES.includes(v as string);
+const isOptionalReply = (v: unknown) => v === undefined || v === null || isReplyState(v);
+const optionalNumber = (v: unknown) => v === undefined || v === null || typeof v === "number";
+const str0 = (v: unknown): string => (typeof v === "string" ? v : "");
+const strOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+
+/** An `InvitationView`, checked on its shape (optional parts filled in); throws otherwise. */
+export function invitationOf(body: unknown): InvitationWire {
+  const bad = () => new ApiError("Unexpected invitation from the server", 200);
+  if (
+    !isObject(body) ||
+    typeof body.messageId !== "string" ||
+    !INVITATION_METHODS.includes(body.method as string) ||
+    !INVITATION_KINDS.includes(body.kind as string) ||
+    typeof body.junk !== "boolean" ||
+    typeof body.start !== "number" ||
+    typeof body.end !== "number" ||
+    typeof body.allDay !== "boolean" ||
+    typeof body.senderMatches !== "boolean" ||
+    !isObject(body.organizer) ||
+    !isObject(body.actions) ||
+    typeof body.actions.answer !== "boolean" ||
+    typeof body.actions.update !== "boolean" ||
+    typeof body.actions.remove !== "boolean"
+  )
+    throw bad();
+  const ev = body.event;
+  if (ev !== undefined && ev !== null && (!isObject(ev) || typeof ev.eventId !== "string"))
+    throw bad();
+  const ch = body.changes;
+  if (
+    ch !== undefined &&
+    ch !== null &&
+    (!isObject(ch) || !optionalNumber(ch.start) || !optionalNumber(ch.end))
+  )
+    throw bad();
+  const rp = body.reply;
+  if (
+    rp !== undefined &&
+    rp !== null &&
+    (!isObject(rp) ||
+      typeof rp.address !== "string" ||
+      !MY_ANSWERS.includes(rp.answer as string) ||
+      !isObject(rp.tally))
+  )
+    throw bad();
+  const conflicts = objects(body.conflicts ?? []);
+  const calendars = objects(body.calendars ?? []);
+  if (
+    !conflicts?.every((c) => typeof c.eventId === "string" && typeof c.start === "number") ||
+    !calendars?.every((c) => typeof c.id === "string" && typeof c.name === "string")
+  )
+    throw bad();
+  const count = (v: unknown) => (typeof v === "number" && v >= 0 ? v : 0);
+  const answer = (v: unknown): MyAnswer | null =>
+    MY_ANSWERS.includes(v as string) ? (v as MyAnswer) : null;
+  return {
+    messageId: body.messageId,
+    accountId: str0(body.accountId),
+    method: body.method as InvitationWire["method"],
+    kind: body.kind as InvitationWire["kind"],
+    junk: body.junk,
+    summary: str0(body.summary),
+    location: str0(body.location),
+    start: body.start,
+    end: body.end,
+    allDay: body.allDay,
+    startDate: strOrNull(body.startDate),
+    endDate: strOrNull(body.endDate),
+    timeZone: strOrNull(body.timeZone),
+    repeats: body.repeats === true,
+    occurrence: body.occurrence === true,
+    organizer: { name: strOrNull(body.organizer.name), address: strOrNull(body.organizer.address) },
+    senderAddress: strOrNull(body.senderAddress),
+    senderMatches: body.senderMatches,
+    // Missing (an older server): verified, as before.
+    senderVerified: body.senderVerified !== false,
+    outdated: body.outdated === true,
+    timesKnown: body.timesKnown !== false,
+    attendeeCount: count(body.attendeeCount),
+    youAnswerAs: strOrNull(body.youAnswerAs),
+    addressedToYou: body.addressedToYou !== false,
+    yourAnswer: answer(body.yourAnswer),
+    event:
+      isObject(ev) && typeof ev.eventId === "string"
+        ? {
+            eventId: ev.eventId,
+            calendarId: str0(ev.calendarId),
+            calendarName: str0(ev.calendarName),
+            revision: strOrNull(ev.revision),
+            cancelled: ev.cancelled === true,
+            readOnly: ev.readOnly === true,
+          }
+        : null,
+    changes: isObject(ch)
+      ? {
+          summary: str0(ch.summary),
+          location: str0(ch.location),
+          start: typeof ch.start === "number" ? ch.start : 0,
+          end: typeof ch.end === "number" ? ch.end : 0,
+          allDay: ch.allDay === true,
+          startDate: strOrNull(ch.startDate),
+          endDate: strOrNull(ch.endDate),
+          timeChanged: ch.timeChanged === true,
+        }
+      : null,
+    conflicts: conflicts.map((c) => ({
+      eventId: c.eventId as string,
+      summary: str0(c.summary),
+      start: c.start as number,
+      end: typeof c.end === "number" ? c.end : (c.start as number),
+      allDay: c.allDay === true,
+      startDate: strOrNull(c.startDate),
+      endDate: strOrNull(c.endDate),
+    })),
+    reply:
+      isObject(rp) && isObject(rp.tally)
+        ? {
+            name: strOrNull(rp.name),
+            address: rp.address as string,
+            answer: rp.answer as NonNullable<InvitationWire["reply"]>["answer"],
+            recorded: rp.recorded === true,
+            tally: {
+              accepted: count(rp.tally.accepted),
+              tentative: count(rp.tally.tentative),
+              declined: count(rp.tally.declined),
+              waiting: count(rp.tally.waiting),
+            },
+          }
+        : null,
+    calendars: calendars.map((c) => ({ id: c.id as string, name: c.name as string })),
+    replyBy: body.replyBy === "server" || body.replyBy === "wemailit" ? body.replyBy : null,
+    actions: {
+      answer: body.actions.answer,
+      update: body.actions.update,
+      remove: body.actions.remove,
+    },
+    reason: strOrNull(body.reason),
+  };
+}
+
+function invitationActionOf(body: unknown): InvitationActionWire {
+  if (
+    !isObject(body) ||
+    !INVITATION_OUTCOMES.includes(body.outcome as string) ||
+    typeof body.sent !== "boolean" ||
+    !isOptionalString(body.eventId) ||
+    !isOptionalString(body.deletedId) ||
+    !isOptionalReply(body.reply) ||
+    !isOptionalString(body.replyError)
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return {
+    outcome: body.outcome as InvitationActionWire["outcome"],
+    ...(isReplyState(body.reply) ? { reply: body.reply } : {}),
+    replyError: strOrNull(body.replyError),
+    ...(typeof body.added === "boolean" ? { added: body.added } : {}),
+    sent: body.sent,
+    eventId: strOrNull(body.eventId),
+    deletedId: strOrNull(body.deletedId),
+    invitation: isObject(body.invitation) ? invitationOf(body.invitation) : null,
+  };
+}
+
+/** A failed invitation reply as an `ApiError` whose message can be shown as it is. */
+function invitationFailure(reply: Reply, action: string, texts: MailTexts): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "validation_failed")
+    return new FieldsError(
+      "Some fields need attention. Nothing was sent.",
+      422,
+      code,
+      errorFields(reply.body),
+    );
+  if (reply.status === 422 && code === "mail_action_refused") {
+    // WeMailIt's own fixed text (never the sender's).
+    const message =
+      isObject(reply.body) && typeof reply.body.message === "string"
+        ? reply.body.message
+        : "WeMailIt cannot answer this invitation safely. Nothing was sent.";
+    return new ApiError(message, 422, code);
+  }
+  if (reply.status === 404)
+    return new ApiError(
+      "This message or its calendar is no longer here. Sync your mail and calendars, then try again.",
+      404,
+      code,
+    );
+  if (reply.status === 429 && code === "rate_limited")
+    return new ApiError(
+      "Many answers or calendar changes were made in a short while. Wait a moment and try again.",
+      429,
+      code,
+    );
+  if (reply.status === 429)
+    return new ApiError("The calendar is being synced. Wait a moment and try again.", 429, code);
+  return calendarFailure(reply, action, texts);
+}
+
+const EVENT_DELETE_OUTCOMES = ["deleted", "changed", "gone", "unavailable", "copy_not_kept"];
+const EVENT_RESTORE_OUTCOMES = ["restored", "exists", "calendar_gone", "unavailable", "not_tried"];
+const EDITOR_SCOPES = ["single", "series", "occurrence"];
+
+function isOptionalString(v: unknown): boolean {
+  return v === undefined || v === null || typeof v === "string";
+}
+
+function isEventFields(f: unknown): boolean {
+  return (
+    isObject(f) &&
+    typeof f.summary === "string" &&
+    typeof f.location === "string" &&
+    typeof f.description === "string" &&
+    typeof f.allDay === "boolean" &&
+    typeof f.startDate === "string" &&
+    typeof f.startTime === "string" &&
+    typeof f.endDate === "string" &&
+    typeof f.endTime === "string" &&
+    isOptionalString(f.startZone) &&
+    isOptionalString(f.endZone) &&
+    isObject(f.repeat) &&
+    ["none", "kept", "rule"].includes(f.repeat.kind as string) &&
+    (f.reminder === null || f.reminder === undefined || typeof f.reminder === "number") &&
+    typeof f.free === "boolean" &&
+    (f.attendees === undefined ||
+      (Array.isArray(f.attendees) && f.attendees.every((a) => typeof a === "string")))
+  );
+}
+
+/** An `EventEditorView`, checked on its shape (fields filled to the full shape). */
+function editorOf(body: unknown): EventEditorWire {
+  if (
+    !isObject(body) ||
+    typeof body.eventId !== "string" ||
+    typeof body.calendarId !== "string" ||
+    typeof body.calendarName !== "string" ||
+    !EDITOR_SCOPES.includes(body.scope as string) ||
+    typeof body.editable !== "boolean" ||
+    !Array.isArray(body.locked) ||
+    !(body.fields === undefined || body.fields === null || isEventFields(body.fields))
+  )
+    throw new ApiError("Unexpected event from the server", 200);
+  const e = body as unknown as EventEditorWire;
+  return {
+    ...e,
+    fields: e.fields
+      ? {
+          ...e.fields,
+          startZone: e.fields.startZone ?? null,
+          endZone: e.fields.endZone ?? null,
+          reminder: e.fields.reminder ?? null,
+          attendees: Array.isArray(e.fields.attendees) ? e.fields.attendees : [],
+        }
+      : null,
+    occurrence: typeof e.occurrence === "number" ? e.occurrence : null,
+    revision: typeof e.revision === "string" ? e.revision : null,
+    changedDays: Array.isArray(e.changedDays) ? e.changedDays : [],
+    removedDays: typeof e.removedDays === "number" ? e.removedDays : 0,
+  };
+}
+
+function eventSaveOf(body: unknown): EventSaveWire {
+  if (
+    !isObject(body) ||
+    !["saved", "changed", "gone"].includes(body.outcome as string) ||
+    typeof body.kept !== "boolean" ||
+    !isOptionalString(body.eventId)
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return {
+    outcome: body.outcome as EventSaveWire["outcome"],
+    eventId: typeof body.eventId === "string" ? body.eventId : null,
+    kept: body.kept,
+    current: isObject(body.current) ? editorOf(body.current) : null,
+  };
+}
+
+function calendarSettingsOf(body: unknown): CalendarSettingsWire {
+  if (
+    !isObject(body) ||
+    !["none", "day_before", "on_the_day"].includes(body.allDayReminder as string) ||
+    !["auto", "monday", "sunday", "saturday"].includes(body.weekStart as string) ||
+    !["last", "day", "work_week", "week", "month", "agenda"].includes(body.openIn as string) ||
+    typeof body.systemNotifications !== "boolean" ||
+    typeof body.sound !== "boolean" ||
+    !Array.isArray(body.workDays) ||
+    typeof body.workStart !== "string" ||
+    typeof body.workEnd !== "string"
+  )
+    throw new ApiError("Unexpected settings from the server", 200);
+  const s = body as unknown as CalendarSettingsWire;
+  return {
+    ...s,
+    timedReminder: typeof s.timedReminder === "number" ? s.timedReminder : null,
+    timeZone: typeof s.timeZone === "string" ? s.timeZone : null,
+  };
+}
+
+/** A failed calendar change as an `ApiError` whose message can be shown as it is. */
+function eventWriteFailure(
+  reply: Reply,
+  action: string,
+  texts: MailTexts,
+  what: "calendar" | "event" | "deleted" | "settings",
+): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "validation_failed")
+    return new FieldsError(
+      "Some fields need attention. Nothing was saved.",
+      422,
+      code,
+      errorFields(reply.body),
+    );
+  if (reply.status === 422 && code === "mail_action_refused") {
+    // WeMailIt's own fixed text (never the mail server's).
+    const message =
+      isObject(reply.body) && typeof reply.body.message === "string"
+        ? reply.body.message
+        : "WeMailIt cannot change this event safely. Nothing was changed.";
+    return new ApiError(message, 422, code);
+  }
+  if (reply.status === 404)
+    return new ApiError(
+      what === "calendar"
+        ? "This calendar is no longer available. Sync calendars to bring the list up to date."
+        : what === "deleted"
+          ? "This copy is no longer under Recently Deleted."
+          : "This event is no longer in the calendar. It may have been changed or removed on the server.",
+      404,
+      code,
+    );
+  if (reply.status === 413)
+    return new ApiError("This event is larger than WeMailIt saves.", 413, code);
+  if (reply.status === 429 && code === "rate_limited")
+    return new ApiError(
+      "Many events were changed in a short while. Wait a moment and try again.",
+      429,
+      code,
+    );
+  if (reply.status === 429)
+    return new ApiError("The calendar is being synced. Wait a moment and try again.", 429, code);
+  return calendarFailure(reply, action, texts);
+}
+
+/** `403 forbidden` on the calendars: a recovery or single sign-on session cannot open mail. */
+export const CALENDAR_FORBIDDEN =
+  "Calendars use your mail account's password. A recovery sign-in or a single sign-on session cannot open mail yet, so it cannot read calendars either. Sign in with your mail account (Mailbox Login) instead.";
+
+/** A failed calendar reply as an `ApiError` whose message can be shown as it is. */
+function calendarFailure(reply: Reply, what: string, texts: MailTexts): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 403 && code === "forbidden")
+    return new ApiError(CALENDAR_FORBIDDEN, 403, code);
+  if (reply.status === 403 && code === "csrf_rejected")
+    return new ApiError(
+      "The server refused the request. Reload the page and try again.",
+      403,
+      code,
+    );
+  if (reply.status === 404) return new ApiError("This account is no longer available.", 404, code);
+  if (reply.status === 429)
+    return new ApiError("Too many calendar requests. Wait a moment and try again.", 429, code);
+  return mailFailure(reply, what, texts);
+}
+
+const EVENT_STATUSES = ["confirmed", "tentative", "cancelled"];
+
+function isCalendar(c: Json): boolean {
+  return (
+    typeof c.id === "string" &&
+    typeof c.accountId === "string" &&
+    typeof c.name === "string" &&
+    typeof c.colorIndex === "number" &&
+    typeof c.readOnly === "boolean" &&
+    typeof c.shown === "boolean" &&
+    typeof c.events === "number" &&
+    isTime(c.lastSyncedAt)
+  );
+}
+
+function isCalendarSync(s: unknown): boolean {
+  return (
+    isObject(s) &&
+    CONTACTS_STATES.includes(s.state as string) &&
+    typeof s.events === "number" &&
+    typeof s.finding === "boolean" &&
+    typeof s.calendarsDone === "number" &&
+    typeof s.calendarsTotal === "number" &&
+    isTime(s.lastSyncedAt) &&
+    (s.outcome === undefined ||
+      s.outcome === null ||
+      CONTACTS_OUTCOMES.includes(s.outcome as string)) &&
+    objects(s.tried) !== null
+  );
+}
+
+/** A `CalendarSyncView`, checked on its shape; throws on anything else. */
+function calendarSyncOf(body: unknown): CalendarSyncWire {
+  if (!isCalendarSync(body)) throw new ApiError("Unexpected calendar sync from the server", 200);
+  const sync = body as CalendarSyncWire;
+  const failed = (sync as { failedCalendars?: unknown }).failedCalendars;
+  return {
+    ...sync,
+    running: typeof sync.running === "boolean" ? sync.running : sync.state === "running",
+    background: (sync as { background?: unknown }).background === true,
+    failedCalendars: Array.isArray(failed)
+      ? failed.filter((id): id is string => typeof id === "string")
+      : [],
+  };
+}
+
+function isOccurrence(o: Json): boolean {
+  return (
+    typeof o.key === "string" &&
+    typeof o.eventId === "string" &&
+    typeof o.calendarId === "string" &&
+    typeof o.summary === "string" &&
+    typeof o.location === "string" &&
+    typeof o.start === "number" &&
+    Number.isFinite(o.start) &&
+    typeof o.end === "number" &&
+    Number.isFinite(o.end) &&
+    typeof o.allDay === "boolean" &&
+    EVENT_STATUSES.includes(o.status as string)
+  );
+}
+
+function isPerson(p: unknown): boolean {
+  return (
+    isObject(p) &&
+    typeof p.you === "boolean" &&
+    (p.name === undefined || p.name === null || typeof p.name === "string") &&
+    (p.address === undefined || p.address === null || typeof p.address === "string")
+  );
+}
+
+/** `403 forbidden` on the contacts: a recovery or single sign-on session cannot open mail. */
+export const CONTACTS_FORBIDDEN =
+  "This sign-in cannot open your mail, so it cannot show your contacts either. Sign in with your WeMailIt password or your mailbox password.";
+
+/** A failed contacts reply as an `ApiError` whose message can be shown as it is. */
+function contactsFailure(reply: Reply, what: string, texts: MailTexts): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 403 && code === "forbidden")
+    return new ApiError(CONTACTS_FORBIDDEN, 403, code);
+  if (reply.status === 403 && code === "csrf_rejected")
+    return new ApiError(
+      "The server refused the request. Reload the page and try again.",
+      403,
+      code,
+    );
+  if (reply.status === 404) return new ApiError("This account is no longer available.", 404, code);
+  if (reply.status === 429)
+    return new ApiError("Too many contacts requests. Wait a moment and try again.", 429, code);
+  return mailFailure(reply, what, texts);
+}
+
+const CONTACTS_STATES = ["idle", "running", "finished"];
+const CONTACTS_OUTCOMES = [
+  "synced",
+  "none_found",
+  "sign_in_refused",
+  "unavailable",
+  "too_large_to_keep",
+  "failed",
+];
+
+const isTime = (v: unknown): boolean =>
+  v === undefined || v === null || (typeof v === "number" && Number.isFinite(v));
+
+function isAddressBook(b: Json): boolean {
+  return (
+    typeof b.id === "string" &&
+    typeof b.accountId === "string" &&
+    typeof b.name === "string" &&
+    typeof b.readOnly === "boolean" &&
+    (b.personal === undefined || typeof b.personal === "boolean") &&
+    typeof b.contacts === "number" &&
+    isTime(b.lastSyncedAt)
+  );
+}
+
+/**
+ * An account's books with `personal` on at most one (the first marked, as the server keeps
+ * it); a server that does not say is read as "cannot be told" (false for every book).
+ */
+function personalOnce(books: AddressBookWire[]): AddressBookWire[] {
+  let seen = false;
+  return books.map((b) => {
+    const personal = !seen && (b.personal as unknown) === true;
+    if (personal) seen = true;
+    return { ...b, personal };
+  });
+}
+
+function isContactsSync(s: unknown): boolean {
+  return (
+    isObject(s) &&
+    CONTACTS_STATES.includes(s.state as string) &&
+    typeof s.contacts === "number" &&
+    typeof s.finding === "boolean" &&
+    typeof s.booksDone === "number" &&
+    typeof s.booksTotal === "number" &&
+    isTime(s.lastSyncedAt) &&
+    (s.outcome === undefined ||
+      s.outcome === null ||
+      CONTACTS_OUTCOMES.includes(s.outcome as string)) &&
+    objects(s.tried) !== null
+  );
+}
+
+/** A `ContactsSyncView`, checked on its shape; throws on anything else. */
+function contactsSyncOf(body: unknown): ContactsSyncWire {
+  if (!isContactsSync(body)) throw new ApiError("Unexpected contacts sync from the server", 200);
+  const sync = body as ContactsSyncWire;
+  // `running` and `background` are always there on a current server; an older one
+  // has only `state`.
+  return {
+    ...sync,
+    running: typeof sync.running === "boolean" ? sync.running : sync.state === "running",
+    background: (sync as { background?: unknown }).background === true,
+  };
+}
+
+function isContactSummary(c: Json): boolean {
+  return (
+    typeof c.id === "string" &&
+    typeof c.bookId === "string" &&
+    typeof c.accountId === "string" &&
+    typeof c.name === "string" &&
+    typeof c.listedName === "string" &&
+    typeof c.letter === "string" &&
+    typeof c.company === "string" &&
+    typeof c.readOnly === "boolean" &&
+    // Round three: an older server sends neither (people only).
+    (c.list === undefined || typeof c.list === "boolean") &&
+    (c.members === undefined || typeof c.members === "number")
+  );
+}
+
+/** Only a `data:` URL of a raster picture is kept as the photo; anything else is dropped. */
+const PHOTO_URL = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+=*$/;
+
+/** Only http and https websites are kept. */
+function safeWebsite(url: unknown): url is string {
+  if (typeof url !== "string") return false;
+  try {
+    const parsed = new URL(url);
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      parsed.username === "" &&
+      parsed.password === ""
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** A `ContactView`, checked on its shape; unsafe photos and websites are dropped. */
+function contactOf(body: unknown): ContactWire {
+  const view = contactShapeOf(body);
+  // Editable only when the server says so (an older server says nothing: read-only).
+  const b = body as Record<string, unknown>;
+  const fields = fieldsOf(b.fields);
+  const hasRevision = typeof b.revision === "string" && b.revision !== "";
+  return {
+    ...view,
+    revision: hasRevision ? (b.revision as string) : null,
+    // The editor starts from the server's `fields` and sends them back as `base`: no
+    // fields, no editing.
+    editable: b.editable === true && hasRevision && fields !== null,
+    notEditable: typeof b.notEditable === "string" ? b.notEditable : null,
+    fields,
+    lockedFields: Array.isArray(b.lockedFields)
+      ? b.lockedFields.filter((f): f is string => typeof f === "string")
+      : [],
+    summary: summaryOf(view.summary),
+    list: listOf(b.list),
+  };
+}
+
+const LABEL_KINDS = ["work", "home", "mobile", "fax", "other", "custom"];
+
+/** `ContactFields` (the editor's values), checked on its shape; null when absent or not one. */
+function fieldsOf(v: unknown): ContactFieldsWire | null {
+  if (!isObject(v)) return null;
+  const texts = [
+    "given",
+    "family",
+    "additional",
+    "nickname",
+    "company",
+    "title",
+    "website",
+    "note",
+  ];
+  if (!texts.every((k) => typeof v[k] === "string")) return null;
+  const label = (l: unknown): ContactLabelWire | null => {
+    if (!isObject(l) || typeof l.kind !== "string" || !LABEL_KINDS.includes(l.kind)) return null;
+    if (l.kind === "custom")
+      return { kind: "custom", custom: typeof l.custom === "string" ? l.custom : "" };
+    return { kind: l.kind };
+  };
+  const rows = (list: unknown, keys: string[]) => {
+    const all = objects(list);
+    if (!all?.every((r) => label(r.label) !== null && keys.every((k) => typeof r[k] === "string")))
+      return null;
+    return all.map((r) => {
+      const out: Record<string, unknown> = { label: label(r.label) };
+      for (const k of keys) out[k] = r[k];
+      return out;
+    });
+  };
+  const emails = rows(v.emails, ["value"]);
+  const phones = rows(v.phones, ["value"]);
+  const addresses = rows(v.addresses, ["street", "locality", "region", "code", "country"]);
+  if (!emails || !phones || !addresses) return null;
+  const b = v.birthday;
+  let birthday: ContactFieldsWire["birthday"] = null;
+  if (b !== null && b !== undefined) {
+    if (
+      !isObject(b) ||
+      !Number.isInteger(b.month) ||
+      !Number.isInteger(b.day) ||
+      !(b.year === null || b.year === undefined || Number.isInteger(b.year))
+    )
+      return null;
+    birthday = {
+      year: typeof b.year === "number" ? b.year : null,
+      month: b.month as number,
+      day: b.day as number,
+    };
+  }
+  return {
+    given: v.given as string,
+    family: v.family as string,
+    additional: v.additional as string,
+    nickname: v.nickname as string,
+    company: v.company as string,
+    title: v.title as string,
+    emails: emails as unknown as ContactFieldsWire["emails"],
+    phones: phones as unknown as ContactFieldsWire["phones"],
+    addresses: addresses as unknown as ContactFieldsWire["addresses"],
+    birthday,
+    website: v.website as string,
+    note: v.note as string,
+  };
+}
+
+const DELETE_OUTCOMES = ["deleted", "changed", "gone", "unavailable", "not_tried", "copy_not_kept"];
+const RESTORE_OUTCOMES = ["restored", "exists", "book_gone", "unavailable", "not_tried"];
+
+/** A `ContactSaveView`, checked on its shape; throws on anything else. */
+function contactSaveOf(body: unknown): ContactSaveWire {
+  if (!isObject(body)) throw new ApiError("Unexpected answer from the server", 200);
+  if (body.outcome === "saved") {
+    const contact = contactOf(body.contact);
+    if (body.kept === false)
+      // Saved on the mail server, not kept here: shown as written, never edited (or saved
+      // again) before the next sync brings it in.
+      return {
+        outcome: "saved",
+        kept: false,
+        contact: {
+          ...contact,
+          editable: false,
+          notEditable: "not_kept",
+          revision: null,
+          fields: null,
+          lockedFields: [],
+        },
+      };
+    return { outcome: "saved", contact, kept: true };
+  }
+  if (body.outcome === "changed")
+    return {
+      outcome: "changed",
+      contact: body.contact === null || body.contact === undefined ? null : contactOf(body.contact),
+      merged: fieldsOf(body.merged),
+    };
+  if (body.outcome === "gone") return { outcome: "gone" };
+  throw new ApiError("Unexpected answer from the server", 200);
+}
+
+/** A file name for the browser's download: plain characters only, ending in `.vcf`. */
+function vcfName(name: string): string {
+  const plain = name
+    .replace(/\.vcf$/i, "")
+    .replace(/[^\p{L}\p{N} ._-]/gu, "")
+    .replace(/^[ .]+|[ .]+$/g, "")
+    .slice(0, 80);
+  return `${plain || "contacts"}.vcf`;
+}
+
+/**
+ * A failed change of an address book as an `ApiError` whose message can be shown as it
+ * is. `what` names the id that may be gone (404).
+ */
+function contactWriteFailure(
+  reply: Reply,
+  action: string,
+  texts: MailTexts,
+  what: "book" | "contact" | "deleted",
+): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "validation_failed")
+    return new FieldsError(
+      "Some fields need attention. Nothing was saved.",
+      422,
+      code,
+      errorFields(reply.body),
+    );
+  if (reply.status === 422 && code === "mail_action_refused")
+    return new ApiError(
+      "This address book is read-only, or WeMailIt cannot change this card safely. Nothing was changed.",
+      422,
+      code,
+    );
+  if (reply.status === 404)
+    return new ApiError(
+      what === "book"
+        ? "This address book is no longer available. Sync contacts to bring the list up to date."
+        : what === "deleted"
+          ? "This copy is no longer under Recently Deleted."
+          : "This contact is no longer available. Sync contacts to bring the list up to date.",
+      404,
+      code,
+    );
+  if (reply.status === 413)
+    return new ApiError("This contact is larger than WeMailIt saves.", 413, code);
+  if (reply.status === 429 && code === "rate_limited")
+    return new ApiError(
+      "Many contacts were changed in a short while. Wait a moment and try again.",
+      429,
+      code,
+    );
+  if (reply.status === 429)
+    return new ApiError(
+      "The address book is being synced. Wait a moment and try again.",
+      429,
+      code,
+    );
+  return contactsFailure(reply, action, texts);
+}
+
+/** The shape of a `ContactView` (without what round two added). */
+function contactShapeOf(body: unknown): ContactWire {
+  if (!isObject(body) || !isObject(body.summary) || !isContactSummary(body.summary))
+    throw new ApiError("Unexpected contact from the server", 200);
+  const card = body.card;
+  if (card !== null && card !== undefined) {
+    if (
+      !isObject(card) ||
+      objects(card.emails) === null ||
+      objects(card.phones) === null ||
+      objects(card.addresses) === null ||
+      !Array.isArray(card.websites) ||
+      typeof card.unknownCount !== "number"
+    )
+      throw new ApiError("Unexpected contact from the server", 200);
+    const photo = typeof card.photo === "string" && PHOTO_URL.test(card.photo) ? card.photo : null;
+    return {
+      ...(body as unknown as ContactWire),
+      card: {
+        ...(card as unknown as ContactCardWire),
+        photo,
+        websites: card.websites.filter(safeWebsite),
+        unknown: Array.isArray(card.unknown)
+          ? card.unknown.filter((u): u is string => typeof u === "string")
+          : [],
+      },
+    };
+  }
+  return { ...(body as unknown as ContactWire), card: null };
+}
+
+/** A checked `ContactSummaryView`: an older server's (people only) as a person. */
+function summaryOf(
+  c: Omit<ContactSummaryWire, "list" | "members"> & { list?: unknown; members?: unknown },
+): ContactSummaryWire {
+  return { ...c, list: c.list === true, members: typeof c.members === "number" ? c.members : 0 };
+}
+
+/** A `ListView`; null when absent or not one (then no members are shown). */
+function listOf(v: unknown): ContactListWire | null {
+  if (!isObject(v) || typeof v.notFound !== "number" || typeof v.more !== "number") return null;
+  const members = objects(v.members);
+  if (
+    !members?.every(
+      (m) =>
+        (m.contactId === null || typeof m.contactId === "string") &&
+        typeof m.name === "string" &&
+        (m.address === null || typeof m.address === "string"),
+    )
+  )
+    return null;
+  return {
+    members: members.map((m) => ({
+      contactId: m.contactId as string | null,
+      name: m.name as string,
+      address: m.address as string | null,
+    })),
+    notFound: v.notFound,
+    // An older server counted lists inside a list as not found and sent no `nested`.
+    nested: typeof v.nested === "number" ? v.nested : 0,
+    more: v.more,
+  };
+}
+
+const APPLY_OUTCOMES: readonly FilterApplyResultWire["outcome"][] = [
+  "counted",
+  "applied",
+  "cannot_check",
+  "nothing_to_apply",
+  "folder_missing",
+];
+
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+
+/** A `FilterApplyResult`, checked on its shape; throws on anything else. */
+function applyResultOf(body: unknown): FilterApplyResultWire {
+  if (
+    !isObject(body) ||
+    !APPLY_OUTCOMES.includes(body.outcome as FilterApplyResultWire["outcome"]) ||
+    typeof body.folderId !== "string" ||
+    typeof body.folderName !== "string" ||
+    ![
+      body.total,
+      body.scanned,
+      body.matched,
+      body.changed,
+      body.failed,
+      body.remaining,
+      body.cap,
+    ].every(isCount) ||
+    !Array.isArray(body.notApplied)
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return {
+    outcome: body.outcome as FilterApplyResultWire["outcome"],
+    folderId: body.folderId,
+    folderName: body.folderName,
+    total: body.total as number,
+    scanned: body.scanned as number,
+    matched: body.matched as number,
+    changed: body.changed as number,
+    failed: body.failed as number,
+    remaining: body.remaining as number,
+    partlyChanged: isCount(body.partlyChanged) ? body.partlyChanged : 0,
+    cap: body.cap as number,
+    notApplied: body.notApplied.filter(
+      (n): n is FilterApplyResultWire["notApplied"][number] =>
+        n === "forward_to" || n === "copy_to",
+    ),
+    header: str(body.header) ?? null,
+    missingFolder: str(body.missingFolder) ?? null,
+  };
+}
+
+const FILTER_OUTCOMES: readonly FiltersSaveResultWire["outcome"][] = [
+  "saved",
+  "changed_elsewhere",
+  "read_only",
+  "missing_extensions",
+  "not_accepted",
+  "no_space",
+  "name_taken",
+  "unavailable",
+  "sign_in_refused",
+];
+
+/** `403 forbidden` on the filters: a recovery or single sign-on session cannot open mail. */
+export const FILTERS_FORBIDDEN =
+  "This sign-in cannot open your mail, so it cannot read or change your filters either.";
+
+/** A failed filters reply as an `ApiError` whose message can be shown as it is. */
+function filtersFailure(reply: Reply, what: string, texts: MailTexts, saving: boolean): ApiError {
+  const code = errorCode(reply.body);
+  // WeMailIt's own wording for the filter service's trouble (never the server's text).
+  if ((reply.status === 502 || reply.status === 504) && code === "filter_service_failed") {
+    const message = errorMessage(reply.body);
+    return new ApiError(
+      message || "The filter service of the mail server could not be used. Try again later.",
+      reply.status,
+      code,
+    );
+  }
+  if (reply.status === 403 && code === "forbidden")
+    return new ApiError(FILTERS_FORBIDDEN, 403, code);
+  if (reply.status === 403 && code === "csrf_rejected")
+    return new ApiError(
+      "The server refused the request. Reload the page and try again.",
+      403,
+      code,
+    );
+  if (reply.status === 404) return new ApiError("This account is no longer available.", 404, code);
+  if (reply.status === 429 && code === "mail_busy")
+    return new ApiError(
+      saving
+        ? "These rules are being saved already. Wait a moment and try again."
+        : "The mail server is busy with these filters. Try again in a moment.",
+      429,
+      code,
+    );
+  if (reply.status === 429)
+    return new ApiError("Too many filter requests. Wait a moment and try again.", 429, code);
+  return mailFailure(reply, what, texts);
+}
+
+const FILTERS_STATUSES = ["ready", "unavailable", "sign_in_refused"];
+
+/** A `FiltersView`, checked on its shape; throws on anything else. */
+function filtersOf(body: unknown): FiltersWire {
+  if (
+    !isObject(body) ||
+    typeof body.accountId !== "string" ||
+    typeof body.host !== "string" ||
+    !FILTERS_STATUSES.includes(body.status as string) ||
+    typeof body.editable !== "boolean" ||
+    objects(body.rules) === null ||
+    objects(body.scripts) === null ||
+    typeof body.attachments !== "boolean" ||
+    !isObject(body.limits)
+  )
+    throw new ApiError("Unexpected filters from the server", 200);
+  const rules = body.rules as unknown[];
+  // Show Sieve Code is text: anything that is not a string is shown as nothing.
+  const code = Array.isArray(body.code) ? body.code : [];
+  return {
+    ...(body as unknown as FiltersWire),
+    port: typeof body.port === "number" ? body.port : 4190,
+    customServer: body.customServer === true,
+    code: rules.map((_, i) => (typeof code[i] === "string" ? code[i] : "")),
+  };
+}
+
+/** `403 partial_mail_access`: the choice applies to every account; this sign-in opens some. */
+export const PARTIAL_MAIL_ACCESS =
+  "This sign-in opens only some of your mail accounts, so it cannot change how often all of them sync. Sign in with your WeMailIt password to change it.";
+
+function isSyncProblem(p: Record<string, unknown>): boolean {
+  return (
+    typeof p.accountId === "string" &&
+    (p.problem === "not_synced" || p.problem === "password_refused") &&
+    (p.nextTryAt === null || (typeof p.nextTryAt === "number" && Number.isFinite(p.nextTryAt)))
+  );
+}
+
+const SYNC_CHOICES: readonly SyncChoice[] = ["every5", "every15", "every30", "manual"];
+
+function isSyncChoice(v: unknown): v is SyncChoice {
+  return typeof v === "string" && (SYNC_CHOICES as readonly string[]).includes(v);
+}
+
+/** A `SyncSettingsView`, checked; throws on anything else. */
+function syncSettingsOf(body: unknown): SyncSettingsWire {
+  const choices = objects(isObject(body) ? body.choices : null);
+  if (
+    !isObject(body) ||
+    !isSyncChoice(body.choice) ||
+    !choices ||
+    !choices.every(
+      (c) => isSyncChoice(c.choice) && (c.minutes === null || typeof c.minutes === "number"),
+    ) ||
+    !(body.serverMinutes === null || typeof body.serverMinutes === "number")
+  )
+    throw new ApiError("Unexpected sync settings from the server", 200);
+  return body as unknown as SyncSettingsWire;
 }
 
 export function createHttpClients(options: HttpOptions = {}): ApiClients {
@@ -1759,7 +4351,8 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
         }),
     ),
     mail: new ReplyMailClient(new HttpMailExchange(transport), {
-      htmlUrl: (messageId) => `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html`,
+      htmlUrl: (messageId, withImages) =>
+        `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html${withImages ? "/with-images" : ""}`,
     }),
     twoStep: new HttpTwoStepClient(transport),
     account: new HttpAccountClient(transport),

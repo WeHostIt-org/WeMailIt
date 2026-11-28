@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{Manager, RunEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 // The library's unit-test executable links Tauri, and Windows refuses to start
 // it without the application manifest that `tauri-build` links into the app
@@ -42,6 +42,7 @@ extern "C" {}
 
 use crate::commands::accounts::NativeServerConfirm;
 use crate::commands::attachments::NativeSaveDialog;
+use crate::commands::window::CloseGuard;
 use crate::commands::MailHost;
 use crate::engine_host::EngineState;
 use crate::links::LinkDecision;
@@ -49,6 +50,10 @@ use crate::links::LinkDecision;
 /// How long the app waits, after its window closed, for sends and mail changes
 /// that are still running before it exits anyway.
 pub const EXIT_GRACE: Duration = Duration::from_secs(120);
+
+/// How long the exit waits for background sync to stop (it only has to drop
+/// the sync it runs, so this is never reached in practice).
+pub const BACKGROUND_STOP_WAIT: Duration = Duration::from_secs(10);
 
 /// The label of the app's only window (Tauri's default for a configured one).
 pub const MAIN_WINDOW: &str = "main";
@@ -143,6 +148,7 @@ fn open_main_window(app: &tauri::AppHandle) -> tauri::Result<()> {
 /// Panics if the Tauri runtime fails to start (for example, no webview available).
 /// A mail engine that cannot start does not panic: it becomes
 /// [`EngineState::Failed`], reported by `startup_status`.
+#[allow(clippy::too_many_lines)] // one line per command in the handler list
 pub fn run() -> ExitCode {
     if let Some(refusal) = build_guard::refusal() {
         eprintln!("{}", refusal.message());
@@ -177,12 +183,23 @@ pub fn run() -> ExitCode {
         }))
         // HTML mail for the reading pane's sandboxed frame (see `mail_frame`).
         .register_asynchronous_uri_scheme_protocol(mail_frame::SCHEME, serve_mail_frame)
+        .manage(CloseGuard::default())
         .setup(|app| {
             let handle = app.handle().clone();
             let state = engine_host::start(|| handle.path().app_local_data_dir().ok());
             let mail = MailHost::new(state.engine().cloned());
+            // The background sync choice (Settings → Mail), read before
+            // background sync starts.
+            if let EngineState::Running(host) = &state {
+                mail.set_settings_file(host.paths().dir().join(commands::mail::SYNC_SETTINGS_FILE));
+            }
             mail.set_save_dialog(Arc::new(NativeSaveDialog::new(app.handle().clone())));
             mail.set_server_confirm(Arc::new(NativeServerConfirm::new(app.handle().clone())));
+            // Stopped before the app exits (see the exit hold below).
+            mail.start_background_sync(
+                commands::mail::background_sync_config(),
+                tauri::async_runtime::handle().inner(),
+            );
             app.manage(mail);
             app.manage(state);
             open_main_window(app.handle())?;
@@ -203,12 +220,60 @@ pub fn run() -> ExitCode {
             commands::mail_conversation,
             commands::mail_search,
             commands::mail_body,
+            commands::mail_load_images,
             commands::mail_limits,
             commands::mail_sync_account,
             commands::mail_set_flags,
             commands::mail_move,
             commands::mail_send,
             commands::mail_sent_copy,
+            commands::mail_sync_settings,
+            commands::mail_set_sync_settings,
+            commands::mail_sync_status,
+            commands::mail_filters,
+            commands::mail_save_filters,
+            commands::mail_apply_filter,
+            commands::mail_address_books,
+            commands::mail_contacts_sync,
+            commands::mail_contacts_sync_status,
+            commands::mail_contacts_query,
+            commands::mail_contact,
+            commands::mail_contacts_complete,
+            commands::mail_contacts_senders,
+            commands::mail_contacts_forget_recent,
+            commands::mail_contacts_recipients,
+            commands::mail_contact_create,
+            commands::mail_contact_update,
+            commands::mail_contact_copy,
+            commands::mail_contacts_delete,
+            commands::mail_contacts_deleted,
+            commands::mail_contacts_restore,
+            commands::mail_contacts_export,
+            commands::mail_calendars,
+            commands::mail_calendar_sync,
+            commands::mail_calendar_sync_status,
+            commands::mail_calendar_set_shown,
+            commands::mail_calendar_events,
+            commands::mail_calendar_event,
+            commands::mail_calendar_event_editor,
+            commands::mail_calendar_event_create,
+            commands::mail_calendar_event_update,
+            commands::mail_calendar_event_delete,
+            commands::mail_calendar_deleted,
+            commands::mail_calendar_restore,
+            commands::mail_calendar_settings,
+            commands::mail_calendar_set_settings,
+            commands::mail_calendar_reminders,
+            commands::mail_calendar_reminder_state,
+            commands::mail_calendar_event_answer,
+            commands::mail_message_invitation,
+            commands::mail_message_invitation_answer,
+            commands::mail_message_invitation_update,
+            commands::mail_message_invitation_remove,
+            commands::mail_drafts_folder,
+            commands::mail_set_drafts_folder,
+            commands::mail_save_draft,
+            commands::mail_open_draft,
             commands::account_list,
             commands::account_detect,
             commands::account_add,
@@ -216,47 +281,88 @@ pub fn run() -> ExitCode {
             commands::account_change_password,
             commands::account_remove,
             commands::account_update_servers,
+            commands::account_set_filter_server,
             commands::mail_save_attachment,
+            commands::window_close_guard,
+            commands::window_close,
+            commands::window_request_attention,
         ])
+        // Closing the main window while the page has a contact with changes
+        // not saved: held, and the page asks "Discard Your Changes?"
+        // (`commands::window`). Its Discard Changes closes it again.
+        .on_window_event(|window, event| {
+            if window.label() != MAIN_WINDOW {
+                return;
+            }
+            let Some(guard) = window.try_state::<CloseGuard>() else {
+                return;
+            };
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    if guard.close_requested() {
+                        api.prevent_close();
+                    }
+                }
+                // A window opened again (see the single-instance plugin) has a
+                // new page, which sets its own guard.
+                WindowEvent::Destroyed => guard.clear(),
+                _ => {}
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building the WeMailIt desktop app");
     let waiting = Arc::new(AtomicBool::new(false));
     app.run(move |app, event| {
-        // Closing the last window asks to exit (`code` is `None`); `app.exit`
-        // below asks with a code and is let through. While a send or a mail
-        // change runs, the exit waits for it, at most `EXIT_GRACE`.
         if let RunEvent::ExitRequested {
             code: None, api, ..
         } = &event
         {
-            let Some(host) = app.try_state::<MailHost>() else {
-                return;
-            };
-            let work = host.in_flight().clone();
-            if work.count() == 0 {
-                return;
+            if hold_exit(app, &waiting) {
+                api.prevent_exit();
             }
-            api.prevent_exit();
-            if waiting.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            tracing::info!(running = work.count(), "waiting for mail work before exit");
-            let app = app.clone();
-            let waiting = waiting.clone();
-            tauri::async_runtime::spawn(async move {
-                let idle = work.wait_idle(EXIT_GRACE).await;
-                // A second launch meanwhile opened the window again: the app
-                // goes on, and closing that window asks to exit once more.
-                if app.get_webview_window(MAIN_WINDOW).is_some() {
-                    waiting.store(false, Ordering::Release);
-                    return;
-                }
-                if !idle {
-                    tracing::warn!(running = work.count(), "exiting with mail work running");
-                }
-                app.exit(0);
-            });
         }
     });
     ExitCode::SUCCESS
+}
+
+/// Closing the last window asks to exit (`code` is `None`); `app.exit` below
+/// asks with a code and is let through. Background sync is stopped first (its
+/// running sync ends; what it synced is kept), so no sync outlives the engine.
+/// While a send or a mail change runs, the exit waits for it, at most
+/// `EXIT_GRACE`. Returns whether the exit is held for that.
+fn hold_exit(app: &tauri::AppHandle, waiting: &Arc<AtomicBool>) -> bool {
+    let Some(host) = app.try_state::<MailHost>() else {
+        return false;
+    };
+    let host = host.inner().clone();
+    if !host.needs_wind_down() {
+        return false;
+    }
+    if waiting.swap(true, Ordering::AcqRel) {
+        return true;
+    }
+    let app = app.clone();
+    let waiting = waiting.clone();
+    tauri::async_runtime::spawn(async move {
+        let idle = host.wind_down(BACKGROUND_STOP_WAIT, EXIT_GRACE).await;
+        // A second launch meanwhile opened the window again: the app goes on
+        // (with background sync again), and closing that window asks to exit
+        // once more.
+        if app.get_webview_window(MAIN_WINDOW).is_some() {
+            host.start_background_sync(
+                commands::mail::background_sync_config(),
+                tauri::async_runtime::handle().inner(),
+            );
+            waiting.store(false, Ordering::Release);
+            return;
+        }
+        if !idle {
+            tracing::warn!(
+                running = host.in_flight().count(),
+                "exiting with mail work running"
+            );
+        }
+        app.exit(0);
+    });
+    true
 }

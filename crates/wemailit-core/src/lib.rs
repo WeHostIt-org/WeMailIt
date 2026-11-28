@@ -30,8 +30,18 @@
 //! - [`secret`]: [`Secret`] and the [`SecretStore`] trait for passwords.
 //! - [`thread`]: threading rules.
 //! - [`file_name`]: safe names for attachments that are saved.
+//! - [`background`]: when accounts sync by themselves (background sync),
+//!   shared by the server and the desktop app.
+//! - [`watch`]: new mail arrives promptly: the Inbox watched with IMAP IDLE,
+//!   which makes the account's background sync due.
 //! - [`frame_document`]: the document and headers of the reading pane's mail
 //!   frame, shared by the server and the desktop app.
+//! - [`sieve`]: mail filter rules and WeMailIt's Sieve scripts (writer and
+//!   reader).
+//! - [`managesieve`]: the ManageSieve client that stores those scripts on
+//!   the mail server.
+//! - [`filters`]: the Filters page's service over both
+//!   ([`OwnerHandle::filters`], [`OwnerHandle::save_filters`]).
 //! - `store` (private): the SQLite store. All SQL lives there.
 //! - `imap` (private): the IMAP client.
 //! - `smtp` (private): the SMTP submission client.
@@ -40,36 +50,61 @@
 //! - `mime` (private): MIME parsing with `mail-parser`.
 //! - `html` (private): the allow-list HTML sanitiser for displaying mail
 //!   ([`OwnerHandle::render_html`]).
+//! - [`remote_images`]: Load Images, the fetcher of a message's remote
+//!   pictures ([`OwnerHandle::load_remote_images`]).
+//! - [`dav`]: the shared base of calendars and contacts: the HTTPS `WebDAV`
+//!   client, discovery on the account's own mail host, sync and the stored
+//!   copy ([`OwnerHandle::discover_dav`], [`OwnerHandle::sync_dav_collection`]).
 
+pub mod background;
+pub mod calendar;
 pub mod compose;
 pub mod config;
+pub mod contacts;
+pub mod dav;
 pub mod engine;
 pub mod error;
 pub mod file_name;
+pub mod filter_apply;
+pub mod filters;
 pub mod frame_document;
 mod html;
 mod html_cache;
 pub mod html_worker;
 mod imap;
+pub mod managesieve;
 mod mime;
 pub mod model;
 pub mod net;
 pub mod owner;
 pub mod protocols;
+pub mod remote_images;
 mod search;
 pub mod secret;
+pub mod sieve;
 mod smtp;
 mod store;
 mod sync;
 pub mod thread;
 mod tls;
+pub mod watch;
 
-pub use compose::{Draft, DraftLink, OutgoingAttachment};
-pub use config::{AccountConfig, ServerEndpoint, TransportSecurity};
+pub use compose::{
+    check_forward_attachments, duplicate_places, forward_not_found, forward_refusal, forwardable,
+    kept_files_refusal, message_over_limit, Draft, DraftLink, ForwardProblem, ForwardRefusal,
+    OutgoingAttachment, SendFieldError, MESSAGE_TOO_LARGE,
+};
+pub use config::{AccountConfig, FilterServer, ServerEndpoint, TransportSecurity};
+pub use dav::{
+    DavCollection, DavDiscovery, DavItem, DavKind, DavStorageLimit, DavSync, DavSyncMethod,
+    DavSyncReport, DavTried, DavTriedReason, DavUnavailable,
+};
 pub use engine::{
-    same_host, Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey, MailServer,
-    OwnerHandle, SendOutcome, SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation,
-    TestHooks, VerifyFailure, VerifyFailureKind,
+    same_host, DraftNote, DraftRemoval, DraftRemovalHandle, DraftSaved, DraftsFolder,
+    DraftsFolderChoice, Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey,
+    MailServer, OldCopy, OpenedDraft, OpenedLink, OpenedLinkKind, OwnerHandle, SendOutcome,
+    SentCopyHandle, ServerCheckFailure, ServerUpdate, StoreLocation, TestHooks, VerifyFailure,
+    VerifyFailureKind, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
 };
 
 // The `test-support` feature exists for other crates' tests only (it is enabled
@@ -105,19 +140,25 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 /// release binary does not contain it.
 #[cfg(not(feature = "test-support"))]
 pub const TEST_SUPPORT: Option<&str> = None;
-pub use error::{AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result};
-pub use html::{is_plain_link_host, HtmlProblem, SafeHtml, MAX_HREF_BYTES};
+pub use error::{
+    AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result, DRAFTS_FOLDER_FIELD,
+    DRAFT_MANUAL_PACE_FIELD, DRAFT_PACE_FIELD, KEPT_FILES_FIELD, MAILBOX_FULL_FIELD,
+    SAVED_COPY_FIELD,
+};
+pub use html::{is_plain_link_host, HtmlProblem, RemoteSource, SafeHtml, MAX_HREF_BYTES};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
 pub use model::{
     Account, AccountId, AccountSyncReport, ActionOutcome, ActionReport, ActionResult,
-    ActionSelection, Attachment, AttachmentContent, Conversation, ConversationId, ConversationPage,
-    ConversationSummary, EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole,
-    FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
-    MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl,
-    SearchPage, SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
+    ActionSelection, Attachment, AttachmentContent, CalendarEventId, Conversation, ConversationId,
+    ConversationPage, ConversationSummary, DavCollectionId, DavItemId, DraftEntry, DraftSentState,
+    EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole, FolderSyncReport,
+    HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId, MessageSummary,
+    MoveTarget, Paging, RecordedSyncOutcome, RejectedRecipient, SearchControl, SearchPage,
+    SearchQuery, SearchResult, SendReport, SentCopy, SyncOutcome, SyncStrategy,
 };
-pub use net::{is_cloud_metadata, ConnectPolicy, STANDARD_MAIL_PORTS};
+pub use net::{is_cloud_metadata, ConnectPolicy, PictureDenyList, STANDARD_MAIL_PORTS};
 pub use owner::OwnerId;
+pub use remote_images::{PictureFailure, RemoteImagesReport};
 pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 
 pub(crate) use engine::Db;
@@ -127,6 +168,12 @@ mod account_tests;
 #[cfg(test)]
 mod action_tests;
 #[cfg(test)]
+mod drafts_tests;
+#[cfg(test)]
+mod filter_apply_tests;
+#[cfg(test)]
+mod filter_tests;
+#[cfg(test)]
 mod live_tests;
 #[cfg(test)]
 mod owner_tests;
@@ -134,6 +181,8 @@ mod owner_tests;
 mod send_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod watch_engine_tests;
 
 /// The engine's crate version, as recorded in `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

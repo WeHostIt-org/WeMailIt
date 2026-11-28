@@ -33,9 +33,28 @@ const ada = {
   smtp,
   lastSyncedAt: null,
   state: { status: "connected", at: 1_700_000_000 },
+  filterServer: null,
 };
 
 describe("TauriAccountsClient", () => {
+  it("sets the filter server of an account, or clears it", async () => {
+    const custom = { ...ada, filterServer: { host: "sieve.example.com", port: 4191 } };
+    const { invoke, calls } = fakeInvoke({ account_set_filter_server: custom });
+    const accounts = new TauriAccountsClient(invoke);
+    expect(await accounts.setFilterServer("7", { host: "sieve.example.com", port: 4191 })).toEqual(
+      custom,
+    );
+    await accounts.setFilterServer("7", null);
+    expect(calls).toEqual([
+      {
+        command: "account_set_filter_server",
+        args: { accountId: 7, server: { host: "sieve.example.com", port: 4191 } },
+      },
+      { command: "account_set_filter_server", args: { accountId: 7, server: null } },
+    ]);
+    await expect(accounts.setFilterServer("x", null)).rejects.toMatchObject({ status: 404 });
+  });
+
   it("calls one command per method, with integer ids", async () => {
     const { invoke, calls } = fakeInvoke({
       account_list: [ada],

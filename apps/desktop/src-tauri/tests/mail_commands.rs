@@ -646,6 +646,229 @@ async fn the_limits_refuse_a_runaway_loop() {
     assert!(f.mail.in_flight().wait_idle(Duration::from_secs(5)).await);
 }
 
+/// A mail from Mira with a `text/calendar` invitation to "Launch".
+fn invitation_mail() -> Vec<u8> {
+    let calendar = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:REQUEST\r\n\
+                    BEGIN:VEVENT\r\nUID:launch\r\nDTSTAMP:20261120T080000Z\r\nSEQUENCE:0\r\n\
+                    SUMMARY:Launch\r\nDTSTART:20261125T150000Z\r\nDTEND:20261125T160000Z\r\n\
+                    ORGANIZER;CN=Mira:mailto:mira@example.com\r\n\
+                    ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:ada@example.com\r\n\
+                    END:VEVENT\r\nEND:VCALENDAR";
+    format!(
+        "From: Mira <mira@example.com>\r\nTo: {ADA}\r\nSubject: Invitation: Launch\r\n\
+         Message-ID: <inv1@example.com>\r\nDate: Mon, 23 Nov 2026 09:00:00 +0000\r\n\
+         MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/plain\r\n\r\nYou are invited.\r\n\
+         --b\r\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\r\n\r\n\
+         {calendar}\r\n--b--\r\n"
+    )
+    .into_bytes()
+}
+
+/// Calendar round three through the desktop commands: the invitation card
+/// of a mail, its answer (sent through the sending limits, to the organizer
+/// only), and the order of the checks: the windows, then the id (a missing
+/// one answers exactly like a foreign one), then the request, then a
+/// calendar named in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn an_invitation_is_read_and_answered_through_the_commands() {
+    let mut policy = Policy::desktop();
+    policy.sends = WindowLimit {
+        max: 1,
+        window: Duration::from_secs(600),
+    };
+    let f = fixture_with(&policy, FakeSmtpOptions::default()).await;
+    f.imap.add_raw_message("INBOX", &invitation_mail());
+    f.synced().await;
+    let inbox = f.folder("inbox").await;
+    let page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let message_of = |subject: &str| {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["subject"] == subject)
+            .unwrap_or_else(|| panic!("{subject} in {page}"))["id"]
+            .clone()
+    };
+    let (launch, plain) = (
+        message_of("Invitation: Launch"),
+        message_of("Quarterly invoice"),
+    );
+    let mut ids = Vec::new();
+    for conversation in [launch, plain] {
+        let c = f
+            .call(
+                "mail_conversation",
+                json!({ "conversationId": num(&conversation) }),
+            )
+            .await;
+        ids.push(num(&c["messages"][0]["id"]));
+    }
+    let (message, plain) = (ids[0], ids[1]);
+
+    // Reading changes and sends nothing.
+    let card = f
+        .call("mail_message_invitation", json!({ "messageId": message }))
+        .await["invitation"]
+        .clone();
+    assert_eq!(card["kind"], "new", "{card}");
+    assert_eq!(card["method"], "request");
+    assert_eq!(card["summary"], "Launch");
+    assert_eq!(card["messageId"], message.to_string());
+    assert_eq!(card["organizer"]["address"], "mira@example.com");
+    assert_eq!(card["senderMatches"], true);
+    assert_eq!(card["replyBy"], "wemailit");
+    assert_eq!(card["actions"]["answer"], true);
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent");
+    // A plain mail has no card.
+    let none = f
+        .call("mail_message_invitation", json!({ "messageId": plain }))
+        .await;
+    assert_eq!(none["invitation"], Value::Null);
+
+    // A missing message is not found before its request is read, for
+    // every command; a malformed request of a real one is not a request.
+    for name in [
+        "mail_message_invitation_answer",
+        "mail_message_invitation_update",
+        "mail_message_invitation_remove",
+    ] {
+        for missing in [json!(987_654_321), json!(0), json!("1")] {
+            let e = f
+                .fail(name, json!({ "messageId": missing, "request": { "x": 1 } }))
+                .await;
+            assert_eq!(e, CommandError::not_found(), "{name} {missing}");
+        }
+        let e = f
+            .fail(name, json!({ "messageId": message, "request": { "x": 1 } }))
+            .await;
+        assert_eq!(code(&e), "invalid_body", "{name}");
+    }
+    let e = f
+        .fail(
+            "mail_message_invitation",
+            json!({ "messageId": 987_654_321 }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+    // An event that is not one of Ada's, for an answer and a delete that
+    // would tell the organizer.
+    let e = f
+        .fail(
+            "mail_calendar_event_answer",
+            json!({ "eventId": 987_654_321, "request": { "x": 1 } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+    let e = f
+        .fail(
+            "mail_calendar_event_delete",
+            json!({ "eventId": 987_654_321, "request": { "revision": "\"1\"" } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+
+    // A calendar that is not Ada's is not found, as a number or a string.
+    for calendar in [json!(987_654_321), json!("987654321"), json!("x")] {
+        let e = f
+            .fail(
+                "mail_message_invitation_answer",
+                json!({
+                    "messageId": message,
+                    "request": { "answer": "accepted", "calendarId": calendar }
+                }),
+            )
+            .await;
+        assert_eq!(e, CommandError::not_found(), "{calendar}");
+    }
+    // Another answer than the three is refused on its field.
+    let e = f
+        .fail(
+            "mail_message_invitation_answer",
+            json!({ "messageId": message, "request": { "answer": "delegated" } }),
+        )
+        .await;
+    assert_eq!(code(&e), "validation_failed");
+    assert_eq!(f.smtp.messages().len(), 0, "nothing was sent");
+
+    // Declined: nothing added, the answer sent to Mira only.
+    let done = f
+        .call(
+            "mail_message_invitation_answer",
+            json!({ "messageId": message, "request": { "answer": "declined" } }),
+        )
+        .await;
+    assert_eq!(done["outcome"], "sent", "{done}");
+    assert_eq!(done["sent"], true);
+    assert_eq!(done["eventId"], Value::Null);
+    let sent = f.smtp.messages();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].recipients, vec!["mira@example.com".to_owned()]);
+    let data = String::from_utf8_lossy(&sent[0].data);
+    assert!(data.contains("METHOD:REPLY"), "{data}");
+
+    // That answer counted as a send: the next one waits, before anything.
+    let e = f
+        .fail(
+            "mail_message_invitation_answer",
+            json!({ "messageId": message, "request": { "answer": "declined" } }),
+        )
+        .await;
+    assert_eq!((code(&e), e.status), ("rate_limited", 429));
+    // The engine checks the limits only for an answer it would send: an
+    // event that is not Ada's is still not found.
+    let e = f
+        .fail(
+            "mail_calendar_event_answer",
+            json!({ "eventId": 987_654_321, "request": { "answer": "accepted" } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+    assert_eq!(f.smtp.messages().len(), 1);
+    // A delete checks the sending limits only for a decline it would send:
+    // an event that is not Ada's is still not found.
+    let e = f
+        .fail(
+            "mail_calendar_event_delete",
+            json!({ "eventId": 987_654_321, "request": { "revision": "\"1\"", "tell": true } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
+    // Reading the card is not a send.
+    f.call("mail_message_invitation", json!({ "messageId": message }))
+        .await;
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(5)).await);
+}
+
+/// Load Images has a rate window like the server's `mail_images`: every
+/// request counts before anything is looked at, also one for no message.
+#[tokio::test]
+async fn load_images_requests_are_rate_limited() {
+    let policy = Policy {
+        image_loads: WindowLimit {
+            max: 2,
+            window: Duration::from_secs(60),
+        },
+        ..Policy::desktop()
+    };
+    let mail = MailHost::with_policy(None, policy);
+    for _ in 0..2 {
+        let e = dispatch(&mail, "mail_load_images", json!({ "messageId": 1 }))
+            .await
+            .unwrap_err();
+        assert_eq!(code(&e), "internal");
+    }
+    let e = dispatch(&mail, "mail_load_images", json!({ "messageId": 1 }))
+        .await
+        .unwrap_err();
+    assert_eq!((code(&e), e.status), ("rate_limited", 429));
+    assert_eq!(Policy::desktop().image_loads.max, 30);
+}
+
 #[tokio::test]
 async fn without_an_engine_the_commands_fail_with_internal() {
     let mail = MailHost::new(None);
@@ -988,4 +1211,428 @@ async fn two_data_directories_keep_their_passwords_apart() {
     drop((a, b, host_a, host_b));
     let _ = std::fs::remove_dir_all(dir_a);
     let _ = std::fs::remove_dir_all(dir_b);
+}
+
+/// The id of the message with the attachment ("Holiday photos", `a.pdf`).
+async fn holiday_message(f: &Fixture) -> i64 {
+    let inbox = f.folder("inbox").await;
+    let page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let holiday = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["subject"] == "Holiday photos")
+        .unwrap();
+    let conversation = f
+        .call(
+            "mail_conversation",
+            json!({ "conversationId": num(&holiday["id"]) }),
+        )
+        .await;
+    num(&conversation["messages"][0]["id"])
+}
+
+fn forward_args(account: i64, key: &str, original: i64, files: Value) -> Value {
+    let mut args = send_args(account, key, BEA);
+    args["request"]["link"] = json!({ "kind": "forward", "messageId": original });
+    args["request"]["forwardAttachments"] = files;
+    args["request"]["attachments"] = json!([]);
+    args
+}
+
+fn fields(e: &CommandError) -> Vec<(String, String)> {
+    e.fields
+        .iter()
+        .flatten()
+        .map(|x| (x.field.clone(), x.code.clone()))
+        .collect()
+}
+
+/// Finding M2: the desktop answers bad forwarded files as the server does
+/// (`crates/wemailit-server/tests/send.rs` `forwarded_files_are_checked`),
+/// with the same field names, codes and texts, and sends nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forwarded_files_are_checked_as_on_the_server() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let original = holiday_message(&f).await;
+    let body = f.call("mail_body", json!({ "messageId": original })).await;
+    assert_eq!(body["attachments"][0]["filename"], "a.pdf");
+    assert_eq!(body["attachments"][0]["forwardable"], true);
+
+    let e = f
+        .fail(
+            "mail_send",
+            forward_args(account, "f-1", 987_654, json!([0])),
+        )
+        .await;
+    assert_eq!((e.status, code(&e)), (422, "validation_failed"));
+    assert_eq!(fields(&e), [("link.messageId".into(), "not_found".into())]);
+
+    let e = f
+        .fail(
+            "mail_send",
+            forward_args(account, "f-2", original, json!([7])),
+        )
+        .await;
+    assert_eq!(e.status, 422);
+    assert_eq!(
+        fields(&e),
+        [("forwardAttachments[0]".into(), "not_found".into())]
+    );
+    assert_eq!(
+        e.fields.as_ref().unwrap()[0].message,
+        "The original has no such attachment to forward."
+    );
+
+    let e = f
+        .fail(
+            "mail_send",
+            forward_args(account, "f-3", original, json!([0, 0])),
+        )
+        .await;
+    assert_eq!(
+        fields(&e),
+        [("forwardAttachments[1]".into(), "duplicate".into())]
+    );
+    assert_eq!(
+        e.fields.as_ref().unwrap()[0].message,
+        "This attachment is named twice."
+    );
+
+    let mut reply = forward_args(account, "f-4", original, json!([0]));
+    reply["request"]["link"]["kind"] = json!("reply");
+    let e = f.fail("mail_send", reply).await;
+    assert_eq!(
+        fields(&e),
+        [("forwardAttachments".into(), "not_allowed".into())]
+    );
+    let mut plain = send_args(account, "f-5", BEA);
+    plain["request"]["forwardAttachments"] = json!([0]);
+    let e = f.fail("mail_send", plain).await;
+    assert_eq!(
+        fields(&e),
+        [("forwardAttachments".into(), "not_allowed".into())]
+    );
+    let many: Vec<u32> = (0..100_000).collect();
+    let e = f
+        .fail(
+            "mail_send",
+            forward_args(account, "f-6", original, json!(many)),
+        )
+        .await;
+    assert_eq!(fields(&e), [("attachments".into(), "too_many".into())]);
+    assert!(f.smtp.messages().is_empty(), "nothing was sent");
+
+    // A good one goes out with the file.
+    let sent = f
+        .call(
+            "mail_send",
+            forward_args(account, "f-7", original, json!([0])),
+        )
+        .await;
+    assert_eq!(sent["replayed"], false, "{sent}");
+    let data = String::from_utf8_lossy(&f.smtp.messages()[0].data).to_string();
+    assert!(data.contains("a.pdf"), "{data}");
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(10)).await);
+}
+
+/// Finding M1 on the desktop: a retry of a forward after the original went
+/// away answers from the record; nothing is refetched or sent again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retried_forward_answers_after_the_original_is_gone() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let original = holiday_message(&f).await;
+    let args = forward_args(account, "fwd-retry", original, json!([0]));
+    let first = f.call("mail_send", args.clone()).await;
+    assert_eq!(first["replayed"], false, "{first}");
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(10)).await);
+
+    for uid in f.imap.uids("INBOX") {
+        f.imap.expunge("INBOX", uid);
+    }
+    // The mark on the original goes on after the Sent copy (finding L4) and
+    // holds the account's sync lock meanwhile: a sync started then is
+    // answered "busy" (429), so wait for the mark to finish.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match dispatch(
+            &f.mail,
+            "mail_sync_account",
+            json!({ "accountId": account }),
+        )
+        .await
+        {
+            Ok(sync) => {
+                assert_eq!(sync["status"], "completed", "{sync}");
+                break;
+            }
+            Err(e) if e.status == 429 && std::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("mail_sync_account: {e:?}"),
+        }
+    }
+    let e = f.fail("mail_body", json!({ "messageId": original })).await;
+    assert_eq!(code(&e), "not_found");
+
+    let fetches = f.imap.count("UID FETCH");
+    let again = f.call("mail_send", args).await;
+    assert_eq!(again["replayed"], true, "{again}");
+    assert_eq!(again["messageId"], first["messageId"]);
+    assert_eq!(f.smtp.messages().len(), 1, "sent once");
+    assert_eq!(f.imap.count("UID FETCH"), fetches, "nothing refetched");
+}
+
+/// The fake server's Drafts folder (`\Drafts`).
+const DRAFTS: &str = "Entw&APw-rfe";
+
+fn save_args(account: i64, request: Value) -> Value {
+    let mut args = json!({ "accountId": account });
+    args["request"] = request;
+    args
+}
+
+/// Drafts through the commands, as the server's routes: save, open, save on
+/// from the saved copy, the Drafts list, ids that are not the person's
+/// drafts answered like missing ones, the folder choices refused, and a send
+/// that removes the draft only after the Sent copy is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::too_many_lines)] // one draft's life through the commands, step by step
+async fn drafts_are_saved_opened_and_sent_through_the_commands() {
+    let f = fixture().await;
+    let account = f.synced().await;
+    let place = f
+        .call("mail_drafts_folder", json!({ "accountId": account }))
+        .await;
+    let drafts = num(&place["folder"]["id"]);
+    assert_eq!(drafts, f.folder("drafts").await);
+
+    let first = f
+        .call(
+            "mail_save_draft",
+            save_args(
+                account,
+                json!({
+                    "to": [{ "address": BEA }],
+                    "subject": "Plans",
+                    "text": "First words",
+                    "attachments": [{
+                        "filename": "note.txt",
+                        "contentType": "text/plain",
+                        "contentBase64": "aGVsbG8="
+                    }]
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(first["revision"], 1, "{first}");
+    assert_eq!(num(&first["folderId"]), drafts);
+    let first_copy = num(&first["messageId"]);
+    let draft_id = first["draftId"].as_str().unwrap().to_owned();
+    assert_eq!(f.imap.uids(DRAFTS).len(), 1);
+
+    let opened = f
+        .call("mail_open_draft", json!({ "messageId": first_copy }))
+        .await;
+    assert_eq!(opened["subject"], "Plans", "{opened}");
+    assert_eq!(opened["draftId"], draft_id.as_str());
+    assert_eq!(opened["attachments"][0]["filename"], "note.txt");
+
+    // Saved on from the first copy, its file kept: only that copy goes.
+    let second = f
+        .call(
+            "mail_save_draft",
+            save_args(
+                account,
+                json!({
+                    "draftId": draft_id,
+                    "savedCopyId": first_copy,
+                    "keptAttachments": [0],
+                    "manual": true,
+                    "to": [{ "address": BEA }],
+                    "subject": "Plans",
+                    "text": "More words"
+                }),
+            ),
+        )
+        .await;
+    assert_eq!(second["revision"], 2, "{second}");
+    assert_eq!(second["oldCopy"], "removed");
+    assert_eq!(second["note"], Value::Null);
+    assert_eq!(second["otherCopyId"], Value::Null);
+    assert_eq!(second["attachments"][0]["filename"], "note.txt");
+    let second_copy = num(&second["messageId"]);
+    assert_eq!(f.imap.uids(DRAFTS).len(), 1);
+    assert_eq!(f.imap.count("EXPUNGE"), 0, "never a plain EXPUNGE");
+
+    // One row per draft, naming its copy.
+    let page = f
+        .call("mail_conversations", json!({ "folderId": drafts }))
+        .await;
+    assert_eq!(page["total"], 1, "{page}");
+    assert_eq!(num(&page["items"][0]["draft"]["messageId"]), second_copy);
+    assert_eq!(page["items"][0]["draft"]["sent"], Value::Null);
+
+    // Not the person's drafts: answered like missing ones.
+    let inbox = f.folder("inbox").await;
+    let inbox_page = f
+        .call("mail_conversations", json!({ "folderId": inbox }))
+        .await;
+    let conversation = f
+        .call(
+            "mail_conversation",
+            json!({ "conversationId": num(&inbox_page["items"][0]["id"]) }),
+        )
+        .await;
+    let in_inbox = num(&conversation["messages"][0]["id"]);
+    for id in [in_inbox, 999_999, first_copy] {
+        let e = f.fail("mail_open_draft", json!({ "messageId": id })).await;
+        assert_eq!(code(&e), "not_found", "{id}");
+    }
+    // A saved copy that is not a draft of the person, with its files kept:
+    // refused by place, nothing saved or removed.
+    for id in [in_inbox, 999_999] {
+        let e = f
+            .fail(
+                "mail_save_draft",
+                save_args(
+                    account,
+                    json!({
+                        "draftId": draft_id,
+                        "savedCopyId": id,
+                        "keptAttachments": [0],
+                        "text": "x"
+                    }),
+                ),
+            )
+            .await;
+        assert_eq!(e.status, 422, "{id}: {e:?}");
+        assert_eq!(
+            fields(&e),
+            vec![
+                ("savedCopyId".to_owned(), "not_found".to_owned()),
+                (
+                    "keptAttachments[0]".to_owned(),
+                    "kept_file_missing".to_owned()
+                ),
+            ],
+            "{id}"
+        );
+    }
+    assert_eq!(f.imap.uids(DRAFTS).len(), 1);
+    assert_eq!(f.imap.uids("INBOX").len(), 2);
+
+    // Folders that cannot hold drafts, and ones that are not there.
+    for folder in [inbox, f.folder("sent").await, f.folder("trash").await] {
+        let e = f
+            .fail(
+                "mail_set_drafts_folder",
+                json!({ "accountId": account, "request": { "action": "choose", "folderId": folder } }),
+            )
+            .await;
+        assert_eq!(
+            fields(&e),
+            vec![("folderId".to_owned(), "not_allowed".to_owned())]
+        );
+    }
+    let e = f
+        .fail(
+            "mail_set_drafts_folder",
+            json!({ "accountId": account, "request": { "action": "choose", "folderId": 999_999 } }),
+        )
+        .await;
+    assert_eq!(
+        fields(&e),
+        vec![("folderId".to_owned(), "not_found".to_owned())]
+    );
+    let e = f
+        .fail("mail_drafts_folder", json!({ "accountId": account + 1 }))
+        .await;
+    assert_eq!(code(&e), "not_found");
+
+    // A send naming the copy with another draft id (or none) reads like a
+    // missing draft: nothing is sent.
+    for wrong in [json!("0123456789abcdef0123456789abcdef"), json!(null)] {
+        let mut args = send_args(account, "draft-send-wrong", BEA);
+        args["request"]["draft"] = json!({ "messageId": second_copy, "draftId": wrong });
+        args["request"]["attachments"] = json!([]);
+        let e = f.fail("mail_send", args).await;
+        assert_eq!(e.status, 422, "{wrong}: {e:?}");
+        assert_eq!(
+            fields(&e),
+            vec![("draft.messageId".to_owned(), "not_found".to_owned())]
+        );
+    }
+    assert_eq!(f.imap.uids(DRAFTS).len(), 1, "nothing was removed");
+
+    // Sent from the draft: the draft goes once the Sent copy is saved.
+    let mut args = send_args(account, "draft-send-1", BEA);
+    args["request"]["draft"] =
+        json!({ "messageId": second_copy, "draftId": draft_id, "keptAttachments": [0] });
+    args["request"]["attachments"] = json!([]);
+    let sent = f.call("mail_send", args).await;
+    assert_eq!(sent["accepted"], json!([BEA]), "{sent}");
+    let mut copy = sent["sentCopy"].clone();
+    for _ in 0..100 {
+        if copy["status"] != "pending" && !copy["draftRemoval"].is_null() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        copy = f
+            .call(
+                "mail_sent_copy",
+                json!({ "accountId": account, "idempotencyKey": "draft-send-1" }),
+            )
+            .await;
+    }
+    assert_eq!(copy["status"], "saved", "{copy}");
+    assert_eq!(copy["draftRemoval"], "removed", "{copy}");
+    assert_eq!(f.imap.uids(DRAFTS).len(), 0);
+    assert_eq!(f.imap.uids("Sent").len(), 1);
+    assert_eq!(f.imap.count("EXPUNGE"), 0, "never a plain EXPUNGE");
+    assert!(f.mail.in_flight().wait_idle(Duration::from_secs(5)).await);
+}
+
+/// The Drafts windows count first; reading drafts has a window of its own,
+/// so opening drafts never uses up the saves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn draft_reads_and_saves_have_windows_of_their_own() {
+    let policy = Policy {
+        drafts: WindowLimit {
+            max: 1,
+            window: Duration::from_secs(60),
+        },
+        drafts_read: WindowLimit {
+            max: 2,
+            window: Duration::from_secs(60),
+        },
+        ..Policy::desktop()
+    };
+    let f = fixture_with(&policy, FakeSmtpOptions::default()).await;
+    let account = f.synced().await;
+    for _ in 0..2 {
+        f.call("mail_drafts_folder", json!({ "accountId": account }))
+            .await;
+    }
+    let e = f
+        .fail("mail_drafts_folder", json!({ "accountId": account }))
+        .await;
+    assert_eq!(code(&e), "rate_limited");
+    // The save is still allowed: its window is apart.
+    f.call(
+        "mail_save_draft",
+        save_args(account, json!({ "text": "hello" })),
+    )
+    .await;
+    let e = f
+        .fail(
+            "mail_save_draft",
+            save_args(account, json!({ "text": "hello" })),
+        )
+        .await;
+    assert_eq!(code(&e), "rate_limited");
 }

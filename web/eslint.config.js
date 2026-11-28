@@ -32,5 +32,10 @@ export default tseslint.config(
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.node },
   },
+  {
+    // The service worker: a classic script in the worker's global scope, not Node.
+    files: ["public/sw.js"],
+    languageOptions: { sourceType: "script", globals: globals.serviceworker },
+  },
   prettier,
 );

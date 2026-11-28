@@ -128,13 +128,23 @@ undoing the sign-in.
 **When the mailbox password changes.** The mail server does not tell WeMailIt. The next
 sync or message download that the mail server refuses with the stored password deletes
 **that** stored password and ends the person's Mailbox Login sessions that started
-before it was stored; the request answers `401` for a Mailbox Login session (the person
-signs in again with the new password, which stores it again), or
+before the refused request; the request answers `401` for a Mailbox Login session (the
+person signs in again with the new password, which stores it again), or
 `422 mail_authentication_failed` for a session started with a WeMailIt password, which
-stays signed in. Each stored password has a version: if the person signed in again
-with a new password while the refused request was still running, the newer password
-and the session that stored it are kept. This is recorded in the audit log as
-`mail.password_rejected`.
+stays signed in. This is recorded in the audit log as `mail.password_rejected`. Each
+stored password has a version: if the person signed in again with a new password while
+the refused request was still running, the refusal is about a password no longer
+stored, so nothing is deleted and no session ends; the request answers
+`502 mail_server_unavailable` (try again, which uses the new password) and the audit
+log records `mail.password_refusal_stale`. Only a request the person makes does this (a sync they
+press, or one that joins a background sync): a refusal met by background sync deletes
+nothing and ends no session, because a mail server that refuses every login for a
+while would otherwise wipe every active person's stored password unattended. The
+account is then left out of background sync until a new password is stored or a Sync
+the person presses works, and the audit log records `mail.background_password_refused`
+(actor `background-sync`, the person's address as target, repeats within a short time
+merged). No stored password at all (nothing was offered to the mail server) deletes
+nothing and ends no session either; the request answers as above.
 
 ### Whose Mail a Session Opens
 

@@ -142,6 +142,24 @@ pub async fn authorize(
     req: &mut Request,
     admin: bool,
 ) -> Result<(), Box<Response>> {
+    authorize_session(state, req, admin, false).await
+}
+
+/// [`authorize`]; a `passive` request (the mail window's status poll, or a
+/// mail read it makes by itself and marks with `X-Passive-Request`; see
+/// `RouteInfo`) does not refresh the session's `last_seen_at`,
+/// so it neither keeps the session from idling out nor counts as the person
+/// being active.
+///
+/// # Errors
+///
+/// The response to send instead.
+pub async fn authorize_session(
+    state: &AppState,
+    req: &mut Request,
+    admin: bool,
+    passive: bool,
+) -> Result<(), Box<Response>> {
     let spec = session_cookie(state);
     let Some(token) = cookie(req.headers(), spec.name).map(Zeroizing::new) else {
         return Err(Box::new(AppError::unauthenticated().into_response()));
@@ -150,7 +168,13 @@ pub async fn authorize(
     let now = state.clock().now();
     let session = state
         .db()
-        .call(move |c| store::live_session(c, &hash, now))
+        .call(move |c| {
+            if passive {
+                store::live_session_passive(c, &hash, now)
+            } else {
+                store::live_session(c, &hash, now)
+            }
+        })
         .await
         .map_err(|e| Box::new(AppError::from(e).into_response()))?;
     let Some(session) = session else {
@@ -1183,6 +1207,11 @@ pub async fn logout(State(state): State<AppState>, current: CurrentSession) -> A
         .db()
         .call(move |c| store::delete_session(c, &hash))
         .await?;
+    // A background sync of theirs ends now (it is tried again later, and only
+    // while another session of theirs is still active).
+    state.stop_background_sync_of(&current.session.user.public_id);
+    // Pictures loaded with Load Images are not kept past signing out.
+    state.forget_loaded_images_of(&current.session.user.public_id);
     Ok((
         StatusCode::NO_CONTENT,
         [(header::SET_COOKIE, clear_cookie(session_cookie(&state)))],

@@ -73,8 +73,7 @@ const HEAP_LIMIT: Option<&dyn Fn(u64) -> bool> = None;
 fn shown(html: &str) -> Vec<u8> {
     encode_html_response(&Ok(SafeHtml {
         html: html.to_owned(),
-        remote_images_blocked: 0,
-        images_removed: 0,
+        ..SafeHtml::default()
     }))
 }
 

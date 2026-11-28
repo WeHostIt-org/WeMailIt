@@ -1,0 +1,1735 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Load Images Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite"), as mail-actions.html. Tokens added for these screens are
+   grouped under "Load images" in the middle; "mockup-only" ones belong
+   to the review strip and notes, not to the product. The "doc" tokens
+   are the sample sender's colours inside the always-light mail frame.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars (tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --quick-reply-h: 64px;
+  --menu-min-w: 176px;
+  --z-sticky: 1;
+  --z-menu: 10;
+
+
+  /* Load images (new) */
+  --mail-frame-h: 400px;                 /* the HTML mail frame, as web/src/styles/tokens.css (480px there; lower here so the notice and frame fit) */
+  --mail-frame-min-h: 120px;
+  --color-mail-frame-bg: #ffffff;        /* the HTML mail document is always light, in both themes (as tokens.css) */
+  --doc-text: #172027;                   /* sample newsletter inside the frame: the sender's colours, not WeMailIt's, so not themed */
+  --doc-muted: #53606c;
+  --doc-rule: #dde3e8;
+  --doc-brand: #1f4e79;
+  --doc-brand-text: #ffffff;
+  --doc-img-a: #b9d4e6;                  /* drawn stand-ins for loaded pictures (the mockup loads nothing) */
+  --doc-img-b: #e7c9a5;
+  --doc-img-c: #9fc7b0;
+  --doc-placeholder: #7d8995;            /* dashed box of an image without a source, as the frame document draws it */
+  --doc-pad: 20px;
+  --doc-hero-h: 120px;
+  --doc-thumb-h: 72px;
+  --doc-logo-w: 96px;
+  --doc-logo-h: 28px;
+  --doc-font: Georgia, "Times New Roman", serif;
+  --popover-w: 320px;
+  --toast-w: 460px;
+  --settings-nav-w: 184px;
+  --content-max: 720px;
+  --spin-duration: 900ms;
+  --keys-col-w: 210px;                   /* review tables: first column (as mail-actions.html) */
+
+  /* Mockup-only */
+  --strip-h: 40px;                       /* review control strip */
+  --notes-w: 340px;                      /* review notes column */
+  --mock-folders-w: 200px;               /* folder pane, narrowed so the notes fit beside it */
+  --mock-list-w: 340px;                  /* message list, narrowed likewise */
+  --mock-shell-min-w: 1040px;
+  --mock-shell-min-h: 640px;
+  --mock-new-mark: var(--color-brand);   /* dashed outline on controls this mockup adds */
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+
+/* Mockup marker on controls this mockup adds (switch off in the strip) */
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover { background: var(--color-surface-hover); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-ghost:disabled { color: var(--color-text-faint); }
+.btn-danger:hover:not(:disabled) { color: var(--color-danger); }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented {
+  display: inline-flex; flex-wrap: wrap; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.kbd {
+  font-family: var(--font-mono); font-size: var(--font-size-2xs);
+  padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs);
+  border: var(--border-width) solid var(--color-border); color: var(--color-text-faint);
+  white-space: nowrap;
+}
+
+.tag {
+  display: inline-flex; align-items: center;
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.tag-cyan { background: var(--tag-cyan-bg); color: var(--tag-cyan-fg); }
+.tag-green { background: var(--tag-green-bg); color: var(--tag-green-fg); }
+.tag-blue { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+.tag-amber { background: var(--tag-amber-bg); color: var(--tag-amber-fg); }
+.tag-pink { background: var(--tag-pink-bg); color: var(--tag-pink-fg); }
+
+.avatar {
+  width: var(--avatar-md); height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid; place-items: center; flex: none;
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg); color: var(--avatar-6-fg);
+}
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+.av-6 { background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+
+/* =====================================================================
+   MOCKUP STRIP (review controls, not part of the product)
+   ===================================================================== */
+.strip {
+  flex: none;
+  min-height: var(--strip-h);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6);
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+/* =====================================================================
+   STAGE, VIEWS AND NOTES (as desktop-accounts.html)
+   ===================================================================== */
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+
+.notes {
+  background: var(--color-surface-sunken);
+  border-left: var(--border-width) dashed var(--color-border-strong);
+  padding: var(--space-8) var(--space-8) var(--space-10);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text);
+  overflow-y: auto;
+}
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes .btn-secondary { margin-top: var(--space-5); }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li {
+  counter-increment: d;
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .rec { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .alt { display: block; margin-top: var(--space-2); color: var(--color-text-muted); font-style: italic; }
+
+/* =====================================================================
+   MAIL WINDOW (as main-window.html and web/src/mail/mail.css)
+   ===================================================================== */
+.shell {
+  position: relative;
+  display: grid; height: 100%;
+  min-width: var(--mock-shell-min-w); min-height: var(--mock-shell-min-h);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h);
+  grid-template-areas: "rail top" "rail main" "status status";
+  overflow: hidden;
+}
+.workspace {
+  grid-area: main;
+  display: grid; min-height: 0;
+  grid-template-columns: var(--mock-folders-w) var(--mock-list-w) minmax(0, 1fr) var(--sidebar-w-collapsed);
+}
+
+/* Rail */
+.rail {
+  grid-area: rail;
+  background: var(--color-rail-bg);
+  border-right: var(--border-width) solid var(--color-rail-border);
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--space-4) var(--space-0); gap: var(--space-2);
+}
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before {
+  content: ""; position: absolute;
+  left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4);
+  width: var(--stripe-width); border-radius: var(--radius-pill);
+  background: var(--color-rail-indicator);
+}
+
+/* Top bar */
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+  min-width: var(--space-0);
+}
+.topbar .new-msg { min-width: calc(var(--mock-folders-w) - var(--space-9)); }
+.search {
+  flex: 0 1 var(--search-w); min-width: 0;
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-faint);
+}
+.search:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.search input { flex: 1; min-width: 0; border: var(--space-0); background: none; outline: none; font-size: var(--font-size-sm); color: var(--color-text); }
+.search input::placeholder { color: var(--color-text-faint); }
+.topbar .spacer { flex: 1; }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-2) var(--space-4); border-radius: var(--radius-pill); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+/* Folder pane */
+.folders {
+  background: var(--color-bg-chrome);
+  border-right: var(--border-width) solid var(--color-border);
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-4) var(--space-8);
+}
+.folder-section + .folder-section { margin-top: var(--space-7); }
+.folder-heading {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  color: var(--color-text-faint); border-radius: var(--radius-xs);
+}
+.folder-heading .acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; }
+.folder-heading .acct-addr { font-weight: var(--font-weight-medium); font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: left; }
+.dot-1 { background: var(--color-account-1); }
+.dot-2 { background: var(--color-account-2); }
+.folder {
+  display: flex; align-items: center; gap: var(--space-4); width: 100%;
+  padding: var(--folder-pad-y) var(--space-4);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text); text-align: left;
+}
+.folder .icon { color: var(--color-text-muted); }
+.folder:hover { background: var(--color-surface-hover); }
+.folder[aria-current="page"] { background: var(--color-surface-selected-strong); font-weight: var(--font-weight-semibold); }
+.folder[aria-current="page"] .icon { color: var(--color-accent-text); }
+.folder .label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder .count { font-size: var(--font-size-xs); font-variant-numeric: tabular-nums; color: var(--color-text-muted); }
+.folder .count.unread { color: var(--color-accent-text); font-weight: var(--font-weight-bold); }
+.folder.indent { padding-left: calc(var(--space-4) + var(--space-9)); }
+.folder.quarantine .icon { color: var(--color-flag); }
+.folder .pill-warn { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); padding: var(--space-1) var(--space-4); border-radius: var(--radius-pill); background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+/* Message list */
+.list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--row-pad-x) var(--space-2); display: flex; align-items: baseline; gap: var(--space-4); min-width: 0; }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-toolbar {
+  display: flex; align-items: center; gap: var(--space-2);
+  min-height: calc(var(--control-h) + 2 * var(--toolbar-pad-y));
+  padding: var(--toolbar-pad-y) var(--space-5) var(--toolbar-pad-y) var(--row-pad-x);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+.list-toolbar .spacer { flex: 1; }
+.chip-filter {
+  display: inline-flex; align-items: center; gap: var(--space-2);
+  height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border-strong);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.chip-filter:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.chip-filter[aria-pressed="true"] { background: var(--color-accent-soft); border-color: var(--color-accent); color: var(--color-accent-text); font-weight: var(--font-weight-medium); }
+.sort-btn { font-size: var(--font-size-xs); }
+
+
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.msg-scroll:focus-visible { outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.date-group {
+  position: sticky; top: var(--space-0); z-index: var(--z-sticky);
+  padding: var(--space-3) var(--row-pad-x);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-caps); text-transform: uppercase;
+  color: var(--color-text-muted);
+  display: flex; justify-content: space-between;
+}
+.date-group .n { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-medium); letter-spacing: normal; }
+.msg {
+  position: relative; display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5);
+  width: 100%;
+  padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width));
+  text-align: left; cursor: default;
+  border-bottom: var(--border-width) solid var(--color-divider);
+  transition: background var(--transition-fast);
+}
+.msg:hover { background: var(--color-surface-hover); }
+.msg:focus-visible, .msg.menu-target { outline: var(--focus-width) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.msg[aria-selected="true"] { background: var(--color-surface-selected); }
+.msg[aria-selected="true"]::after { content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-accent); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); }
+.msg.acct-1::before { background: var(--color-account-1); }
+.msg .avatar { grid-row: 1 / span 3; grid-column: 1; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-md); }
+.msg .thread-count { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); padding: var(--space-0) var(--space-4); border-radius: var(--radius-pill); background: var(--color-surface-sunken); color: var(--color-text-muted); border: var(--border-width) solid var(--color-border); font-variant-numeric: tabular-nums; }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.msg .subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+.msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.msg .ind { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-faint); }
+.msg .ind .flag { color: var(--color-flag); }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.msg.unread .subject { font-weight: var(--font-weight-semibold); }
+.msg.unread .time { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.unread-dot { position: absolute; left: calc(var(--stripe-width) + var(--space-2)); top: calc(var(--row-pad-y) + var(--space-3)); width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-unread); }
+.msg:not(.unread) .unread-dot { visibility: hidden; }
+
+
+/* Reading pane */
+.reader { container-type: inline-size; container-name: reader; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--toolbar-pad-y) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+  flex-wrap: nowrap; overflow: hidden;
+}
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .spacer { flex: 1; }
+.reader-toolbar .btn[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+
+/* Result strip under the toolbar: the same element as today's ".reader-error.action-error" */
+.action-error {
+  display: flex; align-items: flex-start; gap: var(--space-4);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+  color: var(--color-danger);
+}
+.action-error .msgs { flex: 1; padding-top: var(--space-1); }
+.action-error ul { list-style: disc; padding-left: var(--space-8); margin-top: var(--space-2); }
+.action-error ul + p { margin-top: var(--space-2); }
+
+.conv-head { margin-bottom: var(--space-7); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.conv-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.card { background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.thread { display: flex; flex-direction: column; gap: var(--space-4); }
+.mail { padding: var(--msg-card-pad); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); width: 100%; text-align: left; }
+.mail-head .who { flex: 1; min-width: 0; overflow: hidden; }
+.mail-head .who > span { display: block; }
+.mail-head .name { font-weight: var(--font-weight-semibold); font-size: var(--font-size-md); }
+.mail-head .addr { color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.mail-head .to, .mail-head .preview { color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mail.collapsed { padding-top: var(--space-5); padding-bottom: var(--space-5); background: var(--color-surface); }
+.mail.collapsed .mail-head { align-items: center; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.mail-body p + p { margin-top: var(--space-5); }
+.mail-body .sig { color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.quick-reply { border-top: var(--border-width) solid var(--color-border); background: var(--color-surface); padding: var(--space-5) var(--space-9); }
+.quick-reply .inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+.qr-box { display: flex; flex-direction: column; border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface-raised); }
+.qr-box .qr-to { font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-3) var(--space-5) var(--space-0); }
+.qr-box .qr-ph { min-height: calc(var(--quick-reply-h) / 2); padding: var(--space-3) var(--space-5); font-size: var(--font-size-md); color: var(--color-text-faint); }
+
+.pane-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: var(--space-4); height: 100%; color: var(--color-text-muted); padding: var(--space-10); }
+.pane-empty h3 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+
+
+/* Collapsed contact sidebar */
+.sidebar { background: var(--color-surface); border-left: var(--border-width) solid var(--color-border); display: flex; flex-direction: column; align-items: center; padding: var(--toolbar-pad-y) var(--space-0); }
+.sidebar svg { transform: scaleX(-1); }
+
+/* Status bar */
+.statusbar {
+  grid-area: status;
+  display: flex; align-items: center; gap: var(--space-8);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-top: var(--border-width) solid var(--color-border);
+  font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap;
+}
+.statusbar .item { display: inline-flex; align-items: center; gap: var(--space-3); }
+.statusbar .ok { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); }
+.statusbar .spacer { flex: 1; }
+
+/* Menus (as web/src/App.css .menu, .menu-item; .menu-sep as twostep.css) */
+.menu {
+  position: absolute; z-index: var(--z-menu);
+  min-width: var(--menu-min-w);
+  display: flex; flex-direction: column; gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+.menu-item {
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-sm); color: var(--color-text); text-align: left;
+}
+.menu-item svg.icon { color: var(--color-text-muted); }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--color-surface-hover); }
+.menu-item:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
+.menu-item:disabled, .menu-item:disabled svg.icon { color: var(--color-text-faint); }
+.menu-item.danger:hover:not(:disabled) { color: var(--color-danger); }
+.menu-item__label { flex: 1; }
+.menu-kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.menu-label { padding: var(--space-2) var(--space-4) var(--space-1); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+/* Reader toolbar narrowing (as main-window.html) */
+@container reader (max-width: 520px) { .reader-toolbar .opt-narrow { display: none; } .reader-toolbar { padding-left: var(--space-4); padding-right: var(--space-4); } }
+@container reader (max-width: 440px) { .reader-toolbar .lbl-core { display: none; } }
+@container reader (max-width: 640px) { .reader-toolbar .lbl-opt { display: none; } .reader-toolbar .btn { padding: var(--space-0) var(--space-4); } }
+
+/* =====================================================================
+   PAGE AND TABLES (as the keyboard shortcuts page of mail-actions.html)
+   ===================================================================== */
+.page { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.page h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.page .lede { margin-top: var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.keys-block { margin-top: var(--space-8); }
+.keys-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+table.keys { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); overflow: hidden; }
+.keys th, .keys td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.keys th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.keys td:first-child { width: var(--keys-col-w); }
+.keys td:first-child .kbd + .kbd { margin-left: var(--space-2); }
+.keys td.st { width: var(--keys-col-w); white-space: nowrap; }
+.keys .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.st-new { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.st-changed { background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+/* =====================================================================
+   SHARED ADDITIONS (sync chip states, popover, settings page, toast)
+   Sync chip and popover as web/src/App.css (.sync-chip--warn, .sync-popover)
+   and desktop-accounts.html view 4; Settings frame as desktop-accounts.html.
+   ===================================================================== */
+.chip-wrap { position: relative; }
+.sync-chip.is-btn { cursor: pointer; }
+.sync-chip.is-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.sync-chip:disabled { cursor: progress; color: var(--color-text-muted); }
+.sync-chip.problem .icon, .sync-chip.offline .icon { color: var(--color-flag); }
+.sync-chip.busy .icon { color: var(--color-accent-text); }
+.sync-chip.warn, .sync-chip.warn:hover:not(:disabled) { background: var(--color-warning-soft); color: var(--color-warning-text); font-weight: var(--font-weight-medium); }
+.sync-chip.warn .icon { color: var(--color-warning-text); }
+.sync-chip .sub { color: var(--color-text-faint); font-weight: var(--font-weight-regular); }
+.popover {
+  position: absolute; z-index: var(--z-menu); top: calc(100% + var(--space-3)); right: var(--space-0);
+  width: var(--popover-w);
+  padding: var(--space-6) var(--space-7) var(--space-7);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+  white-space: normal;
+}
+.popover h3 { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); color: var(--color-warning-text); }
+.popover h3.plain { color: var(--color-text); }
+.popover p { margin-top: var(--space-3); color: var(--color-text-muted); }
+.popover p b { color: var(--color-text); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.popover .acts { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-6); }
+.popover .acct-line { display: flex; align-items: flex-start; gap: var(--space-4); margin-top: var(--space-4); padding-top: var(--space-4); border-top: var(--border-width) solid var(--color-divider); }
+.popover .acct-line .acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; margin-top: var(--space-3); }
+.popover .acct-line p { margin-top: var(--space-0); }
+
+.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Toast (as desktop-accounts.html) */
+.toast {
+  position: absolute; z-index: var(--z-menu); left: 50%; bottom: calc(var(--statusbar-h) + var(--space-7)); transform: translateX(-50%);
+  width: var(--toast-w); max-width: calc(100% - 2 * var(--space-8));
+  display: flex; align-items: center; gap: var(--space-5);
+  padding: var(--space-5) var(--space-5) var(--space-5) var(--space-7);
+  background: var(--color-text); color: var(--color-bg-app);
+  border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.toast p { flex: 1; }
+.toast .link-btn { color: var(--color-bg-app); text-decoration: underline; }
+.toast .icon-btn { color: var(--color-bg-app); }
+.toast .icon-btn:hover { background: transparent; color: var(--color-bg-app); }
+
+/* Settings (as desktop-accounts.html: Back To Mail top bar, side navigation, cards) */
+.shell.settings { grid-template-rows: var(--topbar-h) minmax(0, 1fr); grid-template-areas: "rail top" "rail main"; }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .tsep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.set-page { grid-area: main; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; }
+.settings-layout { display: grid; grid-template-columns: var(--settings-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.settings-nav .sub-head { padding: var(--space-0) var(--space-4); }
+.settings-nav ul { display: grid; gap: var(--space-1); }
+.settings-nav .menu-item { width: 100%; height: auto; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); }
+.settings-nav .menu-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.settings-nav .menu-item[aria-current="page"] svg.icon { color: var(--color-accent-text); }
+.set-inner { max-width: var(--content-max); min-width: 0; }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.set-lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.set-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+.set-card { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-head { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-6); align-items: center; padding: var(--space-7); }
+.set-icon { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.set-icon.on { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.set-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.set-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.set-body { padding: var(--space-0) var(--space-7) var(--space-7) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); }
+.set-row {
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-4) var(--space-7) var(--space-4) calc(var(--space-7) + var(--avatar-md) + var(--space-6));
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.set-row .main { flex: 1; min-width: 0; }
+.set-row .addr { font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
+.set-row .faint { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.set-empty { padding: var(--space-6) var(--space-7) var(--space-7) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.choices { display: grid; gap: var(--space-2); }
+.choice { display: flex; align-items: flex-start; gap: var(--space-4); padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); line-height: var(--line-height-body); cursor: pointer; }
+.choice:hover { background: var(--color-surface-hover); }
+.choice input { accent-color: var(--color-accent); margin: var(--space-1) var(--space-0) var(--space-0); }
+.choice .faint { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.choice.on { background: var(--color-accent-soft); }
+.set-foot { margin-top: var(--space-5); font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.saved { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-xs); color: var(--color-success); }
+
+/* Pages that are lists for review, not screens (as the keyboard shortcuts page) */
+.page .lede + .lede { margin-top: var(--space-4); }
+.keys td.st { white-space: normal; }
+
+/* =====================================================================
+   LOAD IMAGES (new)
+   ===================================================================== */
+/* The note above the frame: today a muted line (".mail-body .sig"); now a strip with the actions */
+.img-note {
+  display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--space-4) var(--space-6);
+  padding: var(--space-4) var(--space-5);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.img-note > .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.img-note .txt { flex: 1 1 0; min-width: 0; }
+.img-note .txt p + p { margin-top: var(--space-1); }
+.img-note .faint { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.img-note .acts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-5); }
+.img-note.loaded > .icon { color: var(--color-accent-text); }
+.img-note.problem > .icon { color: var(--color-flag); }
+.img-note.junk > .icon { color: var(--color-flag); }
+.img-note .btn { height: calc(var(--control-h) - var(--space-2)); }
+.mail-body .img-note + .mail-frame, .mail-body .sig + .mail-frame { margin-top: var(--space-4); }
+.mail-body .img-note + .sig { margin-top: var(--space-3); }
+
+/* The frame: drawn, as the sanitised document would show it */
+.mail-frame {
+  display: block; width: 100%;
+  height: var(--mail-frame-h); min-height: var(--mail-frame-min-h);
+  border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md);
+  background: var(--color-mail-frame-bg); color: var(--doc-text);
+  resize: vertical; overflow: auto;
+  font-family: var(--doc-font); font-size: var(--font-size-md); line-height: var(--line-height-body);
+}
+.mail-frame.short { height: auto; }
+.doc { max-width: calc(var(--reader-max) - 2 * var(--msg-card-pad)); padding: var(--doc-pad); }
+.doc h2 { font-size: var(--font-size-xl); margin: var(--space-6) var(--space-0) var(--space-3); }
+.doc p { margin: var(--space-0) var(--space-0) var(--space-5); }
+.doc .doc-muted { color: var(--doc-muted); font-size: var(--font-size-sm); }
+.doc .doc-head { display: flex; align-items: center; justify-content: space-between; padding-bottom: var(--space-5); border-bottom: var(--border-width) solid var(--doc-rule); }
+.doc .doc-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-6); margin: var(--space-6) var(--space-0); }
+.doc .doc-row p { font-size: var(--font-size-sm); margin-top: var(--space-3); }
+.doc .doc-btn { display: inline-block; padding: var(--space-4) var(--space-7); background: var(--doc-brand); color: var(--doc-brand-text); border-radius: var(--radius-xs); font-family: var(--font-sans); font-size: var(--font-size-sm); }
+.doc .doc-foot { margin-top: var(--space-8); padding-top: var(--space-5); border-top: var(--border-width) solid var(--doc-rule); color: var(--doc-muted); font-size: var(--font-size-xs); }
+.doc .doc-sig { display: flex; align-items: center; gap: var(--space-6); margin-top: var(--space-6); padding-top: var(--space-5); border-top: var(--border-width) solid var(--doc-rule); font-size: var(--font-size-sm); color: var(--doc-muted); }
+
+/* A picture in the document: loaded (drawn), blocked or failed (no source: dashed box with its alt text) */
+.pic { display: grid; place-items: center; width: 100%; border-radius: var(--radius-xs); font-family: var(--font-sans); font-size: var(--font-size-xs); text-align: center; padding: var(--space-3); }
+.pic.hero { height: var(--doc-hero-h); }
+.pic.thumb { height: var(--doc-thumb-h); }
+.pic.logo { width: var(--doc-logo-w); height: var(--doc-logo-h); padding: var(--space-1); }
+.pic.none { border: var(--border-width) dashed var(--doc-placeholder); color: var(--doc-muted); }
+.pic.none.wait { border-style: dotted; }
+.pic.ok.a { background: var(--doc-img-a); }
+.pic.ok.b { background: var(--doc-img-b); }
+.pic.ok.c { background: var(--doc-img-c); }
+.pic.ok.brand { background: var(--doc-brand); color: var(--doc-brand-text); font-weight: var(--font-weight-bold); }
+.pic.ok { color: var(--doc-text); }
+.pic .why { display: block; color: var(--doc-muted); font-size: var(--font-size-2xs); }
+
+/* Collapsed message with blocked images: nothing extra (decision) */
+.mail.collapsed .mail-head .tag { margin-left: var(--space-2); }
+.mail-head .tag.new { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.conv-meta .tag { line-height: var(--line-height-body); }
+
+/* Where it is in Settings, inside the note */
+.where { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M6.5 12h11"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5 6 5h12l2.5 8.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5H9a3 3 0 0 0 6 0h5.5"/></symbol>
+    <symbol id="i-inboxes" viewBox="0 0 24 24"><path d="M4 11.5 6 5h12l2 6.5V18a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 11.5h4.5a3.5 3.5 0 0 0 7 0H20"/><path d="M7 2.5h10"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M20.5 3.5 10 14M20.5 3.5 14 20.5l-4-6.5-6.5-4z"/></symbol>
+    <symbol id="i-draft" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="m10 16 1-3 4.5-4.5 2 2L13 15z"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12.5h4"/></symbol>
+    <symbol id="i-spam" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v5M12 16.2v.1"/></symbol>
+    <symbol id="i-not-junk" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+    <symbol id="i-folder-move" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/><path d="M8.5 13h7M13 10.5l2.5 2.5-2.5 2.5"/></symbol>
+    <symbol id="i-mail-open" viewBox="0 0 24 24"><path d="M3.5 10 12 4.5l8.5 5.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="m3.5 10 8.5 5.5 8.5-5.5"/></symbol>
+    <symbol id="i-mail-dot" viewBox="0 0 24 24"><path d="M14 6.5H5a2 2 0 0 0-2 2V17a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/><path d="m3.5 8 7 5 4-2.8"/><circle cx="18.5" cy="6.5" r="2.5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.5 3.2 8 7.5 9.5 4.3-1.5 7.5-5 7.5-9.5V6z"/><path d="M12 8.5v4M12 15.5v.1"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 21V4M5.5 4.5h11l-2.5 4 2.5 4h-11"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7 7a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.1-2.1l6.6-6.6"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5.5h16l-6 7.5v5.5l-4 1.5v-7z"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4v16M3.5 16.5 7 20l3.5-3.5M14 6h6.5M14 11h4.5M14 16h2.5"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 6 4 12l6 6"/><path d="M4.5 12H14a6 6 0 0 1 6 6v1"/></symbol>
+    <symbol id="i-reply-all" viewBox="0 0 24 24"><path d="M8 7 3 12l5 5"/><path d="M13 7l-5 5 5 5"/><path d="M8.5 12H15a5.5 5.5 0 0 1 5.5 5.5v1"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="m14 6 6 6-6 6"/><path d="M19.5 12H10a6 6 0 0 0-6 6v1"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8.5" cy="8.5" r="1.3"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-panel-right" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15M9 10l2 2-2 2"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M10 19.5H4.5V14M19.5 4.5 13.5 10.5M4.5 19.5l6-6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-stack" viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M6.5 6h11M9 3h6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18.5a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.5 1.5 3.75 3.75 0 0 1-.5 7.5z"/></symbol>
+    <symbol id="i-cloud-off" viewBox="0 0 24 24"><path d="M7 18.5a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 1.2-2.4M10.5 5.3A6 6 0 0 1 18 11a3.75 3.75 0 0 1 1.8 6.4M16 18.5H7"/><path d="m4 4 16 16"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1c0-3.8-3.8-6.9-8.5-6.9z"/><circle cx="7.8" cy="11.5" r=".9"/><circle cx="10.5" cy="7.6" r=".9"/><circle cx="15" cy="8" r=".9"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="9.5" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/></symbol>
+    <symbol id="i-image-off" viewBox="0 0 24 24"><path d="M8 4.5h10.5a2 2 0 0 1 2 2V17M19 19.4a2 2 0 0 1-.5.1h-13a2 2 0 0 1-2-2v-11a2 2 0 0 1 1-1.7"/><path d="m4 17 5-4.5 3.5 3"/><path d="m3.5 3.5 17 17"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6.5 11 12 5.5l5.5 5.5"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v13.5M6.5 13 12 18.5l5.5-5.5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="blocked" aria-pressed="true">1 Blocked</button>
+    <button type="button" data-view="loaded" aria-pressed="false">2 Loading And Loaded</button>
+    <button type="button" data-view="always" aria-pressed="false">3 Always From This Sender</button>
+    <button type="button" data-view="settings" aria-pressed="false">4 Settings</button>
+    <button type="button" data-view="junk" aria-pressed="false">5 Inside Junk</button>
+    <button type="button" data-view="thread" aria-pressed="false">6 Several Messages</button>
+    <button type="button" data-view="failed" aria-pressed="false">7 Images That Fail</button>
+    <button type="button" data-view="build" aria-pressed="false">8 What Needs Building</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is loaded from the internet; all names are fictional.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Blocked ===================== -->
+  <section class="view fill" data-view="blocked" aria-label="Remote Images Blocked">
+    <div class="view-main" data-host="blocked"></div>
+    <aside class="notes" aria-labelledby="n-bl-h">
+      <h2 class="notes-h" id="n-bl-h">About This View</h2>
+      <p class="notes-p">A formatted newsletter in the Inbox. Its pictures come from the sender's web site, so they are blocked, as today. The note above the message is new: today it is a grey line with no button ("3 remote images blocked to protect your privacy.").</p>
+      <p class="notes-p">Press Load Images to try it (view 2 shows the result in detail).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-bl">In This Message</span>
+          <div class="segmented" role="group" aria-labelledby="c-bl" data-ctl="blocked">
+            <button type="button" data-v="remote" aria-pressed="true">Remote Images</button>
+            <button type="button" data-v="both" aria-pressed="false">Remote And Broken Embedded</button>
+            <button type="button" data-v="embedded" aria-pressed="false">Broken Embedded Only</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">What Is New</h3>
+        <ul class="notes-list">
+          <li><b>The note becomes a strip</b> above the message, with an image icon, today's sentence, one line on what loading tells the sender, and two actions.</li>
+          <li><b>Load Images</b> loads the pictures of this message only.</li>
+          <li><b>Always Load From This Sender</b> loads them, and does so from now on for messages from this exact address (view 3).</li>
+          <li><b>Blocked pictures</b> show as today: a dashed box with the picture's description, where the sender gave one.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li>The strip shows only when something was blocked or left out. A message without remote pictures looks exactly as today.</li>
+          <li>Pictures sent inside the message are never blocked. When some of them could not be shown, today's sentence stays ("1 embedded image could not be shown.") and nothing can be pressed: loading again would not help.</li>
+          <li>Opening a message never loads anything by itself, unless the sender is on the Always list (view 3).</li>
+          <li>Plain text messages and messages shown as text ("too complex to show safely") have no strip.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>The privacy line is always in the strip, before you press.</b><span class="rec">Recommended: yes, one short line: "Loading them lets the sender see that you opened this message, and when." A warning after the fact is too late.</span><span class="alt">Or: only in the button's tooltip, keeping the strip to one line?</span></li>
+          <li><b>Load Images is for this message, and is not remembered.</b><span class="rec">Recommended: yes. Open it again later and the pictures are blocked again. Remembering every message needs storage on the server for little gain; Always Load From This Sender covers senders you trust.</span><span class="alt">Or: remember per message, so it opens with pictures next time?</span></li>
+          <li><b>No setting to load every sender's images.</b><span class="rec">Recommended: not in this round. Blocking is the point; one switch would undo it for every tracking pixel.</span><span class="alt">Or: a "Load Images From Everyone" choice in Settings, off by default?</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="blocked">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Loading and loaded ===================== -->
+  <section class="view fill" data-view="loaded" aria-label="Loading And Loaded" hidden>
+    <div class="view-main" data-host="loaded"></div>
+    <aside class="notes" aria-labelledby="n-ld-h">
+      <h2 class="notes-h" id="n-ld-h">About This View</h2>
+      <p class="notes-p">The same newsletter after Load Images. What the sender can see depends on who fetches the pictures, so the wording differs between the web client and the desktop app (see view 8 for why).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-ld-k">Where</span>
+          <div class="segmented" role="group" aria-labelledby="c-ld-k" data-ctl="loaded" data-key="kind">
+            <button type="button" data-v="web" aria-pressed="true">Web Client</button>
+            <button type="button" data-v="desktop" aria-pressed="false">Desktop App</button>
+          </div>
+        </div>
+        <div class="ctl"><span class="ctl-l" id="c-ld-p">Moment</span>
+          <div class="segmented" role="group" aria-labelledby="c-ld-p" data-ctl="loaded" data-key="phase">
+            <button type="button" data-v="loading" aria-pressed="false">Loading</button>
+            <button type="button" data-v="loaded" aria-pressed="true">Loaded</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Loading:</b> the button says "Loading…" and cannot be pressed again; the strip counts the pictures. The message stays readable meanwhile: its text and the pictures sent inside it stay where they are.</li>
+          <li><b>Loaded:</b> the whole message is shown again once, with the pictures in place. The frame keeps its height, so the reading pane does not jump.</li>
+          <li><b>The privacy line becomes past tense</b> and says from which address the sender sees the request: in the web client the WeMailIt server's, in the desktop app your own.</li>
+          <li>Always Load From This Sender stays offered after loading.</li>
+          <li>The pictures are checked like embedded ones: PNG, JPEG, GIF or WebP only (never SVG), and the same size limits. Anything else counts as "could not be loaded" (view 7).</li>
+          <li>Leaving the message and coming back shows it blocked again (decision 2 of view 1).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>The pictures are fetched by WeMailIt (the server, or the desktop app's engine) and placed into the message, not loaded by the message frame from the sender's site.</b><span class="rec">Recommended: yes. The frame keeps loading nothing from the internet, the sender never sees your browser or its cookies, and in the web client never your address. This needs engine and server work (view 8).</span><span class="alt">Or: let the frame load them directly? Less work, but the sender then sees your address and browser in both apps.</span></li>
+          <li><b>The message is shown again once all pictures are in, not picture by picture.</b><span class="rec">Recommended: yes. It matches how the server prepares the message today (one sanitised document), and a frame that redraws for each picture would jump.</span></li>
+          <li><b>Wording names the address the sender sees.</b><span class="rec">Recommended: yes, "the WeMailIt server's address, not yours" (web) or "your internet address" (desktop). People decide better with the real cost in front of them.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="loaded">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Always ===================== -->
+  <section class="view fill" data-view="always" aria-label="Always Load From This Sender" hidden>
+    <div class="view-main" data-host="always"></div>
+    <aside class="notes" aria-labelledby="n-al-h">
+      <h2 class="notes-h" id="n-al-h">About This View</h2>
+      <p class="notes-p">Always Load From This Sender, just pressed, and what a later message from the same sender looks like. Undo and Open Settings work in the mockup.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-al">Moment</span>
+          <div class="segmented" role="group" aria-labelledby="c-al" data-ctl="always">
+            <button type="button" data-v="just" aria-pressed="true">Just Pressed</button>
+            <button type="button" data-v="next" aria-pressed="false">A Later Message</button>
+            <button type="button" data-v="unverified" aria-pressed="false">Sender Not Confirmed</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Just pressed:</b> the pictures load as in view 2, the address goes on the Always list, and the strip says so with Undo (takes it off the list again; the pictures already loaded stay for now) and Open Settings.</li>
+          <li><b>A later message</b> from that address opens with its pictures. The strip says why, and offers Stop Loading From This Sender.</li>
+          <li><b>This sender</b> means the exact address shown in the strip (news@harbortools.example), not everyone at harbortools.example.</li>
+          <li><b>Sender not confirmed:</b> a From address is easy to fake. When the message does not prove it comes from that address, nothing loads by itself, and the strip says why. Load Images still works for this message.</li>
+          <li>The list belongs to you (on a shared server, nobody else's list is affected) and covers all your accounts.</li>
+          <li>It is never used in Junk (view 5).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>One exact address, not the whole domain.</b><span class="rec">Recommended: exact address. "Everyone at example.com" would also trust strangers at a large provider.</span><span class="alt">Or: offer both, "This Sender" and "Everyone At harbortools.example"?</span></li>
+          <li><b>Automatic loading only when the message proves its sender.</b><span class="rec">Recommended: yes, only when the receiving mail server recorded that the sender's signature (DKIM) or domain policy (DMARC) passed for that address's domain. It needs engine work: today the engine does not read these results.</span><span class="alt">Or: trust the From address as it is (simpler, but a forged message from a "trusted" sender could confirm that you read it)?</span></li>
+          <li><b>Undo in the strip, the full list in Settings.</b><span class="rec">Recommended: yes. Undo covers a mistaken press at once; Settings → Mail is where the list is seen and changed later (view 4).</span></li>
+          <li><b>No confirmation dialog before adding.</b><span class="rec">Recommended: none; the press is easy to undo and the strip says what happened.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="always">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Settings ===================== -->
+  <section class="view fill" data-view="settings" aria-label="Settings" hidden>
+    <div class="view-main" data-host="settings"></div>
+    <aside class="notes" aria-labelledby="n-st-h">
+      <h2 class="notes-h" id="n-st-h">About This View</h2>
+      <p class="notes-p">Settings → Mail, where the Always list is seen and changed. Remove works in the mockup and offers Undo.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-st-k">Where</span>
+          <div class="segmented" role="group" aria-labelledby="c-st-k" data-ctl="settings" data-key="kind">
+            <button type="button" data-v="web" aria-pressed="true">Web Client</button>
+            <button type="button" data-v="desktop" aria-pressed="false">Desktop App</button>
+          </div>
+        </div>
+        <div class="ctl"><span class="ctl-l" id="c-st-l">List</span>
+          <div class="segmented" role="group" aria-labelledby="c-st-l" data-ctl="settings" data-key="list">
+            <button type="button" data-v="some" aria-pressed="true">Three Senders</button>
+            <button type="button" data-v="empty" aria-pressed="false">Empty</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Desktop app:</b> a new Mail page in Settings, between Accounts and Appearance.</li>
+          <li><b>Web client:</b> there is no Settings page yet (the Settings button shows "Account and app settings are planned"). This adds one, in the same frame as the desktop app's Settings, with Mail as its first page. Theme and density stay in the top bar.</li>
+          <li>The same page holds the Sync choice from background-sync.html; only the Images part is drawn here.</li>
+          <li><b>Remove</b> takes the address off at once; a short note offers Undo. Messages already open keep their pictures until they are opened again.</li>
+          <li>Addresses are listed newest first, with when they were added. There is no way to add an address by typing: it is always added from a message.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>A Settings page for the web client, opened from the Settings button in the rail.</b><span class="rec">Recommended: yes. Mail settings will grow (sync, images, later signatures); the account menu is for your WeMailIt account and security.</span><span class="alt">Or: a "Mail Settings" item in the account menu for now?</span></li>
+          <li><b>The list is kept with your account on the server (web), and on this computer (desktop).</b><span class="rec">Recommended: yes. In the web client it then follows you to every browser. It needs a small server store and two API calls (view 8).</span></li>
+          <li><b>No "Remove All".</b><span class="rec">Recommended: not now; the list is short.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="settings">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Junk ===================== -->
+  <section class="view fill" data-view="junk" aria-label="Inside The Junk Folder" hidden>
+    <div class="view-main" data-host="junk"></div>
+    <aside class="notes" aria-labelledby="n-jk-h">
+      <h2 class="notes-h" id="n-jk-h">About This View</h2>
+      <p class="notes-p">A message in Junk with remote pictures. Nothing can load them here.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-jk">Sender</span>
+          <div class="segmented" role="group" aria-labelledby="c-jk" data-ctl="junk">
+            <button type="button" data-v="plain" aria-pressed="true">Unknown Sender</button>
+            <button type="button" data-v="always" aria-pressed="false">On The Always List</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>In Junk the strip has no buttons.</b> It says the pictures are never loaded here and why, and points to Not Junk.</li>
+          <li><b>The Always list is not used in Junk</b>, so a message that pretends to come from a trusted sender cannot load pictures. The strip says so when the sender is on the list.</li>
+          <li>After Not Junk the message is in the Inbox and the usual strip (view 1) applies.</li>
+          <li>Search results from inside Junk follow the same rule. In All Inboxes and Flagged there is no Junk mail (as today).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>Never offered in Junk.</b><span class="rec">Recommended: yes. Junk mail uses pictures to check that an address is read; one mistaken press there confirms it.</span><span class="alt">Or: offer Load Images in Junk behind a second confirmation?</span></li>
+          <li><b>The same rule in Trash?</b><span class="rec">Recommended: no, Trash works like any other folder. People delete wanted mail too, and Junk mail moved to Trash was already marked by you.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="junk">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Several messages ===================== -->
+  <section class="view fill" data-view="thread" aria-label="A Conversation With Several Messages" hidden>
+    <div class="view-main" data-host="thread"></div>
+    <aside class="notes" aria-labelledby="n-th-h">
+      <h2 class="notes-h" id="n-th-h">About This View</h2>
+      <p class="notes-p">A conversation of three messages: two formatted ones from Juno Park with a logo and a banner in the signature, and your plain reply. Click a collapsed message to open it; each open message has its own strip.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-th">Open Messages</span>
+          <div class="segmented" role="group" aria-labelledby="c-th" data-ctl="thread">
+            <button type="button" data-v="last" aria-pressed="true">Latest Only</button>
+            <button type="button" data-v="two" aria-pressed="false">Two Open</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Load Images works per message.</b> Loading the latest one leaves the earlier one blocked.</li>
+          <li><b>Always Load From This Sender</b> loads the pictures in every open message from that address in this conversation at once, and in later ones.</li>
+          <li><b>Collapsed messages show nothing</b> about pictures; the strip appears when you open one. Nothing is fetched for a collapsed message.</li>
+          <li>Your own plain reply has no strip.</li>
+          <li>Quoted earlier messages inside a reply are part of that message: their pictures load with it.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>No "Load Images In All Messages" for the whole conversation.</b><span class="rec">Recommended: none. Messages can come from different senders, and each load tells its sender something. The Always list covers the common case of one trusted sender.</span><span class="alt">Or: a button in the conversation header when two or more open messages have blocked pictures?</span></li>
+          <li><b>Always from this sender also loads the other open messages from that address at once.</b><span class="rec">Recommended: yes, it is what the button promises.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="thread">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Failed ===================== -->
+  <section class="view fill" data-view="failed" aria-label="Images That Fail" hidden>
+    <div class="view-main" data-host="failed"></div>
+    <aside class="notes" aria-labelledby="n-fl-h">
+      <h2 class="notes-h" id="n-fl-h">About This View</h2>
+      <p class="notes-p">Load Images was pressed and not every picture arrived. Try Again works in the mockup (it succeeds the second time).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-fl">Outcome</span>
+          <div class="segmented" role="group" aria-labelledby="c-fl" data-ctl="failed">
+            <button type="button" data-v="partial" aria-pressed="true">Some Failed</button>
+            <button type="button" data-v="all" aria-pressed="false">None Arrived</button>
+            <button type="button" data-v="many" aria-pressed="false">Too Many Pictures</button>
+            <button type="button" data-v="busy" aria-pressed="false">Server Busy</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>A picture that could not be loaded</b> stays a dashed box with its description, as when blocked. There is no broken-image icon: the frame never shows one.</li>
+          <li><b>Reasons are grouped in one plain sentence</b>: not found, not a picture type WeMailIt shows (for example SVG), too large, or the site did not answer in time.</li>
+          <li><b>Try Again</b> tries only the pictures that failed.</li>
+          <li><b>Honest about privacy:</b> once WeMailIt has asked the sender's site, the sender may know, even if the picture never arrived. The strip says so. When nothing was asked (server busy), it says that too.</li>
+          <li><b>Limits:</b> at most 50 pictures per message are fetched, each and all together within the same size limits as embedded pictures. The strip says when the rest were left out.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>One sentence with grouped reasons, not a line per picture.</b><span class="rec">Recommended: yes. A newsletter can have dozens of pictures; which one failed rarely matters.</span></li>
+          <li><b>Failures are not red.</b><span class="rec">Recommended: the amber icon only, since the message itself is fine.</span></li>
+          <li><b>At most 50 pictures fetched per message.</b><span class="rec">Recommended: 50, with a time limit of 15 seconds for all of them. Newsletters rarely have more; tracking pixels are counted like any picture.</span><span class="alt">Or: a different number (the embedded limit is 2000 sources, which is far too many to fetch)?</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="failed">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. What needs building ===================== -->
+  <section class="view" data-view="build" aria-label="What Needs Building" hidden>
+    <div class="view-main">
+      <div class="page">
+        <h1>What Needs Building</h1>
+        <p class="lede">Today the sanitiser removes every remote picture source and counts it (<code>remoteImagesBlocked</code>), and the message frame's own policy allows only embedded pictures (<code>img-src data:</code>). Nothing in the window, the engine or the server can load a remote picture yet. Every choice below needs engine or server work.</p>
+
+        <div class="keys-block">
+          <h2>Who Fetches The Pictures</h2>
+          <table class="keys">
+            <thead><tr><th scope="col">Question</th><th scope="col">A. WeMailIt Fetches Them (Recommended)</th><th scope="col">B. The Message Frame Loads Them</th></tr></thead>
+            <tbody>
+              <tr><td>What the sender's site sees</td><td>That the message was opened, and when. In the web client: the WeMailIt server's address and a plain WeMailIt user agent. In the desktop app: your computer's internet address. Never your browser, its cookies or the page you came from.</td><td>That the message was opened, and when, from your internet address and with your browser's (or the desktop window's) name and version, in both apps. No cookies are sent from the sandboxed frame, and no page address (the frame already sends no referrer).</td></tr>
+              <tr><td>What the frame loads</td><td>Nothing from the internet, as today. Fetched pictures are checked and placed into the document as embedded pictures (<code>data:</code>), so the frame policy stays <code>img-src data:</code>.</td><td>Pictures from any web site. The frame policy must allow <code>img-src https:</code> (and <code>http:</code> for older mail), for this message only.</td></tr>
+              <tr><td>Checks on the pictures</td><td>The same as embedded ones: PNG, JPEG, GIF or WebP by their bytes, never SVG, the same pixel, frame and byte limits.</td><td>Only the browser's own. Any type the browser shows is shown, and very large pictures load in full.</td></tr>
+              <tr><td>Sanitiser</td><td>A second way to prepare a message: remote sources are fetched and judged like <code>cid:</code> parts, instead of removed. Kept apart in the outcome cache from the blocked version.</td><td>A second way to prepare a message that keeps <code>http</code>/<code>https</code> sources (other schemes still removed), and a frame policy chosen per request.</td></tr>
+              <tr><td>Web server</td><td>A fetcher with its own limits: only ports 80 and 443; never addresses inside its own network or cloud metadata services (today the server connects only to the configured mail servers); no cookies; redirects followed at most 3 times and checked again; at most 50 pictures, 15 seconds and the embedded byte limits per message; counted against each person's limits so one person cannot use the server to fetch at volume.</td><td>Only the frame route's policy changes. Nothing is fetched by the server.</td></tr>
+              <tr><td>Desktop app</td><td>The engine fetches on your computer with the same rules (your address is seen, but not your browser), and the window's own frame policy stays as it is.</td><td>The desktop window's frame policy must also allow remote pictures for that message.</td></tr>
+              <tr><td>Cost</td><td>More work: fetcher, limits, cache, tests. Slower first view (all pictures before the message is shown again).</td><td>Less work. Faster, pictures appear as they arrive.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="keys-block">
+          <h2>Other Work</h2>
+          <table class="keys">
+            <thead><tr><th scope="col">Part</th><th scope="col">Work</th><th scope="col">Where</th></tr></thead>
+            <tbody>
+              <tr><td>The message body</td><td>A way to ask for a message "with pictures" (for example a flag on the frame route) and to return how many pictures loaded, failed and why, and whether anything was asked of the sender's sites.<span class="why">Today: <code>html: { status, remoteImagesBlocked, imagesRemoved }</code>.</span></td><td class="st"><span class="tag">Engine, Server, Web</span></td></tr>
+              <tr><td>Always list</td><td>Store a list of exact sender addresses per person (web server) or per computer (desktop), with add, remove and list calls. Used when a message opens, never in Junk.</td><td class="st"><span class="tag">Engine, Server, Desktop</span></td></tr>
+              <tr><td>Sender check</td><td>Read the receiving server's sender results (the <code>Authentication-Results</code> header added by your own mail server: DKIM or DMARC pass for the From domain) so the Always list applies only to messages that prove their sender. Only the result added by your own mail server can be trusted, never one the sender wrote.</td><td class="st"><span class="tag">Engine</span></td></tr>
+              <tr><td>Settings</td><td>A web Settings page (today the Settings button shows a "planned" message) and a Mail page in the desktop Settings.</td><td class="st"><span class="tag">Web, Desktop</span></td></tr>
+              <tr><td>Docs</td><td>docs/mail-window.md ("Remote images are always blocked … There is no button to load them yet"), docs/development.md (sanitiser, frame policy) and the desktop section.</td><td class="st"><span class="tag">Docs</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-bd-h">
+      <h2 class="notes-h" id="n-bd-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Please Confirm</h3>
+        <ol class="decisions">
+          <li><b>WeMailIt fetches the pictures (A), in both apps.</b><span class="rec">Recommended: A. It keeps the promise the frame makes today (it loads nothing), checks every picture like an embedded one, and in the web client hides your address from the sender. It is the larger piece of work.</span><span class="alt">Or: B, the frame loads them directly: quicker to build, but the sender sees your address and browser, and pictures are not checked.</span></li>
+          <li><b>Fetch plain http pictures too.</b><span class="rec">Recommended: yes with A (the request comes from WeMailIt, and many newsletters still use http). With B, https only.</span></li>
+          <li><b>Pictures fetched are not cached between people.</b><span class="rec">Recommended: no sharing on a shared server: one person's open must not hide or reveal another's. A short per-person cache (while the message stays open) is fine.</span></li>
+          <li><b>The Always list stays exact-address and sender-checked</b> (view 3), which needs the sender check above.<span class="rec">Recommended: yes. Without the sender check, ship Load Images first and the Always list later.</span></li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+  var NA = ' aria-disabled="true" title="Not Available Yet"';
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* ---------- Sample data (fictional; as main-window.html and mail-actions.html) ---------- */
+  var ACCT = 'dana.reyes@example.com';
+  var NEWS = 'news@harbortools.example';
+  var GROUPS = ['Today', 'Yesterday', 'Earlier This Week'];
+  function C(id, av, avc, from, n, time, subj, snip, o) {
+    o = o || {};
+    return { id: id, av: av, avc: avc, from: from, n: n, time: time, subj: subj, snip: snip,
+      unread: !!o.unread, flag: !!o.flag, clip: !!o.clip, tag: o.tag || null, g: o.g || 'Today' };
+  }
+  var DATA = {
+    inbox: [
+      C('n1', 'HT', 5, 'Harbor Tools', 1, '10:12', 'November Release: Faster Sync and a New Dashboard', 'See what is new this month, plus three tips from the support team…', { unread: true }),
+      C('t1', 'TL', 1, 'Tomas Lindqvist, Hiro Tanaka', 3, '9:42', 'Re: Mailcow Cutover Weekend — Final Checklist', 'Attached the updated checklist and the DNS export. Rollback plan is in the doc…', { flag: true, clip: true, tag: ['cyan', 'Project Harbor'] }),
+      C('a1', 'AO', 2, 'Ada Okafor', 1, '9:15', 'Invoice #4471 for October Hosting', 'Hi Dana, please find the October invoice attached. Payment terms are net 30…', { clip: true, tag: ['green', 'Finance'] }),
+      C('j1', 'JP', 2, 'Juno Park', 3, '8:40', 'Re: Contract Draft v3 — Support Renewal', 'Thanks Dana, the SLA numbers are confirmed. Final copy attached for signature…', { unread: true, clip: true, tag: ['amber', 'Legal'] }),
+      C('h1', 'HT', 3, 'Hiro Tanaka', 5, 'Tue 17:20', 'Re: DKIM Key Rotation Schedule', 'New 2048-bit selector is published. Old key stays live until the 30th.', { flag: true, tag: ['cyan', 'Project Harbor'], g: 'Yesterday' }),
+      C('l1', 'LB', 4, 'Lena Brandt', 3, 'Tue 15:04', 'Design Review Notes — Composer Toolbar', 'Summary from today: keep formatting collapsed by default, move templates…', { clip: true, tag: ['blue', 'Design'], g: 'Yesterday' }),
+      C('n0', 'HT', 5, 'Harbor Tools', 1, 'Mon', 'Webinar Recording: Planning a Mail Migration', 'The recording and slides from last week are ready to watch…', { g: 'Earlier This Week' }),
+      C('s1', 'SW', 3, 'Sam Whitfield', 2, 'Mon', 'Re: Spam Filter Thresholds', 'Dropping the reject score to 12 cut quarantine volume by about a third.', { g: 'Earlier This Week' })
+    ],
+    junk: [
+      C('k2', 'PD', 6, 'Parcel Delivery Desk', 1, '7:48', 'Your Parcel Is Waiting: Confirm the Delivery Fee', 'A small fee of 1.99 is due before we can deliver your parcel. Confirm within 24 hours…', { unread: true }),
+      C('k5', 'HT', 5, 'Harbor Tools', 1, '6:30', 'Last Chance: 70% Off All Plans Today Only', 'Your exclusive offer ends at midnight. Click to claim your discount…', { unread: true }),
+      C('k3', 'MC', 3, 'Mailcow Community', 1, 'Tue 16:30', 'Webinar: Hardening Postfix and Rspamd', 'Join us next Thursday for a walk through the new Rspamd defaults…', { g: 'Yesterday' })
+    ]
+  };
+  var FOLDERS = [
+    { id: 'inbox', name: 'Inbox', icon: 'i-inbox' }, { id: 'drafts', name: 'Drafts', icon: 'i-draft', count: 2 },
+    { id: 'sent', name: 'Sent', icon: 'i-send' }, { id: 'archive', name: 'Archive', icon: 'i-archive' },
+    { id: 'junk', name: 'Junk', icon: 'i-spam' }, { id: 'trash', name: 'Trash', icon: 'i-trash' },
+    { id: 'projects', name: 'Projects', icon: 'i-folder' }
+  ];
+
+  /* The pictures of each sample document: kind (hero, thumb, logo), drawn tone, description (alt), and what happens when fetched */
+  var DOCS = {
+    news: { pics: [
+      { k: 'logo', t: 'brand', alt: 'Harbor Tools', label: 'HARBOR TOOLS' },
+      { k: 'hero', t: 'a', alt: 'The new dashboard', fail: 'notfound' },
+      { k: 'thumb', t: 'b', alt: 'Sync speed chart' },
+      { k: 'thumb', t: 'c', alt: 'Team photo', fail: 'type' },
+      { k: 'thumb', t: 'a', alt: '' }
+    ] },
+    sig: { pics: [ { k: 'logo', t: 'brand', alt: 'Park & Lowe Legal', label: 'PARK & LOWE' }, { k: 'hero', t: 'b', alt: 'Season banner: Office closed 24–26 December' } ] },
+    junk: { pics: [ { k: 'logo', t: 'brand', alt: 'Delivery', label: 'DELIVERY' }, { k: 'hero', t: 'b', alt: 'Your parcel' } ] }
+  };
+
+  /* ---------- Mail window pieces (as mail-actions.html) ---------- */
+  function railHtml(settings) {
+    return '<aside class="rail" aria-label="Modules">' +
+      '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']].map(function (m, i) {
+        return '<li><button type="button" class="rail-btn"' + (i === 0 && !settings ? ' aria-current="page"' : '') + ' aria-label="' + m[0] + '" title="' + m[0] + ' (Ctrl+' + (i + 1) + ')"' + (i === 0 ? ' data-act="to-mail"' : '') + '>' + icon(m[1], 'lg') + '</button></li>';
+      }).join('') +
+      '</ul><div class="rail-spacer"></div>' +
+      '<button type="button" class="rail-btn" data-act="to-settings"' + (settings ? ' aria-current="page"' : '') + ' aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+  function topbarHtml() {
+    return '<header class="topbar">' +
+      '<button type="button" class="btn btn-primary new-msg">' + icon('i-pen') + 'New Message</button>' +
+      '<div class="search" role="search">' + icon('i-search') + '<input type="search" aria-label="Search Mail" placeholder="Search Mail"><span class="kbd" aria-hidden="true">Ctrl K</span></div>' +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="sync-chip is-btn" title="Sync Now">' + icon('i-check-circle', 'sm') + 'Synced · 10:20</button>' +
+      '<div class="segmented" role="group" aria-label="Density"><button type="button" aria-pressed="true">Comfortable</button><button type="button" aria-pressed="false">Compact</button></div>' +
+      '<button type="button" class="icon-btn" aria-label="Theme" title="Theme">' + icon('i-sun') + '</button>' +
+      '<button type="button" class="account-btn" aria-label="Account: Dana Reyes" title="Dana Reyes"><span class="avatar av-1">DR</span></button>' +
+      '</header>';
+  }
+  function foldersHtml(st) {
+    var unreadIn = function (f) { return DATA[f] ? DATA[f].filter(function (c) { return c.unread; }).length : 0; };
+    var h = '<nav class="folders" aria-label="Folders"><div class="folder-section"><ul>' +
+      '<li><button type="button" class="folder">' + icon('i-inboxes') + '<span class="label">All Inboxes</span><span class="count unread">' + (unreadIn('inbox') + 3) + '</span></button></li>' +
+      '<li><button type="button" class="folder">' + icon('i-flag') + '<span class="label">Flagged</span><span class="count">4</span></button></li>' +
+      '</ul></div><div class="folder-section"><button type="button" class="folder-heading" aria-expanded="true"><span class="acct-dot dot-1"></span><span class="acct-addr">' + ACCT + '</span></button><ul>';
+    FOLDERS.forEach(function (f) {
+      var n = unreadIn(f.id), right = n ? '<span class="count unread">' + n + '</span>' : (f.count ? '<span class="count">' + f.count + '</span>' : '');
+      h += '<li><button type="button" class="folder"' + (f.id === st.folder ? ' aria-current="page"' : '') + '>' + icon(f.icon) + '<span class="label">' + f.name + '</span>' + right + '</button></li>';
+    });
+    return h + '</ul></div></nav>';
+  }
+  function rowHtml(st, c) {
+    var on = st.open === c.id;
+    return '<div role="option" class="msg acct-1' + (c.unread && !on ? ' unread' : '') + '" aria-selected="' + on + '" tabindex="' + (on ? 0 : -1) + '">' +
+      '<span class="avatar av-' + c.avc + '" aria-hidden="true">' + c.av + '</span>' +
+      '<span class="msg-line"><span class="unread-dot" aria-hidden="true"></span><span class="sender">' + esc(c.from) + '</span>' +
+        (c.n > 1 ? '<span class="thread-count" aria-hidden="true">' + c.n + '</span>' : '') + '<span class="time">' + esc(c.time) + '</span></span>' +
+      '<span class="msg-line"><span class="subject">' + esc(c.subj) + '</span>' +
+        ((c.clip || c.flag) ? '<span class="ind">' + (c.clip ? icon('i-clip', 'sm') : '') + (c.flag ? icon('i-flag', 'sm flag') : '') + '</span>' : '') + '</span>' +
+      '<span class="msg-line"><span class="snippet">' + esc(c.snip) + '</span>' + (c.tag ? '<span class="tag tag-' + c.tag[0] + '">' + esc(c.tag[1]) + '</span>' : '') + '</span></div>';
+  }
+  function listHtml(st) {
+    var rows = DATA[st.folder];
+    var h = '<section class="list-pane" aria-label="Conversations List"><div class="list-header"><h2>' + (st.folder === 'junk' ? 'Junk' : 'Inbox') + '</h2><span class="meta">' + ACCT + ' · ' + rows.filter(function (c) { return c.unread; }).length + ' Unread</span></div>' +
+      '<div class="list-toolbar" role="toolbar" aria-label="Message List Tools">' +
+        '<button type="button" class="chip-filter" aria-pressed="true">All</button><button type="button" class="chip-filter" aria-pressed="false">Unread</button>' +
+        '<button type="button" class="chip-filter" aria-pressed="false">' + icon('i-flag', 'sm') + 'Flagged</button><button type="button" class="chip-filter" aria-pressed="false">' + icon('i-clip', 'sm') + 'Files</button>' +
+        '<span class="spacer"></span><button type="button" class="btn btn-ghost sort-btn">' + icon('i-sort', 'sm') + 'Newest</button></div>' +
+      '<div class="msg-scroll" role="listbox" aria-label="Conversations">';
+    GROUPS.forEach(function (g) {
+      var rs = rows.filter(function (c) { return c.g === g; }); if (!rs.length) return;
+      h += '<div role="group" aria-label="' + g + '"><div class="date-group" role="presentation"><span>' + g + '</span><span class="n" aria-hidden="true">' + rs.length + '</span></div>';
+      rs.forEach(function (c) { h += rowHtml(st, c); });
+      h += '</div>';
+    });
+    return h + '</div></section>';
+  }
+  function toolbarHtml(st) {
+    var junk = st.folder === 'junk';
+    return '<div class="reader-toolbar" role="toolbar" aria-label="Message Actions">' +
+      [['Reply', 'i-reply'], ['Reply All', 'i-reply-all'], ['Forward', 'i-forward']].map(function (b) { return '<button type="button" class="btn btn-ghost" aria-label="' + b[0] + '">' + icon(b[1]) + '<span class="lbl-core">' + b[0] + '</span></button>'; }).join('') +
+      '<span class="sep" aria-hidden="true"></span>' +
+      '<button type="button" class="btn btn-ghost" aria-label="Archive" title="Archive (E)">' + icon('i-archive') + '<span class="lbl-opt">Archive</span></button>' +
+      '<button type="button" class="btn btn-ghost btn-danger" aria-label="Delete" title="Delete (Del)">' + icon('i-trash') + '<span class="lbl-opt">Delete</span></button>' +
+      (junk ? '<button type="button" class="btn btn-ghost" aria-label="Not Junk" title="Not Junk: Move To Inbox (Ctrl+Alt+J)">' + icon('i-not-junk') + '<span class="lbl-opt">Not Junk</span></button>'
+            : '<button type="button" class="btn btn-ghost" aria-label="Junk" title="Junk (Ctrl+Alt+J)">' + icon('i-spam') + '<span class="lbl-opt">Junk</span></button>') +
+      '<button type="button" class="btn btn-ghost" aria-label="Move To" title="Move To (V)">' + icon('i-folder-move') + '<span class="lbl-opt">Move To</span>' + icon('i-chevron-down', 'sm') + '</button>' +
+      '<span class="spacer"></span>' +
+      '<button type="button" class="icon-btn" aria-label="Mark Unread" title="Mark Unread (Shift+U)">' + icon('i-mail-dot') + '</button>' +
+      '<button type="button" class="icon-btn" aria-label="Flag" title="Flag" aria-pressed="false">' + icon('i-flag') + '</button>' +
+      '<button type="button" class="btn btn-ghost" aria-label="More Actions"' + NA + '>' + icon('i-more') + '<span class="lbl-core">More</span></button></div>';
+  }
+  function statusHtml(st) {
+    var web = st.kind !== 'desktop';
+    return '<footer class="statusbar" aria-label="Status"><span class="item"><span class="ok" aria-hidden="true"></span>' +
+      (web ? 'Mail Synced by WeMailIt Server (IMAP) · Read And Send' : ACCT + ' · Mailcow (IMAP)') + '</span>' +
+      '<span class="item">' + icon('i-cloud', 'sm') + 'Last Sync 10:20</span><span class="spacer"></span><span class="item">1 of ' + DATA[st.folder].length + ' Selected</span></footer>';
+  }
+
+  /* ---------- The image strip and the document ---------- */
+  function sentSee(st, past) {
+    var web = st.kind !== 'desktop';
+    if (past) return web ? 'The sender can now see that you opened this message, and when. They see the WeMailIt server’s address, not yours.'
+                         : 'The sender can now see that you opened this message, when, and your internet address.';
+    return 'Loading them lets the sender see that you opened this message, and when.';
+  }
+  function noteHtml(st, m) {
+    var s = m.img, n = m.remote, sender = '<b>' + esc(m.addr) + '</b>';
+    var embedded = m.removed ? ' ' + plural(m.removed, 'embedded image', 'embedded images') + ' could not be shown.' : '';
+    var B = function (act, label, cls, dis) { return '<button type="button" class="btn ' + (cls || 'btn-secondary') + '" data-act="' + act + '" data-m="' + m.id + '"' + (dis ? ' disabled' : '') + '>' + label + '</button>'; };
+    var L = function (act, label) { return '<button type="button" class="link-btn" data-act="' + act + '" data-m="' + m.id + '">' + label + '</button>'; };
+    var cls = 'img-note is-new', ic = 'i-image-off', icc = '', txt = '', acts = '';
+    if (!n && m.removed) return '<p class="sig">' + esc(plural(m.removed, 'embedded image', 'embedded images')) + ' could not be shown.</p>';
+    if (!n) return '';
+    switch (s) {
+      case 'blocked':
+        txt = '<p>' + plural(n, 'remote image', 'remote images') + ' blocked to protect your privacy.' + embedded + '</p><p class="faint">' + sentSee(st, false) + '</p>';
+        acts = B('load', icon('i-image', 'sm') + 'Load Images') + L('always', 'Always Load From This Sender');
+        break;
+      case 'loading':
+        ic = 'i-loader'; icc = 'spin'; cls += ' busy';
+        txt = '<p>Loading ' + plural(n, 'image', 'images') + '…</p><p class="faint">The message stays readable meanwhile.</p>';
+        acts = B('load', 'Loading…', 'btn-secondary', true);
+        break;
+      case 'loaded':
+        cls += ' loaded'; ic = 'i-image';
+        txt = '<p>Images loaded.' + embedded + '</p><p class="faint">' + sentSee(st, true) + '</p>';
+        acts = L('always', 'Always Load From This Sender');
+        break;
+      case 'always':
+        cls += ' loaded'; ic = 'i-image';
+        txt = '<p>Images from ' + sender + ' are now always loaded.</p><p class="faint">' + sentSee(st, true) + ' Change the list in Settings → Mail.</p>';
+        acts = B('undo-always', 'Undo', 'btn-ghost') + L('to-settings', 'Open Settings');
+        break;
+      case 'auto':
+        cls += ' loaded'; ic = 'i-image';
+        txt = '<p>Images loaded, because you always load them from ' + sender + '.</p><p class="faint">' + sentSee(st, true) + '</p>';
+        acts = L('stop-always', 'Stop Loading From This Sender');
+        break;
+      case 'unverified':
+        cls += ' problem';
+        txt = '<p>' + plural(n, 'remote image', 'remote images') + ' blocked to protect your privacy.</p><p class="faint">You always load images from ' + sender + ', but this message does not prove it comes from that address, so nothing was loaded.</p>';
+        acts = B('load', icon('i-image', 'sm') + 'Load Images');
+        break;
+      case 'junk':
+        cls += ' junk';
+        txt = '<p>' + plural(n, 'remote image', 'remote images') + ' blocked. Images are never loaded in Junk.</p><p class="faint">' +
+          (m.onList ? 'You always load images from ' + sender + ', but not in Junk: junk mail often pretends to come from senders you know. ' : 'Junk mail often uses them to check that your address is read. ') +
+          'If this message is not junk, press Not Junk first.</p>';
+        break;
+      case 'partial':
+        cls += ' problem'; ic = 'i-image';
+        txt = '<p>Images loaded, but 2 of ' + n + ' could not be loaded.</p><p class="faint">One was not found and one is not a picture type WeMailIt shows. ' + sentSee(st, true) + '</p>';
+        acts = B('retry', icon('i-refresh', 'sm') + 'Try Again');
+        break;
+      case 'all':
+        cls += ' problem';
+        txt = '<p>None of the ' + n + ' images could be loaded.</p><p class="faint">The site they come from did not answer in time. The sender may still see that you opened this message, and when.</p>';
+        acts = B('retry', icon('i-refresh', 'sm') + 'Try Again');
+        break;
+      case 'many':
+        cls += ' problem'; ic = 'i-image';
+        txt = '<p>Images loaded, but only the first 50 of 140.</p><p class="faint">WeMailIt fetches at most 50 pictures for one message; the rest stay blocked. ' + sentSee(st, true) + '</p>';
+        break;
+      case 'busy':
+        cls += ' problem';
+        txt = '<p>Images were not loaded: ' + (st.kind === 'desktop' ? 'WeMailIt is busy.' : 'the server is busy.') + '</p><p class="faint">Nothing was asked of the sender’s site. Try again in a moment.</p>';
+        acts = B('retry', icon('i-refresh', 'sm') + 'Try Again');
+        break;
+    }
+    return '<div class="' + cls + '" role="status">' + icon(ic, icc) + '<div class="txt">' + txt + '</div>' + (acts ? '<div class="acts">' + acts + '</div>' : '') + '</div>';
+  }
+  function picHtml(m, p, i) {
+    var loaded = ['loaded', 'always', 'auto'].indexOf(m.img) >= 0;
+    var shown = loaded || (m.img === 'partial' && !p.fail) || (m.img === 'many' && i < 4);
+    var cls = 'pic ' + p.k;
+    if (shown) return '<div class="' + cls + ' ok ' + p.t + '" role="img" aria-label="' + esc(p.alt || 'Picture') + '">' + (p.label ? esc(p.label) : '') + '</div>';
+    if (!p.alt) return '<div class="' + cls + ' none' + (m.img === 'loading' ? ' wait' : '') + '" aria-hidden="true"></div>';
+    return '<div class="' + cls + ' none' + (m.img === 'loading' ? ' wait' : '') + '">' + esc(p.alt) + '</div>';
+  }
+  function docHtml(m) {
+    var P = DOCS[m.doc].pics, h;
+    if (m.doc === 'news') {
+      h = '<div class="doc"><div class="doc-head">' + picHtml(m, P[0], 0) + '<span class="doc-muted">November 2026 · View In Browser</span></div>' +
+        '<h2>Faster sync, and a dashboard that shows it</h2>' + picHtml(m, P[1], 1) +
+        '<p style="margin-top: var(--space-6)">This month’s release halves the time a first sync takes on large mailboxes, and adds a dashboard that shows each mailbox’s progress at a glance.</p>' +
+        '<div class="doc-row"><div>' + picHtml(m, P[2], 2) + '<p>Sync is up to twice as fast.</p></div><div>' + picHtml(m, P[3], 3) + '<p>Meet the support team.</p></div><div>' + picHtml(m, P[4], 4) + '<p>Three tips for migrations.</p></div></div>' +
+        '<span class="doc-btn">Read The Release Notes</span>' +
+        '<div class="doc-foot">You receive this because you signed up at harbortools.example. Unsubscribe · Privacy</div></div>';
+    } else if (m.doc === 'sig') {
+      h = '<div class="doc">' + m.body.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('') +
+        '<div class="doc-sig">' + picHtml(m, P[0], 0) + '<span>Juno Park · Partner<br>Park &amp; Lowe Legal</span></div>' +
+        '<div style="margin-top: var(--space-5)">' + picHtml(m, P[1], 1) + '</div></div>';
+    } else {
+      h = '<div class="doc"><div class="doc-head">' + picHtml(m, P[0], 0) + '<span class="doc-muted">Ref. 88-4120</span></div>' +
+        '<h2>Your parcel is waiting</h2>' + picHtml(m, P[1], 1) +
+        '<p style="margin-top: var(--space-6)">A delivery fee of 1.99 is due before we can deliver your parcel. Confirm within 24 hours or it will be returned.</p><span class="doc-btn">Confirm Delivery</span></div>';
+    }
+    return h;
+  }
+  function messageHtml(st, m) {
+    var head = '<div class="mail-head"' + (m.collapsed ? ' data-act="expand" data-m="' + m.id + '" role="button" tabindex="0" style="cursor: pointer"' : '') + '><span class="avatar av-' + m.avc + '">' + m.av + '</span><span class="who"><span class="name">' + esc(m.name) +
+      (m.addr ? ' <span class="addr">&lt;' + esc(m.addr) + '&gt;</span>' : '') + '</span>' +
+      (m.collapsed ? '<span class="preview">' + esc(m.preview) + '</span>' : '<span class="to">' + esc(m.to) + '</span>') +
+      '</span><span class="when">' + esc(m.when) + '</span></div>';
+    var body = '';
+    if (!m.collapsed) {
+      if (m.doc) body = '<div class="mail-body">' + noteHtml(st, m) + '<div class="mail-frame' + (m.doc === 'sig' ? ' short' : '') + '" tabindex="0" title="Message From ' + esc(m.name) + '">' + docHtml(m) + '</div></div>';
+      else body = '<div class="mail-body">' + m.body.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('') + (m.sig ? '<p class="sig">' + esc(m.sig) + '</p>' : '') + '</div>';
+    }
+    return '<section class="card mail' + (m.collapsed ? ' collapsed' : '') + '" aria-label="Message from ' + esc(m.name) + '">' + head + body + '</section>';
+  }
+  function readerHtml(st) {
+    var c = DATA[st.folder].filter(function (x) { return x.id === st.open; })[0];
+    var h = '<article class="reader" aria-label="Reading Pane">' + toolbarHtml(st) + '<div class="reader-scroll"><div class="reader-inner">' +
+      '<header class="conv-head"><h1>' + esc(c.subj.replace(/^Re: /, '')) + '</h1><div class="conv-meta"><span>' + esc(c.from) + '</span><span aria-hidden="true">·</span><span>' + plural(st.msgs.length, 'Message', 'Messages') + '</span>' +
+      (c.tag ? '<span class="tag tag-' + c.tag[0] + '">' + esc(c.tag[1]) + '</span>' : '') + '</div></header><div class="thread">';
+    st.msgs.forEach(function (m) { h += messageHtml(st, m); });
+    return h + '</div></div></div><div class="quick-reply" aria-label="Quick Reply"><div class="inner"><div class="qr-box"><div class="qr-to">Reply to ' + esc(c.from) + '</div><div class="qr-ph">Write a quick reply…</div></div></div></div></article>';
+  }
+
+  /* ---------- Settings → Mail (new) ---------- */
+  var SENDERS = [
+    { addr: NEWS, added: 'Added today' },
+    { addr: 'updates@cityrail.example', added: 'Added 14 Nov' },
+    { addr: 'juno.park@parklowe.example', added: 'Added 2 Nov' }
+  ];
+  function settingsHtml(st) {
+    var web = st.kind !== 'desktop';
+    var nav = '<nav class="settings-nav" aria-label="Settings"><p class="sub-head">Settings</p><ul>' +
+      (web ? '' : '<li><button type="button" class="menu-item">' + icon('i-mail', 'sm') + 'Accounts</button></li>') +
+      '<li><button type="button" class="menu-item is-new" aria-current="page">' + icon('i-image', 'sm') + 'Mail</button></li>' +
+      (web ? '' : '<li><button type="button" class="menu-item">' + icon('i-palette', 'sm') + 'Appearance</button></li>') + '</ul></nav>';
+    var rows = st.senders.length ? st.senders.map(function (s, i) {
+      return '<div class="set-row"><div class="main"><div class="addr">' + esc(s.addr) + '</div><div class="faint">' + s.added + '</div></div>' +
+        '<button type="button" class="btn btn-ghost btn-danger" data-act="remove" data-i="' + i + '" aria-label="Remove ' + esc(s.addr) + '">Remove</button></div>';
+    }).join('') : '<p class="set-empty">No senders yet. To add one, open a message from them and press Always Load From This Sender.</p>';
+    var page = '<div class="set-inner"><h1 class="page-title">Mail</h1><p class="set-lede">How WeMailIt shows and syncs your mail' + (web ? ', for all your accounts on this server.' : ', for all accounts on this computer.') + '</p>' +
+      '<div class="set-sections">' +
+        '<section class="set-card is-new" aria-labelledby="img-h"><div class="set-head"><span class="set-icon on">' + icon('i-image-off') + '</span><div><h2 class="set-title" id="img-h">Remote Images</h2>' +
+          '<p class="set-desc">Pictures that a message loads from the internet are blocked, because loading them tells the sender that you opened it. Press Load Images in a message to see them once.</p></div></div>' +
+          '<div class="set-body"><p class="sub-head">Always Load Images From</p></div>' + rows +
+          '<p class="set-empty">Never used in Junk, and only for messages that prove they come from that address.</p></section>' +
+      '</div></div>';
+    return '<div class="shell settings">' + railHtml(true) +
+      '<header class="topbar"><button type="button" class="btn btn-ghost" data-act="to-mail">' + icon('i-chevron-left', 'sm') + 'Back To Mail</button><span class="tsep" aria-hidden="true"></span><span class="title">Settings</span><span class="spacer"></span>' +
+      '<button type="button" class="account-btn" aria-label="Account: Dana Reyes"><span class="avatar av-1">DR</span></button></header>' +
+      '<div class="set-page"><div class="settings-layout">' + nav + page + '</div></div>' +
+      (st.toast ? '<div class="toast" role="status"><p>' + st.toast + '</p><button type="button" class="link-btn" data-act="undo-remove">Undo</button><button type="button" class="icon-btn" data-act="toast-x" aria-label="Dismiss">' + icon('i-x', 'sm') + '</button></div>' : '') +
+      '</div>';
+  }
+
+  /* ---------- View states ---------- */
+  function newsMsg(img, o) {
+    o = o || {};
+    return { id: o.id || 'm1', av: 'HT', avc: 5, name: 'Harbor Tools', addr: NEWS, when: o.when || 'Today 10:12', to: 'To Dana Reyes', doc: 'news',
+      remote: o.remote === undefined ? 5 : o.remote, removed: o.removed || 0, img: img };
+  }
+  function base(folder, open, msgs, o) {
+    o = o || {};
+    return { screen: 'mail', folder: folder, open: open, msgs: msgs, kind: o.kind || 'web', senders: SENDERS.slice(), toast: null, next: o.next || null };
+  }
+  var THREAD = function (two) {
+    return [
+      { id: 'j-a', av: 'JP', avc: 2, name: 'Juno Park', addr: 'juno.park@parklowe.example', when: 'Mon 11:02', to: 'To Dana Reyes', collapsed: !two, preview: 'Redlines from legal are in section 4. Could you confirm the SLA numbers?', doc: 'sig', remote: 2, img: 'blocked',
+        body: ['Hi Dana,', 'Redlines from legal are in section 4. Could you confirm the SLA numbers before Thursday?', 'Best regards,'] },
+      { id: 'j-b', av: 'DR', avc: 1, name: 'Dana Reyes', when: 'Tue 09:30', to: 'To Juno Park', collapsed: true, preview: 'Confirmed: 99.9% monthly, four-hour response for priority one.', body: ['Confirmed: 99.9% monthly, four-hour response for priority one.'] },
+      { id: 'j-c', av: 'JP', avc: 2, name: 'Juno Park', addr: 'juno.park@parklowe.example', when: 'Today 8:40', to: 'To Dana Reyes', doc: 'sig', remote: 2, img: 'blocked',
+        body: ['Thanks Dana,', 'The SLA numbers are confirmed. The final copy is attached for signature; please send it back by Friday.', 'Best regards,'] }
+    ];
+  };
+  var INIT = {
+    blocked: function (v) {
+      if (v === 'both') return base('inbox', 'n1', [newsMsg('blocked', { removed: 1 })]);
+      if (v === 'embedded') return base('inbox', 'n1', [newsMsg('blocked', { remote: 0, removed: 1 })]);
+      return base('inbox', 'n1', [newsMsg('blocked')]);
+    },
+    loaded: function (v) { return base('inbox', 'n1', [newsMsg(v.phase === 'loading' ? 'loading' : 'loaded')], { kind: v.kind, next: v.phase === 'loading' ? 'loaded' : null }); },
+    always: function (v) {
+      if (v === 'next') return base('inbox', 'n0', [newsMsg('auto', { when: 'Mon 08:00' })]);
+      if (v === 'unverified') return base('inbox', 'n0', [newsMsg('unverified', { when: 'Mon 08:00' })]);
+      return base('inbox', 'n1', [newsMsg('always')]);
+    },
+    settings: function (v) { var s = base('inbox', 'n1', [newsMsg('blocked')], { kind: v.kind }); s.screen = 'settings'; if (v.list === 'empty') s.senders = []; return s; },
+    junk: function (v) {
+      if (v === 'always') return base('junk', 'k5', [{ id: 'm1', av: 'HT', avc: 5, name: 'Harbor Tools', addr: NEWS, when: 'Today 6:30', to: 'To Dana Reyes', doc: 'news', remote: 5, img: 'junk', onList: true }]);
+      return base('junk', 'k2', [{ id: 'm1', av: 'PD', avc: 6, name: 'Parcel Delivery Desk', addr: 'desk@parcel-delivery.example', when: 'Today 7:48', to: 'To Dana Reyes', doc: 'junk', remote: 2, img: 'junk' }]);
+    },
+    thread: function (v) { return base('inbox', 'j1', THREAD(v === 'two')); },
+    failed: function (v) { return base('inbox', 'n1', [newsMsg(v === 'all' ? 'all' : v === 'many' ? 'many' : v === 'busy' ? 'busy' : 'partial', v === 'many' ? { remote: 140 } : {})]); }
+  };
+  var CTL = { blocked: 'remote', loaded: { kind: 'web', phase: 'loaded' }, always: 'just', settings: { kind: 'web', list: 'some' }, junk: 'plain', thread: 'last', failed: 'partial' };
+  var V = {}, timers = {};
+  function reset(v) { clearTimeout(timers[v]); V[v] = INIT[v](CTL[v]); render(v); if (V[v].next) settle(v, null); }
+
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v) {
+    var st = V[v], host = hostOf(v); if (!host) return;
+    if (st.screen === 'settings') { host.innerHTML = settingsHtml(st); return; }
+    host.innerHTML = '<div class="shell">' + railHtml(false) + topbarHtml() +
+      '<div class="workspace">' + foldersHtml(st) + listHtml(st) + readerHtml(st) +
+      '<aside class="sidebar" aria-label="Contact"><button type="button" class="icon-btn" aria-label="Expand Sidebar" title="Expand Sidebar">' + icon('i-panel-right') + '</button></aside></div>' +
+      statusHtml(st) + '</div>';
+  }
+  function msgOf(st, id) { return st.msgs.filter(function (m) { return m.id === id; })[0]; }
+  /* Loading takes a moment in the mockup, then settles on the outcome the view shows */
+  function settle(v, id) {
+    timers[v] = setTimeout(function () {
+      var st = V[v];
+      st.msgs.forEach(function (m) { if (m.img === 'loading' && (!id || m.id === id)) m.img = m.after || st.next || 'loaded'; });
+      render(v);
+    }, 1400);
+  }
+  function load(v, m, after) { m.img = 'loading'; m.after = after; render(v); settle(v, m.id); }
+
+  /* ---------- Events ---------- */
+  var stage = $('#stage');
+  stage.addEventListener('click', function (e) {
+    var r = e.target.closest('[data-reset]'); if (r) { reset(r.getAttribute('data-reset')); return; }
+    var h = e.target.closest('[data-host]'); if (!h) return;
+    var v = h.getAttribute('data-host'), st = V[v];
+    var a = e.target.closest('[data-act]'); if (!a || a.disabled) return;
+    var act = a.getAttribute('data-act'), m = msgOf(st, a.getAttribute('data-m'));
+    switch (act) {
+      case 'load': load(v, m, v === 'failed' ? CTL.failed === 'all' ? 'all' : CTL.failed === 'many' ? 'many' : 'partial' : 'loaded'); return;
+      case 'retry': load(v, m, 'loaded'); return;
+      case 'always':
+        st.msgs.forEach(function (x) { if (x.addr === m.addr && !x.collapsed && x !== m && x.img === 'blocked') load(v, x, 'auto'); });
+        load(v, m, 'always'); return;
+      case 'undo-always': m.img = 'loaded'; render(v); return;
+      case 'stop-always': m.img = 'loaded'; render(v); return;
+      case 'expand': m.collapsed = false; render(v); return;
+      case 'to-settings': st.screen = 'settings'; st.toast = null; render(v); return;
+      case 'to-mail': if (v !== 'settings') { st.screen = 'mail'; render(v); } return;
+      case 'remove': var i = +a.getAttribute('data-i'); st.removed = { i: i, s: st.senders[i] }; st.senders.splice(i, 1);
+        st.toast = 'Removed ' + esc(st.removed.s.addr) + '. Its images are blocked again.'; render(v); return;
+      case 'undo-remove': if (st.removed) st.senders.splice(st.removed.i, 0, st.removed.s); st.toast = null; render(v); return;
+      case 'toast-x': st.toast = null; render(v); return;
+    }
+  });
+  stage.addEventListener('keydown', function (e) {
+    var t = e.target.closest('[data-act="expand"]');
+    if (t && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); t.click(); }
+  });
+
+  /* ---------- Mockup state controls in the notes ---------- */
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-v]'); if (!b) return;
+      var name = g.getAttribute('data-ctl'), key = g.getAttribute('data-key');
+      $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      if (key) CTL[name][key] = b.getAttribute('data-v'); else CTL[name] = b.getAttribute('data-v');
+      reset(name);
+    });
+  });
+
+  /* ---------- View switch ---------- */
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    if (INIT[v]) reset(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'blocked');
+})();
+</script>
+</body>
+</html>

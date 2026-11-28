@@ -1,0 +1,1494 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Vacation Reply Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as filters.html and drafts.html
+   (web/src/styles/tokens.css, WeManageIt "Graphite"). Tokens added for
+   these screens are grouped under "Vacation Reply (new)" at the end;
+   "Mockup-only" ones belong to the review strip, the notes and the drawn
+   phones, not to the product.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars (tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --sidebar-w-collapsed: 36px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 360px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --menu-min-w: 176px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --field-sm: 120px;
+  --z-sticky: 1;
+  --z-menu: 10;
+  --z-dialog: 30;
+
+  /* Desktop accounts (as desktop-accounts.html) */
+  --app-min-w: 800px;
+  --app-min-h: 560px;
+  --settings-nav-w: 184px;
+  --dialog-w: 440px;
+  --dialog-wide-w: 580px;
+  --spin-duration: 900ms;
+
+  /* Filters (as filters.html) */
+  --switch-w: 32px;
+  --switch-h: 18px;
+  --switch-knob: 12px;
+  --size-num-w: 88px;
+  --code-max-h: 300px;
+  --script-max-h: 260px;
+  --toast-w: 460px;
+  --z-toast: 6;
+
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --avatar-touch: 40px;
+  --gutter-touch: 16px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+
+  /* Vacation Reply (new) */
+  --vac-date-w: 184px;                   /* First Day / Last Day fields */
+  --vac-body-min-h: 168px;               /* message text area */
+  --vac-body-touch-min-h: 200px;
+  --vac-preview-max: 560px;              /* "What People Get" card */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-list-w: 330px;
+  --mock-shell-min-w: 980px;
+  --mock-new-mark: var(--color-brand);   /* dashed outline on controls this mockup adds */
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, pre { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, div[tabindex="-1"]:focus { outline: none; }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { height: calc(var(--control-h) - var(--space-3)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+
+/* ---------- Form fields (as filters.html) ---------- */
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field.narrow { max-width: var(--field-max); }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.input, .select, .textarea {
+  width: 100%;
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text);
+}
+.textarea { height: auto; min-height: var(--vac-body-min-h); padding: var(--space-4) var(--space-5); line-height: var(--line-height-body); resize: vertical; }
+.input::placeholder, .textarea::placeholder { color: var(--color-text-faint); }
+.input:focus-visible, .select:focus-visible, .textarea:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); border-radius: var(--radius-sm); }
+.input:disabled, .select:disabled, .textarea:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); border-color: var(--color-border); }
+.input[aria-invalid="true"], .textarea[aria-invalid="true"] { border-color: var(--color-danger); box-shadow: 0 0 0 var(--border-width) var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+.check label { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); overflow-wrap: anywhere; }
+.check .help, .check .error { grid-column: 2; margin-top: var(--space-1); }
+.check input:disabled + label { color: var(--color-text-faint); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+
+/* Callouts (as filters.html) */
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p, .callout p + ul, .callout ul + p { margin-top: var(--space-3); }
+.callout ul { list-style: disc; padding-left: var(--space-8); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+.callout.ok { background: var(--color-success-soft); border-color: var(--color-success-soft); }
+.callout.ok > .icon { color: var(--color-success); }
+.err-sum { margin-bottom: var(--space-7); }
+.err-sum ul { list-style: none; padding-left: var(--space-0); display: grid; gap: var(--space-1); }
+.err-sum .link-btn { color: var(--color-danger); text-decoration: underline; }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as filters.html)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes .btn-secondary { margin-top: var(--space-5); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); }
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); margin-top: var(--space-5); }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   SETTINGS SHELL (as filters.html)
+   ===================================================================== */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--app-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before { content: ""; position: absolute; left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4); width: var(--stripe-width); border-radius: var(--radius-pill); background: var(--color-rail-indicator); }
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: var(--space-0); }
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; container: page / inline-size; }
+.page-inner { max-width: var(--content-max); min-width: 0; }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-6); }
+.page-head > div { flex: 1; min-width: 0; }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+
+.settings-layout { display: grid; grid-template-columns: var(--settings-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.settings-nav { position: sticky; top: var(--space-0); }
+.settings-nav .sub-head { padding: var(--space-0) var(--space-4); }
+.settings-nav ul { display: grid; gap: var(--space-1); }
+.nav-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.nav-item:hover { background: var(--color-surface-hover); }
+.nav-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.nav-item .nav-l { flex: 1; }
+@container page (max-width: 720px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-7); }
+  .settings-nav { position: static; }
+  .settings-nav .sub-head { display: none; }
+  .settings-nav ul { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .settings-nav .nav-item { width: auto; border: var(--border-width) solid var(--color-border); }
+}
+
+.set-card { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-6) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.set-card-head h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.set-card-head .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.set-card-head .spacer { flex: 1; }
+.set-card-body { padding: var(--space-7); display: grid; gap: var(--space-6); }
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); padding: var(--space-10) var(--space-8); }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.empty-icon.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.empty h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.empty p { max-width: var(--field-max); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.empty .acts-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4); margin-top: var(--space-4); }
+
+.acct-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-7); margin-top: var(--space-7); }
+.acct-row .field { flex-direction: row; align-items: center; gap: var(--space-4); }
+.acct-row .select { width: auto; min-width: var(--field-max); max-width: 100%; }
+.save-state { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.save-state .icon { color: var(--color-success); }
+.save-state.busy .icon { color: var(--color-text-muted); }
+.save-state.pending .icon { color: var(--color-warning-text); }
+.save-state.bad, .save-state.bad .icon { color: var(--color-danger); }
+
+/* On/off switch (as filters.html) */
+.switch { position: relative; flex: none; width: var(--switch-w); height: var(--switch-h); border-radius: var(--radius-pill); background: var(--color-border-strong); transition: background var(--transition-fast); }
+.switch::after { content: ""; position: absolute; top: calc((var(--switch-h) - var(--switch-knob)) / 2); left: calc((var(--switch-h) - var(--switch-knob)) / 2); width: var(--switch-knob); height: var(--switch-knob); border-radius: var(--radius-pill); background: var(--color-surface-raised); transition: transform var(--transition-fast); }
+.switch[aria-checked="true"] { background: var(--color-accent); }
+.switch[aria-checked="true"]::after { transform: translateX(calc(var(--switch-w) - var(--switch-h))); }
+.switch:focus-visible { border-radius: var(--radius-pill); }
+.switch:disabled { background: var(--color-border); cursor: not-allowed; }
+
+pre.code, pre.script { font-family: var(--font-mono); font-size: var(--font-size-xs); line-height: var(--line-height-body); padding: var(--space-5) var(--space-6); background: var(--color-surface-sunken); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); overflow: auto; white-space: pre; tab-size: 2; }
+pre.code { max-height: var(--code-max-h); }
+pre.script { max-height: var(--script-max-h); }
+.form-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-2); padding-top: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.form-foot .spacer { flex: 1; }
+
+/* =====================================================================
+   VACATION REPLY (new)
+   ===================================================================== */
+.sw-row { display: flex; align-items: center; gap: var(--space-5); }
+.sw-row .field-l { cursor: pointer; font-size: var(--font-size-md); }
+.vac-when { font-size: var(--font-size-md); }
+.vac-when b { font-weight: var(--font-weight-semibold); }
+.vac-sec { display: grid; gap: var(--space-5); padding-top: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.vac-sec > h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.vac-sec fieldset { border: var(--space-0); margin: var(--space-0); padding: var(--space-0); min-width: 0; display: grid; gap: var(--space-5); }
+.vac-sec legend { padding: var(--space-0); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.date-row { display: flex; flex-wrap: wrap; gap: var(--space-5) var(--space-7); padding-left: calc(var(--icon-sm) + var(--space-4)); }
+.date-row .field { width: var(--vac-date-w); }
+.date-row .field.wide { width: auto; flex-basis: 100%; }
+.days-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.days-row .input { width: var(--size-num-w); }
+.label-row { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-6); }
+.counter { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.counter.over { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
+.addr-list { display: grid; gap: var(--space-4); }
+.addr-list .kind { color: var(--color-text-muted); font-weight: var(--font-weight-regular); }
+.never-list { list-style: disc; padding-left: var(--space-8); }
+details.more > summary { cursor: pointer; color: var(--color-accent-text); font-weight: var(--font-weight-medium); margin-top: var(--space-3); border-radius: var(--radius-xs); }
+details.more[open] > summary { margin-bottom: var(--space-3); }
+details.more table { border-collapse: collapse; width: 100%; font-size: var(--font-size-xs); }
+details.more th, details.more td { text-align: left; vertical-align: top; padding: var(--space-3) var(--space-4); border-top: var(--border-width) solid var(--color-border); line-height: var(--line-height-body); }
+details.more th { font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.preview { max-width: var(--vac-preview-max); padding: var(--msg-card-pad); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); font-size: var(--font-size-sm); }
+.preview dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-5); padding-bottom: var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); }
+.preview dt { color: var(--color-text-muted); }
+.preview dd { overflow-wrap: anywhere; }
+.preview .body { margin-top: var(--space-5); white-space: pre-wrap; overflow-wrap: anywhere; line-height: var(--line-height-body); }
+.ro-block { border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.ro-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding: var(--space-5) var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); }
+.ro-head .nm { font-weight: var(--font-weight-semibold); font-size: var(--font-size-sm); }
+.ro-head .spacer { flex: 1; }
+.ro-body { padding: var(--space-6); display: grid; gap: var(--space-5); }
+.ro-dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3) var(--space-6); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.ro-dl dt { color: var(--color-text-muted); }
+.ro-dl dd { overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* Mail window bar and toast */
+.vac-bar { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-4) var(--space-6); background: var(--color-accent-soft); border-bottom: var(--border-width) solid var(--color-border); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.vac-bar > .icon { color: var(--color-accent-text); }
+.vac-bar .txt { flex: 1; min-width: 0; }
+.vac-bar .txt b { font-weight: var(--font-weight-semibold); }
+.vac-bar .acts { display: flex; align-items: center; gap: var(--space-4); }
+.toast { position: absolute; left: 50%; bottom: calc(var(--statusbar-h) + var(--space-7)); transform: translateX(-50%); z-index: var(--z-toast); width: var(--toast-w); max-width: calc(100% - 2 * var(--space-7)); display: flex; align-items: center; gap: var(--space-5); padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast .txt { flex: 1; }
+.toast > .icon { color: var(--color-success); }
+
+/* =====================================================================
+   MAIL WINDOW (trimmed from filters.html view 3)
+   ===================================================================== */
+.mshell { position: relative; display: grid; height: 100%; min-width: var(--mock-shell-min-w); min-height: var(--app-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top" "rail main" "status status"; overflow: hidden; }
+.search { display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); flex: 0 1 var(--search-w); min-width: 0; font-size: var(--font-size-sm); }
+.workspace { grid-area: main; display: grid; min-height: 0; grid-template-columns: var(--mock-list-w) minmax(0, 1fr) var(--sidebar-w-collapsed); grid-template-rows: auto minmax(0, 1fr); }
+.workspace.nobar { grid-template-rows: minmax(0, 1fr); }
+.list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--row-pad-x) var(--space-4); display: flex; align-items: baseline; gap: var(--space-4); border-bottom: var(--border-width) solid var(--color-border); }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.msg { position: relative; display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5); width: 100%; padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width)); text-align: left; border-bottom: var(--border-width) solid var(--color-divider); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-account-1); }
+.msg[aria-selected="true"] { background: var(--color-surface-selected); }
+.msg .avatar { grid-row: 1 / span 3; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.msg .subject, .msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+.msg .snippet { color: var(--color-text-muted); }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.reader { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-6); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-7); }
+.mail { padding: var(--msg-card-pad); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); }
+.mail-head .who { flex: 1; min-width: 0; }
+.mail-head .name { font-weight: var(--font-weight-semibold); }
+.mail-head .addr { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); line-height: var(--line-height-body); }
+.sidebar { grid-row: 2; grid-column: 3; background: var(--color-surface); border-left: var(--border-width) solid var(--color-border); }
+.workspace.nobar .sidebar { grid-row: 1; }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.statusbar .ok { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); display: inline-block; margin-right: var(--space-3); }
+.statusbar .spacer { flex: 1; }
+.statusbar .vac { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); }
+
+/* =====================================================================
+   PHONE (pieces as drafts.html view 8)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); background: var(--color-bg-chrome); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.tap:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: var(--space-0); padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); overflow: hidden; white-space: nowrap; margin-top: var(--space-1); }
+.ab-title .sub .icon { color: var(--color-success); }
+.ab-title .sub.bad, .ab-title .sub.bad .icon { color: var(--color-danger); }
+.btn-touch.link { color: var(--color-accent-text); }
+.ph-body { display: grid; gap: var(--space-7); padding: var(--gutter-touch); }
+.ph-body .input, .ph-body .textarea { font-size: var(--font-size-touch-input); }
+.ph-body .input { height: var(--touch-min); }
+.ph-body .textarea { min-height: var(--vac-body-touch-min-h); }
+.ph-body .field > label, .ph-body .field-l, .ph-body .check label, .ph-body .days-row { font-size: var(--font-size-touch-sm); }
+.ph-body .help, .ph-body .callout, .ph-body .counter { font-size: var(--font-size-touch-xs); }
+.ph-body .date-row { padding-left: var(--space-0); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-5); }
+.ph-body .date-row .field { width: auto; }
+.ph-body .date-row .field.wide { grid-column: 1 / -1; }
+.ph-body .sw-row { min-height: var(--touch-min); justify-content: space-between; }
+.ph-body .vac-sec > h3 { font-size: var(--font-size-touch-md); }
+.ph-body .check input { width: var(--icon-lg); height: var(--icon-lg); margin-top: var(--space-0); }
+.ph-foot { flex: none; padding: var(--space-5) var(--gutter-touch); background: var(--color-surface); border-top: var(--border-width) solid var(--color-divider); }
+.prow { width: 100%; display: grid; grid-template-columns: var(--avatar-touch) minmax(0, 1fr) auto; column-gap: var(--space-6); align-items: center; min-height: calc(var(--touch-min) + var(--space-8)); padding: var(--space-4) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); background: var(--color-surface); text-align: left; }
+.prow .avatar { width: var(--avatar-touch); height: var(--avatar-touch); }
+.prow .main { min-width: var(--space-0); display: grid; gap: var(--space-1); }
+.prow .nm { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .sub { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .time { align-self: start; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.ph-bar { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-5); padding: var(--space-5) var(--gutter-touch); background: var(--color-accent-soft); border-bottom: var(--border-width) solid var(--color-border); font-size: var(--font-size-touch-xs); line-height: var(--line-height-body); }
+.ph-bar > .icon { color: var(--color-accent-text); margin-top: var(--space-1); }
+.ph-bar b { font-size: var(--font-size-touch-sm); font-weight: var(--font-weight-semibold); }
+.ph-bar .acts { grid-column: 2; display: flex; gap: var(--space-4); margin-top: var(--space-2); }
+
+/* =====================================================================
+   REFERENCE PAGE (last view)
+   ===================================================================== */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref-block > p { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); margin-bottom: var(--space-4); }
+.ref .decisions li { font-size: var(--font-size-sm); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+.ref-t .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.tbl-wrap { overflow-x: auto; }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1c0-3.8-3.8-6.9-8.5-6.9z"/></symbol>
+    <symbol id="i-filter" viewBox="0 0 24 24"><path d="M4 5.5h16l-6 7.5v5.5l-4 1.5v-7z"/></symbol>
+    <symbol id="i-away" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8.5 7.5-5 4.5 5 4.5M15.5 7.5l5 4.5-5 4.5M13.5 5l-3 14"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-shield"viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="main" aria-pressed="true">1 Vacation Reply</button>
+    <button type="button" data-view="summary" aria-pressed="false">2 While It Is On</button>
+    <button type="button" data-view="server" aria-pressed="false">3 Server Cases</button>
+    <button type="button" data-view="valid" aria-pressed="false">4 Checks Before Saving</button>
+    <button type="button" data-view="phone" aria-pressed="false">5 Phone</button>
+    <button type="button" data-view="decisions" aria-pressed="false">6 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent to a mail server; all names are fictional. "Today" is Friday 27 November 2026.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Vacation Reply ===================== -->
+  <section class="view fill" data-view="main" aria-label="Vacation Reply Settings">
+    <div class="view-main" data-host="main"></div>
+    <aside class="notes" aria-labelledby="n-mn-h">
+      <h2 class="notes-h" id="n-mn-h">About This View</h2>
+      <p class="notes-p">Settings → Vacation Reply in the desktop app, for the work account. It replaces the "Later" page in filters.html. The web client gets the same page in its Settings, for the mailbox you signed in with. Everything on the page is new, so only the page's own controls carry the dashed outline.</p>
+      <p class="notes-p">The controls work: the switch, the dates, the text (the counter, the "when" line and What People Get follow), Save and Discard Changes. Save checks the form first (view 4).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-mn">Saved On The Server</span>
+          <div class="segmented" role="group" aria-labelledby="c-mn" data-ctl="main">
+            <button type="button" data-v="off" aria-pressed="true">Off (Default)</button>
+            <button type="button" data-v="later" aria-pressed="false">On, Starts Later</button>
+            <button type="button" data-v="now" aria-pressed="false">On, Sending Now</button>
+            <button type="button" data-v="nodates" aria-pressed="false">On, No Dates</button>
+            <button type="button" data-v="ended" aria-pressed="false">On, Ended</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Where it lives.</b> On the mail server, in WeMailIt's own section of the <code>wemailit</code> filter script, beside the filters (docs/filters.md). The server sends the replies, so they go out while WeMailIt is closed. Saving keeps the version before as <code>wemailit-previous</code>, as for filters.</li>
+          <li><b>One Save.</b> The switch, dates and text are saved together with Save. Nothing is sent to the server while you type. Leaving with unsaved changes asks, as the rule editor does.</li>
+          <li><b>Off keeps everything.</b> Turning it off keeps the subject, text, dates and addresses on the server, switched off, ready for next time. Nothing is deleted.</li>
+          <li><b>The "when" line</b> under the switch always says in words whether replies are going out now, when they start and when they stop, in your time zone. It is text, not only a colour.</li>
+          <li><b>Dates are whole days</b>: from the start of the first day to the end of the last day. Both are optional; without them it runs until you turn it off.</li>
+          <li><b>Each sender gets one reply</b> every N days (1 to 30, 7 by default), however many messages they send. The mail server keeps that list.</li>
+          <li><b>Never to lists or machines.</b> The box under Who Gets A Reply says what is never answered, and Details names which rules are the mail server's and which WeMailIt adds.</li>
+          <li><b>Accessibility.</b> Tab order follows the page top to bottom; the switch is a real switch (Space toggles it); every field has a visible label; errors are text with an icon, linked from a summary.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 6: <b>1</b> saving and Off, <b>2</b> plain text, <b>3</b> length limits, <b>4</b> days, <b>5</b> subject, <b>6</b> addresses, <b>7</b> time zone, <b>10</b> lists and automatic mail, <b>11</b> place in the script.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="main">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. While it is on ===================== -->
+  <section class="view fill" data-view="summary" aria-label="While Vacation Reply Is On" hidden>
+    <div class="view-main" data-host="summary"></div>
+    <aside class="notes" aria-labelledby="n-sm-h">
+      <h2 class="notes-h" id="n-sm-h">About This View</h2>
+      <p class="notes-p">The mail window while a vacation reply is switched on for the account shown. A quiet one-line bar sits above the message list; the status bar and the Settings menu say so too. Turn Off and Edit work in the mockup.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-sm">Vacation Reply</span>
+          <div class="segmented" role="group" aria-labelledby="c-sm" data-ctl="summary">
+            <button type="button" data-v="now" aria-pressed="true">Sending Now</button>
+            <button type="button" data-v="later" aria-pressed="false">Starts Later</button>
+            <button type="button" data-v="ended" aria-pressed="false">Ended</button>
+            <button type="button" data-v="off" aria-pressed="false">Just Turned Off</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>The bar</b> shows for the account whose mail is shown, from the moment it is saved on until it is turned off. Before the first day it says when it starts; after the last day it says it has ended and nothing is sent. It cannot be closed while replies go out: forgetting it is on is the common mistake.</li>
+          <li><b>Turn Off</b> saves at once, without a question: it is easy to undo and keeps the text. A note offers Undo for 10 seconds, as other Undo notes in WeMailIt.</li>
+          <li><b>Edit</b> opens Settings → Vacation Reply for that account.</li>
+          <li><b>Status bar</b> on the right: "Vacation Reply On". With several accounts on, "Vacation Reply On For 2 Accounts".</li>
+          <li><b>Settings menu</b>: Vacation Reply shows a tag "On" (text, not only colour). The Later tag from filters.html goes away.</li>
+          <li><b>Where the facts come from.</b> WeMailIt reads the script when the mail window opens and when Settings saves; a change made in SOGo is seen at the next read.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 6: <b>12</b> where the summary shows, <b>13</b> after the last day, <b>1</b> Turn Off keeping the text.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="summary">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Server cases ===================== -->
+  <section class="view fill" data-view="server" aria-label="Server Cases" hidden>
+    <div class="view-main" data-host="server"></div>
+    <aside class="notes" aria-labelledby="n-sv-h">
+      <h2 class="notes-h" id="n-sv-h">About This View</h2>
+      <p class="notes-p">What the page shows when the mail server cannot do everything, when another program made the active script, when a save is refused, and when the person signed in by single sign-on. The wording follows docs/filters.md ("When Filters Are Not Available").</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-sv">Case</span>
+          <div class="segmented" role="group" aria-labelledby="c-sv" data-ctl="server">
+            <button type="button" data-v="novac" aria-pressed="true">No Vacation Feature</button>
+            <button type="button" data-v="nodate" aria-pressed="false">No Date Features</button>
+            <button type="button" data-v="elsewhere" aria-pressed="false">Made Elsewhere</button>
+            <button type="button" data-v="refused" aria-pressed="false">Save Refused</button>
+            <button type="button" data-v="changed" aria-pressed="false">Changed Elsewhere</button>
+            <button type="button" data-v="sso" aria-pressed="false">Single Sign-On</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>No "vacation" extension</b> (RFC 5230): the page says the server cannot send vacation replies; nothing else on the page is offered. Mail and filters are not affected.</li>
+          <li><b>No "date" or "relational" extension</b> (RFC 5260, RFC 5231): both are needed to compare today's date. Without them the dates are greyed with the reason, and the reply runs from Save until Turn Off. The page says to turn it off on return, and the bar in the mail window reminds.</li>
+          <li><b>Made elsewhere</b>: the active script is not WeMailIt's (for example SOGo's). As for filters, it is shown read-only. If it holds a vacation reply, WeMailIt shows what it can read of it and says to change it where it was made. WeMailIt never replaces, edits or switches off another program's script.</li>
+          <li><b>Save refused</b>: nothing was changed on the server; the page says what is still running ("Replies are still off, as before"). WeMailIt shows its own explanation, never the server's text (as filters).</li>
+          <li><b>Changed elsewhere</b>: the script changed since the page was loaded; nothing is saved; Load The New Version reads it again and keeps what you typed in the form.</li>
+          <li><b>Single sign-on</b>: the filter service needs the mail password, which a single sign-on session does not have, so the page explains and offers Mailbox Login. The web client's sign-in for filters is the same.</li>
+          <li><b>Could not reach</b> and <b>refused the sign-in for filters</b> use the filters pages as they are (not drawn again here).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 6: <b>8</b> without the date features, <b>14</b> a vacation reply set elsewhere, <b>9</b> asking for the mail password.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="server">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Checks before saving ===================== -->
+  <section class="view fill" data-view="valid" aria-label="Checks Before Saving" hidden>
+    <div class="view-main" data-host="valid"></div>
+    <aside class="notes" aria-labelledby="n-vl-h">
+      <h2 class="notes-h" id="n-vl-h">About This View</h2>
+      <p class="notes-p">The page after Save was pressed with problems. Fix a field and its error goes away; Save again to check the rest.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-vl">Problem</span>
+          <div class="segmented" role="group" aria-labelledby="c-vl" data-ctl="valid">
+            <button type="button" data-v="empty" aria-pressed="true">Empty Message</button>
+            <button type="button" data-v="dates" aria-pressed="false">End Before Start</button>
+            <button type="button" data-v="long" aria-pressed="false">Too Long</button>
+            <button type="button" data-v="many" aria-pressed="false">Several At Once</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>When it checks:</b> on Save, then live as each field is fixed. Nothing is checked while you first type, so the page does not shout at a half-written text.</li>
+          <li><b>The summary</b> at the top names each problem and links to its field; focus moves to the summary. Each field is marked (red edge, icon and text) and points to its message.</li>
+          <li><b>Checks:</b> a subject and a message when it is on (an empty one is never sent); subject up to 150 characters, message up to 4,000; days a whole number from 1 to 30; when dates are used, both days chosen, the last day on or after the first, and the last day not already past; at least one address.</li>
+          <li><b>Counter</b> under the message: "182 Of 4,000 Characters", becoming "4,312 Of 4,000 Characters, 312 Too Many" in text, not only in red.</li>
+          <li><b>Off is never blocked</b> by these checks except the length limits: a half-written text can be kept while it is off.</li>
+          <li><b>The server checks again</b> (the ManageSieve CHECKSCRIPT step, as filters); if it refuses, view 3 Save Refused.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 6: <b>3</b> length limits, <b>4</b> days.</p>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="valid">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Phone ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone Layout" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">The web client on a phone, on the frame of phone-layout.html. Drawings only.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>One column</b>: the switch and "when" line first, then dates, message, who gets a reply. Save stays at the bottom of the screen; Discard Changes is in the app bar's back question.</li>
+          <li><b>Dates</b> use the phone's own date picker (an <code>&lt;input type="date"&gt;</code>), two side by side.</li>
+          <li><b>Text fields</b> use 16 px text so the phone does not zoom in; touch targets are at least 44 px.</li>
+          <li><b>The bar</b> sits under the Inbox app bar, two lines, with Turn Off and Edit.</li>
+          <li><b>Back</b> with unsaved changes asks Save or Discard as a bottom sheet (as drafts.html), Save first.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">No decisions of its own; it follows view 1 and view 2.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Decisions</h1>
+        <p class="lede">Each decision has the choice, the options and a recommendation with a one-line reason. Approve by number ("all as recommended", or "all except 9: ask for the password"). Items marked Security affect what a stolen session or a stranger could do.</p>
+
+        <div class="ref-block">
+          <ol class="decisions">
+            <li><b>When changes are saved, and what Off does.</b><span class="opts">Options: one Save for the whole page, switch included, and Off keeps everything on the server, switched off; the switch saves at once and the text with Save; or Off removes the vacation reply from the script.</span><span class="rec">One Save; Off keeps the text, dates and addresses in WeMailIt's section, switched off. A half-written reply is never sent, and nothing is ever deleted. Turn Off in the mail window bar is the one action that saves at once.</span></li>
+            <li><b>Plain text or HTML.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: plain text only; HTML with a small editor (Sieve's <code>:mime</code>); or both.</span><span class="rec">Plain text only. Nothing in a reply can carry script, tracking pictures or hidden links, every mail program shows it the same, and the server's checks stay simple.</span></li>
+            <li><b>Length limits.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: subject 150 and message 4,000 characters; subject 255 and message 10,000; or only the server's script size limit.</span><span class="rec">150 and 4,000. A vacation reply is a few lines; the limit keeps the script small and makes the account a poor tool for sending long spam to everyone who writes.</span></li>
+            <li><b>Smallest and largest "once every N days".</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: 1 to 30 days, 7 by default; also hours or seconds (the "vacation-seconds" extension); or 1 to 365.</span><span class="rec">1 to 30, default 7. At most one reply a day to the same sender, so two automatic replies can never bounce back and forth quickly; RFC 5230 suggests 7.</span><span class="unsure">Unsure: the mail server may have its own minimum or maximum (Dovecot's <code>sieve_vacation_min_period</code>, <code>sieve_vacation_max_period</code>) that it applies silently; Mailcow's values not checked.</span></li>
+            <li><b>Whether the reply quotes the incoming subject.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: always the subject you write (default "Away Until 4 January", made from the last day); "Re: " plus the incoming subject (Sieve variables); or no subject, so the server writes "Auto: " plus the incoming subject.</span><span class="rec">Always the subject you write, and WeMailIt always sends one. A reply never repeats text a stranger chose, so the account cannot be used to bounce spam or phishing subjects back from your address.</span></li>
+            <li><b>Which addresses it answers for.</b><span class="opts">Options: every address of the account WeMailIt knows, ticked, the main one always on; the main address only; or any address typed in.</span><span class="rec">Every known address ticked, the main one fixed, no typed addresses. The server only answers mail sent to an address it knows is yours, so an alias must be named (<code>:addresses</code>); a typed address could make the server answer for someone else's.</span><span class="unsure">Unsure: where WeMailIt learns the aliases. The account's sending identities (From addresses) are known; whether Mailcow lets a mailbox user list its aliases was not checked.</span></li>
+            <li><b>Time zone used for the dates.</b><span class="opts">Options: your time zone (shown on the page), whole days, each day boundary written with the offset that applies on that day; the mail server's own time zone; or UTC.</span><span class="rec">Your time zone, shown by name, whole days. "21 December" then means what you think it means even if the server is elsewhere; Sieve's <code>:zone</code> takes a fixed offset, so the first and last day each get their own offset (summer time is handled).</span><span class="unsure">Unsure: in the web client the time zone comes from the browser; whether a setting is needed for people who travel is open.</span></li>
+            <li><b>Without the "date" and "relational" features.</b><span class="opts">Options: dates greyed with the reason, reply runs from Save until Turn Off; WeMailIt switches it on and off at the dates itself (the desktop app or the web server); or hide Vacation Reply.</span><span class="rec">Greyed, with the reason. Anything WeMailIt schedules itself fails quietly when the computer is off or the server is down, and a reply that does not stop is worse than one that never starts.</span></li>
+            <li><b>Ask for the mail password before turning it on.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: no password, plus an audit log entry in the web client; ask for the password each time it is turned on or its text changes (web client); or ask in both apps.</span><span class="rec">No password in this round, with the audit log (<code>mail.vacation_on</code>, <code>mail.vacation_off</code>, <code>mail.vacation_changed</code>: account and dates, never the text) and the bar in the mail window. It matches Forward To in filters; add the password question for both together if wanted.</span><span class="unsure">The risk: a stolen web session could set a reply with a phishing link that the server then sends from your address to everyone who writes. The bar and the log make it visible; the password would prevent it.</span></li>
+            <li><b>Mailing lists and automatic senders.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the mail server's own rules only; the server's rules plus WeMailIt's extra tests in the script; or those plus a list of addresses never to answer, which you edit.</span><span class="rec">Server rules plus WeMailIt's tests: no reply when the message has a List-Id or List-Unsubscribe header, an Auto-Submitted header other than "no", Precedence bulk, list or junk, is marked as spam, or comes from a no-reply or mailer-daemon address. An editable list later if asked for.</span><span class="unsure">Unsure: exactly which of these Dovecot already skips (RFC 5230 requires Auto-Submitted and the mailer-daemon checks; Dovecot is documented to skip list mail too) and the spam header name Mailcow's Rspamd adds. Writing them twice does no harm.</span></li>
+            <li><b>Where the vacation reply sits among the filters.</b><span class="opts">Options: first in WeMailIt's section, so every message is considered even when a filter moves it or stops other rules; after the filters, so a rule with Stop prevents a reply; or a choice per rule.</span><span class="rec">First. People expect everyone who writes to get one answer, whatever folder their message lands in; spam is still skipped (decision 10).</span></li>
+            <li><b>Where the "it is on" summary shows.</b><span class="opts">Options: a one-line bar above the message list for that account, a status bar line and an "On" tag in Settings; an "On" badge on the account picture only; or a notice that can be closed.</span><span class="rec">The bar, the status line and the tag; the bar cannot be closed while it is on. Forgetting to turn it off is the most common mistake, and a tag alone is easy to miss.</span></li>
+            <li><b>After the last day.</b><span class="opts">Options: it stays saved as on, shown as Ended (nothing is sent) with Turn Off; WeMailIt turns it off on the server by itself the next time it opens; or ask on the next visit.</span><span class="rec">Show Ended with Turn Off. The server already stops replying at the end of the last day, and writing to the server without being asked would surprise people (and fails when the app is closed).</span></li>
+            <li><b>A vacation reply set elsewhere (for example in SOGo).</b><span class="opts">Options: read-only, showing what WeMailIt can read of it, change it where it was made; a Take Over button that replaces the other program's script; or ignore it.</span><span class="rec">Read-only, as filters do today. WeMailIt never replaces another program's script, and two places each turning a reply on would surprise people.</span><span class="unsure">Unsure: SOGo's exact script layout was not checked, so reading its subject and dates is a best guess; when WeMailIt cannot read it, the page says "A Vacation Reply May Be Set Here" and shows the script text.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>No Mailcow or Dovecot server was available; nothing here was tried against one. Server behaviour named here is what I expect from RFC 5230, RFC 5260 and Dovecot's Pigeonhole documentation.</li>
+            <li>Whether Mailcow's Dovecot lists "vacation", "date" and "relational" in its ManageSieve capabilities (very likely for all three).</li>
+            <li>Mailcow's values for the vacation minimum and maximum period, and whether replies are sent from the address the mail was sent to (Dovecot's <code>sieve_vacation_send_from_recipient</code>).</li>
+            <li>The spam header Mailcow adds (I expect Rspamd's <code>X-Spam-Flag: YES</code> or <code>X-Spam: Yes</code>), and whether Mailcow moves spam to Junk before or after personal scripts run.</li>
+            <li>How SOGo writes its vacation reply into its script, and whether Mailcow's own admin page can set one too.</li>
+          </ul>
+        </div>
+
+        <div class="ref-block">
+          <h2>What It Takes To Build</h2>
+          <p>Rough sizes: S is a few days, M about a week or two. It reuses the filters engine (ManageSieve client, WeMailIt's section, safe save, read-only display).</p>
+          <div class="tbl-wrap">
+          <table class="ref-t">
+            <thead><tr><th scope="col">Part</th><th scope="col">What</th><th scope="col">Size</th></tr></thead>
+            <tbody>
+              <tr><td>Vacation In The Script</td><td>Write and read back the vacation block in WeMailIt's section (on or off, dates, subject, text, days, addresses), with the list and spam tests and the date tests with their offsets; quoting of the text.<span class="why">Same writer and reader as the filter rules.</span></td><td>S</td></tr>
+              <tr><td>Capabilities And States</td><td>Read "vacation", "date", "relational"; the greyed dates; reading a vacation reply in a script made elsewhere, where it can.</td><td>S</td></tr>
+              <tr><td>Settings Page</td><td>View 1 and 4 in <code>web/</code>, shared by the desktop app and the web client; the summary in the mail window, status bar and Settings menu; the phone layout.</td><td>M</td></tr>
+              <tr><td>Web Client Audit Log</td><td>The three events of decision 9.</td><td>S</td></tr>
+              <tr><td>Tests</td><td>The script writer (dates, offsets, quoting), read-back, and the fake ManageSieve server already used for filters.</td><td>S</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>Nothing is deleted: Off keeps the text; WeMailIt never removes or replaces a script.</li>
+          <li>No secrets on any screen: no password field, no server error text.</li>
+          <li>Replies never go to mailing lists or automatic senders (decision 10).</li>
+          <li>Title Case for titles and buttons; meaning is never carried by colour alone.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var HOST = 'mail.example.com';
+  var TODAY = '2026-11-27';
+  var TZ = 'Europe/Berlin';
+  var ACCTS = [
+    { id: 'work', email: 'dana.reyes@example.com', label: 'Work' },
+    { id: 'home', email: 'dana@example.net', label: 'Personal' }
+  ];
+  var ADDRS = [
+    { a: 'dana.reyes@example.com', kind: 'Main Address', fixed: true },
+    { a: 'd.reyes@example.com', kind: 'Alias' },
+    { a: 'harbor-team@example.com', kind: 'Shared Alias' }
+  ];
+  var BODY = 'Thank you for your message. I am away from Monday 21 December and back on Monday 4 January, with no access to email.\n\nFor anything urgent, please write to Sam Ortiz at sam.ortiz@example.com.\n\nDana Reyes';
+  var LIMIT_SUBJ = 150, LIMIT_BODY = 4000, MIN_DAYS = 1, MAX_DAYS = 30;
+
+  /* ---------- Dates ---------- */
+  var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  function d(s) { var p = String(s).split('-'); return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2])); }
+  function longDate(s, noYear) { if (!s) return ''; var x = d(s); return DAYS[x.getUTCDay()] + ' ' + x.getUTCDate() + ' ' + MONTHS[x.getUTCMonth()] + (noYear ? '' : ' ' + x.getUTCFullYear()); }
+  function shortDate(s) { var x = d(s); return x.getUTCDate() + ' ' + MONTHS[x.getUTCMonth()]; }
+  /* Berlin offset on a date: +0200 from the last Sunday in March to the last Sunday in October. */
+  function offset(s) {
+    var x = d(s), y = x.getUTCFullYear();
+    function lastSun(m) { var t = new Date(Date.UTC(y, m + 1, 0)); t.setUTCDate(t.getUTCDate() - t.getUTCDay()); return t; }
+    return (x >= lastSun(2) && x < lastSun(9)) ? '+0200' : '+0100';
+  }
+  function num(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+
+  /* =====================================================================
+     STATE
+     ===================================================================== */
+  function base(key) {
+    return { key: key, acct: 'work', on: false, savedOn: false, useDates: true, start: '2026-12-21', end: '2027-01-03',
+      subject: 'Away Until 4 January', body: BODY, days: '7', addrs: { 'dana.reyes@example.com': true, 'd.reyes@example.com': true, 'harbor-team@example.com': true },
+      tried: false, save: 'saved', dirty: false, noDates: false, serverError: null, showCode: false, today: TODAY };
+  }
+  function mainState(v) {
+    var s = base('mn');
+    if (v === 'off') { s.on = false; }
+    if (v === 'later') { s.on = true; }
+    if (v === 'now') { s.on = true; s.today = '2026-12-28'; }
+    if (v === 'nodates') { s.on = true; s.useDates = false; }
+    if (v === 'ended') { s.on = true; s.today = '2027-01-05'; }
+    s.savedOn = s.on;
+    return s;
+  }
+
+  /* ---------- Validation ---------- */
+  function validate(s) {
+    var e = {}, subjLen = s.subject.length, bodyLen = s.body.length;
+    if (s.on && !s.subject.trim()) e.subject = 'Write a subject for the reply.';
+    else if (subjLen > LIMIT_SUBJ) e.subject = 'The subject is ' + num(subjLen) + ' characters. Keep it to ' + LIMIT_SUBJ + ' or fewer.';
+    if (s.on && !s.body.trim()) e.body = 'Write the message people get. An empty reply is never sent.';
+    else if (bodyLen > LIMIT_BODY) e.body = 'The message is ' + num(bodyLen) + ' characters. Keep it to ' + num(LIMIT_BODY) + ' or fewer (' + num(bodyLen - LIMIT_BODY) + ' too many).';
+    var n = Number(s.days);
+    if (!/^\d+$/.test(String(s.days).trim()) || n < MIN_DAYS || n > MAX_DAYS) e.days = 'Choose a whole number of days from ' + MIN_DAYS + ' to ' + MAX_DAYS + '.';
+    if (s.useDates && !s.noDates && s.on) {
+      if (!s.start) e.start = 'Choose the first day, or untick Only Between These Dates.';
+      if (!s.end) e.end = 'Choose the last day, or untick Only Between These Dates.';
+      else if (s.start && s.end < s.start) e.end = 'The last day is before the first day. Choose ' + longDate(s.start) + ' or later.';
+      else if (s.end < s.today) e.end = 'The last day, ' + longDate(s.end) + ', has already passed. Choose a later day.';
+    }
+    if (!ADDRS.some(function (x) { return s.addrs[x.a]; })) e.addr = 'Choose at least one address.';
+    return e;
+  }
+  var ERR_ORDER = [['subject', 'Subject'], ['body', 'Message'], ['start', 'First Day'], ['end', 'Last Day'], ['days', 'Reply At Most Once Every'], ['addr', 'Answer Mail Sent To']];
+
+  /* ---------- The "when" line ---------- */
+  function when(s) {
+    var on = s.on, dates = s.useDates && !s.noDates && s.start && s.end && s.end >= s.start;
+    if (!on) return { cls: '', ic: 'i-info', tag: 'Off', html: '<b>Off.</b> No vacation replies are sent. ' + (s.body.trim() ? 'Your text below is kept for next time.' : '') };
+    if (!dates) return { cls: 'ok', ic: 'i-check-circle', tag: 'On', html: (s.savedOn && !s.dirty ? '<b>Replies are being sent now, until you turn this off.</b>' : '<b>Replies are sent from when you save until you turn this off.</b>') + ' No end date is set' + (s.noDates ? ' (this mail server cannot check dates).' : '.') + ' Remember to turn it off when you are back.' };
+    if (s.today < s.start) return { cls: 'ok', ic: 'i-check-circle', tag: 'On, Starts ' + shortDate(s.start), html: '<b>Replies start on ' + longDate(s.start) + '</b> and stop at the end of <b>' + longDate(s.end) + '</b>. Nothing is sent before then.' };
+    if (s.today > s.end) return { cls: 'warn', ic: 'i-alert', tag: 'Ended', html: '<b>Ended on ' + longDate(s.end) + '.</b> No replies are sent now. Turn it off, or choose new dates.' };
+    return { cls: 'ok', ic: 'i-check-circle', tag: 'On, Sending Now', html: '<b>Replies are being sent now</b>, until the end of <b>' + longDate(s.end) + '</b>.' };
+  }
+
+  /* ---------- Sieve code shown under "Show Sieve Code" ---------- */
+  function sq(t) { return '"' + String(t).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'; }
+  function sieveFor(s) {
+    var addrs = ADDRS.filter(function (x) { return !x.fixed && s.addrs[x.a]; }).map(function (x) { return sq(x.a); });
+    var dates = s.useDates && !s.noDates && s.start && s.end;
+    var tests = [];
+    if (!s.on) tests.push('false');
+    if (dates && s.on) {
+      tests.push('currentdate :zone ' + sq(offset(s.start)) + ' :value "ge" "date" ' + sq(s.start));
+      tests.push('currentdate :zone ' + sq(offset(s.end)) + ' :value "le" "date" ' + sq(s.end));
+    }
+    tests.push('not exists ["list-id", "list-unsubscribe"]');
+    tests.push('not header :comparator "i;ascii-casemap" :is "precedence" ["bulk", "list", "junk"]');
+    tests.push('not allof (exists "auto-submitted", not header :is "auto-submitted" "no")');
+    tests.push('not header :is "x-spam-flag" "YES"');
+    tests.push('not address :localpart :matches "from" ["no-reply", "noreply", "mailer-daemon"]');
+    var req = ['vacation'].concat(dates ? ['date', 'relational'] : []);
+    var body = s.body.length > 220 ? s.body.slice(0, 220) + '…' : s.body;
+    return 'require ' + JSON.stringify(req).replace(/,/g, ', ') + ';\n\n' +
+      '# WeMailIt: vacation {"on": ' + s.on + ', "days": ' + (Number(s.days) || 7) + '}\n' +
+      (s.on ? '' : '# Switched off: "false" never matches; the text is kept for next time.\n') +
+      'if allof (' + tests.join(',\n          ') + ') {\n' +
+      '  vacation :days ' + (Number(s.days) || 7) + '\n' +
+      '    :subject ' + sq(s.subject) + '\n' +
+      (addrs.length ? '    :addresses [' + addrs.join(', ') + ']\n' : '') +
+      '    ' + sq(body) + ';\n}\n\n# WeMailIt: filter rules follow';
+  }
+
+  /* =====================================================================
+     SHARED PIECES
+     ===================================================================== */
+  function railHtml(settings) {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']];
+    return '<aside class="rail" aria-label="Modules">' +
+      '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m, i) { return '<li><button type="button" class="rail-btn"' + (!settings && i === 0 ? ' aria-current="page"' : '') + ' aria-label="' + m[0] + '" title="' + m[0] + '" data-act="noop">' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div>' +
+      '<button type="button" class="rail-btn"' + (settings ? ' aria-current="page"' : '') + ' aria-label="Settings" title="Settings" data-act="noop">' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+  function navHtml(tag) {
+    function item(k, ic, label, extra, cls) {
+      return '<li><button type="button" class="nav-item' + (cls || '') + '" data-act="noop"' + (k === 'vacation' ? ' aria-current="page"' : '') + '>' + icon(ic, 'sm') + '<span class="nav-l">' + label + '</span>' + (extra || '') + '</button></li>';
+    }
+    return '<nav class="settings-nav" aria-label="Settings"><p class="sub-head">Settings</p><ul>' +
+      item('accounts', 'i-mail', 'Accounts') +
+      item('filters', 'i-filter', 'Filters') +
+      item('vacation', 'i-away', 'Vacation Reply', tag ? '<span class="tag tag-on">' + tag + '</span>' : '', ' is-new') +
+      item('appearance', 'i-palette', 'Appearance') +
+      '</ul></nav>';
+  }
+  function settingsShell(content, navTag) {
+    return '<div class="shell">' + railHtml(true) +
+      '<header class="topbar"><button type="button" class="btn btn-ghost" data-act="noop">' + icon('i-chevron-left', 'sm') + 'Back To Mail</button>' +
+        '<span class="sep" aria-hidden="true"></span><span class="title">Settings</span><span class="spacer"></span>' +
+        '<button type="button" class="account-btn" aria-label="Account: Dana Reyes" title="Dana Reyes" data-act="noop"><span class="avatar av-1">DR</span></button></header>' +
+      '<div class="page"><div class="settings-layout">' + navHtml(navTag) +
+        '<div class="page-inner">' + content + '</div></div>' +
+        '<div class="visually-hidden" role="status" aria-live="polite" data-live></div></div></div>';
+  }
+  function saveLine(s) {
+    if (s.save === 'saving') return '<span class="save-state busy" role="status">' + icon('i-loader', 'sm spin') + 'Saving To ' + HOST + '…</span>';
+    if (s.save === 'bad') return '<span class="save-state bad" role="status">' + icon('i-alert', 'sm') + 'Not Saved</span>';
+    if (s.save === 'none') return '';
+    if (s.dirty) return '<span class="save-state pending" role="status">' + icon('i-pen', 'sm') + 'Changes Not Saved Yet</span>';
+    return '<span class="save-state" role="status">' + icon('i-check-circle', 'sm') + 'Saved On ' + HOST + '</span>';
+  }
+  function pageHead(s) {
+    return '<p class="crumbs">Settings</p>' +
+      '<div class="page-head"><div><h1 class="page-title" tabindex="-1">Vacation Reply</h1>' +
+      '<p class="lede">An automatic answer to people who write while you are away. Your mail server sends it, so it keeps working when WeMailIt is closed.</p></div></div>' +
+      '<div class="acct-row"><div class="field"><label for="acct-' + s.key + '">Account</label>' +
+      '<select class="select is-new" id="acct-' + s.key + '" data-f="acct">' +
+      ACCTS.map(function (x) { return '<option value="' + x.id + '"' + (x.id === s.acct ? ' selected' : '') + '>' + esc(x.email) + ' (' + x.label + ')</option>'; }).join('') +
+      '</select></div>' + (s ? saveLine(s) : '') + '</div>';
+  }
+  function errText(id, msg) { return '<p class="error" id="' + id + '">' + icon('i-alert', 'sm') + '<span>' + esc(msg) + '</span></p>'; }
+  function described(help, err) { var ids = [help, err].filter(Boolean).join(' '); return ids ? ' aria-describedby="' + ids + '"' : ''; }
+
+  /* =====================================================================
+     THE FORM (views 1, 3 and 4)
+     ===================================================================== */
+  function formHtml(s) {
+    var k = s.key, e = s.tried ? validate(s) : {}, w = when(s);
+    var datesOff = s.noDates, datesUsed = s.useDates && !datesOff;
+    var h = '';
+    var keys = ERR_ORDER.filter(function (x) { return e[x[0]]; });
+    if (keys.length) {
+      h += '<div class="callout bad err-sum" role="alert" tabindex="-1" data-errsum>' + icon('i-alert') + '<div><p><strong>' + (keys.length === 1 ? 'Fix 1 Thing Before Saving' : 'Fix ' + keys.length + ' Things Before Saving') + '</strong></p><ul>' +
+        keys.map(function (x) { return '<li><button type="button" class="link-btn" data-goto="' + x[0] + '">' + x[1] + ':</button> ' + esc(e[x[0]]) + '</li>'; }).join('') + '</ul></div></div>';
+    }
+    if (s.serverError) h += serverErrorHtml(s);
+
+    h += '<section class="set-card" aria-labelledby="' + k + '-card-h"><div class="set-card-head"><h2 id="' + k + '-card-h">Vacation Reply</h2>' +
+      '<span class="tag ' + (w.tag === 'Off' ? '' : w.tag === 'Ended' ? 'tag-warn' : 'tag-on') + '">' + w.tag + '</span><span class="spacer"></span>' +
+      '<span class="meta">For ' + esc(ACCTS[0].email) + '</span></div><div class="set-card-body">';
+
+    /* Switch and the when line */
+    h += '<div class="sw-row"><button type="button" role="switch" class="switch is-new" id="' + k + '-on" aria-checked="' + s.on + '" aria-labelledby="' + k + '-on-l" aria-describedby="' + k + '-when" data-act="on"></button>' +
+      '<span class="field-l" id="' + k + '-on-l" data-act="on">Send A Vacation Reply</span></div>' +
+      '<div class="callout ' + w.cls + ' vac-when" id="' + k + '-when" role="status" aria-live="polite">' + icon(w.ic) + '<div><p data-when>' + w.html + '</p>' +
+      (datesUsed && s.on ? '<p class="help">Days in your time zone, ' + TZ + '.</p>' : '') + '</div></div>';
+
+    /* Dates */
+    h += '<div class="vac-sec"><h3>When</h3>';
+    if (datesOff) h += '<div class="callout warn">' + icon('i-info') + '<div><p><strong>This Mail Server Cannot Check Dates</strong></p><p>' + HOST + ' does not offer the Sieve features WeMailIt needs to compare today\'s date ("date" and "relational"). The reply works, but only from when you save until you turn it off. Turn it off when you are back; the bar in the mail window reminds you.</p></div></div>';
+    h += '<div class="check"><input type="checkbox" id="' + k + '-usedates" data-f="useDates"' + (datesUsed ? ' checked' : '') + (datesOff ? ' disabled' : '') + ' aria-describedby="' + k + '-usedates-h">' +
+      '<label for="' + k + '-usedates">Only Between These Dates</label>' +
+      '<p class="help" id="' + k + '-usedates-h">' + (datesOff ? 'Not available on this mail server.' : 'Leave it unticked to reply from when you save until you turn it off.') + '</p></div>';
+    h += '<div class="date-row"><div class="field"><label for="' + k + '-start">First Day</label><input class="input is-new" type="date" id="' + k + '-start" data-f="start" value="' + esc(s.start) + '"' + (datesUsed ? '' : ' disabled') + (e.start ? ' aria-invalid="true"' : '') + described('', e.start ? k + '-e-start' : '') + '>' + (e.start ? errText(k + '-e-start', e.start) : '') + '</div>' +
+      '<div class="field"><label for="' + k + '-end">Last Day</label><input class="input is-new" type="date" id="' + k + '-end" data-f="end" value="' + esc(s.end) + '"' + (datesUsed ? '' : ' disabled') + (e.end ? ' aria-invalid="true"' : '') + described('', e.end ? k + '-e-end' : '') + '>' + (e.end ? errText(k + '-e-end', e.end) : '') + '</div>' +
+      '<p class="help field wide">Replies start at the beginning of the first day and stop at the end of the last day, ' + TZ + ' time.</p></div></div>';
+
+    /* Message */
+    var bl = s.body.length, over = bl > LIMIT_BODY;
+    h += '<div class="vac-sec"><h3>Message</h3>' +
+      '<div class="field narrow"><label for="' + k + '-subj">Subject</label><input class="input is-new" id="' + k + '-subj" data-f="subject" value="' + esc(s.subject) + '"' + (e.subject ? ' aria-invalid="true"' : '') + described(k + '-subj-h', e.subject ? k + '-e-subject' : '') + '>' +
+        '<p class="help" id="' + k + '-subj-h">Every reply has this subject. The subject of the message you got is not repeated.</p>' + (e.subject ? errText(k + '-e-subject', e.subject) : '') + '</div>' +
+      '<div class="field"><div class="label-row"><label for="' + k + '-body">Message</label><span class="counter' + (over ? ' over' : '') + '" id="' + k + '-count" data-count>' + countText(bl) + '</span></div>' +
+        '<textarea class="textarea is-new" id="' + k + '-body" data-f="body" rows="7"' + (e.body ? ' aria-invalid="true"' : '') + described(k + '-body-h ' + k + '-count', e.body ? k + '-e-body' : '') + '>' + esc(s.body) + '</textarea>' +
+        '<p class="help" id="' + k + '-body-h">Plain text only. A web address is shown as text; the other person\'s mail program may make it a link.</p>' + (e.body ? errText(k + '-e-body', e.body) : '') + '</div></div>';
+
+    /* Who gets a reply */
+    h += '<div class="vac-sec"><h3>Who Gets A Reply</h3>' +
+      '<div class="days-row"><label for="' + k + '-days">Reply At Most Once Every</label><input class="input is-new" type="number" inputmode="numeric" min="1" max="30" step="1" id="' + k + '-days" data-f="days" value="' + esc(s.days) + '"' + (e.days ? ' aria-invalid="true"' : '') + described(k + '-days-h', e.days ? k + '-e-days' : '') + '><span>Days To The Same Sender</span></div>' +
+      '<p class="help" id="' + k + '-days-h">From 1 to 30. Someone who writes five times in a week gets one reply. The mail server remembers who it answered.</p>' + (e.days ? errText(k + '-e-days', e.days) : '') +
+      '<fieldset' + described('', e.addr ? k + '-e-addr' : '') + '><legend>Answer Mail Sent To</legend><div class="addr-list">' +
+      ADDRS.map(function (x, i) {
+        return '<div class="check"><input type="checkbox" id="' + k + '-a' + i + '" data-addr="' + esc(x.a) + '"' + (s.addrs[x.a] ? ' checked' : '') + (x.fixed ? ' disabled' : '') + '>' +
+          '<label for="' + k + '-a' + i + '"><span class="mono">' + esc(x.a) + '</span> <span class="kind">· ' + x.kind + (x.fixed ? ', Always' : '') + '</span></label></div>';
+      }).join('') + '</div>' +
+      '<p class="help">Mail sent to an address that is not ticked gets no reply. Untick a shared address if others already answer it.</p>' + (e.addr ? errText(k + '-e-addr', e.addr) : '') + '</fieldset>' +
+      '<div class="callout">' + icon('i-shield') + '<div><p><strong>Never Answered</strong></p><ul class="never-list"><li>Mailing lists and newsletters</li><li>Automatic mail: delivery reports, other vacation replies, notifications from no-reply addresses</li><li>Mail marked as spam</li><li>Mail that does not name one of the ticked addresses (for example, you were in Bcc of a mass mail)</li></ul>' +
+      '<details class="more"><summary>Details</summary><table><thead><tr><th scope="col">Who Checks</th><th scope="col">What</th></tr></thead><tbody>' +
+      '<tr><td>The mail server</td><td>Required by the vacation standard (RFC 5230): no reply to automatic mail (an Auto-Submitted header), to mailer-daemon and similar system addresses, to your own address, or when none of your addresses is in To or Cc. Dovecot also skips list mail. The reply itself is marked as automatic, so other servers do not answer it.</td></tr>' +
+      '<tr><td>WeMailIt adds</td><td>Tests written in the script before the reply, in case a server skips any: no reply when the message has a List-Id or List-Unsubscribe header, Precedence bulk, list or junk, is marked as spam by the server\'s spam filter, or is from a no-reply or mailer-daemon address.</td></tr>' +
+      '</tbody></table></details></div></div></div>';
+
+    /* Preview and code */
+    h += '<div class="vac-sec"><h3>What People Get</h3><div class="preview" data-preview>' + previewInner(s) + '</div>' +
+      '<div><button type="button" class="link-btn" data-act="code" aria-expanded="' + s.showCode + '" aria-controls="' + k + '-code">' + icon('i-code', 'sm') + (s.showCode ? 'Hide Sieve Code' : 'Show Sieve Code') + '</button></div>' +
+      (s.showCode ? '<pre class="code" id="' + k + '-code" aria-label="Sieve code, read-only">' + esc(sieveFor(s)) + '</pre>' : '') + '</div>';
+
+    /* Footer */
+    h += '<div class="form-foot"><button type="button" class="btn btn-primary is-new" data-act="save"' + (s.save === 'saving' ? ' disabled' : '') + '>' + (s.save === 'saving' ? icon('i-loader', 'sm spin') + 'Saving…' : 'Save') + '</button>' +
+      '<button type="button" class="btn btn-secondary" data-act="discard"' + (s.dirty ? '' : ' disabled') + '>Discard Changes</button><span class="spacer"></span>' +
+      '<span class="help">Saved together: the switch, the dates and the text.</span></div><p class="mock-note" data-note></p>';
+    h += '</div></section>';
+    return h;
+  }
+  function countText(n) { return n > LIMIT_BODY ? num(n) + ' Of ' + num(LIMIT_BODY) + ' Characters, ' + num(n - LIMIT_BODY) + ' Too Many' : num(n) + ' Of ' + num(LIMIT_BODY) + ' Characters'; }
+  function previewInner(s) {
+    var body = s.body.length > 600 ? s.body.slice(0, 600) + '…' : s.body;
+    return '<dl><dt>From</dt><dd>Dana Reyes &lt;the address the mail was sent to&gt;</dd><dt>Subject</dt><dd>' + (s.subject.trim() ? esc(s.subject) : '<i>(No Subject Yet)</i>') + '</dd><dt>To</dt><dd>The sender, once every ' + esc(Number(s.days) || 7) + ' days at most</dd></dl>' +
+      '<div class="body">' + (body.trim() ? esc(body) : '<i>(No Message Yet)</i>') + '</div>';
+  }
+  function serverErrorHtml(s) {
+    if (s.serverError === 'refused') return '<div class="callout bad err-sum" role="alert">' + icon('i-alert') + '<div><p><strong>Not Saved: The Mail Server Did Not Accept The Vacation Reply</strong></p><p>Nothing was changed on ' + HOST + '. Vacation replies are still <b>off</b>, as before. Try again in a moment; if it keeps happening, tell your mail administrator.</p><p class="help">Other reasons shown the same way: There Is Not Enough Room On The Mail Server; The Mail Server Cannot Run This (names the missing feature).</p><div class="acts-row"><button type="button" class="btn btn-secondary" data-act="save">' + icon('i-refresh', 'sm') + 'Try Again</button></div></div></div>';
+    if (s.serverError === 'changed') return '<div class="callout warn err-sum" role="alert">' + icon('i-alert') + '<div><p><strong>The Vacation Reply Changed On The Server While You Were Editing</strong></p><p>Someone changed the filter script on ' + HOST + ' (in WeMailIt on another computer, or in SOGo). Nothing was saved. <b>Load The New Version</b> reads it again; what you typed stays in the form so you can save it on top.</p><div class="acts-row"><button type="button" class="btn btn-secondary" data-act="reload">' + icon('i-refresh', 'sm') + 'Load The New Version</button></div></div></div>';
+    return '';
+  }
+
+  /* =====================================================================
+     VIEW 3: SERVER CASES (the other pages)
+     ===================================================================== */
+  function emptyCard(ic, cls, title, paras, acts) {
+    return '<section class="set-card"><div class="empty"><div class="empty-icon ' + cls + '">' + icon(ic, 'lg') + '</div><h2 tabindex="-1">' + title + '</h2>' +
+      paras.map(function (p) { return '<p>' + p + '</p>'; }).join('') + '<div class="acts-row">' + acts + '</div><p class="mock-note" data-note></p></div></section>';
+  }
+  function serverContent(s) {
+    var v = s.variant;
+    var headNoSave = pageHead({ key: s.key, acct: 'work', save: 'none' });
+    if (v === 'novac') return headNoSave + '<div class="page-sections">' + emptyCard('i-server', 'warn', 'This Mail Server Cannot Send Vacation Replies',
+      ['The filter service on <b>' + HOST + '</b> (port 4190) does not offer the Sieve vacation feature ("vacation"), so WeMailIt cannot set one up.', '<b>Your mail is not affected.</b> Reading, sending and your filters carry on as before. Ask your mail administrator whether vacation replies can be switched on.'],
+      '<button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-refresh', 'sm') + 'Try Again</button><button type="button" class="btn btn-ghost" data-act="noop">Back To Mail</button>') + '</div>';
+    if (v === 'sso') return headNoSave + '<div class="page-sections">' + emptyCard('i-key', '', 'Vacation Reply Needs Your Mail Account',
+      ['A vacation reply is kept with your filters on the mail server and uses your mail account\'s password. You signed in with single sign-on, which cannot open the mail server\'s filter service.', 'Sign in with your mail account (Mailbox Login) to set a vacation reply. Nothing has been changed.'],
+      '<button type="button" class="btn btn-primary" data-act="noop">Sign In With Mail Account</button><button type="button" class="btn btn-ghost" data-act="noop">Back To Mail</button>') + '</div>';
+    if (v === 'elsewhere') return headNoSave + '<div class="page-sections">' +
+      '<div class="callout warn">' + icon('i-lock') + '<div><p><strong>This Vacation Reply Was Made Elsewhere</strong></p><p>The active filter script on ' + HOST + ' is called <b>sogo</b>. It was made by another program, probably SOGo, so WeMailIt only shows it. Change or turn off the vacation reply in SOGo, where it was made. WeMailIt does not edit, replace or switch off another program\'s script.</p></div></div>' +
+      '<section class="ro-block" aria-labelledby="ro-h"><div class="ro-head"><span class="nm" id="ro-h">Vacation Reply In Script "sogo"</span><span class="tag">' + icon('i-lock', 'sm') + 'Read Only</span><span class="tag tag-on">On</span><span class="spacer"></span>' +
+        '<button type="button" class="link-btn" data-act="script" aria-expanded="' + !!s.showScript + '" aria-controls="ro-script">' + icon('i-code', 'sm') + (s.showScript ? 'Hide Script Text' : 'Show Script Text') + '</button></div>' +
+        '<div class="ro-body"><dl class="ro-dl"><dt>Subject</dt><dd>Out Of Office</dd><dt>Dates</dt><dd>Not set: replies until it is turned off</dd><dt>Once Every</dt><dd>7 days to the same sender</dd><dt>Answers For</dt><dd class="mono">dana.reyes@example.com</dd><dt>Message</dt><dd>I am out of the office and will reply when I am back.</dd></dl>' +
+        (s.showScript ? '<pre class="script" id="ro-script" aria-label="Script text, read-only">require ["vacation"];\n\n# Example text; SOGo\'s real layout was not checked.\nvacation :days 7 :subject "Out Of Office"\n  :addresses ["dana.reyes@example.com"]\n  "I am out of the office and will reply when I am back.";</pre>' : '') +
+        '<p class="help">The bar in the mail window shows this reply too, with Open In SOGo instead of Turn Off.</p></div></section>' +
+      '<section class="set-card" aria-labelledby="ro-off-h"><div class="set-card-head"><h2 id="ro-off-h">WeMailIt\'s Vacation Reply</h2><span class="tag">Not Available</span></div><div class="set-card-body"><div class="sw-row"><button type="button" role="switch" class="switch" aria-checked="false" disabled aria-labelledby="ro-sw-l" aria-describedby="ro-sw-h"></button><span class="field-l" id="ro-sw-l">Send A Vacation Reply</span></div><p class="help" id="ro-sw-h">Not available while another program\'s script is active: only the active script runs, so a reply saved here would never be sent.</p></div></section></div>';
+    /* nodate, refused, changed: the form */
+    return pageHead(s) + '<div class="page-sections">' + formHtml(s) + '</div>';
+  }
+
+  /* =====================================================================
+     VIEW 2: MAIL WINDOW WITH THE SUMMARY
+     ===================================================================== */
+  var MSGS = [
+    ['Mira Okafor', 'Harbor migration: cut-over plan', 'I have put the cut-over steps in the shared folder. Can you look before', '09:42', 'MO', 5, true],
+    ['Leo Brandt', 'Re: Invoice 2026-114', 'Thanks, received. We will pay by the end of the month.', '08:15', 'LB', 3, false],
+    ['Juno Park', 'Lunch on Thursday?', 'The new place by the station opens this week. Shall we try it', 'Yesterday', 'JP', 2, false],
+    ['Okafor Hosting', 'Your monthly invoice', 'Invoice OH-20391 for November is ready.', 'Wed', 'OH', 4, false]
+  ];
+  function barHtml(s) {
+    if (s.variant === 'off') return '';
+    var txt = s.variant === 'later' ? '<b>Vacation Reply Is On</b> for dana.reyes@example.com. It starts on Monday 21 December and stops after Sunday 3 January.'
+      : s.variant === 'ended' ? '<b>Vacation Reply Has Ended</b> for dana.reyes@example.com. Nothing has been sent since Sunday 3 January. Turn it off, or choose new dates.'
+      : '<b>Vacation Reply Is On</b> for dana.reyes@example.com. Replies are being sent until the end of Sunday 3 January.';
+    return '<div class="vac-bar is-new" role="region" aria-label="Vacation Reply">' + icon(s.variant === 'ended' ? 'i-alert' : 'i-away') + '<p class="txt">' + txt + '</p>' +
+      '<div class="acts"><button type="button" class="link-btn" data-act="edit">Edit</button><button type="button" class="btn btn-secondary" data-act="turnoff">Turn Off</button></div></div>';
+  }
+  function summaryView(s) {
+    var bar = barHtml(s);
+    var status = s.variant === 'off' ? '' : '<span class="vac is-new">' + icon('i-away', 'sm') + (s.variant === 'ended' ? 'Vacation Reply Ended' : 'Vacation Reply On') + '</span>';
+    return '<div class="mshell">' + railHtml(false) +
+      '<header class="topbar"><div class="search">' + icon('i-search', 'sm') + '<span>Search Mail</span></div><span class="spacer"></span><button type="button" class="account-btn" aria-label="Account: Dana Reyes" title="Dana Reyes" data-act="noop"><span class="avatar av-1">DR</span></button></header>' +
+      '<div class="workspace' + (bar ? '' : ' nobar') + '">' + bar +
+        '<section class="list-pane" aria-label="Message List"><div class="list-header"><h2>Inbox</h2><span class="meta">dana.reyes@example.com · 2 unread</span></div><div class="msg-scroll" role="listbox" aria-label="Messages">' +
+        MSGS.map(function (m, i) {
+          return '<div class="msg' + (m[6] ? ' unread' : '') + '" role="option" aria-selected="' + (i === 0) + '"><span class="avatar av-' + m[5] + '">' + m[4] + '</span>' +
+            '<div class="msg-line"><span class="sender">' + esc(m[0]) + '</span><span class="time">' + m[3] + '</span></div>' +
+            '<div class="msg-line"><span class="subject">' + esc(m[1]) + '</span></div><div class="msg-line"><span class="snippet">' + esc(m[2]) + '</span></div></div>';
+        }).join('') + '</div></section>' +
+        '<section class="reader" aria-label="Reading Pane"><div class="reader-scroll"><div class="reader-inner"><div class="conv-head"><h1>Harbor migration: cut-over plan</h1></div>' +
+          '<article class="mail"><div class="mail-head"><span class="avatar av-5">MO</span><div class="who"><span class="name">Mira Okafor</span> <span class="addr">mira.okafor@example.com</span></div><span class="when">09:42</span></div>' +
+          '<div class="mail-body"><p>I have put the cut-over steps in the shared folder. Can you look before the 18th? Then we can agree the date before you go away.</p></div></article>' +
+          '<p class="mock-note" data-note></p></div></div></section>' +
+        '<aside class="sidebar" aria-label="Side Panel"></aside></div>' +
+      '<footer class="statusbar"><span><span class="ok" aria-hidden="true"></span>Synced Just Now</span><span class="spacer"></span>' + status + '</footer>' +
+      (s.toast ? '<div class="toast" role="status">' + icon('i-check-circle') + '<span class="txt">Vacation Reply Turned Off. Your text is kept for next time.</span><button type="button" class="btn btn-ghost" data-act="undo">Undo</button></div>' : '') +
+      '<div class="visually-hidden" role="status" aria-live="polite" data-live></div></div>';
+  }
+
+  /* =====================================================================
+     VIEW 5: PHONE
+     ===================================================================== */
+  function phoneView() {
+    function frame(cap, sub, inner) { return '<figure class="device"><figcaption class="device-cap"><b>' + cap + '</b><span>' + sub + '</span></figcaption><div class="phone"><div class="sys-top" aria-hidden="true"><span>9:41</span><span class="sys-batt"></span></div><div class="screen">' + inner + '</div><div class="sys-bottom" aria-hidden="true"><span class="home-ind"></span></div></div></figure>'; }
+    var s = mainState('later'); s.key = 'ph';
+    var w = when(s);
+    var settings = '<div class="appbar"><button type="button" class="tap" aria-label="Back">' + icon('i-chevron-left', 'lg') + '</button><div class="ab-title"><h2>Vacation Reply</h2><span class="sub">' + icon('i-check-circle', 'sm') + 'Saved On ' + HOST + '</span></div></div>' +
+      '<div class="scroll"><div class="ph-body">' +
+        '<div class="sw-row"><span class="field-l" id="ph-on-l">Send A Vacation Reply</span><button type="button" role="switch" class="switch" aria-checked="true" aria-labelledby="ph-on-l"></button></div>' +
+        '<div class="callout ok vac-when">' + icon(w.ic) + '<div><p>' + w.html + '</p><p class="help">Days in your time zone, ' + TZ + '.</p></div></div>' +
+        '<div class="vac-sec"><h3>When</h3><div class="check"><input type="checkbox" id="ph-ud" checked><label for="ph-ud">Only Between These Dates</label></div>' +
+          '<div class="date-row"><div class="field"><label for="ph-st">First Day</label><input class="input" type="date" id="ph-st" value="2026-12-21"></div><div class="field"><label for="ph-en">Last Day</label><input class="input" type="date" id="ph-en" value="2027-01-03"></div></div></div>' +
+        '<div class="vac-sec"><h3>Message</h3><div class="field"><label for="ph-sj">Subject</label><input class="input" id="ph-sj" value="Away Until 4 January"></div>' +
+          '<div class="field"><div class="label-row"><label for="ph-bd">Message</label><span class="counter">' + countText(BODY.length) + '</span></div><textarea class="textarea" id="ph-bd">' + esc(BODY) + '</textarea><p class="help">Plain text only.</p></div></div>' +
+        '<div class="vac-sec"><h3>Who Gets A Reply</h3><div class="days-row"><label for="ph-dy">Reply At Most Once Every</label><input class="input" type="number" id="ph-dy" value="7"><span>Days</span></div>' +
+          '<fieldset><legend>Answer Mail Sent To</legend><div class="addr-list">' + ADDRS.map(function (x, i) { return '<div class="check"><input type="checkbox" id="ph-a' + i + '" checked' + (x.fixed ? ' disabled' : '') + '><label for="ph-a' + i + '"><span class="mono">' + x.a + '</span> <span class="kind">· ' + x.kind + '</span></label></div>'; }).join('') + '</div></fieldset>' +
+          '<div class="callout">' + icon('i-shield') + '<div><p><strong>Never Answered</strong></p><p>Mailing lists, automatic mail, spam, and mail that does not name a ticked address.</p></div></div></div>' +
+      '</div></div><div class="ph-foot"><button type="button" class="btn-touch primary block">Save</button></div>';
+    var inbox = '<div class="appbar"><button type="button" class="tap" aria-label="Folders">' + icon('i-menu', 'lg') + '</button><div class="ab-title"><h2>Inbox</h2><span class="sub">dana.reyes@example.com</span></div><button type="button" class="tap" aria-label="Search">' + icon('i-search', 'lg') + '</button></div>' +
+      '<div class="ph-bar" role="region" aria-label="Vacation Reply">' + icon('i-away') + '<div><b>Vacation Reply Is On</b><br>Replies are being sent until the end of Sunday 3 January.</div><div class="acts"><button type="button" class="btn-touch secondary">Turn Off</button><button type="button" class="btn-touch link">Edit</button></div></div>' +
+      '<div class="scroll">' + MSGS.map(function (m) { return '<div class="prow"><span class="avatar av-' + m[5] + '">' + m[4] + '</span><div class="main"><span class="nm">' + esc(m[0]) + '</span><span class="sub">' + esc(m[1]) + '</span></div><span class="time">' + m[3] + '</span></div>'; }).join('') + '</div>';
+    var errS = mainState('later'); errS.body = ''; errS.end = '2026-12-14'; errS.tried = true;
+    var ee = validate(errS);
+    var errors = '<div class="appbar"><button type="button" class="tap" aria-label="Back">' + icon('i-chevron-left', 'lg') + '</button><div class="ab-title"><h2>Vacation Reply</h2><span class="sub bad">' + icon('i-alert', 'sm') + 'Not Saved</span></div></div>' +
+      '<div class="scroll"><div class="ph-body"><div class="callout bad" role="alert">' + icon('i-alert') + '<div><p><strong>Fix 2 Things Before Saving</strong></p><p>Last Day: ' + esc(ee.end) + '</p><p>Message: ' + esc(ee.body) + '</p></div></div>' +
+        '<div class="vac-sec"><h3>When</h3><div class="date-row"><div class="field"><label for="pe-st">First Day</label><input class="input" type="date" id="pe-st" value="2026-12-21"></div><div class="field"><label for="pe-en">Last Day</label><input class="input" type="date" id="pe-en" value="2026-12-14" aria-invalid="true" aria-describedby="pe-e1"></div>' +
+        '<div class="field wide">' + errText('pe-e1', ee.end) + '</div></div></div>' +
+        '<div class="vac-sec"><h3>Message</h3><div class="field"><label for="pe-bd">Message</label><textarea class="textarea" id="pe-bd" aria-invalid="true" aria-describedby="pe-e2"></textarea>' + errText('pe-e2', ee.body) + '</div></div>' +
+      '</div></div><div class="ph-foot"><button type="button" class="btn-touch primary block">Save</button></div>';
+    return '<div class="devices">' + frame('Settings', 'On, Starts Later', settings) + frame('Inbox', 'While Replies Go Out', inbox) + frame('Checks', 'After Save With Problems', errors) + '</div>';
+  }
+
+  /* =====================================================================
+     RENDERING
+     ===================================================================== */
+  var CTL = { main: 'off', summary: 'now', server: 'novac', valid: 'empty' };
+  var INIT = {
+    main: function (v) { return mainState(v); },
+    summary: function (v) { return { key: 'sm', variant: v, toast: false }; },
+    server: function (v) {
+      var s = mainState('later'); s.key = 'sv'; s.variant = v;
+      if (v === 'nodate') { s.noDates = true; s.useDates = false; s.on = false; s.savedOn = false; s.dirty = false; }
+      if (v === 'refused') { s.on = true; s.savedOn = false; s.dirty = true; s.save = 'bad'; s.serverError = 'refused'; }
+      if (v === 'changed') { s.on = true; s.dirty = true; s.save = 'bad'; s.serverError = 'changed'; s.subject = 'Away Until 4 January (Back On Monday)'; }
+      return s;
+    },
+    valid: function (v) {
+      var s = mainState('later'); s.key = 'vl'; s.tried = true; s.save = 'bad'; s.dirty = true;
+      if (v === 'empty') s.body = '';
+      if (v === 'dates') { s.start = '2026-12-21'; s.end = '2026-12-14'; }
+      if (v === 'long') { var t = ''; while (t.length < 4312) t += BODY + '\n\n'; s.body = t.slice(0, 4312); s.subject = 'Away from Monday 21 December until Monday 4 January: for urgent questions about the Harbor migration, invoices or the shared calendar please write to Sam Ortiz at sam.ortiz@example.com'; }
+      if (v === 'many') { s.body = ''; s.subject = ''; s.end = '2026-12-14'; s.days = '0'; }
+      return s;
+    },
+    phone: function () { return {}; }
+  };
+  var V = {};
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function reset(v) { if (!INIT[v]) return; V[v] = INIT[v](CTL[v]); render(v); }
+  function navTagFor(s) { var w = when(Object.assign({}, s, { on: s.savedOn })); return s.savedOn ? (w.tag === 'Ended' ? 'Ended' : 'On') : ''; }
+  function render(v, focusSel) {
+    var st = V[v], host = hostOf(v); if (!host || !st) return;
+    var html;
+    if (v === 'main' || v === 'valid') html = settingsShell(pageHead(st) + '<div class="page-sections">' + formHtml(st) + '</div>', navTagFor(st));
+    else if (v === 'server') html = settingsShell(serverContent(st), st.variant === 'elsewhere' ? 'On' : '');
+    else if (v === 'summary') html = summaryView(st);
+    else if (v === 'phone') html = phoneView();
+    host.innerHTML = html;
+    if (focusSel) { var el = $(focusSel, host); if (el) el.focus({ preventScroll: false }); }
+  }
+  function announce(v, text) { var l = $('[data-live]', hostOf(v)); if (l) { l.textContent = ''; setTimeout(function () { l.textContent = text; }, 30); } }
+  function note(v, text) { var n = $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+
+  /* ---------- Form actions ---------- */
+  function formAct(v, act) {
+    var s = V[v];
+    switch (act) {
+      case 'on': s.on = !s.on; s.dirty = true; if (s.save !== 'bad') s.save = 'saved'; render(v, '#' + s.key + '-on'); announce(v, s.on ? 'Vacation reply on. Not saved yet.' : 'Vacation reply off. Not saved yet. Your text is kept.'); return;
+      case 'code': s.showCode = !s.showCode; render(v, '[data-act="code"]'); return;
+      case 'discard': var fresh = INIT[v](CTL[v]); fresh.serverError = null; fresh.save = 'saved'; fresh.dirty = false; fresh.tried = false; if (v === 'valid') { fresh = mainState('later'); fresh.key = 'vl'; } V[v] = fresh; render(v, '.page-title'); announce(v, 'Changes discarded.'); return;
+      case 'reload': s.serverError = null; s.save = 'saved'; s.dirty = true; render(v, '.page-title'); note(v, 'In the product, the page reads the script again; what you typed stays in the form, marked Changes Not Saved Yet.'); return;
+      case 'save':
+        s.tried = true;
+        var e = validate(s);
+        if (Object.keys(e).length) { s.save = 'bad'; render(v, '[data-errsum]'); return; }
+        if (v === 'server' && s.serverError === 'refused') { render(v, '[data-act="save"]'); note(v, 'In the mockup the server refuses again. In the product, a later try may work.'); return; }
+        s.serverError = null; s.save = 'saving'; render(v);
+        setTimeout(function () { if (V[v] !== s) return; s.save = 'saved'; s.dirty = false; s.tried = false; s.savedOn = s.on; render(v, '[data-act="save"]'); announce(v, 'Saved on ' + HOST + '.'); note(v, s.on ? 'In the product, the bar in the mail window now shows (view 2), and the Settings menu says On.' : 'In the product, vacation replies are now off; the text is kept on the server.'); }, 700);
+        return;
+    }
+  }
+  function formField(v, el, live) {
+    var s = V[v], f = el.getAttribute('data-f');
+    if (el.hasAttribute('data-addr')) s.addrs[el.getAttribute('data-addr')] = el.checked;
+    else if (f === 'acct') { note(v, 'In the product, this shows the other account\'s vacation reply.'); el.value = s.acct; return; }
+    else if (f === 'useDates') s.useDates = el.checked;
+    else s[f] = el.value;
+    s.dirty = true; if (s.save === 'saved') { /* keep */ }
+    if (live) {
+      var host = hostOf(v);
+      if (f === 'body') { var c = $('[data-count]', host); if (c) { c.textContent = countText(s.body.length); c.classList.toggle('over', s.body.length > LIMIT_BODY); } }
+      var p = $('[data-preview]', host); if (p) p.innerHTML = previewInner(s);
+      var ss = $('.acct-row .save-state', host); if (ss && s.save !== 'bad') ss.outerHTML = saveLine(s);
+      if (s.tried) {
+        var e = validate(s), map = { subject: 'subject', body: 'body', days: 'days' }, key = map[f];
+        if (key && !e[key]) { var er = $('#' + s.key + '-e-' + key, host); if (er) er.remove(); el.removeAttribute('aria-invalid'); }
+      }
+      return;
+    }
+    render(v, el.id ? '#' + el.id : null);
+  }
+
+  /* ---------- Summary actions ---------- */
+  function summaryAct(act) {
+    var s = V.summary;
+    if (act === 'turnoff') { s.prev = s.variant; s.variant = 'off'; s.toast = true; render('summary', '.toast [data-act="undo"]'); announce('summary', 'Vacation reply turned off. Your text is kept.'); return; }
+    if (act === 'undo') { s.variant = s.prev || 'now'; s.toast = false; render('summary', '[data-act="turnoff"]'); announce('summary', 'Vacation reply is on again.'); return; }
+    if (act === 'edit') { CTL.main = s.variant === 'later' ? 'later' : s.variant === 'ended' ? 'ended' : 'now'; setView('main'); return; }
+  }
+
+  /* =====================================================================
+     EVENTS (delegated)
+     ===================================================================== */
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  stage.addEventListener('click', function (e) {
+    var rs = e.target.closest('[data-reset]'); if (rs) { reset(rs.getAttribute('data-reset')); return; }
+    var v = viewOf(e.target); if (!v) return;
+    var go = e.target.closest('[data-goto]');
+    if (go) { var k = V[v].key, g = go.getAttribute('data-goto'), ids = { subject: '-subj', body: '-body', start: '-start', end: '-end', days: '-days', addr: '-a1' }; var t = $('#' + k + ids[g], hostOf(v)); if (t) t.focus(); return; }
+    var a = e.target.closest('[data-act]');
+    if (!a || a.disabled) return;
+    var act = a.getAttribute('data-act');
+    if (act === 'noop') { note(v, 'Not part of this mockup.'); return; }
+    if (v === 'summary') { summaryAct(act); return; }
+    if (act === 'script') { V[v].showScript = !V[v].showScript; render(v, '[data-act="script"]'); return; }
+    if (v === 'main' || v === 'valid' || v === 'server') formAct(v, act);
+  });
+  stage.addEventListener('change', function (e) {
+    var v = viewOf(e.target); if (!v || v === 'phone' || v === 'summary') return;
+    if (e.target.hasAttribute('data-f') || e.target.hasAttribute('data-addr')) {
+      var f = e.target.getAttribute('data-f');
+      if (f === 'subject' || f === 'body') return;
+      formField(v, e.target, false);
+    }
+  });
+  stage.addEventListener('input', function (e) {
+    var v = viewOf(e.target); if (!v || v === 'phone') return;
+    var f = e.target.getAttribute('data-f');
+    if (f === 'subject' || f === 'body') formField(v, e.target, true);
+  });
+
+  /* ---------- Mockup state controls in the notes ---------- */
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-v]'); if (!b) return;
+      var name = g.getAttribute('data-ctl');
+      CTL[name] = b.getAttribute('data-v');
+      pressCtl(name);
+      reset(name);
+    });
+  });
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+
+  /* ---------- View switch ---------- */
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    pressCtl(v);
+    reset(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'main');
+})();
+</script>
+</body>
+</html>

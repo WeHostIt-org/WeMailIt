@@ -30,7 +30,7 @@ pub const FALLBACK_FILENAME: &str = "attachment";
 /// hide in it (zero-width, tag, filler, variation selector and combining
 /// grapheme joiner characters) or break it into lines. The web client's
 /// `safeFileName` uses the same set.
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'

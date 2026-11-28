@@ -7,6 +7,11 @@
  * or only the outgoing server, keeps the downloaded mail. A new IMAP host asks first
  * ("Changing The Incoming Server Removes Downloaded Mail For This Account"), then checks;
  * the downloaded mail is removed only after the check worked.
+ *
+ * Filters (ManageSieve): the account's own filter host and port, empty for the default
+ * (the IMAP host on 4190). It is saved without a check (nothing is contacted); a new
+ * host is confirmed in the desktop app's own dialog first, because the saved password
+ * will be sent there. The same connection rules as for the mail servers apply.
  */
 
 import { useEffect, useRef, useState, type SubmitEvent } from "react";
@@ -16,6 +21,7 @@ import {
   type DesktopAccount,
   type DesktopAccountsClient,
   type Endpoint,
+  type FilterServer,
 } from "../api/tauriAccounts.ts";
 import { describedBy } from "../setup/aria.ts";
 import { FieldError } from "../setup/controls.tsx";
@@ -37,6 +43,8 @@ interface ServerSettingsDialogProps {
 interface Problems {
   imapHost?: string;
   smtpHost?: string;
+  filterHost?: string;
+  filterPort?: string;
   /** A connection problem, under the incoming or the outgoing server. */
   server?: { where: "imap" | "smtp"; text: ServerProblemText };
   /** The saved password was refused (incoming or sending). */
@@ -87,13 +95,40 @@ function problemsOf(err: unknown, used: { imap: Endpoint; smtp: Endpoint }): Pro
         p.server = { where, text: serverProblem(f.code, used[where], f.message) };
       else if (where === "imap") p.imapHost = f.message;
       else p.smtpHost = f.message;
-    } else if (f.field.startsWith("imap")) p.imapHost = f.message;
+    } else if (f.field === "server.port") p.filterPort = f.message;
+    else if (f.field.startsWith("server")) p.filterHost = f.message;
+    else if (f.field.startsWith("imap")) p.imapHost = f.message;
     else if (f.field.startsWith("smtp.")) p.smtpHost = f.message;
     else if (f.code === "saved_rejected") p.savedPassword = f.message;
     else if (f.field === "form") p.wait = f.message;
   }
-  if (Object.keys(p).length === 0) p.general = err.message;
+  if (Object.keys(p).length === 0)
+    p.general =
+      err.status === 409 && err.code === "conflict"
+        ? "The new filter server was not confirmed, so nothing was changed for it."
+        : err.message;
   return p;
+}
+
+/** The default filter port (ManageSieve). */
+const SIEVE_PORT = 4190;
+
+/**
+ * The filter server typed in: null for the default (empty host, or the IMAP host on
+ * 4190), "bad" for a port that is not a whole number from 1 to 65535.
+ */
+function filterServerOf(host: string, port: string, imapHost: string): FilterServer | null | "bad" {
+  const h = normaliseHost(host);
+  const text = port.trim();
+  const n = text === "" ? SIEVE_PORT : /^\d{1,5}$/.test(text) ? Number(text) : NaN;
+  if (!Number.isInteger(n) || n < 1 || n > 65535) return "bad";
+  if ((h === "" || sameHost(h, imapHost)) && n === SIEVE_PORT) return null;
+  return { host: h === "" ? normaliseHost(imapHost) : h, port: n };
+}
+
+function sameFilterServer(a: FilterServer | null, b: FilterServer | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.port === b.port && sameHost(a.host, b.host);
 }
 
 function Callout({
@@ -148,6 +183,10 @@ export function ServerSettingsDialog({
   const [imapOption, setImapOption] = useState(optionValue(account.imap));
   const [smtpHost, setSmtpHost] = useState(account.smtp.host);
   const [smtpOption, setSmtpOption] = useState(optionValue(account.smtp));
+  const saved = account.filterServer ?? null;
+  const [filterHost, setFilterHost] = useState(saved?.host ?? "");
+  const [filterPort, setFilterPort] = useState(String(saved?.port ?? SIEVE_PORT));
+  const filters = client.setFilterServer !== undefined;
   const [step, setStep] = useState<"edit" | "confirm">("edit");
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -187,24 +226,48 @@ export function ServerSettingsDialog({
     setFailed(false);
     setBusy(true);
     focusNext.current = "ss-title";
-    client.updateServers(account.id, used.imap, used.smtp).then(
-      (saved) => {
-        if (alive.current) onSaved(saved.account, saved.mailRemoved);
-      },
-      (err: unknown) => {
-        if (!alive.current) return;
-        const shown = problemsOf(err, used);
-        setBusy(false);
-        setFailed(true);
-        setProblems(shown);
-        focusNext.current =
-          shown.imapHost || shown.server?.where === "imap"
-            ? "ss-imap"
-            : shown.smtpHost || shown.server?.where === "smtp"
-              ? "ss-smtp"
-              : null;
-      },
-    );
+    const wanted = filters ? filterServerOf(filterHost, filterPort, used.imap.host) : saved;
+    const setFilter = client.setFilterServer?.bind(client);
+    const filterChange =
+      wanted !== "bad" && !sameFilterServer(wanted, saved) && setFilter ? setFilter : null;
+    const serversChanged =
+      !sameHost(used.imap.host, account.imap.host) ||
+      optionValue(used.imap) !== optionValue(account.imap) ||
+      !sameHost(used.smtp.host, account.smtp.host) ||
+      optionValue(used.smtp) !== optionValue(account.smtp);
+    // Only the filter server changed: it is saved without checking the mail servers.
+    const servers: Promise<{ account: DesktopAccount; mailRemoved: boolean }> =
+      serversChanged || !filterChange
+        ? client.updateServers(account.id, used.imap, used.smtp)
+        : Promise.resolve({ account, mailRemoved: false });
+    servers
+      .then(async (done) =>
+        filterChange && wanted !== "bad"
+          ? { account: await filterChange(account.id, wanted), mailRemoved: done.mailRemoved }
+          : done,
+      )
+      .then(
+        (done) => {
+          if (alive.current) onSaved(done.account, done.mailRemoved);
+        },
+        (err: unknown) => {
+          if (!alive.current) return;
+          const shown = problemsOf(err, used);
+          setBusy(false);
+          setFailed(true);
+          setProblems(shown);
+          focusNext.current =
+            shown.imapHost || shown.server?.where === "imap"
+              ? "ss-imap"
+              : shown.smtpHost || shown.server?.where === "smtp"
+                ? "ss-smtp"
+                : shown.filterHost
+                  ? "ss-sieve"
+                  : shown.filterPort
+                    ? "ss-sieve-port"
+                    : null;
+        },
+      );
   };
 
   const submit = (e: SubmitEvent) => {
@@ -213,9 +276,11 @@ export function ServerSettingsDialog({
     const found: Problems = {};
     if (!normaliseHost(imapHost)) found.imapHost = "Enter the IMAP host name.";
     if (!normaliseHost(smtpHost)) found.smtpHost = "Enter the SMTP host name.";
-    if (found.imapHost || found.smtpHost) {
+    if (filters && filterServerOf(filterHost, filterPort, imapHost) === "bad")
+      found.filterPort = "Enter a port from 1 to 65535.";
+    if (found.imapHost || found.smtpHost || found.filterPort) {
       setProblems(found);
-      focusNext.current = found.imapHost ? "ss-imap" : "ss-smtp";
+      focusNext.current = found.imapHost ? "ss-imap" : found.smtpHost ? "ss-smtp" : "ss-sieve-port";
       return;
     }
     if (!sameHost(imapHost, account.imap.host)) {
@@ -381,6 +446,57 @@ export function ServerSettingsDialog({
                 title={smtpProblem.text.title}
                 paragraphs={smtpProblem.text.paragraphs}
               />
+            )}
+            {filters && (
+              <>
+                <p className="sub-head in-grid span-all">Filters (ManageSieve)</p>
+                <div className="field">
+                  <label htmlFor="ss-sieve">Filter Host</label>
+                  <input
+                    className="input mono"
+                    id="ss-sieve"
+                    type="text"
+                    spellCheck={false}
+                    autoComplete="off"
+                    placeholder={normaliseHost(imapHost) || account.imap.host}
+                    value={filterHost}
+                    disabled={busy}
+                    aria-invalid={Boolean(problems.filterHost)}
+                    aria-describedby={describedBy(
+                      "ss-sieve-help",
+                      problems.filterHost && "ss-sieve-err",
+                    )}
+                    onChange={(e) => {
+                      setFilterHost(e.target.value);
+                    }}
+                  />
+                  <FieldError id="ss-sieve-err" message={problems.filterHost} />
+                </div>
+                <div className="field">
+                  <label htmlFor="ss-sieve-port">Filter Port (STARTTLS)</label>
+                  <input
+                    className="input mono"
+                    id="ss-sieve-port"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={filterPort}
+                    disabled={busy}
+                    aria-invalid={Boolean(problems.filterPort)}
+                    aria-describedby={describedBy(problems.filterPort && "ss-sieve-port-err")}
+                    onChange={(e) => {
+                      setFilterPort(e.target.value);
+                    }}
+                  />
+                  <FieldError id="ss-sieve-port-err" message={problems.filterPort} />
+                </div>
+                <p className="help span-all" id="ss-sieve-help">
+                  Where Settings → Filters reads and saves your rules. Empty: the IMAP host on port
+                  4190. Your saved mail password is used there, so a new host asks you to confirm it
+                  first. It is not checked when you save. A new IMAP host sets this back to the
+                  default (the new IMAP host on 4190).
+                </p>
+              </>
             )}
             <p className="help span-all">
               Connections without TLS or STARTTLS are not offered. The server's certificate is

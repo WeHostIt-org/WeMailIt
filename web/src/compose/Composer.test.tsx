@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import type { MailLimits, SendRequestWire } from "../api/types.ts";
@@ -226,10 +226,11 @@ describe("the composer", () => {
     expect(
       within(composer).getByText(/refuse-a@example.org: No such user here/),
     ).toBeInTheDocument();
+    // Discard moves the draft to Trash at once, with Undo (drafts.html, view 4).
     fireEvent.click(within(composer).getByRole("button", { name: "Discard" }));
-    fireEvent.click(
-      within(within(composer).getByRole("alertdialog")).getByRole("button", { name: "Discard" }),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "New Message" })).toBeNull();
+    });
 
     composer = await openNewMessage(fake);
     addRecipients(composer, "ada@example.org, refuse-b@example.org");
@@ -278,7 +279,6 @@ describe("the composer", () => {
       Array.from({ length: s.length }, (_, i) => s.getItem(s.key(i) ?? "") ?? ""),
     );
     expect(stored.join(" ")).not.toMatch(/secret/i);
-    expect(within(composer).getByText("Kept In This Tab")).toBeInTheDocument();
 
     // Switching to a conversation keeps the draft; New Message brings it back.
     fireEvent.click(screen.getAllByRole("option")[0] as HTMLElement);
@@ -299,14 +299,18 @@ describe("composer shortcuts", () => {
     composer = await openNewMessage(fake);
     type(composer, { body: "Something" });
     fireEvent.keyDown(composer, { key: "Escape" });
-    const dialog = within(composer).getByRole("alertdialog", { name: "Discard This Message?" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Keep Editing" }));
+    const dialog = within(composer).getByRole("alertdialog", { name: "Save This Draft?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep Writing" }));
     expect(screen.getByRole("region", { name: "New Message" })).toBeInTheDocument();
     fireEvent.keyDown(composer, { key: "Escape" });
     fireEvent.click(
-      within(within(composer).getByRole("alertdialog")).getByRole("button", { name: "Discard" }),
+      within(within(composer).getByRole("alertdialog")).getByRole("button", {
+        name: "Discard Draft",
+      }),
     );
-    expect(screen.queryByRole("region", { name: "New Message" })).toBeNull();
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "New Message" })).toBeNull();
+    });
   });
 
   it("Ctrl+Enter sends", async () => {
@@ -525,17 +529,187 @@ describe("Reply, Reply All and Forward", () => {
     expect(sendRequests(fake)[0]?.link).toEqual({ kind: "reply", messageId: "m2" });
   });
 
-  it("shows the original's attachments for Forward as not available yet", async () => {
+  it("forwards the original's attachments by reference, ticked by default", async () => {
+    const fake = await openServerMail();
+    fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Forward" }));
+    const composer = await screen.findByRole("region", { name: "Forward Message" });
+    const csv = await within(composer).findByRole("checkbox", { name: "numbers.csv" });
+    // The file that blocks Send says so in its name, for screen readers too.
+    const zip = within(composer).getByRole("checkbox", { name: "all-quarters.zip · Too Large" });
+    // A disguised name is listed only as made safe.
+    const exe = within(composer).getByRole("checkbox", { name: "invoice_fdp.exe" });
+    expect(composer.textContent).not.toContain("‮");
+    for (const box of [csv, zip, exe]) {
+      expect(box).toBeEnabled();
+      expect(box).toBeChecked();
+    }
+    expect(within(composer).queryByText("Not Available Yet")).toBeNull();
+    // The 60 MB file is over the limit: marked, and Send is held until it is unticked.
+    expect(zip.closest(".fwd-check")).toHaveClass("bad");
+    expect(zip.closest(".fwd-check")).toHaveTextContent("60 MB · Too Large");
+    expect(within(composer).getByText("Attachments Over The Limit")).toBeInTheDocument();
+    expect(sendButton(composer)).toHaveAttribute("aria-disabled", "true");
+    expect(within(composer).getByText(/3 of 3 included/)).toBeInTheDocument();
+    fireEvent.click(zip);
+    fireEvent.click(exe);
+    expect(zip).not.toBeChecked();
+    // The summary counts every file of the message against the message limit.
+    expect(
+      within(composer).getByText(/^1 of 3 included · All files \S+ (B|KB) of 25 MB$/),
+    ).toBeInTheDocument();
+    expect(within(composer).queryByText("Attachments Over The Limit")).toBeNull();
+    addRecipients(composer, "someone@example.org");
+    type(composer, { body: "Here they are." });
+    fireEvent.click(sendButton(composer));
+    expect(await screen.findByText(/^(Reply|Message) Sent$/)).toBeInTheDocument();
+    const [request] = sendRequests(fake);
+    expect(request?.link).toEqual({ kind: "forward", messageId: "m3" });
+    // The original is marked forwarded, in the list and in the reading pane.
+    expect(
+      await within(screen.getByRole("listbox", { name: "Conversations" })).findByTitle("Forwarded"),
+    ).toBeInTheDocument();
+    // Only the reference goes up: the browser never uploads the original's files.
+    expect(request?.forwardAttachments).toEqual([0]);
+    expect(request?.attachments).toEqual([]);
+    expect(fake.transmitted.at(-1)?.files).toEqual(["numbers.csv"]);
+  });
+
+  it("explains a forwarded file the original no longer has", async () => {
+    const fake = await openServerMail();
+    fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Forward" }));
+    const composer = await screen.findByRole("region", { name: "Forward Message" });
+    fireEvent.click(
+      await within(composer).findByRole("checkbox", { name: "all-quarters.zip · Too Large" }),
+    );
+    fireEvent.click(within(composer).getByRole("checkbox", { name: "invoice_fdp.exe" }));
+    // Meanwhile the stored original lost its first file (it changed on the mail server).
+    fake.dropAttachments(FAKE_MAILBOX.email, "m3");
+    addRecipients(composer, "someone@example.org");
+    type(composer, { body: "Here." });
+    fireEvent.click(sendButton(composer));
+    // The file is named.
+    expect(
+      await within(composer).findByText(
+        "numbers.csv is no longer available from the original. Untick it under Include Attachments From The Original and send again.",
+      ),
+    ).toBeInTheDocument();
+    expect(fake.transmitted).toHaveLength(0);
+  });
+
+  it("explains other refusals of the forwarded files in plain words", async () => {
+    const fake = await openServerMail();
+    const send = vi.spyOn(fake.mail, "send").mockResolvedValue({
+      kind: "invalid",
+      fields: [
+        { field: "forwardAttachments[1]", code: "duplicate", message: "Listed twice." },
+        { field: "forwardAttachments", code: "too_many", message: "Too many." },
+      ],
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Forward" }));
+    const composer = await screen.findByRole("region", { name: "Forward Message" });
+    fireEvent.click(
+      await within(composer).findByRole("checkbox", { name: "all-quarters.zip · Too Large" }),
+    );
+    addRecipients(composer, "someone@example.org");
+    type(composer, { body: "Here." });
+    fireEvent.click(sendButton(composer));
+    expect(
+      await within(composer).findByText(
+        "The same attachment of the original was included twice. Nothing was sent.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(composer).getByText(
+        "Too many attachments of the original were included. Untick some and send again.",
+      ),
+    ).toBeInTheDocument();
+    // The "no longer available" text is only for a file the original lost.
+    expect(within(composer).queryByText(/no longer available/)).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("says a forwarded file is gone without naming one when the server names none", async () => {
+    const fake = await openServerMail();
+    // The engine's late refusal: the original changed after the server's own check.
+    vi.spyOn(fake.mail, "send").mockResolvedValue({
+      kind: "invalid",
+      fields: [{ field: "forwardAttachments", code: "not_found", message: "Gone." }],
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Forward" }));
+    const composer = await screen.findByRole("region", { name: "Forward Message" });
+    fireEvent.click(
+      await within(composer).findByRole("checkbox", { name: "all-quarters.zip · Too Large" }),
+    );
+    addRecipients(composer, "someone@example.org");
+    type(composer, { body: "Here." });
+    fireEvent.click(sendButton(composer));
+    expect(
+      await within(composer).findByText(
+        "An attachment of the original is no longer available. Untick it under Include Attachments From The Original and send again.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("compares the original's files and the attached ones with the message limit", async () => {
     await openServerMail();
     fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Forward" }));
     const composer = await screen.findByRole("region", { name: "Forward Message" });
-    const box = await within(composer).findByRole("checkbox", { name: "numbers.csv" });
-    expect(box).toBeDisabled();
-    expect(box).not.toBeChecked();
-    // A disguised name is listed only as made safe.
-    expect(within(composer).getByRole("checkbox", { name: "invoice_fdp.exe" })).toBeDisabled();
-    expect(composer.textContent).not.toContain("‮");
-    expect(within(composer).getByText("Not Available Yet")).toBeInTheDocument();
+    fireEvent.click(
+      await within(composer).findByRole("checkbox", { name: "all-quarters.zip · Too Large" }),
+    );
+    fireEvent.click(within(composer).getByRole("checkbox", { name: "invoice_fdp.exe" }));
+    expect(
+      within(composer).getByText("1 of 3 included · All files 44 B of 25 MB"),
+    ).toBeInTheDocument();
+    const input = composer.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) throw new Error("no file input");
+    fireEvent.change(input, { target: { files: [new File([new Uint8Array(4096)], "more.bin")] } });
+    // 44 B from the original plus the 4 KB attached here.
+    expect(
+      await within(composer).findByText("1 of 3 included · All files 4 KB of 25 MB"),
+    ).toBeInTheDocument();
+  });
+
+  it("offers an inline file without a Content-ID, but not a cid: image", async () => {
+    const fake = await openServerMail();
+    const body = fake.mail.body.bind(fake.mail);
+    vi.spyOn(fake.mail, "body").mockImplementation(async (messageId) => {
+      const b = await body(messageId);
+      if (messageId !== "m3") return b;
+      const part = { contentType: "image/jpeg", size: 10, inline: true };
+      const extra = [
+        // Sent inline by a phone, with no Content-ID: an ordinary file.
+        { ...part, index: 3, filename: "photo.jpg", forwardable: true },
+        // Shown by the HTML as a cid: image: never listed.
+        { ...part, index: 4, filename: "logo.jpg", forwardable: false },
+      ];
+      return { ...b, attachments: [...b.attachments, ...extra] };
+    });
+    fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Forward" }));
+    const composer = await screen.findByRole("region", { name: "Forward Message" });
+    expect(await within(composer).findByRole("checkbox", { name: "photo.jpg" })).toBeChecked();
+    expect(within(composer).queryByRole("checkbox", { name: /logo\.jpg/ })).toBeNull();
+    expect(within(composer).getByText(/^4 of 4 included/)).toBeInTheDocument();
+  });
+
+  it("sends no forwarded files with a reply", async () => {
+    const fake = await openServerMail();
+    fireEvent.click(await screen.findByRole("option", { name: /Quarterly Numbers/ }));
+    fireEvent.click((await screen.findAllByRole("button", { name: "Reply" }))[0] as HTMLElement);
+    const composer = await screen.findByRole("region", { name: /^Reply/ });
+    expect(within(composer).queryByRole("checkbox", { name: "numbers.csv" })).toBeNull();
+    await waitFor(() => {
+      expect(sendButton(composer)).not.toHaveAttribute("aria-disabled");
+    });
+    type(composer, { body: "Thanks." });
+    fireEvent.click(sendButton(composer));
+    expect(await screen.findByText("Reply Sent")).toBeInTheDocument();
+    expect(sendRequests(fake)[0]).not.toHaveProperty("forwardAttachments");
   });
 });

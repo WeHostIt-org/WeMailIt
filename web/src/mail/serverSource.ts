@@ -6,6 +6,7 @@ import type {
   MailClient,
   MailFolderWire,
   MailLimits,
+  ReadOptions,
   SaveOutcome,
   SessionUser,
   SyncResult,
@@ -22,12 +23,14 @@ import type {
   ConversationSelection,
   Folder,
   MailboxOverview,
+  ImagesFetchedBy,
   Message,
   ListFilter,
   ListSort,
   MessageBody,
   MoveDestination,
   Person,
+  RemoteImages,
   SearchQuery,
   SearchResults,
 } from "./model.ts";
@@ -109,6 +112,36 @@ const fromSeconds = (s: number | null | undefined) => new Date((s ?? 0) * 1000);
  * `gone` messages are counted in none. A report without per-message results (an older
  * server) falls back to its totals, with everything not done counted as failed.
  */
+const DRAFT_ROW = /^draft:([^:]+):(.+)$/;
+
+/** The list id of a Drafts row: its draft message and the conversation it belongs to. */
+export function draftRowId(conversationId: string, messageId: string): string {
+  return `draft:${messageId}:${conversationId}`;
+}
+
+/** A Drafts row's ids, or null for an ordinary conversation id. */
+export function parseDraftRowId(id: string): { messageId: string; conversationId: string } | null {
+  const m = DRAFT_ROW.exec(id);
+  return m?.[1] !== undefined && m[2] !== undefined
+    ? { messageId: m[1], conversationId: m[2] }
+    : null;
+}
+
+/** An action's ids: a Drafts row changes only its own draft message. */
+function byKind(ids: string[]): { messageIds?: string[]; conversationIds?: string[] } {
+  const messageIds: string[] = [];
+  const conversationIds: string[] = [];
+  for (const id of ids) {
+    const row = parseDraftRowId(id);
+    if (row) messageIds.push(row.messageId);
+    else conversationIds.push(id);
+  }
+  return {
+    ...(messageIds.length > 0 ? { messageIds } : {}),
+    ...(conversationIds.length > 0 || messageIds.length === 0 ? { conversationIds } : {}),
+  };
+}
+
 export function outcomeOf(report: ActionReportWire): ActionOutcome {
   const outcome: ActionOutcome = { ...NO_OUTCOME };
   if (report.results.length === 0 && report.done + report.failed + report.unknown > 0)
@@ -140,7 +173,22 @@ export function outcomeOf(report: ActionReportWire): ActionOutcome {
   return outcome;
 }
 
-/** The id is the server's `index`, the download route's (inline parts are left out). */
+/**
+ * Whether a part is listed with the message's files (and offered when forwarding). Only an
+ * inline part with a Content-ID is left out: the HTML shows it as a `cid:` image, and the
+ * server does not forward it. An inline part without one (some phones and Apple Mail send
+ * photos and PDFs that way) is an ordinary file. The server says which is which
+ * (`forwardable`, the engine's rule); one that does not say gets the old, safe answer for
+ * an inline part: left out.
+ */
+export function listed(a: MailAttachmentWire): boolean {
+  if (!a.inline) return true;
+  // Read defensively until every server sends it.
+  const forwardable: unknown = (a as { forwardable?: unknown }).forwardable;
+  return forwardable === true;
+}
+
+/** The id is the server's `index`, the download route's. */
 function attachment(a: MailAttachmentWire): Attachment {
   return {
     id: String(a.index),
@@ -171,6 +219,11 @@ function attachment(a: MailAttachmentWire): Attachment {
  */
 export class ServerMailSource implements MailSource {
   readonly kind = "engine";
+
+  /** The WeMailIt server fetches remote images on the web; this computer on the desktop. */
+  get imagesFetchedBy(): ImagesFetchedBy {
+    return this.desktop ? "app" : "server";
+  }
 
   /** The server's download: the bytes, saved by the browser. Absent on the desktop. */
   readonly downloadAttachment?: (messageId: string, attachmentId: string) => Promise<Blob>;
@@ -204,9 +257,19 @@ export class ServerMailSource implements MailSource {
 
   private folderCache: Promise<{ accounts: Account[]; folders: MailFolderWire[] }> | null = null;
 
-  private loadAccounts(): Promise<{ accounts: Account[]; folders: MailFolderWire[] }> {
+  forgetFolders(): void {
+    this.folderCache = null;
+  }
+
+  /**
+   * The accounts and their folders, kept until `forgetFolders` or an action. The load that
+   * finds nothing kept reads them, marked as made by itself when `options` says so.
+   */
+  private loadAccounts(
+    options?: ReadOptions,
+  ): Promise<{ accounts: Account[]; folders: MailFolderWire[] }> {
     this.folderCache ??= (async () => {
-      const wire = await this.client.accounts();
+      const wire = await this.client.accounts(options);
       const accounts: Account[] = wire.map((a, i) => ({
         id: a.id,
         name: a.displayName || a.email,
@@ -214,7 +277,9 @@ export class ServerMailSource implements MailSource {
         serverKind: "imap",
         color: i % 2 === 0 ? 1 : 2,
       }));
-      const folders = (await Promise.all(wire.map((a) => this.client.folders(a.id)))).flat();
+      const folders = (
+        await Promise.all(wire.map((a) => this.client.folders(a.id, options)))
+      ).flat();
       return { accounts, folders };
     })();
     // A failed load is not kept, so the next view tries again.
@@ -224,8 +289,8 @@ export class ServerMailSource implements MailSource {
     return this.folderCache;
   }
 
-  async getOverview(): Promise<MailboxOverview> {
-    const { accounts, folders: wire } = await this.loadAccounts();
+  async getOverview(options?: ReadOptions): Promise<MailboxOverview> {
+    const { accounts, folders: wire } = await this.loadAccounts(options);
     const order = (f: Folder) => {
       const i = ROLE_ORDER.indexOf(f.role);
       return i === -1 ? ROLE_ORDER.length : i;
@@ -264,8 +329,11 @@ export class ServerMailSource implements MailSource {
     };
   }
 
-  async listConversations(query: ConversationQuery): Promise<Conversation[]> {
-    const { accounts, folders } = await this.loadAccounts();
+  async listConversations(
+    query: ConversationQuery,
+    options?: ReadOptions,
+  ): Promise<Conversation[]> {
+    const { accounts, folders } = await this.loadAccounts(options);
     const own = new Set(accounts.map((a) => a.address.toLowerCase()));
     const selectable = folders.filter((f) => f.selectable);
     const view = query.view;
@@ -279,7 +347,11 @@ export class ServerMailSource implements MailSource {
             : [];
     const pages = await Promise.all(
       targets.map(async (f) => {
-        const page = await this.client.conversations(f.id, { offset: 0, limit: PAGE_SIZE });
+        const page = await this.client.conversations(
+          f.id,
+          { offset: 0, limit: PAGE_SIZE },
+          options,
+        );
         return page.items.map((c) => this.conversation(c, f, own));
       }),
     );
@@ -321,8 +393,14 @@ export class ServerMailSource implements MailSource {
     for (const p of c.participants) this.people?.add(p);
     const everyone = c.participants.map(person);
     const others = everyone.filter((p) => !own.has(p.address.toLowerCase()));
+    const draft = c.draft && typeof c.draft.messageId === "string" ? c.draft : null;
+    // Read defensively: older servers do not send it.
+    const sent: unknown = draft ? (draft as { sent?: unknown }).sent : null;
     return {
-      id: c.id,
+      // The Drafts folder lists one row per draft message: two drafts (both copies of a
+      // draft changed elsewhere, two replies) may share a conversation, so the row is
+      // named by its draft (`draftRowId`).
+      id: draft ? draftRowId(c.id, draft.messageId) : c.id,
       accountId: folder.accountId,
       folderId: folder.id,
       subject: c.subject?.trim() || "(No Subject)",
@@ -333,26 +411,48 @@ export class ServerMailSource implements MailSource {
       unread: c.unreadCount > 0,
       flagged: c.flagged,
       hasAttachments: c.hasAttachments,
+      // Read defensively: older servers do not send the marks.
+      ...(c.answered ? { answered: true } : {}),
+      ...(c.forwarded ? { forwarded: true } : {}),
       tagIds: [],
+      ...(draft
+        ? {
+            draft: {
+              messageId: draft.messageId,
+              to: (Array.isArray(draft.to) ? draft.to : []).map(person),
+              ...(sent === "kept_here" || sent === "removing" ? { sent } : {}),
+            },
+          }
+        : {}),
     };
   }
 
-  async getMessages(conversationId: string): Promise<Message[]> {
-    const conv = await this.client.conversation(conversationId);
-    for (const m of conv.messages)
-      for (const p of [...m.from, ...m.to, ...m.cc]) this.people?.add(p);
-    return conv.messages.map((m) => ({
-      id: m.id,
-      conversationId: conv.id,
-      from: person(m.from[0] ?? { address: "", name: "Unknown Sender" }),
-      to: m.to.map(person),
-      cc: m.cc.map(person),
-      date: fromSeconds(m.date),
-      unread: !m.flags.seen,
-      bodyText: null,
-      ...(m.snippet ? { snippet: m.snippet } : {}),
-      attachments: [],
-    }));
+  async getMessages(conversationId: string, options?: ReadOptions): Promise<Message[]> {
+    // A Drafts row shows its own draft, not the whole conversation (Inbox messages too).
+    const row = parseDraftRowId(conversationId);
+    const conv = await this.client.conversation(row?.conversationId ?? conversationId, options);
+    const own = row ? conv.messages.filter((m) => m.id === row.messageId) : [];
+    const messages = row && own.length > 0 ? own : conv.messages;
+    for (const m of messages) for (const p of [...m.from, ...m.to, ...m.cc]) this.people?.add(p);
+    return messages.map((m) => {
+      // Round three: read defensively until every server sends it.
+      const invitation: unknown = (m as { hasInvitation?: unknown }).hasInvitation;
+      return {
+        id: m.id,
+        conversationId: row ? conversationId : conv.id,
+        from: person(m.from[0] ?? { address: "", name: "Unknown Sender" }),
+        to: m.to.map(person),
+        cc: m.cc.map(person),
+        date: fromSeconds(m.date),
+        unread: !m.flags.seen,
+        bodyText: null,
+        ...(m.snippet ? { snippet: m.snippet } : {}),
+        attachments: [],
+        ...(typeof invitation === "boolean" ? { hasInvitation: invitation } : {}),
+        ...(m.flags.answered ? { answered: true } : {}),
+        ...(m.flags.forwarded ? { forwarded: true } : {}),
+      };
+    });
   }
 
   async getBody(messageId: string): Promise<MessageBody> {
@@ -361,8 +461,13 @@ export class ServerMailSource implements MailSource {
       text: body.text ?? null,
       hasHtml: body.hasHtml,
       html: body.html ? { ...body.html, src: this.client.htmlUrl(messageId) } : null,
-      attachments: body.attachments.filter((a) => !a.inline).map(attachment),
+      attachments: body.attachments.filter(listed).map(attachment),
     };
+  }
+
+  async loadImages(messageId: string): Promise<RemoteImages> {
+    const report = await this.client.loadImages(messageId);
+    return { ...report, src: this.client.htmlUrl(messageId, true) };
   }
 
   private download(messageId: string, attachmentId: string): Promise<Blob> {
@@ -385,7 +490,7 @@ export class ServerMailSource implements MailSource {
     change: { seen?: boolean; flagged?: boolean },
   ): Promise<ActionOutcome> {
     const report = await this.client.setFlags(selection.folderId, {
-      conversationIds: selection.conversationIds,
+      ...byKind(selection.conversationIds),
       ...change,
     });
     this.folderCache = null;
@@ -401,7 +506,7 @@ export class ServerMailSource implements MailSource {
     destination: MoveDestination,
   ): Promise<ActionOutcome> {
     const report = await this.client.moveMessages(selection.folderId, {
-      conversationIds: selection.conversationIds,
+      ...byKind(selection.conversationIds),
       ...(typeof destination === "string"
         ? { target: destination }
         : { targetFolderId: destination.folderId }),

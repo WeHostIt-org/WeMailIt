@@ -1,0 +1,1958 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Drafts Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite"). Tokens added for these screens are grouped under
+   "Drafts (new)" at the end; "Mockup-only" ones belong to the review
+   strip, the notes and the drawn phones, not to the product.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Tooltip (inverted foreground/panel) */
+  --color-tooltip-bg: #172027;
+  --color-tooltip-text: #ffffff;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars (tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-sm: none;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (as tokens.css) */
+  --app-min-w: 1080px;
+  --rail-w: 56px;
+  --folders-w: 224px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --menu-min-w: 176px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --field-sm: 120px;
+  --z-sticky: 1;
+  --z-menu: 10;
+  --z-dialog: 30;
+  --composer-label-w: 64px;
+  --chip-h: 24px;
+  --chip-x: 20px;
+  --chip-input-min: 140px;
+  --suggest-w: 380px;
+  --editor-inline-min-h: 110px;
+  --dialog-w: 420px;
+  --dialog-wide-w: 560px;
+  --toast-w: 460px;
+  --z-toast: 6;
+  --spin: 900ms linear infinite;
+  --popover-w: 320px;
+  --row-menu-w: 232px;
+  --skel-h: 10px;
+  --skel-w-name: 28%;
+  --skel-w-sum: 62%;
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --fab-size: 56px;
+  --avatar-touch: 40px;
+  --gutter-touch: 16px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+  --z-fab: 5;
+  --z-scrim: 19;
+  --z-sheet: 20;
+  --transition-fast: 120ms ease;
+
+
+  /* Drafts (new) */
+  --attach-w: 196px;                     /* attachment card, as composer.html */
+  --meter-w: 96px;                       /* attachment size meter, as composer.html */
+  --meter-h: 5px;
+  --color-meter-track: #cbd2d9;          /* as composer.html */
+  --color-meter-fill: #00788c;
+  --send-min-w: 88px;
+  --editor-min-h: 180px;
+  --ind-pop-w: 320px;                    /* details under the draft indicator */
+  --ver-col-min: 220px;                  /* the two copies side by side above this */
+  --cmp-label-w: 64px;                   /* From, To, Subject labels in the composer */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-shell-min-h: 620px;
+  --mock-list-w: 330px;                  /* message list */
+  --mock-new-mark: var(--color-brand);   /* dashed outline on controls this mockup adds */
+  --later-opacity: 0.72;                 /* "later" sketches */
+  --phone-w: 390px;                      /* drawn phone screen */
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-tooltip-bg: #f3f5f7;
+  --color-tooltip-text: #171b1f;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  --color-meter-track: #30373f;
+  --color-meter-fill: #00cbea;
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: var(--space-0);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-tight);
+  color: var(--color-text);
+  background: var(--color-bg-app);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; text-align: inherit; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure, pre { margin: var(--space-0); }
+fieldset { border: var(--space-0); margin: var(--space-0); padding: var(--space-0); min-width: var(--space-0); }
+legend { padding: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: var(--space-1); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus, div[tabindex="-1"]:focus { outline: none; }
+
+/* ---------- Buttons ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); font-weight: var(--font-weight-medium);
+  white-space: nowrap;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-ghost.danger { color: var(--color-danger); }
+.btn-ghost.danger:hover:not(:disabled) { background: var(--color-danger-soft); color: var(--color-danger); }
+.btn-ghost.danger:disabled { color: var(--color-text-faint); }
+.btn-danger { border: var(--border-width) solid var(--color-danger); background: var(--color-surface-raised); color: var(--color-danger); font-weight: var(--font-weight-semibold); }
+.btn-danger:hover { background: var(--color-danger-soft); }
+.icon-btn {
+  width: var(--control-h); height: var(--control-h);
+  display: inline-grid; place-items: center; flex: none;
+  border-radius: var(--radius-sm);
+  color: var(--color-text-muted);
+}
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.icon-btn.sm { width: var(--avatar-sm); height: var(--avatar-sm); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+.segmented {
+  display: inline-flex; flex-wrap: wrap; padding: var(--space-1);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+}
+.segmented button {
+  height: calc(var(--control-h) - var(--space-3));
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-xs); color: var(--color-text-muted);
+}
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.kbd { font-family: var(--font-mono); font-size: var(--font-size-2xs); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); border: var(--border-width) solid var(--color-border); color: var(--color-text-faint); white-space: nowrap; }
+.tag {
+  display: inline-flex; align-items: center; gap: var(--space-2); flex: none;
+  font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium);
+  padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  white-space: nowrap; line-height: var(--line-height-body);
+  background: var(--color-surface-sunken); color: var(--color-text-muted);
+}
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.avatar {
+  width: var(--avatar-md); height: var(--avatar-md);
+  border-radius: var(--radius-pill);
+  display: inline-grid; place-items: center; flex: none;
+  font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold);
+  background: var(--avatar-6-bg); color: var(--avatar-6-fg);
+}
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.avatar.xl { width: var(--avatar-xl); height: var(--avatar-xl); font-size: var(--font-size-xl); }
+.avatar.touch { width: var(--avatar-touch); height: var(--avatar-touch); font-size: var(--font-size-sm); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+.av-6 { background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+
+/* ---------- Form fields (as filters.html) ---------- */
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.field .opt { font-weight: var(--font-weight-regular); color: var(--color-text-muted); }
+.input, .select {
+  width: 100%;
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm); color: var(--color-text);
+}
+.select { padding-right: var(--space-2); }
+textarea.input { height: auto; min-height: calc(2 * var(--control-h)); padding: var(--space-3) var(--space-5); line-height: var(--line-height-body); resize: vertical; }
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); border-radius: var(--radius-sm); }
+.input:disabled, .select:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); border-color: var(--color-border); }
+.input[aria-invalid="true"], .select[aria-invalid="true"] { border-color: var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-xs); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+
+/* Callouts (as filters.html) */
+.callout {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body);
+}
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong, .callout b { font-weight: var(--font-weight-semibold); }
+.callout p + p, .callout p + ul, .callout ul + p { margin-top: var(--space-3); }
+.callout ul { list-style: disc; padding-left: var(--space-8); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b, .callout.warn .mono { color: var(--color-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as filters.html)
+   ===================================================================== */
+.strip {
+  flex: none;
+  min-height: var(--strip-h);
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6);
+  padding: var(--space-2) var(--space-6);
+  background: var(--color-surface-sunken);
+  border-bottom: var(--border-width) dashed var(--color-border-strong);
+  font-size: var(--font-size-sm); color: var(--color-text-muted);
+}
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+
+.notes {
+  background: var(--color-surface-sunken);
+  border-left: var(--border-width) dashed var(--color-border-strong);
+  padding: var(--space-8) var(--space-8) var(--space-10);
+  font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text);
+  overflow-y: auto;
+}
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl + .ctl { margin-top: var(--space-5); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes .btn-secondary { margin-top: var(--space-5); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li {
+  counter-increment: d;
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.mock-note { margin-top: var(--space-5); padding: var(--space-4) var(--space-5); border-radius: var(--radius-md); background: var(--color-surface-raised); border: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   SHELL PIECES (as the mail window: rail, top bar, status bar, menus)
+   ===================================================================== */
+.rail {
+  grid-area: rail;
+  background: var(--color-rail-bg);
+  border-right: var(--border-width) solid var(--color-rail-border);
+  display: flex; flex-direction: column; align-items: center;
+  padding: var(--space-4) var(--space-0); gap: var(--space-2);
+}
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before {
+  content: ""; position: absolute;
+  left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4);
+  width: var(--stripe-width); border-radius: var(--radius-pill);
+  background: var(--color-rail-indicator);
+}
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar {
+  grid-area: top;
+  display: flex; align-items: center; gap: var(--space-6);
+  padding: var(--space-0) var(--space-6);
+  background: var(--color-bg-chrome);
+  border-bottom: var(--border-width) solid var(--color-border);
+  min-width: var(--space-0);
+}
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .spacer { flex: 1; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+.search {
+  display: flex; align-items: center; gap: var(--space-4);
+  height: var(--control-h); padding: var(--space-0) var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-faint);
+}
+.search:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.search input { flex: 1; min-width: var(--space-0); border: var(--space-0); background: none; outline: none; font-size: var(--font-size-sm); color: var(--color-text); }
+.search input::placeholder { color: var(--color-text-faint); }
+.top-search { flex: 0 1 var(--search-w); min-width: var(--space-0); }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.sync-chip .ok { color: var(--color-success); }
+.sync-chip.warn { color: var(--color-warning-text); background: var(--color-warning-soft); border-color: var(--color-warning-soft); font-weight: var(--font-weight-semibold); }
+.sync-chip.bad { color: var(--color-danger); background: var(--color-danger-soft); border-color: var(--color-danger-soft); font-weight: var(--font-weight-semibold); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; }
+.statusbar .spacer { flex: 1; }
+.statusbar .dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); display: inline-block; margin-right: var(--space-3); }
+.statusbar .dot.warn { background: var(--color-warning-text); }
+.statusbar .dot.bad { background: var(--color-danger); }
+.acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; display: inline-block; }
+.dot-1 { background: var(--color-account-1); }
+.dot-2 { background: var(--color-account-2); }
+
+.menu {
+  position: absolute; z-index: var(--z-menu);
+  min-width: var(--menu-min-w);
+  display: flex; flex-direction: column; gap: var(--space-1);
+  padding: var(--space-2);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+}
+.menu-item {
+  display: flex; align-items: center; gap: var(--space-4);
+  min-height: var(--control-h); padding: var(--space-0) var(--space-4);
+  border-radius: var(--radius-xs);
+  font-size: var(--font-size-sm); color: var(--color-text); text-align: left;
+}
+.menu-item svg.icon { color: var(--color-text-muted); }
+.menu-item:hover:not(:disabled), .menu-item:focus-visible { background: var(--color-surface-hover); }
+.menu-item:focus-visible { outline-offset: calc(-1 * var(--focus-width)); }
+.menu-item:disabled, .menu-item:disabled svg.icon { color: var(--color-text-faint); }
+.menu-item[aria-disabled="true"] { color: var(--color-text-muted); }
+.menu-item.danger, .menu-item.danger svg.icon { color: var(--color-danger); }
+.menu-item__label { flex: 1; }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+
+/* Dialogs (as filters.html) */
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { position: relative; margin: auto; width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); overflow-wrap: anywhere; }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.dlg-list { margin-top: var(--space-5); display: grid; gap: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
+.dlg-list .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.dlg-list .keep .icon { color: var(--color-success); }
+.dlg-list .risk .icon { color: var(--color-warning-text); }
+.dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.acts { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.acts .spacer { flex: 1; }
+table.diff { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); margin-top: var(--space-6); }
+.diff th, .diff td { text-align: left; vertical-align: top; padding: var(--space-3) var(--space-4); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); overflow-wrap: anywhere; }
+.diff th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); border-top: var(--space-0); }
+.diff td.same { color: var(--color-text-faint); }
+
+/* Toast */
+.toast { position: absolute; left: var(--space-8); right: var(--space-8); bottom: var(--space-7); z-index: var(--z-toast); max-width: var(--toast-w); margin: var(--space-0) auto; display: flex; align-items: center; gap: var(--space-5); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-6); border-radius: var(--radius-md); background: var(--color-tooltip-bg); color: var(--color-tooltip-text); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast span { flex: 1; }
+.toast .link-btn, .toast .icon-btn { color: inherit; }
+.toast .link-btn { text-decoration: underline; font-weight: var(--font-weight-semibold); }
+.toast .icon-btn:hover { background: none; color: inherit; }
+
+/* Loading placeholders */
+.skel { display: grid; gap: var(--space-3); }
+.skel span { display: block; height: var(--skel-h); border-radius: var(--radius-pill); background: var(--color-surface-sunken); }
+.skel .a { width: var(--skel-w-name); }
+.skel .b { width: var(--skel-w-sum); }
+
+/* Empty and problem pages */
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); padding: var(--space-10) var(--space-8); }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.empty-icon.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.empty-icon.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.empty h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.empty p { max-width: var(--field-max); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.empty .acts-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4); margin-top: var(--space-4); }
+
+
+/* =====================================================================
+   MAIL WINDOW (trimmed from contacts.html view 3; folders as main-window.html)
+   ===================================================================== */
+.mshell {
+  position: relative;
+  display: grid; height: 100%;
+  min-width: var(--app-min-w); min-height: var(--mock-shell-min-h);
+  grid-template-columns: var(--rail-w) minmax(0, 1fr);
+  grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h);
+  grid-template-areas: "rail top" "rail main" "status status";
+  overflow: hidden;
+  background: var(--color-bg-app);
+}
+.workspace { grid-area: main; display: grid; min-height: 0; grid-template-columns: var(--mock-list-w) minmax(0, 1fr); }
+.workspace.with-folders { grid-template-columns: var(--folders-w) var(--mock-list-w) minmax(0, 1fr); }
+.folders { min-height: 0; overflow-y: auto; padding: var(--space-5) var(--space-4); background: var(--color-bg-chrome); border-right: var(--border-width) solid var(--color-border); }
+.folder-list { display: grid; gap: var(--space-1); }
+.folder-head { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-7) var(--space-0) var(--space-2); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-text-muted); }
+.folder-head:first-child { margin-top: var(--space-0); }
+.folder-head .addr { flex: 1; min-width: var(--space-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder { display: flex; align-items: center; gap: var(--space-4); width: 100%; min-height: var(--control-h); padding: var(--folder-pad-y) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; color: var(--color-text); }
+.folder .icon { color: var(--color-text-muted); }
+.folder .label { flex: 1; min-width: var(--space-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder .count { font-size: var(--font-size-xs); color: var(--color-text-faint); font-variant-numeric: tabular-nums; }
+.folder .count.unread { color: var(--color-accent-text); font-weight: var(--font-weight-bold); }
+.folder:hover { background: var(--color-surface-hover); }
+.folder[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.folder[aria-current="page"] .icon { color: var(--color-accent-text); }
+
+.list-pane { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--row-pad-x) var(--space-4); display: flex; align-items: baseline; gap: var(--space-4); border-bottom: var(--border-width) solid var(--color-border); }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.msg {
+  position: relative; display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5);
+  width: 100%;
+  padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width));
+  text-align: left;
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+.msg:hover { background: var(--color-surface-hover); }
+.msg[aria-current="true"] { background: var(--color-surface-selected); }
+.msg[aria-current="true"]::after { content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-accent); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-account-1); }
+.msg.acct-2::before { background: var(--color-account-2); }
+.msg:focus-visible { outline-offset: calc(-1 * var(--focus-width)); border-radius: var(--space-0); }
+.msg .avatar { grid-row: 1 / span 3; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: var(--space-0); grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender { flex: 1; min-width: var(--space-0); display: flex; align-items: center; gap: var(--space-3); }
+.msg .sender .t { min-width: var(--space-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--font-weight-medium); }
+.msg .sender .t.none { color: var(--color-text-muted); font-weight: var(--font-weight-regular); font-style: italic; }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.msg .subject, .msg .snippet { flex: 1; min-width: var(--space-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-size-sm); }
+.msg .snippet { color: var(--color-text-muted); }
+.msg .marks { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-text-faint); }
+.msg.unread .sender .t { font-weight: var(--font-weight-bold); }
+.msg.gone { opacity: var(--later-opacity); }
+.tag-draft { background: var(--color-danger-soft); color: var(--color-danger); }
+.skel-row { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); gap: var(--space-5); align-items: center; padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width)); border-bottom: var(--border-width) solid var(--color-divider); }
+.skel-row .avatar { background: var(--color-surface-sunken); }
+
+.reader { position: relative; display: flex; flex-direction: column; min-width: var(--space-0); min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--toolbar-pad-y) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); }
+.reader-toolbar .spacer { flex: 1; }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) calc(var(--space-10) * 2); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+.conv-head { margin-bottom: var(--space-6); }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
+.reader .callout { margin-bottom: var(--space-6); }
+.mail { position: relative; padding: var(--msg-card-pad); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); }
+.mail-head .who { flex: 1; min-width: var(--space-0); display: grid; gap: var(--space-1); }
+.mail-head .name { font-weight: var(--font-weight-semibold); }
+.mail-head .to, .mail-head .when { color: var(--color-text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+.mail-head .when { white-space: nowrap; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); line-height: var(--line-height-body); }
+.mail-body p + p, .mail-body p + ul, .mail-body ul + p { margin-top: var(--space-5); }
+.mail-body ul { list-style: disc; padding-left: var(--space-8); }
+.mail-files { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.empty-reader { flex: 1; display: grid; place-items: center; text-align: center; color: var(--color-text-muted); font-size: var(--font-size-sm); padding: var(--space-9); line-height: var(--line-height-body); }
+.empty-reader .icon { width: var(--avatar-md); height: var(--avatar-md); margin: var(--space-0) auto var(--space-4); color: var(--color-text-faint); }
+.mshell > .toast { bottom: calc(var(--statusbar-h) + var(--space-7)); left: calc(var(--rail-w) + var(--space-8)); }
+
+/* =====================================================================
+   COMPOSER (as composer.html, trimmed; docked in the reading pane)
+   ===================================================================== */
+.composer { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; background: var(--color-surface); container: composer / inline-size; }
+.cmp-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--toolbar-pad-y) var(--space-4) var(--toolbar-pad-y) var(--space-7); border-bottom: var(--border-width) solid var(--color-border); min-height: calc(var(--control-h) + 2 * var(--toolbar-pad-y)); }
+.cmp-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-head .ctx-note { font-size: var(--font-size-xs); color: var(--color-text-muted); margin-left: var(--space-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-head .spacer { flex: 1; }
+.cmp-banners { padding: var(--space-5) var(--space-7) var(--space-0); display: grid; gap: var(--space-4); }
+.cmp-banners:empty { display: none; }
+.cmp-fields { padding: var(--space-0) var(--space-7); }
+.frow { display: grid; grid-template-columns: var(--cmp-label-w) minmax(0, 1fr) auto; column-gap: var(--space-4); align-items: center; min-height: calc(var(--control-h) + var(--space-5)); padding: var(--space-2) var(--space-0); border-bottom: var(--border-width) solid var(--color-divider); }
+.frow > label, .frow > .lab { font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.frow:focus-within { box-shadow: inset 0 calc(-1 * var(--border-width-strong)) 0 var(--color-focus); }
+.acct-pick { position: relative; display: inline-flex; align-items: center; gap: var(--space-3); max-width: 100%; height: var(--chip-h); padding: var(--space-0) var(--space-3) var(--space-0) calc(var(--space-4) + var(--stripe-width)); border-radius: var(--radius-xs); font-size: var(--font-size-sm); overflow: hidden; }
+.acct-pick:hover { background: var(--color-surface-hover); }
+.acct-pick::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-1); bottom: var(--space-1); width: var(--stripe-width); border-radius: var(--radius-pill); background: var(--color-account-1); }
+.acct-pick .nm { font-weight: var(--font-weight-medium); }
+.acct-pick .ad { color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chipbox { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: var(--space-0); }
+.chipbox input { flex: 1; min-width: var(--chip-input-min); height: var(--chip-h); border: var(--space-0); outline: none; background: none; font-size: var(--font-size-sm); }
+.rchip { display: inline-flex; align-items: center; gap: var(--space-2); max-width: 100%; height: var(--chip-h); padding: var(--space-0) var(--space-1) var(--space-0) var(--space-4); border-radius: var(--radius-pill); background: var(--color-surface-sunken); border: var(--border-width) solid var(--color-border); font-size: var(--font-size-sm); }
+.rchip .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rchip .x { width: var(--chip-x); height: var(--chip-x); display: grid; place-items: center; border-radius: var(--radius-pill); color: var(--color-text-muted); flex: none; }
+.rchip .x:hover { background: var(--color-surface-hover); color: var(--color-danger); }
+.subj { width: 100%; height: var(--chip-h); border: var(--space-0); background: none; outline: none; font-size: var(--font-size-md); font-weight: var(--font-weight-medium); color: var(--color-text); }
+.subj::placeholder, .chipbox input::placeholder { color: var(--color-text-faint); font-weight: var(--font-weight-regular); }
+.link-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); padding: var(--space-3) var(--space-0); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.link-row .icon { color: var(--color-accent-text); }
+.link-row.warn { color: var(--color-warning-text); }
+.link-row.warn .icon { color: var(--color-warning-text); }
+.link-row b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.fmt { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-2) var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); }
+.fmt .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-2) var(--space-3); }
+.cmp-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.editor { min-height: var(--editor-min-h); padding: var(--space-7); line-height: var(--line-height-body); font-size: var(--font-size-md); outline: none; }
+.editor:focus-visible { box-shadow: inset var(--stripe-width) 0 0 var(--color-focus); border-radius: var(--space-0); }
+.editor p + p, .editor p + ul, .editor ul + p { margin-top: var(--space-5); }
+.editor ul { list-style: disc; padding-left: var(--space-8); }
+.sig { color: var(--color-text-muted); }
+.quoted-wrap { padding: var(--space-0) var(--space-7) var(--space-7); }
+.quoted { padding: var(--space-1) var(--space-0) var(--space-1) var(--space-6); border-left: var(--stripe-width) solid var(--color-border); color: var(--color-text-muted); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.quoted p + p { margin-top: var(--space-4); }
+.cmp-attach { padding: var(--space-0) var(--space-7) var(--space-7); }
+.att-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+.att-head h3 { font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.meter { width: var(--meter-w); height: var(--meter-h); border-radius: var(--radius-pill); background: var(--color-meter-track); overflow: hidden; }
+.meter span { display: block; height: 100%; background: var(--color-meter-fill); border-radius: var(--radius-pill); }
+.meter.over span { background: var(--color-danger); }
+.attach-strip { display: flex; gap: var(--space-4); flex-wrap: wrap; }
+.attach { display: flex; align-items: center; gap: var(--space-4); width: var(--attach-w); max-width: 100%; padding: var(--space-4) var(--space-4) var(--space-4) var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.attach.bad { border-color: var(--color-danger); background: var(--color-danger-soft); }
+.attach .finfo { flex: 1; min-width: var(--space-0); }
+.attach .fname { display: block; font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach .fsize { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.attach.bad .fsize { color: var(--color-danger); font-weight: var(--font-weight-medium); }
+.attach .icon-btn { width: var(--chip-h); height: var(--chip-h); }
+.file-badge { width: var(--avatar-md); height: var(--avatar-md); flex: none; display: grid; place-items: center; border-radius: var(--radius-sm); font-size: var(--font-size-2xs); font-weight: var(--font-weight-bold); letter-spacing: var(--letter-spacing-caps); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.file-pdf { background: var(--tag-amber-bg); color: var(--tag-amber-fg); }
+.file-csv { background: var(--tag-green-bg); color: var(--tag-green-fg); }
+.file-img { background: var(--tag-pink-bg); color: var(--tag-pink-fg); }
+.file-zip { background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+.att-error { margin-top: var(--space-5); }
+.cmp-actions { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-border); background: var(--color-surface); }
+.cmp-actions .send { min-width: var(--send-min-w); }
+.cmp-actions .spacer { flex: 1; }
+.hint { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; display: inline-flex; gap: var(--space-2); align-items: center; }
+.btn-sm { height: var(--chip-h); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); }
+.composer > .scrim { position: absolute; }
+.composer > .toast { bottom: calc(var(--control-h) + var(--space-10)); }
+
+/* ---------- Draft indicator (new) ---------- */
+.ind-wrap { position: relative; display: inline-flex; align-items: center; gap: var(--space-2); }
+.draft-ind { display: inline-flex; align-items: center; gap: var(--space-3); height: var(--chip-h); padding: var(--space-0) var(--space-3); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.draft-ind:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.draft-ind[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.draft-ind .icon { color: var(--color-text-muted); }
+.draft-ind.ok .icon { color: var(--color-success); }
+.draft-ind.bad { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
+.draft-ind.bad .icon { color: var(--color-danger); }
+.draft-ind.dev, .draft-ind.warn { color: var(--color-warning-text); background: var(--color-warning-soft); font-weight: var(--font-weight-medium); }
+.draft-ind.dev .icon, .draft-ind.warn .icon { color: var(--color-warning-text); }
+.draft-ind .time { color: inherit; font-weight: var(--font-weight-regular); }
+.ind-pop { position: absolute; right: var(--space-0); bottom: calc(100% + var(--space-4)); z-index: var(--z-menu); width: var(--ind-pop-w); max-width: 80vw; padding: var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); white-space: normal; }
+.ind-pop h3 { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.ind-pop h3 .icon.ok { color: var(--color-success); }
+.ind-pop h3 .icon.bad { color: var(--color-danger); }
+.ind-pop h3 .icon.warn { color: var(--color-warning-text); }
+.ind-pop p { margin-top: var(--space-3); color: var(--color-text-muted); }
+.ind-pop .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.ind-facts { margin-top: var(--space-4); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-5); font-size: var(--font-size-xs); }
+.ind-facts dt { color: var(--color-text-faint); }
+.ind-facts dd { color: var(--color-text); overflow-wrap: anywhere; }
+
+/* ---------- The two copies (new) ---------- */
+.versions { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--ver-col-min), 1fr)); gap: var(--space-5); margin-top: var(--space-6); }
+.ver { padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.ver h4 { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.ver .when { margin-top: var(--space-1); color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.ver dl { margin-top: var(--space-4); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-5); }
+.ver dt { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.ver dd { overflow-wrap: anywhere; }
+.ver ins { text-decoration: none; background: var(--color-success-soft); color: var(--color-success); border-radius: var(--radius-xs); padding: var(--space-0) var(--space-1); }
+
+/* =====================================================================
+   PHONE (pieces as phone-layout.html and contacts.html view 6)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); background: var(--color-bg-chrome); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.tap:hover { background: var(--color-surface-hover); color: var(--color-text); }
+.tap.accent { color: var(--color-accent-text); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-touch.danger-ghost { color: var(--color-danger); border: var(--border-width) solid var(--color-danger); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: var(--space-0); padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); overflow: hidden; white-space: nowrap; margin-top: var(--space-1); }
+.ab-title .sub.ok .icon { color: var(--color-success); }
+.ab-title .sub.warn { color: var(--color-warning-text); }
+.prow { width: 100%; display: grid; grid-template-columns: var(--avatar-touch) minmax(0, 1fr) auto; column-gap: var(--space-6); align-items: center; min-height: calc(var(--touch-min) + var(--space-8)); padding: var(--space-4) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); background: var(--color-surface); text-align: left; }
+.prow .main { min-width: var(--space-0); display: grid; gap: var(--space-1); }
+.prow .nm { display: flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-medium); min-width: var(--space-0); }
+.prow .nm .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .sub { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .time { align-self: start; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.fab { position: absolute; right: var(--gutter-touch); bottom: var(--gutter-touch); z-index: var(--z-fab); width: var(--fab-size); height: var(--fab-size); display: grid; place-items: center; border-radius: var(--radius-lg); background: var(--color-action); color: var(--color-text-on-accent); border: var(--border-width) solid var(--color-accent); }
+.pfield { display: grid; grid-template-columns: var(--cmp-label-w) minmax(0, 1fr); align-items: center; gap: var(--space-4); min-height: var(--touch-min); padding: var(--space-2) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-touch-sm); }
+.pfield .l { color: var(--color-text-muted); }
+.pfield .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pbody { padding: var(--gutter-touch); font-size: var(--font-size-touch-md); line-height: var(--line-height-body); }
+.pbody p + p { margin-top: var(--space-5); }
+.pbanner { margin: var(--space-4) var(--gutter-touch) var(--space-0); }
+.pbanner.callout { font-size: var(--font-size-touch-xs); }
+.ph-scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); }
+.sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); z-index: var(--z-sheet); display: flex; flex-direction: column; background: var(--color-surface-raised); border-top: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg) var(--radius-lg) var(--space-0) var(--space-0); }
+.sheet-handle { flex: none; align-self: center; width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) var(--space-0) var(--space-2); }
+.sheet-head { flex: none; padding: var(--space-3) var(--gutter-touch) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); }
+.sheet-head h3 { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.sheet-head .s { display: block; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.sheet-body { display: grid; gap: var(--space-4); padding: var(--space-6) var(--gutter-touch) var(--space-7); }
+
+/* =====================================================================
+   REFERENCE PAGE (last view, as contacts.html)
+   ===================================================================== */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10) + var(--space-10) * 4); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref-block > p { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); margin-bottom: var(--space-4); }
+.tbl-wrap { overflow-x: auto; }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+.ref-t .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); margin-top: var(--space-1); }
+.ref-t .why.risk { color: var(--color-warning-text); }
+.ref-t td.sz { white-space: nowrap; }
+
+@container composer (max-width: 640px) {
+  .cmp-actions .hint, .draft-ind .time, .cmp-head .ctx-note { display: none; }
+  .cmp-fields, .cmp-banners, .editor, .cmp-actions, .cmp-attach, .quoted-wrap { padding-left: var(--space-6); padding-right: var(--space-6); }
+  .attach { width: 100%; }
+}
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (max-width: 600px) {
+  .devices { padding: var(--gutter-touch); gap: var(--space-8); }
+  .ref { padding: var(--space-7) var(--gutter-touch) var(--space-10); }
+  .notes { padding: var(--space-7) var(--gutter-touch) var(--space-10); }
+  .strip { padding: var(--space-2) var(--gutter-touch); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1c0-3.8-3.8-6.9-8.5-6.9z"/><circle cx="7.8" cy="11.5" r=".9"/><circle cx="10.5" cy="7.6" r=".9"/><circle cx="15" cy="8" r=".9"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M3.5 13.5 6 5h12l2.5 8.5V19a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1z"/><path d="M3.5 13.5H9a3 3 0 0 0 6 0h5.5"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12.5h4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1l1-13"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="1.5"/><path d="M15.5 8.5V5.5a1 1 0 0 0-1-1h-9a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h3"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 6 4 12l6 6"/><path d="M4.5 12H14a6 6 0 0 1 6 6v1"/></symbol>
+    <symbol id="i-reply-all" viewBox="0 0 24 24"><path d="M8 7 3 12l5 5"/><path d="M13 7l-5 5 5 5"/><path d="M8.5 12H15a5.5 5.5 0 0 1 5.5 5.5v1"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="m14 6 6 6-6 6"/><path d="M19.5 12H10a6 6 0 0 0-6 6v1"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r=".9"/><circle cx="12" cy="12" r=".9"/><circle cx="18.5" cy="12" r=".9"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 5.5A1.5 1.5 0 0 1 6.5 4H18v14H6.5A1.5 1.5 0 0 0 5 19.5z"/><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H18v-3M9 8h5"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3"/><path d="M3.5 19c.9-2.8 3-4.2 5.5-4.2s4.6 1.4 5.5 4.2"/><path d="M15.5 6.3a3 3 0 0 1 0 5.4M17.5 14.9c1.5.6 2.5 1.9 3 4.1"/></symbol>
+    <symbol id="i-building" viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="1.5"/><path d="M9 7.5h2M13 7.5h2M9 11h2M13 11h2M9 14.5h2M13 14.5h2M10.5 20.5v-3h3v3"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><path d="M6.5 3.5h3l1.5 4-2 1.5a11 11 0 0 0 6 6l1.5-2 4 1.5v3a2 2 0 0 1-2 2A16 16 0 0 1 4.5 5.5a2 2 0 0 1 2-2z"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s-6.5-6-6.5-11a6.5 6.5 0 0 1 13 0c0 5-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.4 5.2 3.4 8.5s-1.1 6.1-3.4 8.5c-2.3-2.4-3.4-5.2-3.4-8.5S9.7 5.9 12 3.5z"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 7h10.5M9 12h10.5M9 17h10.5"/><circle cx="5" cy="7" r=".9"/><circle cx="5" cy="12" r=".9"/><circle cx="5" cy="17" r=".9"/></symbol>
+    <symbol id="i-sort" viewBox="0 0 24 24"><path d="M7 4.5v15M4 16.5l3 3 3-3M13 7h7M13 12h5M13 17h3"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M4.5 19.5h15"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M4.5 19.5h15"/></symbol>
+    <symbol id="i-merge" viewBox="0 0 24 24"><path d="M6.5 4.5 12 10l5.5-5.5M12 10v9.5"/></symbol>
+    <symbol id="i-user-plus" viewBox="0 0 24 24"><circle cx="10" cy="9" r="3.5"/><path d="M3.5 19.5c1.1-3 3.5-4.6 6.5-4.6 1.4 0 2.6.3 3.7 1M18 13.5v6M15 16.5h6"/></symbol>
+    <symbol id="i-offline" viewBox="0 0 24 24"><path d="m3.5 3.5 17 17"/><path d="M8.5 8.8A9 9 0 0 0 4 11M12 7.5a12 12 0 0 1 8 3.5M7 14.5a6 6 0 0 1 4.3-1.7M14.8 13.6a6 6 0 0 1 2.2 1.4M12 18.5v.1"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20 4l-5 16-3-7z"/><path d="m12 13 8-9"/></symbol>
+    <symbol id="i-message" viewBox="0 0 24 24"><path d="M4.5 5.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H10l-4.5 3.5v-3.5h-1a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4.5 7h15M4.5 12h15M4.5 17h15"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4.5 8h3l1.5-2.5h6L16.5 8h3a1 1 0 0 1 1 1v9.5a1 1 0 0 1-1 1h-15a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.3"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M17.5 14v5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V7.5a1 1 0 0 1 1-1h5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.3 2.9 7.8 7 9 4.1-1.2 7-4.7 7-9V6z"/><path d="M12 9v4M12 15.8v.1"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="m19 11.5-7 7a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.4 7.4a1.5 1.5 0 0 1-2.1-2.1l6.6-6.6"/></symbol>
+    <symbol id="i-draft" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="m10 16 1-3 4.5-4.5 2 2L13 15z"/></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="1.5"/><path d="M9 20h6M12 16.5V20"/></symbol>
+    <symbol id="i-bold" viewBox="0 0 24 24"><path d="M7 4.5h6a3.5 3.5 0 0 1 0 7H7zM7 11.5h7a4 4 0 0 1 0 8H7z"/></symbol>
+    <symbol id="i-italic" viewBox="0 0 24 24"><path d="M10.5 4.5h8M5.5 19.5h8M14.5 4.5l-5 15"/></symbol>
+    <symbol id="i-underline" viewBox="0 0 24 24"><path d="M7 4.5v6a5 5 0 0 0 10 0v-6M5.5 20h13"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2.5H19a1.5 1.5 0 0 1 1.5 1.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17z"/></symbol>
+    <symbol id="i-spam" viewBox="0 0 24 24"><path d="M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7z"/><path d="M12 8v5M12 16.2v.1"/></symbol>
+    <symbol id="i-popout" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M18 14v4.5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1H10"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="ind" aria-pressed="true">1 Draft Indicator</button>
+    <button type="button" data-view="folder" aria-pressed="false">2 Drafts Folder</button>
+    <button type="button" data-view="conflict" aria-pressed="false">3 Changed Elsewhere</button>
+    <button type="button" data-view="close" aria-pressed="false">4 Closing</button>
+    <button type="button" data-view="link" aria-pressed="false">5 Replies And Forwards</button>
+    <button type="button" data-view="attach" aria-pressed="false">6 Attachments</button>
+    <button type="button" data-view="sent" aria-pressed="false">7 After Send</button>
+    <button type="button" data-view="phone" aria-pressed="false">8 Phone</button>
+    <button type="button" data-view="states" aria-pressed="false">9 States</button>
+    <button type="button" data-view="build" aria-pressed="false">10 What It Takes</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent to a server; all people and addresses are invented.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Draft indicator ===================== -->
+  <section class="view fill" data-view="ind" aria-label="Draft Indicator">
+    <div class="view-main" data-host="ind"></div>
+    <aside class="notes" aria-labelledby="n-ind-h">
+      <h2 class="notes-h" id="n-ind-h">About This View</h2>
+      <p class="notes-p">The composer docked in the mail window, as in composer.html. Only the draft indicator in the action row changes: today it says "Saved On This Device"; with this round it says where the draft really is. It is outlined because it is new.</p>
+      <p class="notes-p">Type in the message and pause: the indicator goes to Saving, then Saved To Drafts with the time. Click the indicator for the details. In Could Not Save, press Try Again. Ctrl+S saves at once.</p>
+      <p class="mock-note" data-note role="status"></p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-ind">Indicator</span>
+          <div class="segmented" role="group" aria-labelledby="c-ind" data-ctl="ind">
+            <button type="button" data-v="saved" aria-pressed="true">Saved To Drafts</button>
+            <button type="button" data-v="saving" aria-pressed="false">Saving</button>
+            <button type="button" data-v="failed" aria-pressed="false">Could Not Save</button>
+            <button type="button" data-v="offline" aria-pressed="false">Offline</button>
+            <button type="button" data-v="demo" aria-pressed="false">Web Demo</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>When it saves:</b> 5 seconds after you stop typing, at least once a minute while you keep typing, on Ctrl+S, when you close the composer, and when you change From. Nothing is saved for a message that is still empty.</li>
+          <li><b>Where:</b> the Drafts folder of the account in From (the folder the server marks as Drafts). Changing From moves the draft to the other account's Drafts at the next save.</li>
+          <li><b>Saving</b> shows only if a save takes longer than half a second, so the indicator does not flicker on every pause.</li>
+          <li><b>Saved To Drafts · 10:24</b> is the time the server confirmed. The text is also kept on this device until the server confirms, as today.</li>
+          <li><b>Could Not Save:</b> the reason is in the details. WeMailIt tries again by itself after 30 seconds, then every 2 minutes; Try Again tries now. Your text is never lost: it stays on this device.</li>
+          <li><b>Saved On This Device Only</b> appears when the desktop app is offline (it goes to Drafts when the connection is back), and always in the web demo, which has no mail server.</li>
+          <li><b>Screen readers</b> hear "Saved To Drafts" only after a failure clears or on Ctrl+S, not after every autosave. Could Not Save is announced once.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Save drafts on the server.</b><span class="rec">Yes: in the Drafts folder of the From account, so a draft started on the computer can be finished on the phone or in the web client, and other mail programs see it too.</span><span class="opts">Options: on the server; on this device only (as today); or both, with server saving switched on per account.</span></li>
+          <li><b>How often to save.</b><span class="rec">5 seconds after typing stops, and at least once a minute while typing, plus Ctrl+S and on close. No setting in the first round.</span><span class="opts">Options: this; every minute on a timer (as eM Client); or a setting (30 seconds to 10 minutes) from the start.</span><span class="unsure">Unsure: whether saving this often makes some IMAP clients (phones especially) show many "new draft" notices. Needs a look with a phone connected to the same mailbox.</span></li>
+          <li><b>Indicator wording.</b><span class="rec">Four states only: Saving…, Saved To Drafts · time, Could Not Save with Try Again, Saved On This Device Only. Details behind a click, not in the row.</span><span class="opts">Options: four states with details on click; a single "Saved" word; or a coloured dot with a tooltip.</span></li>
+          <li><b>Automatic retries.</b><span class="rec">After 30 seconds, then every 2 minutes, while the composer is open; the text stays on this device the whole time.</span><span class="opts">Options: automatic retries; only Try Again; or retry on every pause in typing.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="ind">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Drafts folder ===================== -->
+  <section class="view fill" data-view="folder" aria-label="Drafts Folder" hidden>
+    <div class="view-main" data-host="folder"></div>
+    <aside class="notes" aria-labelledby="n-fd-h">
+      <h2 class="notes-h" id="n-fd-h">About This View</h2>
+      <p class="notes-p">The mail window with Drafts chosen. Click a draft to see it; double-click it, press Enter or press Edit Draft to open it in the composer. Close the composer (×) to come back. Discard Draft moves it to Trash.</p>
+      <p class="mock-note" data-note role="status"></p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-fd">Show</span>
+          <div class="segmented" role="group" aria-labelledby="c-fd" data-ctl="folder">
+            <button type="button" data-v="preview" aria-pressed="true">A Draft Chosen</button>
+            <button type="button" data-v="open" aria-pressed="false">Opened In The Composer</button>
+            <button type="button" data-v="twice" aria-pressed="false">Already Open</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Rows</b> show who the draft is to ("To: Leo Brandt", or "No Recipients Yet"), a red Draft tag, the subject, the first line and the time it was last saved. A reply or forward has its arrow; files have the clip.</li>
+          <li><b>Drafts from other programs</b> (SOGo, a phone) are listed and opened the same way. WeMailIt reads what it can; parts it cannot show are kept as attachments.</li>
+          <li><b>Opening a draft</b> fills the composer: From, To, Cc, Bcc, subject, text, files and the link to the original (view 5). Saving then replaces that same draft.</li>
+          <li><b>One place at a time:</b> a draft already open in a composer is not opened twice on the same computer; Go To It brings that composer forward.</li>
+          <li><b>Mark as read, flag, move</b> work on drafts as on other mail. Reply and Forward are not offered for a draft.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>What a row shows.</b><span class="rec">The recipients instead of the sender (you are always the sender), with a Draft tag, as eM Client and Outlook do.</span><span class="opts">Options: recipients with a Draft tag; the sender as in every other folder; or recipients without a tag.</span></li>
+          <li><b>How a draft opens.</b><span class="rec">Click shows it in the reading pane with Edit Draft; double-click or Enter opens it in the composer. Reading it first avoids opening a draft by accident on a single click.</span><span class="opts">Options: preview then Edit Draft; open in the composer on a single click; or always in a new window.</span></li>
+          <li><b>Drafts of other programs.</b><span class="rec">Open them, best effort. A draft whose layout WeMailIt cannot rebuild (for example an encrypted one) opens read-only with Download.</span><span class="opts">Options: open them; list them read-only; or hide drafts WeMailIt did not write.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="folder">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Changed elsewhere ===================== -->
+  <section class="view fill" data-view="conflict" aria-label="Draft Changed Elsewhere" hidden>
+    <div class="view-main" data-host="conflict"></div>
+    <aside class="notes" aria-labelledby="n-cf-h">
+      <h2 class="notes-h" id="n-cf-h">About This View</h2>
+      <p class="notes-p">The same draft open here and on another device (or changed in another program). Before each save WeMailIt checks that the copy in Drafts is still the one it saved last. If not, it stops saving to the server and asks. Try the buttons in the banner and Compare Copies.</p>
+      <p class="mock-note" data-note role="status"></p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-cf">Show</span>
+          <div class="segmented" role="group" aria-labelledby="c-cf" data-ctl="conflict">
+            <button type="button" data-v="changed" aria-pressed="true">Newer Copy Elsewhere</button>
+            <button type="button" data-v="compare" aria-pressed="false">Compare Copies</button>
+            <button type="button" data-v="removed" aria-pressed="false">Removed Elsewhere</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>How it is noticed:</b> every draft WeMailIt writes carries its own draft id. Before replacing, WeMailIt looks for that id in Drafts: one copy with the number it saved last is normal; a different or second copy means "newer copy elsewhere"; none means "removed elsewhere".</li>
+          <li><b>Nothing is overwritten.</b> While the question is open, changes keep being saved on this device and the indicator says Not Saved: Changed Elsewhere.</li>
+          <li><b>Keep Both</b> saves this copy as a separate draft (new id). <b>Keep My Copy</b> saves yours and moves the other one to Trash. <b>Use The Other Copy</b> loads the other one here and moves yours to Trash. Trash, never a permanent delete.</li>
+          <li><b>Removed elsewhere</b> usually means it was sent or discarded on another device. Save As New Draft puts this text back in Drafts; Look In Sent checks first.</li>
+          <li><b>Other programs</b> (SOGo, phones) replace a draft with a new message without WeMailIt's id, so their edits show as "removed elsewhere", and their copy appears in Drafts as another draft.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>What to do on a conflict.</b><span class="rec">Stop saving to the server and ask, with Keep Both as the main button (nothing can be lost), Keep My Copy and Use The Other Copy as the others. The copy not kept goes to Trash.</span><span class="opts">Options: ask; the last save wins silently (as most mail programs); or always keep both without asking.</span></li>
+          <li><b>Compare Copies.</b><span class="rec">A simple side-by-side of recipients, subject, files and the first changed lines. No word-by-word merge.</span><span class="opts">Options: side-by-side summary; full text of both; or no comparison.</span></li>
+          <li><b>Round 1 without the question.</b><span class="rec">If the question is not ready in round 1, round 1 always keeps both and says so in a note ("A newer copy was found; both are in Drafts").</span><span class="opts">Options: keep both silently in round 1; or hold round 1 until the question is built.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="conflict">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. Closing ===================== -->
+  <section class="view fill" data-view="close" aria-label="Closing The Composer" hidden>
+    <div class="view-main" data-host="close"></div>
+    <aside class="notes" aria-labelledby="n-cl-h">
+      <h2 class="notes-h" id="n-cl-h">About This View</h2>
+      <p class="notes-p">Closing a message that has not been sent. Press × (or Esc) for the question; try Save Draft, Discard Draft and Keep Writing. The Discard button in the action row moves the draft to Trash at once, with Undo.</p>
+      <p class="mock-note" data-note role="status"></p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-cl">Show</span>
+          <div class="segmented" role="group" aria-labelledby="c-cl" data-ctl="close">
+            <button type="button" data-v="dialog" aria-pressed="true">The Question</button>
+            <button type="button" data-v="offline" aria-pressed="false">The Question, Offline</button>
+            <button type="button" data-v="saved" aria-pressed="false">After Save Draft</button>
+            <button type="button" data-v="discarded" aria-pressed="false">After Discard Draft</button>
+            <button type="button" data-v="empty" aria-pressed="false">Nothing Written</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>When it asks:</b> only if something changed since the last save to Drafts. A draft that is already saved closes at once, with no question. An empty new message closes at once and leaves nothing behind.</li>
+          <li><b>Save Draft</b> (the main button, Enter) saves and closes. If the save fails, the composer stays open with Could Not Save, so nothing is lost by closing.</li>
+          <li><b>Discard Draft</b> moves the draft from Drafts to Trash, with Undo for 10 seconds; after that it can still be moved back from Trash. If it was never saved to the server, it goes to Trash as a message too, so Undo always works.</li>
+          <li><b>Keep Writing</b> (or Esc) closes the question.</li>
+          <li><b>Closing the app or the browser tab</b> saves without asking, as far as the time allows; the device copy covers the rest.</li>
+          <li><b>Today's wording changes:</b> composer.html says "Discard This Message? It is also deleted from this device. This cannot be undone." With drafts on the server, Discard is never final.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Ask on close.</b><span class="rec">Ask Save Draft / Discard Draft / Keep Writing only when there are unsaved changes, with Save Draft as the main button.</span><span class="opts">Options: ask only with unsaved changes; always save silently and show a note (as Gmail); or ask every time.</span></li>
+          <li><b>What Discard does.</b><span class="rec">Move to Trash with Undo, never a permanent delete, from the question, the action row and the Drafts folder alike. No extra question for the Discard button, since Trash can give it back.</span><span class="opts">Options: Trash with Undo and no question; Trash after a question; or delete at once as today.</span></li>
+          <li><b>A Ctrl+S shortcut.</b><span class="rec">Yes, Ctrl+S saves the draft now (eM Client and Outlook use it too).</span><span class="opts">Options: Ctrl+S; no shortcut, autosave only.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="close">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Replies and forwards ===================== -->
+  <section class="view fill" data-view="link" aria-label="Reply And Forward Drafts" hidden>
+    <div class="view-main" data-host="link"></div>
+    <aside class="notes" aria-labelledby="n-lk-h">
+      <h2 class="notes-h" id="n-lk-h">About This View</h2>
+      <p class="notes-p">A reply and a forward reopened from Drafts, maybe days later or on another device. The line under To says what the draft answers or forwards; it is outlined because it is new.</p>
+      <p class="mock-note" data-note role="status"></p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-lk">Show</span>
+          <div class="segmented" role="group" aria-labelledby="c-lk" data-ctl="link">
+            <button type="button" data-v="reply" aria-pressed="true">Reply Draft</button>
+            <button type="button" data-v="gone" aria-pressed="false">Original Not Found</button>
+            <button type="button" data-v="fwd" aria-pressed="false">Forward Draft</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>The link lives in the draft itself</b>, in standard headers (<code>In-Reply-To</code>, <code>References</code>) that other mail programs understand, plus <code>X-Forwarded-Message-Id</code> for forwards. So the link survives a restart, another device and the web client.</li>
+          <li><b>Open Original</b> finds the message by its Message-ID in the account. If it is not found, the line says so; the reply still joins the right conversation for the recipients, and the quoted text is already in the draft.</li>
+          <li><b>Forwarded files</b> are copied into the draft when it is first saved, so the forward still works if the original is deleted later.</li>
+          <li><b>On send</b>, the reply keeps its <code>In-Reply-To</code> and <code>References</code>; WeMailIt's own <code>X-WeMailIt-*</code> headers are removed.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>How a draft remembers its original.</b><span class="rec">Standard headers in the draft (<code>In-Reply-To</code>, <code>References</code>, <code>X-Forwarded-Message-Id</code>), looked up by Message-ID. Nothing kept only on this device.</span><span class="opts">Options: headers in the draft; a link in WeMailIt's own store (lost on another device); or both.</span></li>
+          <li><b>Forwarded files.</b><span class="rec">Copy them into the draft on its first save.</span><span class="opts">Options: copy on first save; fetch them from the original at send time (smaller drafts, but fails if the original is gone).</span><span class="unsure">Unsure: docs/sending.md says forwarding the original's attachments is not supported yet. This depends on that work.</span></li>
+          <li><b>Marking the original as answered.</b><span class="rec">Out of scope here; it belongs with "mark as answered or forwarded", which sending.md lists as not supported yet. The link in the draft is what it will need.</span><span class="opts">Options: later, with that work; or in this round.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="link">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Attachments ===================== -->
+  <section class="view fill" data-view="attach" aria-label="Attachments In Drafts" hidden>
+    <div class="view-main" data-host="attach"></div>
+    <aside class="notes" aria-labelledby="n-at-h">
+      <h2 class="notes-h" id="n-at-h">About This View</h2>
+      <p class="notes-p">A draft with files. Files are part of the draft, so they are on the server with it and come back when it is opened elsewhere. The size meter and limits are those of composer.html.</p>
+      <p class="mock-note" data-note role="status"></p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-at">Show</span>
+          <div class="segmented" role="group" aria-labelledby="c-at" data-ctl="attach">
+            <button type="button" data-v="saved" aria-pressed="true">With Files</button>
+            <button type="button" data-v="big" aria-pressed="false">Saving A Large Draft</button>
+            <button type="button" data-v="full" aria-pressed="false">Mailbox Full</button>
+            <button type="button" data-v="over" aria-pressed="false">File Too Large</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Same limits as sending:</b> up to 50 files, 20 MB each, 25 MB per message (text included), so every draft can also be sent. A file over the limit is refused when you attach it.</li>
+          <li><b>Each save sends the whole message</b> (IMAP has no "change one part"). Up to 5 MB, saves happen as in view 1. Above 5 MB, at most every 2 minutes, plus Ctrl+S and on close; the details say so.</li>
+          <li><b>Progress</b> shows in the indicator for saves over 1 MB ("Saving 3.2 Of 8.1 MB…").</li>
+          <li><b>Mailbox full:</b> the server refuses the save. The draft, files included, stays on this device, and the banner says what to do.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Draft size limit.</b><span class="rec">The sending limits (25 MB per message, 20 MB per file, 50 files), taken from the server as the composer does today.</span><span class="opts">Options: the sending limits; a smaller draft limit; or no limit for drafts.</span></li>
+          <li><b>Large drafts.</b><span class="rec">Above 5 MB save at most every 2 minutes. Later, if the server offers it, use IMAP CATENATE to reuse the files already in Drafts instead of uploading them again.</span><span class="opts">Options: slower saving above 5 MB; the same pace for all; or CATENATE from the start.</span><span class="unsure">Unsure: whether Mailcow's Dovecot offers CATENATE, and whether it lets a URL point at another message's part. Needs a test.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="attach">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. After send ===================== -->
+  <section class="view fill" data-view="sent" aria-label="After Send" hidden>
+    <div class="view-main" data-host="sent"></div>
+    <aside class="notes" aria-labelledby="n-sn-h">
+      <h2 class="notes-h" id="n-sn-h">About This View</h2>
+      <p class="notes-p">The Drafts folder just after "Re: Harbor Migration Plan" was sent. Normally its draft leaves Drafts. The other states show when it stays, and why.</p>
+      <p class="mock-note" data-note role="status"></p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-sn">Show</span>
+          <div class="segmented" role="group" aria-labelledby="c-sn" data-ctl="sent">
+            <button type="button" data-v="removed" aria-pressed="true">Sent, Draft Removed</button>
+            <button type="button" data-v="copyfail" aria-pressed="false">Copy In Sent Failed</button>
+            <button type="button" data-v="notremoved" aria-pressed="false">Draft Not Removed Yet</button>
+            <button type="button" data-v="maybe" aria-pressed="false">May Have Been Sent</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Order:</b> send, save the copy in Sent (as today), then remove the draft. The draft goes only once the copy in Sent is there, so there is always one copy.</li>
+          <li><b>Copy in Sent failed:</b> the draft stays as your copy, marked "Sent · Kept Here", with Save To Sent.</li>
+          <li><b>Could not remove the draft</b> (connection lost): WeMailIt tries again at the next sync; until then the row says "Sent · Removing".</li>
+          <li><b>May Have Been Sent:</b> the draft stays, so nothing is lost while you check Sent (the wording of sending.md).</li>
+          <li><b>The sent message</b> loses the <code>X-WeMailIt-*</code> headers and the <code>\Draft</code> flag, and gets its own new Message-ID.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>How the draft leaves Drafts after sending.</b><span class="rec">Remove it for good (flag and UID EXPUNGE of that one message), because its content is now in Sent. Moving it to Trash would put a copy of every sent message in Trash.</span><span class="opts">Options: remove it, since Sent has the copy; move it to Trash; or leave it (as some programs do when the Sent copy is off).</span><span class="unsure">Unsure: this is the one place a message is removed without Trash. It needs the owner's yes, given the "no permanent deletes" rule.</span></li>
+          <li><b>Message-ID of the sent message.</b><span class="rec">A new one at send; the draft's own Message-ID is never reused, so the draft and the sent message are never mistaken for each other.</span><span class="opts">Options: new at send; or the draft's Message-ID kept from the first save.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="sent">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. Phone ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone Layout" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">The web client on a phone, on the frame of phone-layout.html. Drawings only.</p>
+      <p class="mock-note" data-note role="status"></p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>The indicator</b> is the second line of the app bar under "New Message". Tapping it opens a sheet with the same details as on the computer.</li>
+          <li><b>Back</b> (the arrow, or the phone's own back) is Close: the same question as a bottom sheet, Save Draft first. Swiping the sheet away is Keep Writing.</li>
+          <li><b>Drafts</b> is in the folder menu like any folder; rows show recipients and the Draft tag; tapping one opens it in the composer straight away (no reading step on a phone).</li>
+          <li><b>Leaving the app</b> (home, another app) saves at once, since the phone may stop the page.</li>
+          <li><b>Offline:</b> a banner and Saved On This Device Only; the draft goes to Drafts when the phone is back online, while the page is still open.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>Tap on a draft.</b><span class="rec">Opens it in the composer at once; a phone has no reading pane next to the list.</span><span class="opts">Options: open the composer; show it first with Edit Draft, as on the computer.</span></li>
+          <li><b>Save when the page is hidden.</b><span class="rec">Yes, on every change to hidden, without asking.</span><span class="opts">Options: save when hidden; only on the normal timer.</span></li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 9. States ===================== -->
+  <section class="view fill" data-view="states" aria-label="Empty, Loading And Error States" hidden>
+    <div class="view-main" data-host="states"></div>
+    <aside class="notes" aria-labelledby="n-st-h">
+      <h2 class="notes-h" id="n-st-h">About This View</h2>
+      <p class="notes-p">The Drafts folder outside the everyday case. Choose one below.</p>
+      <p class="mock-note" data-note role="status"></p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <div class="ctl"><span class="ctl-l" id="c-st">State</span>
+          <div class="segmented" role="group" aria-labelledby="c-st" data-ctl="states">
+            <button type="button" data-v="empty" aria-pressed="true">No Drafts</button>
+            <button type="button" data-v="loading" aria-pressed="false">Loading</button>
+            <button type="button" data-v="nofolder" aria-pressed="false">No Drafts Folder</button>
+            <button type="button" data-v="error" aria-pressed="false">Could Not Open</button>
+            <button type="button" data-v="demo" aria-pressed="false">Web Demo</button>
+          </div>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Which folder is Drafts:</b> the one the server marks as Drafts (the <code>\Drafts</code> special-use mark). Mailcow marks its Drafts folder this way. Without a mark, a folder named exactly "Drafts" is used.</li>
+          <li><b>No Drafts folder:</b> Create Drafts Folder makes one, marked as Drafts when the server allows; Choose A Folder uses one you pick, remembered for the account. Until then drafts are kept on this device only and the indicator says so.</li>
+          <li><b>Loading</b> shows placeholder rows; drafts appear as they arrive.</li>
+          <li><b>Could not open:</b> open composers keep saving on this device and retry; the folder offers Try Again.</li>
+          <li><b>Web demo:</b> no mail server, so no Drafts folder; drafts stay in the browser tab.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>No Drafts folder on the server.</b><span class="rec">Ask once in the folder (Create Drafts Folder or Choose A Folder); never create one silently.</span><span class="opts">Options: ask; create "Drafts" silently on first save; or keep drafts on this device only for that account.</span></li>
+          <li><b>Two folders could be Drafts</b> (a marked one and one named "Drafts").<span class="rec">The marked one wins; the other is an ordinary folder.</span><span class="opts">Options: the marked one; the one named "Drafts"; or ask.</span></li>
+        </ol>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup</h3>
+        <button type="button" class="btn btn-secondary" data-reset="states">Reset This View</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 10. What it takes ===================== -->
+  <section class="view" data-view="build" aria-label="What It Takes To Build" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>What It Takes To Build</h1>
+        <p class="lede">The work behind these screens, for judging the size before approving. Rough sizes: S is a few days, M about a week or two, L more. Nothing here has been tried against a real Mailcow server.</p>
+
+        <div class="ref-block">
+          <h2>Build Notes</h2>
+          <div class="tbl-wrap">
+          <table class="ref-t">
+            <thead><tr><th scope="col">Part</th><th scope="col">What</th><th scope="col">Size</th></tr></thead>
+            <tbody>
+              <tr><td>Finding Drafts</td><td>The account's folder with the <code>\Drafts</code> special-use mark (RFC 6154, from <code>LIST</code>), else a folder named "Drafts". Create Drafts Folder uses <code>CREATE … (USE (\Drafts))</code> when the server offers CREATE-SPECIAL-USE, plain <code>CREATE</code> otherwise; Choose A Folder is stored per account.</td><td class="sz">S</td></tr>
+              <tr><td>Writing A Draft</td><td>The same message writer as sending (text, HTML, files, encoded names), plus the headers below, Bcc kept in the draft. <code>APPEND</code> to Drafts with the flags <code>\Draft \Seen</code>. The new UID comes from <code>APPENDUID</code> (UIDPLUS), with a <code>SEARCH</code> by draft id as the fallback.</td><td class="sz">M</td></tr>
+              <tr><td>Replacing The Old Copy</td><td>Append the new copy first; only when the server confirms it, remove the old one. Three ways, best first: <code>REPLACE</code> (RFC 8508) if offered, which does both in one step; else <code>UID STORE +FLAGS (\Deleted)</code> and <code>UID EXPUNGE</code> of that one UID (UIDPLUS), never a plain <code>EXPUNGE</code>, which would also remove messages other programs marked deleted; or <code>UID MOVE</code> of the old copy to Trash.<span class="why risk">Question for the owner: moving every superseded copy to Trash fills Trash with a copy per pause in typing (hundreds a day). The recommendation is UID EXPUNGE for superseded copies only; anything a person discards always goes to Trash.</span></td><td class="sz">S–M</td></tr>
+              <tr><td>Draft Headers</td><td><code>X-WeMailIt-Draft-Id</code> (random, kept for the life of the draft) and <code>X-WeMailIt-Draft-Rev</code> (counts up on each save) for finding and checking copies; <code>In-Reply-To</code> and <code>References</code> for replies; <code>X-Forwarded-Message-Id</code> for forwards; a Message-ID per draft. All <code>X-WeMailIt-*</code> headers are removed at send, and the sent message gets a new Message-ID.</td><td class="sz">S</td></tr>
+              <tr><td>Conflict Check</td><td>Before replacing: <code>UID SEARCH HEADER X-WeMailIt-Draft-Id …</code> in Drafts. Exactly our UID: replace. Another UID or a higher Rev: "newer copy elsewhere". None: "removed elsewhere". With CONDSTORE the check can use the folder's change number to skip the search when nothing changed.</td><td class="sz">S–M</td></tr>
+              <tr><td>Opening A Draft</td><td>Read the message back into the composer: addresses, subject, HTML or text, files, the link to the original, the draft id. Drafts from other programs get a new draft id on their first save by WeMailIt (and the old copy is replaced as usual).<span class="why risk">Risk: drafts written by other programs vary a lot (inline images, odd layouts). Needs sample drafts from SOGo, Thunderbird, iPhone and Android.</span></td><td class="sz">M</td></tr>
+              <tr><td>Save Timing</td><td>5 seconds after the last change, at least every minute while typing, Ctrl+S, on close, on From change, on page hidden (web). Above 5 MB at most every 2 minutes. One save at a time per draft; a change during a save waits for it. Retries after 30 seconds, then every 2 minutes.</td><td class="sz">S</td></tr>
+              <tr><td>Device Copy</td><td>The desktop keeps the draft in its local store as today until the server confirms each save; offline, it uploads when the connection is back. The web client keeps it in the tab, as today. The web demo never leaves the tab.</td><td class="sz">S</td></tr>
+              <tr><td>After Send</td><td>Send, save to Sent (unchanged), then remove the draft (see the decision in view 7). If the Sent copy fails, the draft stays and is marked; if removal fails, it is retried at the next sync.</td><td class="sz">S</td></tr>
+              <tr><td>Web Server API</td><td>Save draft (create, or replace with the Rev it was based on; a mismatch answers "changed elsewhere"), open draft, Discard Draft (move to Trash), under the account's mail routes with the Mail access class; OpenAPI contract.</td><td class="sz">M</td></tr>
+              <tr><td>Desktop Commands</td><td>The same through the embedded engine.</td><td class="sz">S</td></tr>
+              <tr><td>Screens</td><td>Indicator and details, the close question, Discard with Undo, the conflict banner and Compare Copies, the link line, Drafts rows and the preview with Edit Draft, the states of view 9, the phone sheet. All in <code>web/</code>, shared by both.</td><td class="sz">M</td></tr>
+              <tr><td>Tests</td><td>The in-process fake IMAP server: append, replace, conflict, removed, quota refusal, no Drafts folder, no UIDPLUS; an integration test against Dovecot in Docker.</td><td class="sz">M</td></tr>
+              <tr><td>Docs</td><td>Update sending.md ("Not Supported Yet" loses "Drafts saved on the server") and the mail window page.</td><td class="sz">S</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <div class="ref-block">
+          <h2>Limits</h2>
+          <div class="tbl-wrap">
+          <table class="ref-t">
+            <thead><tr><th scope="col">What</th><th scope="col">Limit</th><th scope="col">Why</th></tr></thead>
+            <tbody>
+              <tr><td>Draft size</td><td>25 MB per message, 20 MB per file, 50 files, 100 recipients</td><td>The sending limits, so every draft can be sent.</td></tr>
+              <tr><td>Saving pace</td><td>At most one save every 5 seconds per draft; above 5 MB, one every 2 minutes</td><td>Each save uploads the whole message.</td></tr>
+              <tr><td>Shared WeMailIt server</td><td>At most 120 draft saves per person in 10 minutes, one at a time per draft</td><td>Protects the server and the mail server; normal writing stays well below.</td></tr>
+              <tr><td>Retries</td><td>30 seconds, then every 2 minutes, while the composer is open</td><td>No storm of saves when the server is down.</td></tr>
+              <tr><td>Undo after Discard</td><td>10 seconds in the note; after that, from Trash</td><td>As the other Undo notes in WeMailIt.</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+
+        <div class="ref-block">
+          <h2>Rounds</h2>
+          <div class="tbl-wrap">
+          <table class="ref-t">
+            <thead><tr><th scope="col">Round</th><th scope="col">What it gives</th><th scope="col">Rough size</th></tr></thead>
+            <tbody>
+              <tr><td>1. Drafts On The Server</td><td>Finding Drafts, saving with the fixed timing, the four indicator states, the close question, Discard to Trash with Undo, opening drafts from the Drafts folder (rows and preview), replies and forwards keeping their link, the sending limits, removing the draft after send, changing From moving the draft to that account's Drafts, the states of view 9, the phone layout. Conflicts are noticed and both copies kept, with a note.<span class="why">The everyday case on every device. It never overwrites and never deletes what a person wrote.</span></td><td class="sz">L</td></tr>
+              <tr><td>2. Conflicts, Large Drafts, Offline</td><td>The conflict banner with Keep My Copy and Use The Other Copy, Compare Copies; CATENATE for large drafts if the server has it; the desktop uploading drafts closed while offline.</td><td class="sz">M</td></tr>
+              <tr><td>Later</td><td>A setting for the save interval; one "All Drafts" view across accounts; templates; drafts offline in the installed web app (with the offline mail backlog item); marking the original as answered or forwarded.</td><td class="sz">–</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-bd-h">
+      <h2 class="notes-h" id="n-bd-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">What I Could Not Check</h3>
+        <ul class="notes-list">
+          <li>No Mailcow or Dovecot server was available; nothing here was tried against one. Server behaviour named here is what I expect from Dovecot's documentation, not seen.</li>
+          <li>Which of UIDPLUS, REPLACE, CATENATE, CONDSTORE and CREATE-SPECIAL-USE Mailcow's Dovecot offers. UIDPLUS is very likely; REPLACE is the one I am least sure of.</li>
+          <li>Whether Mailcow turns on Dovecot's lazy_expunge (which would keep expunged copies somewhere hidden) and how quota counts superseded copies.</li>
+          <li>Whether SOGo's webmail and phone mail apps keep the <code>X-WeMailIt-*</code> headers when they edit a draft. I expect they drop them, which is why their edits show as "removed elsewhere".</li>
+          <li>How phones and SOGo react to a draft replaced every few seconds (notices, sync load).</li>
+          <li>What the WeMailIt code does today with the local draft copy and the web demo; I read only the mockups and docs/sending.md, not the code.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <ol class="decisions">
+          <li><b>How a saved draft replaces the old copy.</b><span class="rec">Append first, then REPLACE if offered, else UID EXPUNGE of that one old UID. Superseded copies are WeMailIt's own autosaves of the same text, not something a person discarded; anything a person discards goes to Trash.</span><span class="opts">Options: UID EXPUNGE of superseded copies; move every superseded copy to Trash; or keep them all, flagged deleted, until the folder is next cleaned.</span><span class="unsure">Unsure: this removes messages without Trash, so it needs the owner's yes under the "no permanent deletes" rule.</span></li>
+          <li><b>Drafts for several accounts.</b><span class="rec">Each draft lives in the Drafts folder of its From account; changing From moves it at the next save. One combined "All Drafts" view comes later.</span><span class="opts">Options: per account, All Drafts later; All Drafts in round 1; or all drafts in the first account's Drafts.</span></li>
+          <li><b>The first round.</b><span class="rec">Drafts On The Server as listed, with conflicts noticed and both copies kept; the full conflict question in round 2.</span><span class="opts">Options: this order; the full conflict question in round 1; or the indicator and saving only, without the Drafts folder work.</span></li>
+          <li><b>A Dovecot test before round 1.</b><span class="rec">Yes: a Dovecot (or Mailcow test install) in Docker, to see the capabilities above and collect sample drafts from SOGo and phones.</span><span class="opts">Options: before round 1; before round 2; or the fake server only.</span></li>
+        </ol>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var HOST = 'mail.example.com';
+  var P = {
+    leo: ['Leo Brandt', 'leo.brandt@example.com', 3, 'LB'],
+    mira: ['Mira Okafor', 'mira.okafor@example.com', 5, 'MO'],
+    juno: ['Juno Park', 'juno.park@example.com', 2, 'JP'],
+    sam: ['Sam Ortiz', 'sam.ortiz@example.com', 4, 'SO']
+  };
+  var FILES = {
+    terms: ['Renewal-Terms.pdf', '1.2 MB', 'pdf', 'PDF'],
+    price: ['Pricing-2027.csv', '48 KB', 'csv', 'CSV'],
+    venue: ['Venue-Shortlist.pdf', '2.4 MB', 'pdf', 'PDF'],
+    plan: ['Floor-Plan.png', '860 KB', 'img', 'PNG'],
+    menu: ['Catering-Menu.pdf', '310 KB', 'pdf', 'PDF'],
+    deck: ['Offsite-Deck.pdf', '6.8 MB', 'pdf', 'PDF'],
+    photos: ['Site-Photos.zip', '31 MB', 'zip', 'ZIP']
+  };
+  var DRAFTS = {
+    d1: { id: 'd1', to: ['leo'], subject: 'Re: Harbor Migration Plan', kind: 'reply', time: '10:24', snip: 'Thanks, the Thursday cutover works for us. Two things before we lock it in…', files: [],
+      body: '<p>Hi Leo,</p><p>Thanks, the Thursday cutover works for us. Two things before we lock it in:</p><ul><li>Can we keep the old server read-only for a week?</li><li>Who signs off the DNS change?</li></ul><p class="sig">Dana</p>',
+      quote: ['On Tue 24 Nov at 14:05, Leo Brandt wrote:', 'We would like to move the cutover to Thursday evening, 19:00. The old server stays up until Friday noon. Let me know if that works for your team.'] },
+    d2: { id: 'd2', to: ['mira'], subject: 'Contract Renewal Questions', kind: 'new', time: 'Yesterday', snip: 'I read through the renewal terms. Before I sign, could you confirm…', files: ['terms', 'price'],
+      body: '<p>Hi Mira,</p><p>I read through the renewal terms. Before I sign, could you confirm that support hours stay the same, and that the price list attached is the final one?</p><p class="sig">Dana</p>' },
+    d3: { id: 'd3', to: ['juno'], subject: 'Fwd: Venue Options For The Offsite', kind: 'fwd', time: 'Mon', snip: 'Juno, these are the three venues Sam found. My vote is the second one…', files: ['venue', 'plan', 'menu'],
+      body: '<p>Juno, these are the three venues Sam found. My vote is the second one: the room is bigger and lunch is included.</p><p class="sig">Dana</p>',
+      quote: ['Forwarded message from Sam Ortiz, Mon 23 Nov at 09:12:', 'Here are the three venues that still have the 10th free. Prices include the room and coffee.'] },
+    d4: { id: 'd4', to: [], subject: '', kind: 'new', time: 'Sun', snip: 'Ideas for the team lunch: tacos, the new ramen place, or the food hall…', files: [],
+      body: '<p>Ideas for the team lunch: tacos, the new ramen place, or the food hall by the station.</p>' }
+  };
+  DRAFTS.d1b = { id: 'd1b', to: ['leo'], cc: ['mira'], subject: 'Re: Harbor Migration Plan', kind: 'reply', time: '10:31', snip: 'Mira can do the DNS on Thursday. (The copy saved on another device.)', files: [], body: DRAFTS.d1.body };
+  var ORDER = ['d1', 'd2', 'd3', 'd4'];
+  var INBOX = [
+    ['leo', 'Harbor Migration Plan', 'We would like to move the cutover to Thursday evening…', 'Tue', true],
+    ['sam', 'Venue Options For The Offsite', 'Here are the three venues that still have the 10th free…', 'Mon', false],
+    ['mira', 'Renewal Terms 2027', 'Please find the renewal terms attached. Happy to talk…', 'Mon', false],
+    ['juno', 'Offsite Agenda', 'Draft agenda below. Add anything I missed by Friday…', 'Sun', false]
+  ];
+  function now() { var d = new Date(); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
+
+  /* =====================================================================
+     SHELL PIECES
+     ===================================================================== */
+  function rail() {
+    var items = [['Mail', 'i-mail', 1], ['Calendar', 'i-calendar', 2], ['Contacts', 'i-contacts', 3], ['Tasks', 'i-tasks', 4], ['Notes', 'i-notes', 5]];
+    var h = '<nav class="rail" aria-label="Modules"><span class="rail-logo" aria-hidden="true">' + icon('i-logo') + '</span><ul>';
+    items.forEach(function (m, i) { h += '<li><button type="button" class="rail-btn" data-act="noop" aria-label="' + m[0] + '" title="' + m[0] + ' (Ctrl+' + m[2] + ')"' + (i === 0 ? ' aria-current="page"' : '') + '>' + icon(m[1], 'lg') + '</button></li>'; });
+    return h + '</ul><span class="rail-spacer"></span><button type="button" class="rail-btn" data-act="noop" aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button></nav>';
+  }
+  function chip(kind) {
+    if (kind === 'offline') return '<span class="sync-chip warn">' + icon('i-offline', 'sm') + 'Offline · Mail From 10:20</span>';
+    if (kind === 'demo') return '<span class="sync-chip">' + icon('i-monitor', 'sm') + 'Demo · No Mail Server</span>';
+    if (kind === 'bad') return '<span class="sync-chip bad">' + icon('i-alert', 'sm') + HOST + ' Not Answering</span>';
+    return '<span class="sync-chip" title="Mail synced">' + icon('i-check-circle', 'sm ok') + 'Synced · 10:24</span>';
+  }
+  function topbar(kind) {
+    return '<header class="topbar"><button type="button" class="btn btn-primary" data-act="noop">' + icon('i-pen') + 'New Message</button>'
+      + '<label class="search top-search">' + icon('i-search') + '<span class="visually-hidden">Search Mail</span><input type="search" placeholder="Search Mail" autocomplete="off"><span class="kbd" aria-hidden="true">Ctrl+K</span></label>'
+      + '<span class="spacer"></span>' + chip(kind) + '<span class="sep" aria-hidden="true"></span>'
+      + '<button type="button" class="account-btn" data-act="noop" aria-label="Account: Dana Reyes"><span class="avatar av-1">DR</span></button></header>';
+  }
+  function statusbar(text, kind) {
+    return '<footer class="statusbar"><span><span class="dot' + (kind ? ' ' + kind : '') + '"></span>' + text + '</span><span class="spacer"></span><span>Sample Data</span></footer>';
+  }
+  function folderBtn(ic, label, count, cur, unread) {
+    return '<li><button type="button" class="folder" data-act="noop"' + (cur ? ' aria-current="page"' : '') + '>' + icon(ic) + '<span class="label">' + label + '</span>' + (count ? '<span class="count' + (unread ? ' unread' : '') + '">' + count + '</span>' : '') + '</button></li>';
+  }
+  function foldersPane(count, noDrafts) {
+    return '<nav class="folders" aria-label="Folders">'
+      + '<div class="folder-head"><span class="acct-dot dot-1"></span><span class="addr">dana.reyes@example.com</span></div><ul class="folder-list">'
+      + folderBtn('i-inbox', 'Inbox', 6, false, true)
+      + (noDrafts ? '' : folderBtn('i-draft', 'Drafts', count, true))
+      + folderBtn('i-send', 'Sent') + folderBtn('i-archive', 'Archive') + folderBtn('i-spam', 'Junk', 14) + folderBtn('i-trash', 'Trash') + folderBtn('i-folder', 'Projects')
+      + '</ul><div class="folder-head"><span class="acct-dot dot-2"></span><span class="addr">dana@example.org</span></div><ul class="folder-list">'
+      + folderBtn('i-inbox', 'Inbox', 3, false, true) + folderBtn('i-draft', 'Drafts', 1) + folderBtn('i-send', 'Sent') + folderBtn('i-trash', 'Trash')
+      + '</ul></nav>';
+  }
+  function shell(o) {
+    return '<div class="mshell">' + rail() + topbar(o.chip) + '<div class="workspace' + (o.folders ? ' with-folders' : '') + '">'
+      + (o.folders ? foldersPane(o.count, o.noDrafts) : '')
+      + '<section class="list-pane" aria-label="Message List">' + o.list + '</section>'
+      + '<section class="reader" aria-label="' + (o.mainLabel || 'Reading Pane') + '">' + o.main + '</section></div>'
+      + statusbar(o.status || 'Connected To ' + HOST, o.statusKind) + (o.toast ? toastHtml(o.toast) : '') + '</div>';
+  }
+  function toastHtml(t) {
+    return '<div class="toast" role="status"><span>' + t.text + '</span>' + (t.act ? '<button type="button" class="link-btn" data-act="' + t.act + '">' + t.actL + '</button>' : '')
+      + '<button type="button" class="icon-btn sm" data-act="toast-x" aria-label="Close Note">' + icon('i-x', 'sm') + '</button></div>';
+  }
+  function avatar(k) { var p = P[k]; return '<span class="avatar av-' + p[2] + '" aria-hidden="true">' + p[3] + '</span>'; }
+  function names(keys) { return keys.map(function (k) { return P[k][0]; }).join(', '); }
+  function emptyBox(ic, title, text, acts, tone) {
+    return '<div class="empty"><span class="empty-icon' + (tone ? ' ' + tone : '') + '">' + icon(ic, 'lg') + '</span><h2>' + title + '</h2><p>' + text + '</p>' + (acts ? '<div class="acts-row">' + acts + '</div>' : '') + '</div>';
+  }
+
+  /* ---------- Message lists ---------- */
+  function inboxList() {
+    var h = '<div class="list-header"><h2>Inbox</h2><span class="meta">dana.reyes@example.com</span></div><ul class="msg-scroll">';
+    INBOX.forEach(function (m) {
+      h += '<li><button type="button" class="msg' + (m[4] ? ' unread' : '') + '" data-act="noop">' + avatar(m[0])
+        + '<span class="msg-line"><span class="sender"><span class="t">' + P[m[0]][0] + '</span></span><span class="time">' + m[3] + '</span></span>'
+        + '<span class="msg-line"><span class="subject">' + m[1] + '</span></span><span class="msg-line"><span class="snippet">' + m[2] + '</span></span></button></li>';
+    });
+    return h + '</ul>';
+  }
+  function draftRow(d, sel, tag) {
+    var who = d.to.length ? '<span class="t">To: ' + names(d.to) + '</span>' : '<span class="t none">No Recipients Yet</span>';
+    var marks = (d.kind === 'reply' ? icon('i-reply', 'sm') : d.kind === 'fwd' ? icon('i-forward', 'sm') : '') + (d.files.length ? icon('i-clip', 'sm') : '');
+    return '<li><button type="button" class="msg" data-act="pick" data-id="' + d.id + '"' + (sel ? ' aria-current="true"' : '') + '>'
+      + (d.to.length ? avatar(d.to[0]) : '<span class="avatar av-6" aria-hidden="true">' + icon('i-draft', 'sm') + '</span>')
+      + '<span class="msg-line"><span class="sender"><span class="tag tag-draft is-new">Draft</span>' + who + '</span><span class="time">' + d.time + '</span></span>'
+      + '<span class="msg-line"><span class="subject">' + esc(d.subject || '(No Subject)') + '</span><span class="marks">' + marks + '</span></span>'
+      + '<span class="msg-line"><span class="snippet">' + (tag || esc(d.snip)) + '</span></span></button></li>';
+  }
+  function draftsList(ids, sel, tags) {
+    tags = tags || {};
+    var h = '<div class="list-header"><h2>Drafts</h2><span class="meta">dana.reyes@example.com · ' + ids.length + ' Drafts</span></div><ul class="msg-scroll" aria-label="Drafts">';
+    ids.forEach(function (id) { h += draftRow(DRAFTS[id], id === sel, tags[id]); });
+    return h + '</ul>';
+  }
+
+  /* ---------- Draft preview in the reading pane ---------- */
+  function fileCard(k, opts) {
+    var f = FILES[k]; opts = opts || {};
+    return '<li class="attach' + (opts.bad ? ' bad' : '') + '"><span class="file-badge file-' + f[2] + '" aria-hidden="true">' + f[3] + '</span><span class="finfo"><span class="fname">' + f[0] + '</span><span class="fsize">' + (opts.note || f[1]) + '</span></span>'
+      + (opts.noRemove ? '' : '<button type="button" class="icon-btn" data-act="noop" aria-label="Remove ' + f[0] + '" title="Remove">' + icon('i-x', 'sm') + '</button>') + '</li>';
+  }
+  function preview(d, callout) {
+    var h = '<div class="reader-toolbar"><button type="button" class="btn btn-primary is-new" data-act="edit">' + icon('i-pen', 'sm') + 'Edit Draft</button>'
+      + '<button type="button" class="btn btn-ghost danger is-new" data-act="discard-sel" title="Move This Draft To Trash">' + icon('i-trash', 'sm') + 'Discard Draft</button>'
+      + '<span class="spacer"></span><span class="hint"><span class="kbd">Enter</span>Edit Draft</span></div>';
+    h += '<div class="reader-scroll"><div class="reader-inner"><div class="conv-head"><h1>' + esc(d.subject || '(No Subject)') + '</h1></div>';
+    h += callout || ('<div class="callout is-new">' + icon('i-draft') + '<div><strong>Draft, Not Sent</strong><p>Saved to Drafts on ' + HOST + ', ' + d.time + '. Edit Draft opens it in the composer, where it keeps saving as you write.</p></div></div>');
+    h += '<article class="mail"><div class="mail-head"><span class="avatar av-1" aria-hidden="true">DR</span><div class="who"><span class="name">Dana Reyes</span><span class="to">To: ' + (d.to.length ? d.to.map(function (k) { return P[k][0] + ' &lt;' + P[k][1] + '&gt;'; }).join(', ') : 'No Recipients Yet') + '</span></div><span class="when">Saved ' + d.time + '</span></div>'
+      + '<div class="mail-body">' + d.body + '</div>'
+      + (d.files.length ? '<ul class="mail-files">' + d.files.map(function (k) { return fileCard(k, { noRemove: true }); }).join('') + '</ul>' : '') + '</article></div></div>';
+    return h;
+  }
+
+  /* =====================================================================
+     DRAFT INDICATOR
+     ===================================================================== */
+  var IND = {
+    saving: { cls: '', ic: 'i-loader', spin: true, label: 'Saving…', pop: ['Saving To Drafts…', '', 'Sending your latest changes to ' + HOST + '. Your text is also kept on this device.'] },
+    saved: { cls: 'ok', ic: 'i-check-circle', label: 'Saved To Drafts', time: true, pop: ['Saved To Drafts', 'ok', 'In Drafts on ' + HOST + ', so you can finish it on any device. WeMailIt saves a few seconds after you stop typing, and when you close the message.'] },
+    failed: { cls: 'bad', ic: 'i-alert', label: 'Could Not Save', retry: true, pop: ['Could Not Save To Drafts', 'bad', HOST + ' did not answer at 10:26. Your text is safe on this device. WeMailIt tries again in 30 seconds.'] },
+    full: { cls: 'bad', ic: 'i-alert', label: 'Could Not Save: Mailbox Full', retry: true, pop: ['Could Not Save: Mailbox Full', 'bad', HOST + ' has no room for this draft. Your text and files are safe on this device.'] },
+    offline: { cls: 'dev', ic: 'i-offline', label: 'Saved On This Device Only', time: true, pop: ['Saved On This Device Only', 'warn', 'You are offline. The draft is kept on this computer and goes to Drafts when the connection is back. Your other devices do not see it yet.'] },
+    demo: { cls: '', ic: 'i-monitor', label: 'Saved On This Device Only', pop: ['Saved On This Device Only', '', 'This is the web demo: there is no mail server, so the draft stays in this browser tab and is gone when you close the tab.'] },
+    paused: { cls: 'warn', ic: 'i-alert', label: 'Not Saved: Changed Elsewhere', pop: ['Not Saved To Drafts', 'warn', 'A newer copy of this draft is in Drafts. Choose which copy to keep in the banner above. Until then your changes are kept on this device.'] },
+    removed: { cls: 'warn', ic: 'i-alert', label: 'Not Saved: Removed Elsewhere', pop: ['Not Saved To Drafts', 'warn', 'This draft is no longer in Drafts. Save As New Draft in the banner puts it back. Until then your changes are kept on this device.'] },
+    big: { cls: '', ic: 'i-loader', spin: true, label: 'Saving 3.2 Of 8.1 MB…', pop: ['Saving A Large Draft', '', 'Drafts over 5 MB are saved at most every 2 minutes, and when you close the message, because each save uploads the whole message with its files.'] }
+  };
+  function ind(state, o) {
+    var s = IND[state], open = o && o.indOpen, t = (o && o.time) || '10:24';
+    var h = '<span class="ind-wrap" aria-live="polite">';
+    h += '<button type="button" class="draft-ind is-new ' + s.cls + '" data-act="ind" aria-expanded="' + (open ? 'true' : 'false') + '" title="Draft Details">' + icon(s.ic, 'sm' + (s.spin ? ' spin' : '')) + s.label + (s.time ? '<span class="time">&nbsp;· ' + t + '</span>' : '') + '</button>';
+    if (s.retry) h += '<button type="button" class="btn btn-secondary btn-sm is-new" data-act="retry">' + icon('i-refresh', 'sm') + 'Try Again</button>';
+    if (open) {
+      var p = s.pop;
+      h += '<div class="ind-pop" role="dialog" aria-label="Draft Details"><h3>' + icon(s.ic, p[1]) + p[0] + '</h3><p>' + p[2] + '</p>';
+      if (state === 'saved' || state === 'offline') h += '<dl class="ind-facts"><dt>Account</dt><dd>dana.reyes@example.com</dd><dt>Folder</dt><dd>Drafts</dd><dt>Last Saved</dt><dd>' + (state === 'saved' ? t + ' on the server' : t + ' on this device') + '</dd></dl>';
+      h += '<div class="acts-row">' + (s.retry ? '<button type="button" class="btn btn-primary btn-sm" data-act="retry">Try Again</button>' : '')
+        + (state === 'saved' ? '<button type="button" class="btn btn-secondary btn-sm" data-act="noop">' + icon('i-draft', 'sm') + 'Open Drafts Folder</button>' : '')
+        + '<button type="button" class="btn btn-ghost btn-sm" data-act="ind">Close</button></div></div>';
+    }
+    return h + '</span>';
+  }
+
+  /* =====================================================================
+     COMPOSER
+     ===================================================================== */
+  function chipsRow(label, keys, id) {
+    return '<div class="frow"><label for="' + id + '">' + label + '</label><div class="chipbox">'
+      + keys.map(function (k) { return '<span class="rchip"><span class="lbl" title="' + P[k][1] + '">' + P[k][0] + '</span><button type="button" class="x" data-act="noop" aria-label="Remove ' + P[k][0] + '">' + icon('i-x', 'sm') + '</button></span>'; }).join('')
+      + '<input id="' + id + '" type="text" autocomplete="off" spellcheck="false"' + (keys.length ? '' : ' placeholder="Add Recipients"') + '></div>'
+      + (label === 'To' ? '<span><button type="button" class="btn btn-ghost btn-sm" data-act="noop">Cc</button><button type="button" class="btn btn-ghost btn-sm" data-act="noop">Bcc</button></span>' : '<span></span>') + '</div>';
+  }
+  function composer(o) {
+    var id = o.id;
+    var h = '<section class="composer" aria-label="' + esc(o.title) + '">';
+    h += '<header class="cmp-head"><h2 class="cmp-title">' + esc(o.title) + '</h2>' + (o.ctx ? '<span class="ctx-note">' + o.ctx + '</span>' : '') + '<span class="spacer"></span>'
+      + '<button type="button" class="icon-btn" data-act="noop" aria-label="Open In New Window" title="Open In New Window">' + icon('i-popout') + '</button>'
+      + '<button type="button" class="icon-btn" data-act="close" aria-label="Close" title="Close (Esc)">' + icon('i-x') + '</button></header>';
+    h += '<div class="cmp-banners">' + (o.banners || '') + '</div>';
+    h += '<div class="cmp-fields"><div class="frow"><span class="lab">From</span><span><button type="button" class="acct-pick" data-act="noop"><span class="nm">Dana Reyes</span><span class="ad">dana.reyes@example.com</span>' + icon('i-chevron-down', 'sm') + '</button></span><span></span></div>'
+      + chipsRow('To', o.to, id + '-to') + (o.cc ? chipsRow('Cc', o.cc, id + '-cc') : '') + (o.link || '')
+      + '<div class="frow"><label for="' + id + '-subj">Subject</label><input class="subj" id="' + id + '-subj" type="text" value="' + esc(o.subject) + '" placeholder="Add A Subject"><span></span></div></div>';
+    h += '<div class="fmt" role="toolbar" aria-label="Formatting">'
+      + [['i-bold', 'Bold (Ctrl+B)'], ['i-italic', 'Italic (Ctrl+I)'], ['i-underline', 'Underline (Ctrl+U)']].map(function (b) { return '<button type="button" class="icon-btn" data-act="noop" aria-label="' + b[1].split(' (')[0] + '" title="' + b[1] + '">' + icon(b[0]) + '</button>'; }).join('')
+      + '<span class="sep" aria-hidden="true"></span><button type="button" class="icon-btn" data-act="noop" aria-label="Bulleted List" title="Bulleted List">' + icon('i-list') + '</button><button type="button" class="icon-btn" data-act="noop" aria-label="Insert Link" title="Insert Link">' + icon('i-link') + '</button></div>';
+    h += '<div class="cmp-scroll"><div class="editor" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Message Body" data-editor>' + o.body + '</div>';
+    if (o.quote) h += '<div class="quoted-wrap"><div class="quoted"><p>' + o.quote[0] + '</p><p>' + o.quote[1] + '</p></div></div>';
+    if (o.files && o.files.length) {
+      h += '<section class="cmp-attach" aria-labelledby="' + id + '-atth"><div class="att-head">' + icon('i-clip', 'sm') + '<h3 id="' + id + '-atth">' + (o.filesTitle || 'Attachments') + '</h3><span>' + o.total + ' Of 25 MB</span>'
+        + '<span class="meter" role="meter" aria-label="Attachment Size Used" aria-valuemin="0" aria-valuemax="25" aria-valuenow="' + o.pct / 4 + '"><span style="width:' + o.pct + '%"></span></span></div>'
+        + '<ul class="attach-strip" aria-label="Attached Files">' + o.files.map(function (f) { return typeof f === 'string' ? fileCard(f) : fileCard(f[0], f[1]); }).join('') + '</ul>' + (o.attErr || '') + '</section>';
+    }
+    h += '</div><footer class="cmp-actions"><button type="button" class="btn btn-primary send" data-act="send" title="Send (Ctrl+Enter)">' + icon('i-send', 'sm') + 'Send</button>'
+      + '<button type="button" class="btn btn-secondary" data-act="noop" title="Attach Files: up to 50 files, 20 MB each, 25 MB in total.">' + icon('i-clip', 'sm') + 'Attach</button>'
+      + '<span class="spacer"></span><span class="hint" aria-hidden="true"><span class="kbd">Ctrl+S</span>Save Draft</span>' + ind(o.ind, o)
+      + '<button type="button" class="btn btn-ghost danger" data-act="discard" title="Move This Draft To Trash">' + icon('i-trash', 'sm') + 'Discard</button></footer>';
+    return h + (o.dialog || '') + (o.toast ? toastHtml(o.toast) : '') + '</section>';
+  }
+  function linkRow(kind) {
+    if (kind === 'reply') return '<div class="link-row is-new">' + icon('i-reply', 'sm') + '<span>Reply To <b>Leo Brandt</b> · “Harbor Migration Plan”, Tue 24 Nov, 14:05</span><button type="button" class="link-btn" data-act="orig">Open Original</button></div>';
+    if (kind === 'gone') return '<div class="link-row warn is-new">' + icon('i-alert', 'sm') + '<span>Reply To <b>Leo Brandt</b> · The original is no longer in this account. The reply still joins the same conversation for Leo, and the quoted text is kept in the draft.</span></div>';
+    return '<div class="link-row is-new">' + icon('i-forward', 'sm') + '<span>Forwarding <b>Sam Ortiz</b>’s message · “Venue Options For The Offsite”, Mon 23 Nov, 09:12</span><button type="button" class="link-btn" data-act="orig">Open Original</button></div>';
+  }
+  function draftComposer(d, o) {
+    o = o || {};
+    var files = d.files, total = d.id === 'd2' ? '1.3 MB' : d.id === 'd3' ? '3.5 MB' : '', pct = d.id === 'd2' ? 5 : 14;
+    return composer({ id: o.id || d.id, title: d.subject || 'New Message', ctx: o.ctx || 'Draft · Opened From Drafts', to: d.to, subject: d.subject, body: d.body,
+      quote: d.quote, link: o.link, banners: o.banners, files: o.files || files, total: o.total || total, pct: o.pct != null ? o.pct : pct, filesTitle: o.filesTitle, attErr: o.attErr,
+      ind: o.ind || 'saved', indOpen: o.indOpen, time: o.time, dialog: o.dialog, toast: o.toast });
+  }
+  function dialogHtml(title, text, list, acts, wide, extra) {
+    return '<div class="scrim"><div class="dialog' + (wide ? ' wide' : '') + '" role="alertdialog" aria-modal="true" aria-labelledby="dlg-t" aria-describedby="dlg-d"><h3 class="dlg-title" id="dlg-t">' + title + '</h3><p class="dlg-text" id="dlg-d">' + text + '</p>'
+      + (list ? '<ul class="dlg-list">' + list + '</ul>' : '') + (extra || '') + '<div class="acts">' + acts + '</div></div></div>';
+  }
+
+  /* =====================================================================
+     VIEWS
+     ===================================================================== */
+  var CTL = { ind: 'saved', folder: 'preview', conflict: 'changed', close: 'dialog', link: 'reply', attach: 'saved', sent: 'removed', states: 'empty' };
+  var V = {};
+  function init(v) {
+    var c = CTL[v];
+    if (v === 'ind') return { state: c, open: false, time: '10:24' };
+    if (v === 'folder') return { variant: c, sel: 'd1', open: c === 'open' };
+    if (v === 'conflict') return { variant: c, done: null };
+    if (v === 'close') return { variant: c, dialog: c === 'dialog' || c === 'offline', closed: c === 'saved' || c === 'discarded' || c === 'empty',
+      toast: c === 'saved' ? { text: 'Saved To Drafts: “Contract Renewal Questions”.', act: 'noop', actL: 'Open Drafts' } : c === 'discarded' ? { text: 'Draft Moved To Trash.', act: 'undo', actL: 'Undo' } : null };
+    if (v === 'attach') return { variant: c, open: false };
+    return { variant: c };
+  }
+
+  var R = {};
+  R.ind = function (st) {
+    var body = '<p>Hi Juno, hi Sam,</p><p>Here is a first agenda for the offsite. Morning: where we are with Harbor. Afternoon: plans for next year, then dinner.</p><p>Tell me what is missing by Friday.</p><p class="sig">Dana</p>';
+    var cmp = composer({ id: 'ind', title: 'New Message', to: ['juno', 'sam'], subject: 'Offsite Agenda', body: body, ind: st.state, indOpen: st.open, time: st.time });
+    var kind = st.state === 'offline' ? 'offline' : st.state === 'demo' ? 'demo' : 'ok';
+    return shell({ chip: kind, list: inboxList(), main: cmp, mainLabel: 'Composer',
+      status: kind === 'offline' ? 'Offline · Showing Mail From 10:20' : kind === 'demo' ? 'Web Demo · Nothing Leaves This Browser Tab' : 'Connected To ' + HOST, statusKind: kind === 'offline' ? 'warn' : '' });
+  };
+  R.folder = function (st) {
+    var d = DRAFTS[st.sel], main;
+    if (st.open) main = draftComposer(d, { id: 'fd', link: d.kind === 'reply' ? linkRow('reply') : d.kind === 'fwd' ? linkRow('fwd') : '', filesTitle: d.kind === 'fwd' ? 'Attachments · From The Original' : '' });
+    else if (st.variant === 'twice') main = preview(d, '<div class="callout warn is-new">' + icon('i-alert') + '<div><strong>This Draft Is Already Open</strong><p>It is open in a composer window on this computer. Opening it twice would make two copies.</p><div class="acts-row"><button type="button" class="btn btn-secondary" data-act="goto">Go To It</button></div></div></div>');
+    else main = preview(d);
+    return shell({ folders: true, count: 4, list: draftsList(ORDER, st.sel), main: main, mainLabel: st.open ? 'Composer' : 'Reading Pane' });
+  };
+  R.conflict = function (st) {
+    var d = DRAFTS.d1, banner = '', state = 'saved', dlg = '', toast = null;
+    if (!st.done && (st.variant === 'changed' || st.variant === 'compare')) {
+      state = 'paused';
+      banner = '<div class="callout warn is-new" role="alert">' + icon('i-alert') + '<div><strong>This Draft Changed On Another Device</strong><p>WeMailIt on another device saved a newer copy at 10:31. Your copy here was last saved at 10:28. Nothing has been overwritten.</p>'
+        + '<div class="acts-row"><button type="button" class="btn btn-primary" data-act="keep-both">Keep Both</button><button type="button" class="btn btn-secondary" data-act="keep-mine">Keep My Copy</button><button type="button" class="btn btn-secondary" data-act="use-other">Use The Other Copy</button><button type="button" class="link-btn" data-act="compare">Compare Copies</button></div></div></div>';
+    }
+    if (!st.done && st.variant === 'removed') {
+      state = 'removed';
+      banner = '<div class="callout warn is-new" role="alert">' + icon('i-alert') + '<div><strong>This Draft Is No Longer In Drafts</strong><p>It was sent, discarded or moved at 10:31, on another device or in another program. Your text is still here and on this device.</p>'
+        + '<div class="acts-row"><button type="button" class="btn btn-primary" data-act="save-new">Save As New Draft</button><button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-send', 'sm') + 'Look In Sent</button><button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-trash', 'sm') + 'Look In Trash</button></div></div></div>';
+    }
+    if (!st.done && st.variant === 'compare') {
+      dlg = dialogHtml('Which Copy Do You Want To Keep?', 'Both copies of “Re: Harbor Migration Plan” are shown below. The copy you do not keep goes to Trash.', '',
+        '<button type="button" class="btn btn-secondary" data-act="use-other">Use The Other Copy</button><button type="button" class="btn btn-secondary" data-act="keep-mine">Keep My Copy</button><span class="spacer"></span><button type="button" class="btn btn-ghost" data-act="dlg-cancel">Not Now</button><button type="button" class="btn btn-primary" data-act="keep-both">Keep Both</button>', true,
+        '<div class="versions"><div class="ver"><h4>This Copy</h4><p class="when">Saved here at 10:28</p><dl><dt>To</dt><dd>Leo Brandt</dd><dt>Cc</dt><dd>None</dd><dt>Files</dt><dd>None</dd><dt>Text</dt><dd>… Can we keep the old server read-only for a week? Who signs off the DNS change?</dd></dl></div>'
+        + '<div class="ver"><h4>The Other Copy</h4><p class="when">Saved on another device at 10:31</p><dl><dt>To</dt><dd>Leo Brandt</dd><dt>Cc</dt><dd><ins>Mira Okafor</ins></dd><dt>Files</dt><dd>None</dd><dt>Text</dt><dd>… Can we keep the old server read-only for a week? Who signs off the DNS change? <ins>Mira can do the DNS on Thursday.</ins></dd></dl></div></div>');
+    }
+    if (st.done) toast = { text: st.done };
+    return shell({ list: draftsList(st.both ? ['d1b'].concat(ORDER) : ORDER, 'd1'),
+      main: draftComposer(d, { id: 'cf', link: linkRow('reply'), banners: banner, ind: state, dialog: dlg, toast: toast, time: st.done ? now() : '10:28' }), mainLabel: 'Composer' });
+  };
+  R.close = function (st) {
+    var d = DRAFTS.d2, off = st.variant === 'offline', main;
+    if (st.closed) {
+      main = '<div class="empty-reader"><div>' + icon('i-mail') + (st.variant === 'empty' ? '<p>Nothing was written, so the message closed without a question. No draft was saved.</p>' : '<p>No Message Selected</p>') + '</div></div>';
+    } else {
+      var dlg = st.dialog ? dialogHtml('Save This Draft?', '<b>“' + d.subject + '”</b> to Mira Okafor. ' + (off ? 'You are offline. Save Draft keeps it on this device and puts it in Drafts when the connection is back.' : 'Your latest changes are not in Drafts yet.'),
+        '<li class="keep">' + icon('i-check-circle') + '<span><b>Save Draft</b> keeps it in Drafts' + (off ? ' (on this device until you are online)' : ' on ' + HOST + ', for every device') + '.</span></li><li>' + icon('i-trash') + '<span><b>Discard Draft</b> moves it to Trash. You can get it back from there.</span></li>',
+        '<button type="button" class="btn btn-danger" data-act="dlg-discard">' + icon('i-trash', 'sm') + 'Discard Draft</button><span class="spacer"></span><button type="button" class="btn btn-secondary" data-act="dlg-keep">Keep Writing</button><button type="button" class="btn btn-primary" data-act="dlg-save">Save Draft</button>') : '';
+      main = draftComposer(d, { id: 'cl', ctx: 'Draft · Changed 10:25', ind: off ? 'offline' : 'saved', time: off ? '10:25' : '10:24', dialog: dlg, toast: st.closed ? null : st.toast, total: '1.3 MB', pct: 5 });
+    }
+    return shell({ chip: off ? 'offline' : 'ok', list: inboxList(), main: main, mainLabel: st.closed ? 'Reading Pane' : 'Composer', toast: st.closed ? st.toast : null,
+      status: off ? 'Offline · Showing Mail From 10:20' : 'Connected To ' + HOST, statusKind: off ? 'warn' : '' });
+  };
+  R.link = function (st) {
+    var d = st.variant === 'fwd' ? DRAFTS.d3 : DRAFTS.d1;
+    return shell({ list: draftsList(ORDER, d.id), main: draftComposer(d, { id: 'lk', link: linkRow(st.variant), filesTitle: st.variant === 'fwd' ? 'Attachments · From The Original' : '' }), mainLabel: 'Composer' });
+  };
+  R.attach = function (st) {
+    var d = DRAFTS.d2, o = { id: 'at', ind: 'saved', indOpen: st.open };
+    if (st.variant === 'big') { o.files = ['terms', 'price', 'deck']; o.total = '8.1 MB'; o.pct = 32; o.ind = 'big'; }
+    if (st.variant === 'full') {
+      o.ind = 'full';
+      o.banners = '<div class="callout bad is-new" role="alert">' + icon('i-alert') + '<div><strong>Could Not Save: Your Mailbox Is Full</strong><p>' + HOST + ' has no room for this draft (1.3 MB). Your text and files are kept on this device. Make room on the server, then try again.</p><div class="acts-row"><button type="button" class="btn btn-secondary" data-act="retry">' + icon('i-refresh', 'sm') + 'Try Again</button></div></div></div>';
+    }
+    if (st.variant === 'over') {
+      o.files = ['terms', 'price', ['photos', { bad: true, note: '31 MB · Not Attached' }]];
+      o.attErr = '<div class="att-error"><p class="error">' + icon('i-alert', 'sm') + '<span>Site-Photos.zip is too large (31 MB). Up to 20 MB per file and 25 MB per message, for drafts and for sending. The draft was saved without it.</span></p></div>';
+    }
+    return shell({ list: draftsList(ORDER, 'd2'), main: draftComposer(d, o), mainLabel: 'Composer' });
+  };
+  R.sent = function (st) {
+    var v = st.variant, ids = v === 'removed' ? ['d2', 'd3', 'd4'] : ORDER, tags = {}, main, toast = null, sel = null;
+    var empty = '<div class="empty-reader"><div>' + icon('i-draft') + '<p>Choose a draft to see it.</p></div></div>';
+    if (v === 'removed') { main = empty; toast = { text: 'Sent to Leo Brandt. Its draft was removed from Drafts.', act: 'noop', actL: 'Open Sent' }; }
+    if (v === 'copyfail') {
+      sel = 'd1'; tags.d1 = '<span class="tag tag-warn is-new">Sent · Kept Here</span>';
+      main = preview(DRAFTS.d1, '<div class="callout warn is-new" role="alert">' + icon('i-alert') + '<div><strong>Sent At 10:25, But The Copy In Sent Is Missing</strong><p>The draft is kept here as your copy. Save To Sent puts it in Sent and then removes it from Drafts.</p><div class="acts-row"><button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-send', 'sm') + 'Save To Sent</button></div></div></div>');
+    }
+    if (v === 'notremoved') { main = empty; tags.d1 = '<span class="tag is-new">Sent · Removing</span>'; toast = { text: 'Sent to Leo Brandt. Its draft could not be removed from Drafts yet; WeMailIt tries again at the next sync.' }; }
+    if (v === 'maybe') {
+      sel = 'd1'; tags.d1 = '<span class="tag tag-warn is-new">May Have Been Sent</span>';
+      main = preview(DRAFTS.d1, '<div class="callout warn is-new" role="alert">' + icon('i-alert') + '<div><strong>May Have Been Sent</strong><p>The connection dropped after the message was handed to ' + HOST + ', so WeMailIt cannot tell whether it was delivered. Look for it in Sent before sending it again. The draft stays here until then.</p><div class="acts-row"><button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-send', 'sm') + 'Open Sent Folder</button></div></div></div>');
+    }
+    return shell({ folders: true, count: ids.length, list: draftsList(ids, sel, tags), main: main, toast: toast });
+  };
+  R.states = function (st) {
+    var v = st.variant, list, chipK = 'ok', status = 'Connected To ' + HOST, sk = '', noDrafts = false;
+    var head = '<div class="list-header"><h2>Drafts</h2><span class="meta">dana.reyes@example.com</span></div>';
+    var empty = '<div class="empty-reader"><div>' + icon('i-draft') + '<p>Nothing To Show</p></div></div>';
+    if (v === 'empty') list = head + emptyBox('i-draft', 'No Drafts', 'Messages you start and do not send are kept here, on ' + HOST + ', so you can finish them on any device.', '<button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-pen', 'sm') + 'New Message</button>');
+    if (v === 'loading') {
+      list = head + '<div class="msg-scroll" aria-busy="true" aria-label="Loading Drafts">';
+      for (var i = 0; i < 6; i++) list += '<div class="skel-row"><span class="avatar"></span><div class="skel"><span class="a"></span><span class="b"></span></div></div>';
+      list += '</div>'; status = 'Loading Drafts From ' + HOST + '…';
+    }
+    if (v === 'nofolder') {
+      noDrafts = true;
+      list = '<div class="list-header"><h2>Drafts</h2><span class="meta">dana.reyes@example.com</span></div>' + emptyBox('i-folder', 'No Drafts Folder', HOST + ' has no folder marked for drafts. WeMailIt can make one called Drafts, or use a folder you choose. Until then, drafts are kept on this device only.',
+        '<button type="button" class="btn btn-primary" data-act="noop">' + icon('i-plus', 'sm') + 'Create Drafts Folder</button><button type="button" class="btn btn-secondary" data-act="noop">Choose A Folder</button>', 'warn');
+      status = 'No Drafts Folder On ' + HOST; sk = 'warn';
+    }
+    if (v === 'error') {
+      list = head + emptyBox('i-alert', 'Could Not Open Drafts', HOST + ' did not answer. Messages you have open keep saving on this device and are saved to Drafts when the server answers again.', '<button type="button" class="btn btn-secondary" data-act="noop">' + icon('i-refresh', 'sm') + 'Try Again</button>', 'bad');
+      chipK = 'bad'; status = HOST + ' Did Not Answer'; sk = 'bad';
+    }
+    if (v === 'demo') {
+      list = head + emptyBox('i-monitor', 'No Drafts Folder In The Demo', 'The demo has no mail server. A message you start stays in this browser tab, marked Saved On This Device Only, and is gone when you close the tab.');
+      chipK = 'demo'; status = 'Web Demo · Nothing Leaves This Browser Tab';
+    }
+    return shell({ folders: true, count: '', noDrafts: noDrafts, chip: chipK, list: list, main: empty, status: status, statusKind: sk });
+  };
+  R.phone = function () {
+    function frame(cap, sub, inner) { return '<figure class="device"><figcaption class="device-cap"><b>' + cap + '</b><span>' + sub + '</span></figcaption><div class="phone"><div class="sys-top" aria-hidden="true"><span>9:41</span><span class="sys-batt"></span></div><div class="screen">' + inner + '</div><div class="sys-bottom" aria-hidden="true"><span class="home-ind"></span></div></div></figure>'; }
+    function cmpScreen(sub, banner) {
+      return '<header class="appbar"><button type="button" class="tap" aria-label="Close">' + icon('i-chevron-left', 'lg') + '</button><div class="ab-title"><h2>New Message</h2>' + sub + '</div><button type="button" class="tap" aria-label="Attach">' + icon('i-clip', 'lg') + '</button><button type="button" class="tap accent" aria-label="Send">' + icon('i-send', 'lg') + '</button></header>'
+        + '<div class="scroll">' + (banner || '') + '<div class="pfield"><span class="l">From</span><span class="v">dana.reyes@example.com</span></div><div class="pfield"><span class="l">To</span><span class="v">Juno Park, Sam Ortiz</span></div><div class="pfield"><span class="l">Subject</span><span class="v">Offsite Agenda</span></div>'
+        + '<div class="pbody"><p>Hi Juno, hi Sam,</p><p>Here is a first agenda for the offsite. Morning: where we are with Harbor. Afternoon: plans for next year, then dinner.</p></div></div>';
+    }
+    var ok = '<button type="button" class="sub ok is-new" aria-label="Draft Details">' + icon('i-check-circle', 'sm') + 'Saved To Drafts · 10:24</button>';
+    var off = '<button type="button" class="sub warn is-new" aria-label="Draft Details">' + icon('i-offline', 'sm') + 'Saved On This Device Only</button>';
+    var p1 = frame('Writing', 'Indicator In The App Bar', cmpScreen(ok));
+    var rows = ORDER.map(function (id) {
+      var d = DRAFTS[id];
+      return '<button type="button" class="prow">' + (d.to.length ? avatar(d.to[0]).replace('class="avatar', 'class="avatar touch') : '<span class="avatar touch av-6" aria-hidden="true">' + icon('i-draft', 'sm') + '</span>')
+        + '<span class="main"><span class="nm"><span class="tag tag-draft is-new">Draft</span><span class="t">' + (d.to.length ? 'To: ' + names(d.to) : 'No Recipients Yet') + '</span></span><span class="sub">' + esc(d.subject || '(No Subject)') + '</span><span class="sub">' + esc(d.snip) + '</span></span><span class="time">' + d.time + '</span></button>';
+    }).join('');
+    var p2 = frame('Drafts Folder', 'Tap Opens The Composer', '<header class="appbar"><button type="button" class="tap" aria-label="Folders">' + icon('i-menu', 'lg') + '</button><div class="ab-title"><h2>Drafts</h2><span class="sub">dana.reyes@example.com · 4 Drafts</span></div><button type="button" class="tap" aria-label="Search">' + icon('i-search', 'lg') + '</button></header><div class="scroll">' + rows + '</div><button type="button" class="fab" aria-label="New Message">' + icon('i-pen', 'lg') + '</button>');
+    var sheet = '<div class="ph-scrim"></div><div class="sheet" role="dialog" aria-label="Save This Draft?"><span class="sheet-handle" aria-hidden="true"></span><div class="sheet-head"><h3>Save This Draft?</h3><span class="s">Your latest changes are not in Drafts yet. Discard Draft moves it to Trash.</span></div>'
+      + '<div class="sheet-body"><button type="button" class="btn-touch primary block">Save Draft</button><button type="button" class="btn-touch secondary block">Keep Writing</button><button type="button" class="btn-touch danger-ghost block">' + icon('i-trash') + 'Discard Draft</button></div></div>';
+    var p3 = frame('Back Pressed', 'The Close Question As A Sheet', cmpScreen('<span class="sub">Changed 10:25</span>') + sheet);
+    var p4 = frame('Offline', 'Kept On The Phone Until Online', cmpScreen(off, '<div class="callout warn pbanner">' + icon('i-offline') + '<div>You are offline. This draft goes to Drafts when the connection is back. Keep this page open.</div></div>'));
+    return '<div class="devices">' + p1 + p2 + p3 + p4 + '</div>';
+  };
+
+  /* =====================================================================
+     RENDERING AND EVENTS
+     ===================================================================== */
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v) { var h = hostOf(v); if (h && R[v]) h.innerHTML = R[v](V[v] || {}); }
+  function reset(v) { V[v] = init(v); render(v); }
+  function note(v, text) { var sec = $('.view[data-view="' + v + '"]'), n = sec && $('[data-note]', sec); if (n) { n.textContent = ''; setTimeout(function () { n.textContent = text; }, 30); } }
+  var timers = {};
+  function later(key, ms, fn) { clearTimeout(timers[key]); timers[key] = setTimeout(fn, ms); }
+
+  function saveNow(v) {
+    var st = V[v]; st.state = 'saving'; st.open = false; render(v);
+    later(v + '-save', 1100, function () { if (V[v] === st) { st.state = 'saved'; st.time = now(); render(v); } });
+  }
+
+  function act(v, a, el) {
+    var st = V[v];
+    if (a === 'noop' || a === 'orig' || a === 'goto') { note(v, a === 'orig' ? 'Open Original would show Leo Brandt’s message in the reading pane.' : a === 'goto' ? 'Go To It would bring the open composer forward.' : 'Not part of this mockup.'); return; }
+    if (a === 'toast-x') { st.toast = null; st.done = null; render(v); return; }
+    if (a === 'ind') { st.open = !st.open; render(v); return; }
+    if (a === 'send') { note(v, 'What happens after Send is in view 7.'); return; }
+    if (a === 'retry') {
+      if (v === 'ind') { saveNow('ind'); return; }
+      if (v === 'attach') { st.variant = 'saved'; render(v); note(v, 'Saved after Try Again: the server had room again.'); return; }
+    }
+    if (v === 'folder') {
+      if (a === 'pick') { st.sel = el.getAttribute('data-id'); st.open = false; render(v); return; }
+      if (a === 'edit') { if (st.variant === 'twice') { note(v, 'This draft is already open: Go To It instead.'); return; } st.open = true; render(v); return; }
+      if (a === 'close') { st.open = false; render(v); note(v, 'Nothing changed since the last save, so the composer closed without a question.'); return; }
+      if (a === 'discard-sel' || a === 'discard') { note(v, 'Discard Draft moves it to Trash with Undo (view 4).'); return; }
+    }
+    if (v === 'conflict') {
+      if (a === 'compare') { st.variant = 'compare'; render(v); return; }
+      if (a === 'dlg-cancel') { st.variant = 'changed'; render(v); return; }
+      if (a === 'keep-both') { st.done = 'Both copies are in Drafts. This one is now a separate draft.'; st.both = true; render(v); return; }
+      if (a === 'keep-mine') { st.done = 'Your copy is saved. The other copy was moved to Trash.'; render(v); return; }
+      if (a === 'use-other') { st.done = 'The other copy is open here now. Yours was moved to Trash.'; render(v); return; }
+      if (a === 'save-new') { st.done = 'Saved to Drafts as a new draft.'; render(v); return; }
+      if (a === 'close' || a === 'discard') { note(v, 'Closing asks the question of view 4.'); return; }
+    }
+    if (v === 'close') {
+      if (a === 'close') { st.dialog = true; render(v); var p = $('[data-act="dlg-save"]', hostOf(v)); if (p) p.focus(); return; }
+      if (a === 'dlg-keep') { st.dialog = false; render(v); return; }
+      if (a === 'dlg-save') { st.dialog = false; st.closed = true; st.toast = st.variant === 'offline' ? { text: 'Saved on this device. It goes to Drafts when you are back online.' } : { text: 'Saved To Drafts: “Contract Renewal Questions”.', act: 'noop', actL: 'Open Drafts' }; render(v); return; }
+      if (a === 'dlg-discard' || a === 'discard') { st.dialog = false; st.closed = true; st.toast = { text: 'Draft Moved To Trash.', act: 'undo', actL: 'Undo' }; render(v); return; }
+      if (a === 'undo') { st.closed = false; st.dialog = false; st.toast = { text: 'Draft moved back to Drafts.' }; render(v); return; }
+    }
+    if (a === 'close' || a === 'discard') { note(v, 'Closing and discarding are shown in view 4.'); return; }
+    if (a === 'pick') { note(v, 'Choosing and opening drafts is shown in view 2.'); return; }
+    note(v, 'Not part of this mockup.');
+  }
+  stage.addEventListener('click', function (e) {
+    var r = e.target.closest('[data-reset]'); if (r) { reset(r.getAttribute('data-reset')); note(r.getAttribute('data-reset'), ''); return; }
+    var b = e.target.closest('[data-act]'); if (!b) return;
+    var h = b.closest('[data-host]'); if (!h) return;
+    e.preventDefault();
+    act(h.getAttribute('data-host'), b.getAttribute('data-act'), b);
+  });
+  stage.addEventListener('dblclick', function (e) {
+    var b = e.target.closest('[data-act="pick"]'), h = b && b.closest('[data-host="folder"]'); if (!h) return;
+    V.folder.sel = b.getAttribute('data-id'); act('folder', 'edit', b);
+  });
+  stage.addEventListener('input', function (e) {
+    if (!e.target.closest('[data-host="ind"] [data-editor]')) return;
+    var st = V.ind; if (st.state !== 'saved' && st.state !== 'saving') return;
+    later('ind-type', 1500, function () {
+      var w = $('[data-host="ind"] .ind-wrap'); if (!w) return;
+      st.state = 'saving'; st.open = false; w.outerHTML = ind('saving', st);
+      later('ind-save', 900, function () { var w2 = $('[data-host="ind"] .ind-wrap'); st.state = 'saved'; st.time = now(); if (w2) w2.outerHTML = ind('saved', st); });
+    });
+  });
+  document.addEventListener('keydown', function (e) {
+    var v = currentView, st = V[v]; if (!st) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (v === 'ind') saveNow('ind'); else note(v, 'Ctrl+S saves the draft now.'); return; }
+    if (e.key === 'Enter' && v === 'folder' && e.target.closest && e.target.closest('[data-act="pick"]')) { e.preventDefault(); V.folder.sel = e.target.getAttribute('data-id'); act('folder', 'edit'); return; }
+    if (e.key !== 'Escape') return;
+    if (st.open && v !== 'folder') { st.open = false; render(v); return; }
+    if (v === 'close' && st.dialog) { st.dialog = false; render(v); return; }
+    if (v === 'close' && !st.closed) { act('close', 'close'); return; }
+    if (v === 'conflict' && st.variant === 'compare') { st.variant = 'changed'; render(v); }
+  });
+
+  /* ---------- Mockup state controls in the notes ---------- */
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-v]'); if (!b) return;
+      var name = g.getAttribute('data-ctl');
+      $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x === b)); });
+      CTL[name] = b.getAttribute('data-v');
+      note(name, '');
+      reset(name);
+    });
+  });
+
+  /* ---------- View switch ---------- */
+  var currentView = 'ind';
+  function setView(v) {
+    currentView = v;
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    $$('[data-host]').forEach(function (h) { if (h.getAttribute('data-host') !== v) h.innerHTML = ''; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    reset(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'ind');
+})();
+</script>
+</body>
+</html>

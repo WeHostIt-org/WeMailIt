@@ -271,6 +271,46 @@
   overflow-y: auto;
   flex: 1;
   min-height: var(--space-0);
+  /* MessageList keeps the rows in view in place itself, in every browser. */
+  overflow-anchor: none;
+}
+
+/* "2 New Messages" (design/mockups/background-sync.html, view 2): floats at the top of
+   the list while it is scrolled down; a zero-height row before it, so it covers no row. */
+.new-pill-wrap {
+  position: relative;
+  z-index: calc(var(--z-sticky) + 1);
+  height: var(--space-0);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.new-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: calc(var(--control-h) - var(--space-2));
+  margin-top: var(--new-pill-top);
+  padding: var(--space-0) var(--space-6);
+  border-radius: var(--radius-pill);
+  background: var(--color-action);
+  color: var(--color-text-on-accent);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-bold);
+  white-space: nowrap;
+}
+
+.new-pill:hover {
+  background: var(--color-action-hover);
+}
+
+/* A finger at any width: the hint is a full-size target. */
+@media (pointer: coarse) {
+  .new-pill {
+    height: auto;
+    min-height: var(--touch-min);
+  }
 }
 
 .date-group {
@@ -426,6 +466,20 @@
 
 .msg .ind .flag {
   color: var(--color-flag);
+}
+
+/* Replied and Forwarded: the faint colour of the other markers. */
+.msg .ind .mark,
+.mail-head .msg-marks {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mail-head .msg-marks {
+  gap: var(--space-2);
+  margin-right: var(--space-2);
+  color: var(--color-text-faint);
+  vertical-align: middle;
 }
 
 .msg.unread .sender {
@@ -672,8 +726,87 @@
   outline-offset: var(--focus-offset);
 }
 
-.mail-body .sig + .mail-frame {
+.mail-body .sig + .mail-frame,
+.mail-body .img-note + .mail-frame {
   margin-top: var(--space-4);
+}
+
+.mail-body .img-note + .sig {
+  margin-top: var(--space-3);
+}
+
+/* Load Images (design/mockups/load-images.html): the strip above the frame when the
+   message has remote images. Failures are amber (the flag colour), never red. */
+.img-note {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-6);
+  padding: var(--space-4) var(--space-5);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.img-note > .icon {
+  margin-top: var(--space-1);
+  color: var(--color-text-muted);
+}
+
+.img-note .txt {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.img-note .txt p {
+  margin: var(--space-0);
+}
+
+.img-note .txt p + p {
+  margin-top: var(--space-1);
+}
+
+.img-note .faint {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.img-note .acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+}
+
+.img-note.loaded > .icon {
+  color: var(--color-accent-text);
+}
+
+.img-note.problem > .icon,
+.img-note.junk > .icon {
+  color: var(--color-flag);
+}
+
+.img-note .btn {
+  height: calc(var(--control-h) - var(--space-2));
+}
+
+.img-note > .icon.spin {
+  animation: img-note-spin var(--spin);
+}
+
+@keyframes img-note-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .img-note > .icon.spin {
+    animation: none;
+  }
 }
 
 .mail.collapsed {
@@ -932,6 +1065,17 @@
 .contact .crole {
   font-size: var(--font-size-sm);
   color: var(--color-text-muted);
+}
+
+.contact .caddr {
+  max-width: 100%;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.contact .tag.in-contacts {
+  gap: var(--space-1);
 }
 
 .contact-actions {
@@ -1493,4 +1637,259 @@
   border-top: var(--border-width) solid var(--color-divider);
   font-size: var(--font-size-2xs);
   color: var(--color-text-faint);
+}
+
+/* An account that is not syncing (design/mockups/background-sync.html, view 3): a key
+   (password needed) or alert mark on its heading; pointing says why. */
+.folder-heading .acct-mark {
+  display: inline-flex;
+  flex: none;
+  color: var(--color-warning-text);
+}
+
+/* "1 New Message Below" (view 2): above the quick reply, for a reply that arrived in the
+   open conversation; and the note for a conversation moved away in another program. */
+.new-below-wrap {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-2) var(--space-0);
+}
+
+.reader-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  padding: var(--space-3) var(--space-7);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.msg-new-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--space-3);
+  padding: var(--space-0) var(--space-3);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
+}
+
+/* ---------- Senders: saved names, look-alikes, the sender card ---------- */
+.msg .sender.warn {
+  color: var(--color-warning-text);
+}
+
+.msg .sender .warn-i,
+.sender-btn .warn-i {
+  margin-right: var(--space-1);
+  vertical-align: text-bottom;
+}
+
+/* The header's button stretches over the whole header; the sender's name sits above it. */
+.mail-head.toggle {
+  position: relative;
+  cursor: pointer;
+}
+
+.mail-head .head-toggle {
+  position: static;
+  padding: var(--space-0);
+  border: var(--space-0);
+  background: none;
+}
+
+.mail-head .head-toggle::after {
+  content: "";
+  position: absolute;
+  inset: var(--space-0);
+  border-radius: var(--radius-sm);
+}
+
+.mail-head .head-toggle:focus-visible {
+  outline: none;
+}
+
+.mail-head .head-toggle:focus-visible::after {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+.sender-btn {
+  position: relative;
+  z-index: var(--z-sticky);
+  padding: var(--space-0);
+  border: var(--space-0);
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.sender-btn:hover {
+  color: var(--color-accent-text);
+  text-decoration: underline;
+}
+
+.sender-line .tag.in-contacts,
+.sender-line .tag.shared-book {
+  margin-left: var(--space-3);
+  gap: var(--space-1);
+  vertical-align: middle;
+}
+
+.sender-line .gives {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-regular);
+}
+
+.sender-card {
+  position: absolute;
+  top: 100%;
+  left: calc(var(--avatar-md) + var(--space-5));
+  z-index: var(--z-menu);
+  width: var(--suggest-w);
+  max-width: calc(100% - var(--avatar-md) - var(--space-5));
+  padding: var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-regular);
+  cursor: auto;
+}
+
+.sender-card .sc-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.sender-card .sc-id {
+  display: flex;
+  flex-direction: column;
+  min-width: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+.sender-card .sc-src {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  margin: var(--space-4) var(--space-0);
+  color: var(--color-text-muted);
+}
+
+.sender-card .sc-src .tag.shared-book {
+  margin-left: var(--space-2);
+}
+
+/* Names come from others: isolated, so a right-to-left name cannot move the address. */
+.sender-line bdi,
+.sender-card bdi,
+.contact bdi {
+  unicode-bidi: isolate;
+}
+
+.sender-card .sc-src.warn {
+  color: var(--color-warning-text);
+}
+
+.sender-card .sc-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.callout.sender-warn {
+  margin-top: var(--space-5);
+}
+
+.callout.sender-warn .mono {
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .sender-btn,
+  .sender-card .sc-acts .btn,
+  .callout.sender-warn .sender-warn-open {
+    min-height: var(--touch-min);
+  }
+}
+
+/* ------------------------------------------------ drafts (design/mockups/drafts.html) */
+.tag.tag-draft {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  margin-right: var(--space-2);
+}
+
+/* A draft sent already (drafts.html, view 7): "Sent · Removing", "Sent · Kept Here". */
+.tag.tag-sent {
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  margin-right: var(--space-2);
+}
+
+.tag.tag-sent.tag-warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+}
+
+.draft-to.none {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.draft-callout {
+  margin: var(--space-5) var(--space-7) var(--space-0);
+}
+
+.draft-callout .acts-row {
+  display: flex;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+/* Drafts loading: placeholder rows (view 9). */
+.skel-row {
+  display: grid;
+  grid-template-columns: var(--avatar-md) minmax(0, 1fr);
+  gap: var(--space-5);
+  align-items: center;
+  padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y)
+    calc(var(--row-pad-x) + var(--stripe-width));
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.skel-row .avatar {
+  width: var(--avatar-md);
+  height: var(--avatar-md);
+  background: var(--color-surface-sunken);
+}
+
+.skel-row .skel {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.skel-row .skel span {
+  display: block;
+  height: var(--skel-h);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-sunken);
+}
+
+.skel-row .skel .a {
+  width: var(--skel-w-name);
+}
+
+.skel-row .skel .b {
+  width: var(--skel-w-sum);
 }

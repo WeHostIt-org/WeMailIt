@@ -16,7 +16,9 @@
 import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
-import { createHttpClients } from "./http.ts";
+import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
+import { FakeContacts } from "./fakeContacts.ts";
+import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
   AccountClient,
@@ -24,6 +26,10 @@ import type {
   ApiClients,
   AuthClient,
   FieldProblem,
+  FilterLimitsWire,
+  FilterRuleWire,
+  FiltersStatus,
+  MadeElsewhereWire,
   MailClient,
   MailLimits,
   NewPeoplePolicy,
@@ -34,6 +40,8 @@ import type {
   SignsInWith,
   SsoProviderType,
   SsoTestRequest,
+  SyncChoice,
+  SyncProblemWire,
   TwoStepClient,
   TwoStepPolicy,
 } from "./types.ts";
@@ -67,6 +75,19 @@ export const FAKE_MAILBOX = {
 
 export type FakeStart = "setupRequired" | "signedOut" | "signedIn" | "unreachable";
 
+/** See `FakeServer.nextDraftSaves`. */
+export type FakeDraftTrouble =
+  "full" | "busy" | "throttled" | "unavailable" | "refused" | "network";
+
+/** Drafts over this size are saved at most every `BIG_DRAFT_SECONDS` (the engine's rule). */
+const BIG_DRAFT_BYTES = 5 * 1024 * 1024;
+const BIG_DRAFT_SECONDS = 120;
+/** Saves the person asked for of such a draft: at most one every this many seconds. */
+const MANUAL_BIG_DRAFT_SECONDS = 10;
+/** The `mail_drafts` limit: requests per person per window. */
+const DRAFT_REQUESTS = 120;
+const DRAFT_WINDOW_SECONDS = 600;
+
 /** See `FakeServer.nextSends`. */
 export type FakeSendTrouble =
   | "lost"
@@ -95,6 +116,66 @@ export const FAKE_MAX_DOWNLOAD_BYTES = 40 * MIB;
 
 /** See `FakeServer.nextDownloads`. */
 export type FakeDownloadTrouble = "busy" | "unavailable";
+
+/**
+ * See `FakeServer.nextFilterSaves`: what the next filter saves meet. The outcomes are the
+ * server's `FiltersSaveResult` outcomes (nothing saved; `over_quota` is `not_accepted`
+ * over the server's limits); `warnings` saves with a warning; `invalid` is `422
+ * validation_failed` on the first rule's first condition; `failed` and `timeout` are
+ * `502`/`504 filter_service_failed`; `busy` `429 mail_busy`; `throttled` `429
+ * rate_limited`; `noStoredPassword` `422 mail_authentication_failed`.
+ */
+export type FakeFilterSaveTrouble =
+  | "changed_elsewhere"
+  | "not_accepted"
+  | "over_quota"
+  | "no_space"
+  | "missing_extensions"
+  | "name_taken"
+  | "unavailable"
+  | "sign_in_refused"
+  | "warnings"
+  | "invalid"
+  | "failed"
+  | "timeout"
+  | "busy"
+  | "throttled"
+  | "noStoredPassword";
+
+/** Filter limits as the real server's (wemailit-core `filters`). */
+export const FAKE_FILTER_LIMITS: FilterLimitsWire = {
+  maxRules: 500,
+  maxNameChars: 100,
+  maxValueBytes: 1000,
+  maxHeaderNameBytes: 100,
+  maxFolderBytes: 1000,
+  maxAddressBytes: 254,
+};
+
+/** The fake mailbox's rules at the start (fictional). */
+export const FAKE_FILTER_RULES: readonly FilterRuleWire[] = [
+  {
+    id: "rnews",
+    name: "Newsletters",
+    enabled: true,
+    match: "any",
+    conditions: [
+      { field: "header", header: "List-Id", op: "contains", value: "news.example.test" },
+      { field: "from", op: "ends_with", value: "@news.example.test" },
+    ],
+    actions: [{ action: "move_to", folder: "Archive" }, { action: "mark_read" }],
+    stop: true,
+  },
+  {
+    id: "rlarge",
+    name: "Large Files",
+    enabled: false,
+    match: "all",
+    conditions: [{ field: "size", op: "larger_than", amount: 10, unit: "mb" }],
+    actions: [{ action: "flag" }],
+    stop: false,
+  },
+];
 
 /** See `FakeServer.nextActions`. */
 export type FakeActionTrouble =
@@ -366,6 +447,8 @@ export interface Exchange {
   request: unknown;
   status: number;
   response: unknown;
+  /** Sent with `X-Passive-Request: 1`: a read the window made by itself. */
+  byItself: boolean;
 }
 
 /** `file`: a binary answer (a download) instead of a JSON `body`. */
@@ -391,6 +474,14 @@ const err = (
 
 const ok = (body: unknown): Answer => ({ status: 200, body });
 
+/** Settings → Mail's choices and their own minutes, in the server's order. */
+const SYNC_CHOICE_MINUTES: readonly (readonly [SyncChoice, number | null])[] = [
+  ["every5", 5],
+  ["every15", 15],
+  ["every30", 30],
+  ["manual", null],
+];
+
 const normaliseCode = (code: string) => code.replace(/[\s-]/g, "").toUpperCase();
 /** Twelve characters from the setup code alphabet (src/setup_code.rs). */
 const isWellFormedCode = (code: string) => /^[A-HJ-NP-Z2-9]{12}$/.test(normaliseCode(code));
@@ -410,6 +501,58 @@ function linksAtRiskField(field: string, n: number): FieldProblem {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The server's checks of a rule list (a subset, with its paths and codes). */
+function filterProblems(rules: FilterRuleWire[]): FieldProblem[] {
+  const problems: FieldProblem[] = [];
+  const add = (field: string, code: string, message: string) => {
+    problems.push({ field, code, message });
+  };
+  if (rules.length > FAKE_FILTER_LIMITS.maxRules)
+    add("rules", "too_many", "Use at most 500 rules.");
+  const seen = new Set<string>();
+  rules.forEach((rule, i) => {
+    const at = `rules[${String(i)}]`;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(rule.id)) add(`${at}.id`, "bad_id", "Not a rule id.");
+    else if (seen.has(rule.id)) add(`${at}.id`, "duplicate_id", "Two rules have this id.");
+    seen.add(rule.id);
+    if (!rule.name.trim()) add(`${at}.name`, "empty_name", "Give the rule a name.");
+    else if (
+      rule.name.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, "_").length >
+      FAKE_FILTER_LIMITS.maxNameChars
+    )
+      add(`${at}.name`, "too_long", "Use at most 100 characters.");
+    if (rule.conditions.length === 0)
+      add(`${at}.conditions`, "no_conditions", "Add at least one condition.");
+    rule.conditions.forEach((c, j) => {
+      const here = `${at}.conditions[${String(j)}]`;
+      if (c.field === "header" && !/^[!-9;-~]{1,100}$/.test(c.header))
+        add(here, "bad_header_name", "Enter a header name without spaces, such as List-Id.");
+      else if (c.field === "size" && (c.amount < 1 || c.amount > 999_999))
+        add(here, "bad_size", "Enter a whole number, such as 10.");
+      else if ("value" in c && !c.value.trim()) add(here, "empty_value", "Enter what to look for.");
+    });
+    if (rule.actions.length === 0) add(`${at}.actions`, "no_actions", "Add at least one action.");
+    let moves = 0;
+    let forwards = 0;
+    const trash = rule.actions.some((a) => a.action === "move_to_trash");
+    rule.actions.forEach((a, j) => {
+      const here = `${at}.actions[${String(j)}]`;
+      if (a.action === "move_to") {
+        moves += 1;
+        if (moves > 1) add(here, "two_moves", "A message can only be moved to one folder.");
+        else if (trash) add(here, "move_and_trash", "Choose either Move To Folder or Delete.");
+      }
+      if ("folder" in a && !a.folder) add(here, "no_folder", "Choose a folder.");
+      if (a.action === "forward_to") {
+        forwards += 1;
+        if (forwards > 1) add(here, "two_forwards", "A rule can forward to one address.");
+        else if (!isEmail(a.address)) add(here, "bad_address", "Enter one full email address.");
+      }
+    });
+  });
+  return problems;
 }
 
 class Lockout {
@@ -523,15 +666,112 @@ export class FakeServer implements ApiClients {
   failingSearch = false;
   /** Tests: message ids whose body requests answer `502 mail_server_unavailable`. */
   readonly failingBodies = new Set<string>();
+  /**
+   * Tests: the answers of Load Images (`POST /mail/messages/{id}/images`), in order (the
+   * last one repeats). A number is an error status (`409 conflict`, `429 mail_busy`,
+   * `429 rate_limited` when given as 430); an object is the `RemoteImagesView`. Empty:
+   * every image of the message loads. A message in Junk always answers `409`.
+   */
+  readonly imagesAnswers: (number | Record<string, unknown>)[] = [];
+  /** Tests: Load Images waits for this before it answers. */
+  imagesHold: Promise<void> | null = null;
   /** Tests: conversation ids whose message lists answer `502 mail_server_unavailable`. */
   readonly failingConversations = new Set<string>();
+  /** Tests: folder conversation lists wait for this before they are answered. */
+  listHold: Promise<void> | null = null;
+  /** Tests: every folder's conversation list answers `502 mail_server_unavailable`. */
+  failingLists = false;
   /** Tests: conversation ids whose message lists come back empty. */
   readonly emptyConversations = new Set<string>();
+  /**
+   * Drafts (round one): the mailbox is made without a Drafts folder (set before signing
+   * in), so a save answers `409 drafts_folder_missing` until one is created or chosen.
+   */
+  noDraftsFolder = false;
+  /**
+   * Drafts: the mailbox also has "Notes", a plain folder with no special use (the only
+   * kind besides Drafts a person can choose for drafts). Set before signing in.
+   */
+  plainFolder = false;
+  /**
+   * What the next draft saves meet, one entry per request: `full` is `507 mailbox_full`,
+   * `busy` `429 mail_busy`, `throttled` `429 rate_limited`, `unavailable` `502`,
+   * `refused` `422 mail_action_refused` (a read-only Drafts folder), `network` no answer.
+   */
+  readonly nextDraftSaves: FakeDraftTrouble[] = [];
+  /** Tests: draft saves wait for this before they are answered. */
+  draftHold: Promise<void> | null = null;
+  /** Tests: how many draft saves have reached the server (counted before `draftHold`). */
+  draftSaveStarts = 0;
+  /** Tests: each draft save's `manual` flag, in order (after the body checks). */
+  readonly draftManualSaves: boolean[] = [];
+  /** The last stored draft's number (`m-draft-N`). */
+  private draftSeq = 0;
   /** What happens to Sent copies; `pending` turns into `saved` after `pendingPolls` asks. */
   sentCopyMode: "saved" | "pending" | "no_sent_folder" | "failed" = "saved";
+  /** Tests: the mail server refuses to mark the original answered or forwarded. */
+  refuseMarks = false;
+  /**
+   * Tests: a sent draft cannot be removed now (the connection is lost): it stays, listed
+   * as "Sent · Removing", and the send answers `draftRemoval: "removing"`.
+   */
+  draftRemovalTrouble = false;
+  /**
+   * Tests, once: the next save's predecessor is not removed now (`pending`: the next sync
+   * tries again) or kept on the server (`kept`); either way it is no longer listed.
+   */
+  draftOldCopy: "pending" | "kept" | null = null;
   pendingPolls = 2;
   /** The draft limits (`GET /mail/limits`). */
   limits: MailLimits = { ...FAKE_LIMITS };
+  /** The server's own background sync interval in minutes; null: it does not sync by itself. */
+  backgroundSyncMinutes: number | null = 5;
+  /** Tests: a sync by itself is running now (`GET /mail/sync-status`). */
+  backgroundSyncRunning = false;
+  /** How often each person's mail syncs by itself (Settings → Mail), by address. */
+  readonly syncChoices = new Map<string, SyncChoice>();
+  /** Syncs that changed each person's mail, by address (the status's change marker). */
+  readonly mailChanges = new Map<string, number>();
+  /** Tests: accounts background sync cannot sync now (`GET /mail/sync-status`). */
+  syncProblems: SyncProblemWire[] = [];
+  /**
+   * Contacts (round one): every person's address books, contacts sync, Recently
+   * Written To and the sender check, with test knobs (`nextOutcomes`, `runningPolls`,
+   * `forbidden`, `empty`, `throttleNext`).
+   */
+  readonly contacts = new FakeContacts(() => this.now);
+  /**
+   * Calendar (round one): every person's calendars, calendar sync, show/hide and the
+   * events, with test knobs (`nextOutcomes`, `runningPolls`, `holdRunning`, `forbidden`,
+   * `empty`, `throttleNext`, `failEvents`).
+   */
+  readonly calendar = new FakeCalendar(() => this.now);
+  /** Tests: `PUT /mail/sync-settings` answers `403 partial_mail_access`. */
+  partialMailAccess = false;
+  /** Filters: `ready`, or the filter service is missing or refuses the sign-in. */
+  filtersStatus: FiltersStatus = "ready";
+  /** Filters: the active script was made elsewhere (read-only); null: WeMailIt's own. */
+  filtersMadeElsewhere: MadeElsewhereWire | null = null;
+  /** Filters: the other scripts on the mail server (not active). */
+  filterScripts: string[] = [];
+  /** Filters: the server can check for attachments (Sieve `mime`). */
+  filtersAttachments = true;
+  /** Filters: the server's `MAXREDIRECTS`; null when it does not announce one. */
+  filtersMaxRedirects: number | null = 4;
+  /** Tests: the filter requests answer `403 forbidden` (as for a single sign-on session). */
+  filtersForbidden = false;
+  /** Tests: reading the filters answers `502 filter_service_failed`. */
+  failingFilters = false;
+  /** Tests: reading the filters answers `429 mail_busy` (a save for the account is under way). */
+  busyFilters = false;
+  /** Tests: what the next filter saves meet, one entry per save. */
+  readonly nextFilterSaves: FakeFilterSaveTrouble[] = [];
+  /** Tests: what the next Apply To Mail Already Here requests meet (then normal again). */
+  readonly nextFilterApplies: ("busy" | "throttled")[] = [];
+  /** Filters: the account's own filter server (desktop Server Settings); null: the default. */
+  filterServer: { host: string; port: number } | null = null;
+  /** The rules and version of each person's filters, by address. */
+  private readonly filterState = new Map<string, { rules: FilterRuleWire[]; version: number }>();
   /** Messages the fake "mail server" transmitted, for tests (`never sent twice`). */
   readonly transmitted: {
     from: string;
@@ -539,6 +779,8 @@ export class FakeServer implements ApiClients {
     subject: string;
     text: string;
     html: string | null;
+    /** File names attached: uploaded ones, then the original's forwarded along. */
+    files: string[];
   }[] = [];
   private loseResponse = false;
   private codeFailures = 0;
@@ -740,9 +982,19 @@ export class FakeServer implements ApiClients {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^.*?\/api\/v1/, "");
     if (this.bodyHold && /^\/mail\/messages\/[^/]+\/body$/.test(path)) await this.bodyHold;
+    if (this.imagesHold && /^\/mail\/messages\/[^/]+\/images$/.test(path)) await this.imagesHold;
     if (this.conversationHold && /^\/mail\/conversations\/[^/]+$/.test(path))
       await this.conversationHold;
+    if (this.listHold && /^\/mail\/folders\/[^/]+\/conversations\?/.test(path)) await this.listHold;
     const method = (init.method ?? "GET").toUpperCase();
+    if (method === "POST" && /^\/mail\/accounts\/[^/]+\/drafts$/.test(path)) {
+      this.draftSaveStarts += 1;
+      if (this.draftHold) await this.draftHold;
+      if (this.nextDraftSaves[0] === "network") {
+        this.nextDraftSaves.shift();
+        throw new TypeError("Failed to fetch");
+      }
+    }
     const headers = new Headers(init.headers);
     let request: unknown = undefined;
     let answer: Answer;
@@ -759,7 +1011,14 @@ export class FakeServer implements ApiClients {
     } else {
       answer = this.handle(method, path, headers.get("X-CSRF-Token"), request);
     }
-    this.exchanges.push({ method, path, request, status: answer.status, response: answer.body });
+    this.exchanges.push({
+      method,
+      path,
+      request,
+      status: answer.status,
+      response: answer.body,
+      byItself: headers.get(PASSIVE_HEADER) === "1",
+    });
     // The request was carried out, but the answer never reaches the browser.
     if (this.responseLost()) throw new TypeError("Failed to fetch");
     if (answer.file)
@@ -1465,7 +1724,14 @@ export class FakeServer implements ApiClients {
         passwordChangedAt: null,
         twoStep: freshTwoStep(),
       });
-    if (!this.mailboxes.has(email)) this.mailboxes.set(email, fakeMailbox(email));
+    if (!this.mailboxes.has(email)) {
+      const box = fakeMailbox(email, !this.noDraftsFolder, this.plainFolder);
+      if (this.calendar.withInvitations) {
+        box.conversations.push(...invitationConversations(email));
+        this.calendar.seedInvitations(email);
+      }
+      this.mailboxes.set(email, box);
+    }
     return this.afterPassword(email, "standard", "mailbox_login");
   }
 
@@ -2386,6 +2652,17 @@ export class FakeServer implements ApiClients {
   private sendMessage(box: FakeMailbox, body: unknown): Answer {
     if (!isObject(body) || typeof body.idempotencyKey !== "string" || typeof body.text !== "string")
       return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    // As serde reads `forwardAttachments: Vec<u32>`: anything else is not valid JSON input.
+    const forwardRaw: unknown =
+      body.forwardAttachments === undefined ? [] : body.forwardAttachments;
+    if (
+      !Array.isArray(forwardRaw) ||
+      !forwardRaw.every(
+        (n) => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= 0xffffffff,
+      )
+    )
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const forwarded = forwardRaw as number[];
     if (JSON.stringify(body).length > this.limits.maxRequestBytes)
       return err(413, "payload_too_large", "The request body is too large.");
     const key = body.idempotencyKey;
@@ -2417,6 +2694,7 @@ export class FakeServer implements ApiClients {
       add("from.address", "not_allowed", "You can only send from this account's own address.");
     const lists = { to: body.to, cc: body.cc, bcc: body.bcc };
     const recipients: { field: string; address: string }[] = [];
+    const recipientNames = new Map<string, string>();
     for (const [name, list] of Object.entries(lists)) {
       if (list === undefined) continue;
       if (!Array.isArray(list)) return err(400, "invalid_body", "The request body is not valid.");
@@ -2425,6 +2703,8 @@ export class FakeServer implements ApiClients {
         if (!/^[^@\s"(),:;<>[\]\\]+@[A-Za-z0-9.-]+$/.test(address))
           add(`${name}[${String(i)}].address`, "invalid", "Enter a complete email address.");
         recipients.push({ field: `${name}[${String(i)}]`, address: address.toLowerCase() });
+        if (isObject(r) && typeof r.name === "string" && r.name.trim() !== "")
+          recipientNames.set(address.toLowerCase(), r.name.trim());
       });
     }
     if (recipients.length === 0) add("to", "required", "Add at least one recipient.");
@@ -2435,7 +2715,23 @@ export class FakeServer implements ApiClients {
     if (/[\u0000-\u001f\u007f]/.test(subject))
       add("subject", "invalid", "The subject cannot contain line breaks or control characters.");
     const attachments = Array.isArray(body.attachments) ? body.attachments : [];
-    if (attachments.length > this.limits.maxAttachments)
+    const link = isObject(body.link) ? body.link : null;
+    if (forwarded.length > 0 && link?.kind !== "forward")
+      add(
+        "forwardAttachments",
+        "not_allowed",
+        "Attachments of the original can only be sent along with a forward.",
+      );
+    else if (forwarded.length <= this.limits.maxAttachments) {
+      // As the server: an index named twice is refused before anything is looked up.
+      const named = new Set<number>();
+      for (const [i, index] of forwarded.entries()) {
+        if (named.has(index))
+          add(`forwardAttachments[${String(i)}]`, "duplicate", "This attachment is named twice.");
+        named.add(index);
+      }
+    }
+    if (attachments.length + forwarded.length > this.limits.maxAttachments)
       add("attachments", "too_many", "Too many attachments.");
     let size = new TextEncoder().encode(
       subject + body.text + (typeof body.html === "string" ? body.html : ""),
@@ -2458,20 +2754,121 @@ export class FakeServer implements ApiClients {
           "Use a MIME type such as application/pdf.",
         );
     }
-    const link = isObject(body.link) ? body.link : null;
-    if (
-      link &&
-      !box.conversations.some((c) => c.messages.some((m) => m.meta.id === link.messageId))
-    )
+    const original = link
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === link.messageId)
+      : undefined;
+    if (link && !original)
       add(
         "link.messageId",
         "not_found",
         "The message you are replying to or forwarding was not found.",
       );
+    // Round one of drafts: the saved draft this is sent from (removed once Sent has a copy).
+    const draftRef = isObject(body.draft) ? body.draft : null;
+    if (body.draft !== undefined && body.draft !== null) {
+      const keptRaw = draftRef?.keptAttachments ?? [];
+      if (
+        !draftRef ||
+        typeof draftRef.messageId !== "string" ||
+        // Required, may be null (a draft of another program).
+        !("draftId" in draftRef) ||
+        (draftRef.draftId !== null && typeof draftRef.draftId !== "string") ||
+        !Array.isArray(keptRaw) ||
+        !keptRaw.every((n) => Number.isInteger(n) && (n as number) >= 0)
+      )
+        return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    }
+    const sentDraftId = typeof draftRef?.messageId === "string" ? draftRef.messageId : null;
+    const sentKept = (draftRef?.keptAttachments ?? []) as number[];
+    const draftsFolder = this.draftsFolderOf(box);
+    const sentDraft = sentDraftId === null ? undefined : box.drafts.get(sentDraftId);
+    const draftStored =
+      sentDraftId !== null &&
+      box.conversations.some(
+        (c) => c.folderId === draftsFolder?.id && c.messages.some((m) => m.meta.id === sentDraftId),
+      );
+    // As the engine: a WeMailIt draft is named by its copy and its draft id; another id (or
+    // none) reads like a missing draft. A draft of another program has no id.
+    const sentDraftIdNamed = typeof draftRef?.draftId === "string" ? draftRef.draftId : null;
+    const idMismatch =
+      sentDraft !== undefined &&
+      sentDraft.draftId !== null &&
+      sentDraft.draftId !== sentDraftIdNamed;
+    const sentDraftGone = sentDraftId !== null && (!sentDraft || !draftStored || idMismatch);
+    if (sentDraftGone)
+      add(
+        "draft.messageId",
+        "not_found",
+        "The saved draft was not found. It may have been sent or deleted elsewhere.",
+      );
+    const named = new Set<number>();
+    for (const [i, index] of sentKept.entries()) {
+      if (named.has(index))
+        add(
+          `draft.keptAttachments[${String(i)}]`,
+          "duplicate",
+          "This file of the saved draft is listed twice.",
+        );
+      else if (sentDraftGone || !sentDraft?.files.some((f) => f.index === index))
+        // As the engine: each kept file the saved draft no longer has, by its place;
+        // nothing is sent and nothing removed.
+        add(
+          `draft.keptAttachments[${String(i)}]`,
+          "kept_file_missing",
+          "This file of the saved draft could not be found. Add it again, or remove it.",
+        );
+      named.add(index);
+    }
+    const keptFiles = sentKept.flatMap((index) => {
+      const file = sentDraft?.files.find((f) => f.index === index);
+      return file ? [file] : [];
+    });
+    if (
+      attachments.length + forwarded.length <= this.limits.maxAttachments &&
+      attachments.length + forwarded.length + sentKept.length > this.limits.maxAttachments
+    )
+      add("attachments", "too_many", "Too many attachments.");
     if (problems.length > 0)
       return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    size += keptFiles.reduce((n, f) => n + f.size, 0);
     if (tooLarge || size > this.limits.maxMessageBytes)
       return err(413, "message_too_large", "The message is too large.");
+    // The engine's check: the original's forwardable files only (not an inline part with a
+    // Content-ID), each within the attachment limit, all within the message limit.
+    const forwardedFiles: FakeAttachment[] = [];
+    if (original && link?.kind === "forward" && forwarded.length > 0) {
+      const files =
+        (original.body as { attachments?: FakeAttachment[] } | undefined)?.attachments ?? [];
+      const overLimit: FieldProblem[] = [];
+      let total = 0;
+      for (const [i, index] of forwarded.entries()) {
+        const field = `forwardAttachments[${String(i)}]`;
+        const file = files.find((a) => a.index === index && a.forwardable);
+        if (!file) add(field, "not_found", "The original has no such attachment to forward.");
+        else {
+          total += file.size;
+          forwardedFiles.push(file);
+          if (file.size > this.limits.maxAttachmentBytes)
+            overLimit.push({
+              field,
+              code: "too_large",
+              message: `Each file can be at most ${String(this.limits.maxAttachmentBytes)} bytes.`,
+            });
+        }
+      }
+      if (problems.length > 0)
+        return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+      if (overLimit.length === 0 && size + total > this.limits.maxMessageBytes)
+        overLimit.push({
+          field: "message",
+          code: "too_large",
+          message: `A message can carry at most ${String(this.limits.maxMessageBytes)} bytes in all.`,
+        });
+      if (overLimit.length > 0)
+        return err(413, "message_too_large", "The message is larger than WeMailIt sends.", {
+          fields: overLimit,
+        });
+    }
     if (trouble === "signInRejected")
       return err(422, "send_sign_in_rejected", "The mail server did not accept the sign-in.");
     if (trouble === "unavailable")
@@ -2484,20 +2881,45 @@ export class FakeServer implements ApiClients {
         fields: refused.map((r) => ({ field: r.field, code: "550", message: "No such user here" })),
       });
     const accepted = recipients.filter((r) => !r.address.startsWith(FAKE_REFUSED_PREFIX));
+    if (!accepted.some((r) => r.address === FAKE_UNKNOWN_OUTCOME))
+      this.contacts.recordSent(
+        box.account.email,
+        accepted.map((r) => ({ address: r.address, name: recipientNames.get(r.address) ?? null })),
+      );
     this.transmitted.push({
       from: box.account.email,
       recipients: accepted.map((r) => r.address),
       subject,
       text: body.text,
       html: typeof body.html === "string" ? body.html : null,
+      files: [
+        ...(attachments as unknown[]).map((a) =>
+          isObject(a) && typeof a.filename === "string" ? a.filename : "",
+        ),
+        ...forwardedFiles.map((f) => f.filename ?? "attachment"),
+        ...keptFiles.map((f) => f.filename ?? "attachment"),
+      ],
     });
     if (accepted.some((r) => r.address === FAKE_UNKNOWN_OUTCOME)) {
       box.sends.set(key, { kind: "unknown" });
       return sendOutcomeUnknown();
     }
+    // As the engine after the Sent copy: the original is marked answered or forwarded.
+    // A mark the mail server refuses (`refuseMarks`) is only logged; the send succeeds.
+    if (original && link && !this.refuseMarks) {
+      const flags = original.meta.flags as Record<string, boolean>;
+      if (link.kind === "forward") flags.forwarded = true;
+      else flags.answered = true;
+      this.changedMail(box.account.email);
+    }
     const messageId = `fake-${String(this.transmitted.length)}@example.test`;
     const stored = `m-sent-${String(this.transmitted.length)}`;
-    const copy =
+    const copy: {
+      status: string;
+      folderId: string | null;
+      messageId: string | null;
+      draftRemoval?: string | null;
+    } =
       this.sentCopyMode === "saved"
         ? { status: "saved", folderId: "f2", messageId: stored }
         : this.sentCopyMode === "pending"
@@ -2511,6 +2933,26 @@ export class FakeServer implements ApiClients {
         body.text,
         accepted.map((r) => r.address),
       );
+    // As the engine: the draft is removed only after the copy in Sent was saved. When the
+    // copy in Sent failed (or there is no Sent folder) the draft stays as the person's
+    // copy of what was sent, listed as "Sent · Kept Here".
+    let draftRemoval: string | null = null;
+    if (sentDraftId !== null && sentDraft) {
+      if (this.sentCopyMode === "saved") {
+        if (this.draftRemovalTrouble) {
+          sentDraft.sent = "removing";
+          draftRemoval = "removing";
+        } else {
+          this.removeStored(box, sentDraftId);
+          draftRemoval = "removed";
+        }
+      } else if (this.sentCopyMode !== "pending") {
+        sentDraft.sent = "kept_here";
+        draftRemoval = "kept_here";
+      }
+      if (draftRemoval !== "removed") this.changedMail(box.account.email);
+    }
+    copy.draftRemoval = draftRemoval;
     const result = {
       messageId,
       accepted: accepted.map((r) => r.address),
@@ -2559,7 +3001,7 @@ export class FakeServer implements ApiClients {
             from: [me],
             to: recipients,
             cc: [],
-            flags: { seen: true, answered: false, flagged: false, draft: false },
+            flags: { seen: true, answered: false, flagged: false, draft: false, forwarded: false },
             hasAttachments: false,
             snippet,
             size: text.length,
@@ -2572,11 +3014,685 @@ export class FakeServer implements ApiClients {
     if (sent) sent.totalCount += 1;
   }
 
+  // ------------------------------------------------------------ drafts (round one)
+
+  /** The folder drafts are saved in: the one chosen, else the Drafts role, else "Drafts". */
+  private draftsFolderOf(box: FakeMailbox): FakeMailbox["folders"][number] | undefined {
+    if (box.draftsFolderId !== null) {
+      const chosen = box.folders.find((f) => f.id === box.draftsFolderId);
+      if (chosen) return chosen;
+    }
+    return (
+      box.folders.find((f) => f.role === "drafts") ??
+      box.folders.find((f) => f.name.toLowerCase() === "drafts")
+    );
+  }
+
+  /** The `mail_drafts` limit: 120 requests per person per 10 minutes. */
+  private countDraftRequest(box: FakeMailbox): Answer | null {
+    const since = this.now - DRAFT_WINDOW_SECONDS;
+    box.draftRequests = box.draftRequests.filter((t) => t > since);
+    if (box.draftRequests.length >= DRAFT_REQUESTS) {
+      const first = box.draftRequests[0] ?? this.now;
+      return err(429, "rate_limited", "Too many draft saves in a short time.", {
+        retryAfterSeconds: Math.max(1, first + DRAFT_WINDOW_SECONDS - this.now),
+      });
+    }
+    box.draftRequests.push(this.now);
+    return null;
+  }
+
+  private draftsFolderView(box: FakeMailbox): Record<string, unknown> {
+    return {
+      accountId: box.account.id,
+      folder: this.draftsFolderOf(box) ?? null,
+      chosen: box.draftsFolderId !== null,
+    };
+  }
+
+  /** `POST /mail/accounts/{id}/drafts-folder`: create "Drafts", or choose a folder. */
+  private setDraftsFolder(box: FakeMailbox, body: unknown): Answer {
+    const invalid = err(
+      400,
+      "invalid_body",
+      "The request body is not valid JSON or is missing fields.",
+    );
+    if (!isObject(body) || Object.keys(body).some((k) => k !== "action" && k !== "folderId"))
+      return invalid;
+    if (body.action !== "create" && body.action !== "choose") return invalid;
+    if (body.folderId !== undefined && body.folderId !== null && typeof body.folderId !== "string")
+      return invalid;
+    const problem = (code: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: "folderId", code, message }],
+      });
+    if (body.action === "create") {
+      if (!this.draftsFolderOf(box)) {
+        const n = box.folders.length + 1;
+        box.folders.push({
+          id: `f${String(n)}`,
+          accountId: box.account.id,
+          name: "Drafts",
+          delimiter: "/",
+          role: "drafts",
+          selectable: true,
+          totalCount: 0,
+          unreadCount: 0,
+          lastSyncedAt: this.now,
+        });
+      }
+      return ok(this.draftsFolderView(box));
+    }
+    if (typeof body.folderId !== "string") return problem("required", "Choose a folder.");
+    const folder = box.folders.find((f) => f.id === body.folderId);
+    if (!folder) return problem("not_found", "That folder was not found.");
+    // As the engine: a folder with another special use (Inbox, Sent, Trash, Junk,
+    // Archive, All, Flagged) holds real mail, never drafts.
+    const role = folder.role ?? null;
+    if ((role !== null && role !== "drafts") || !folder.selectable)
+      return problem("not_allowed", "Drafts cannot be saved in that folder.");
+    box.draftsFolderId = folder.id;
+    return ok(this.draftsFolderView(box));
+  }
+
+  /**
+   * `POST /mail/accounts/{id}/drafts` like the engine's: the send's field checks without
+   * a recipient needed, then the new copy is stored and the copy it replaces goes (kept
+   * when it changed on another device: the new one is a new draft).
+   */
+  private saveDraft(box: FakeMailbox, body: unknown): Answer {
+    const invalid = err(
+      400,
+      "invalid_body",
+      "The request body is not valid JSON or is missing fields.",
+    );
+    const known = [
+      "draftId",
+      "savedCopyId",
+      "keptAttachments",
+      "from",
+      "to",
+      "cc",
+      "bcc",
+      "subject",
+      "text",
+      "html",
+      "attachments",
+      "link",
+      "forwardAttachments",
+      "manual",
+    ];
+    if (!isObject(body) || Object.keys(body).some((k) => !known.includes(k))) return invalid;
+    if (body.manual !== undefined && body.manual !== null && typeof body.manual !== "boolean")
+      return invalid;
+    const manual = body.manual === true;
+    this.draftManualSaves.push(manual);
+    const indexes = (v: unknown): number[] | null =>
+      v === undefined
+        ? []
+        : Array.isArray(v) &&
+            v.every((n) => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= 0xffffffff)
+          ? (v as number[])
+          : null;
+    const kept = indexes(body.keptAttachments);
+    const forwarded = indexes(body.forwardAttachments);
+    if (!kept || !forwarded) return invalid;
+    for (const k of ["draftId", "savedCopyId", "subject", "text"])
+      if (body[k] !== undefined && body[k] !== null && typeof body[k] !== "string") return invalid;
+    if (JSON.stringify(body).length > this.limits.maxRequestBytes)
+      return err(413, "payload_too_large", "The request body is too large.");
+    const problems: FieldProblem[] = [];
+    const add = (field: string, code: string, message: string) => {
+      problems.push({ field, code, message });
+    };
+    const savedCopyId = typeof body.savedCopyId === "string" ? body.savedCopyId : null;
+    const draftId = typeof body.draftId === "string" ? body.draftId : null;
+    if (draftId !== null && !/^[0-9a-f]{32}$/.test(draftId))
+      add("draftId", "invalid", "This is not a WeMailIt draft id.");
+    const from = isObject(body.from) ? body.from : null;
+    if (from && normaliseEmail(String(from.address)) !== box.account.email)
+      add("from.address", "not_allowed", "You can only send from this account's own address.");
+    const lists: Record<"to" | "cc" | "bcc", { name: string | null; address: string }[]> = {
+      to: [],
+      cc: [],
+      bcc: [],
+    };
+    for (const name of ["to", "cc", "bcc"] as const) {
+      const list: unknown = body[name];
+      if (list === undefined) continue;
+      if (!Array.isArray(list)) return invalid;
+      list.forEach((r: unknown, i) => {
+        const address = isObject(r) && typeof r.address === "string" ? r.address : "";
+        if (!/^[^@\s"(),:;<>[\]\\]+@[A-Za-z0-9.-]+$/.test(address))
+          add(`${name}[${String(i)}].address`, "invalid", "Enter a complete email address.");
+        const given = isObject(r) && typeof r.name === "string" ? r.name : "";
+        // eslint-disable-next-line no-control-regex
+        if (/[\u0000-\u001f\u007f]/.test(given))
+          add(`${name}[${String(i)}].name`, "invalid", "A name cannot contain line breaks.");
+        lists[name].push({ name: given.trim() === "" ? null : given.trim(), address });
+      });
+    }
+    if (lists.to.length + lists.cc.length + lists.bcc.length > this.limits.maxRecipients)
+      add("recipients", "too_many", "Too many recipients.");
+    const subject = typeof body.subject === "string" ? body.subject : "";
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(subject))
+      add("subject", "invalid", "The subject cannot contain line breaks or control characters.");
+    const text = typeof body.text === "string" ? body.text : "";
+    const html = typeof body.html === "string" ? body.html : null;
+    const attachments: unknown[] = Array.isArray(body.attachments) ? body.attachments : [];
+    const link = isObject(body.link) ? body.link : null;
+    if (forwarded.length > 0 && link?.kind !== "forward")
+      add(
+        "forwardAttachments",
+        "not_allowed",
+        "Attachments of the original can only be sent along with a forward.",
+      );
+    if (kept.length > 0 && savedCopyId === null)
+      add(
+        "keptAttachments",
+        "not_allowed",
+        "Files can only be kept from a saved copy of the draft.",
+      );
+    else {
+      const named = new Set<number>();
+      for (const [i, index] of kept.entries()) {
+        if (named.has(index))
+          add(
+            `keptAttachments[${String(i)}]`,
+            "duplicate",
+            "This file of the saved draft is listed twice.",
+          );
+        named.add(index);
+      }
+    }
+    if (attachments.length + forwarded.length + kept.length > this.limits.maxAttachments)
+      add("attachments", "too_many", "Too many attachments.");
+    let size = new TextEncoder().encode(subject + text + (html ?? "")).length;
+    let tooLarge = false;
+    const uploaded: FakeAttachment[] = [];
+    for (const [i, a] of attachments.entries()) {
+      const b64 = isObject(a) && typeof a.contentBase64 === "string" ? a.contentBase64 : "";
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) {
+        add(`attachments[${String(i)}].contentBase64`, "invalid", "This is not valid base64.");
+        continue;
+      }
+      const bytes = (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+      if (bytes > this.limits.maxAttachmentBytes) tooLarge = true;
+      size += bytes;
+      const type = isObject(a) && typeof a.contentType === "string" ? a.contentType : "";
+      if (!/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/.test(type))
+        add(
+          `attachments[${String(i)}].contentType`,
+          "invalid",
+          "Use a MIME type such as application/pdf.",
+        );
+      uploaded.push({
+        index: 0,
+        filename: isObject(a) && typeof a.filename === "string" ? a.filename : null,
+        contentType: type,
+        size: bytes,
+        inline: false,
+        forwardable: true,
+      });
+    }
+    const original =
+      link && typeof link.messageId === "string"
+        ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === link.messageId)
+        : undefined;
+    if (link && !original)
+      add(
+        "link.messageId",
+        "not_found",
+        "The message you are replying to or forwarding was not found.",
+      );
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    if (tooLarge || size > this.limits.maxMessageBytes)
+      return err(413, "message_too_large", "The draft is larger than WeMailIt saves.");
+
+    // The engine.
+    const folder = this.draftsFolderOf(box);
+    if (!folder)
+      return err(
+        409,
+        "drafts_folder_missing",
+        "This account has no Drafts folder. Create one, or choose a folder for drafts.",
+      );
+    const trouble = this.nextDraftSaves.shift();
+    if (trouble === "full")
+      return err(
+        507,
+        "mailbox_full",
+        "The mailbox is full, so the draft was not saved on the mail server.",
+      );
+    if (trouble === "busy")
+      return err(
+        429,
+        "mail_busy",
+        "This draft is being saved, or was saved moments ago. It is saved again shortly.",
+        { retryAfterSeconds: 5 },
+      );
+    if (trouble === "throttled")
+      return err(429, "rate_limited", "Too many draft saves in a short time.", {
+        retryAfterSeconds: 60,
+      });
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    if (trouble === "refused")
+      return err(422, "mail_action_refused", "The Drafts folder is read-only on the mail server.");
+    // The copy it continues (its direct predecessor): a draft of yours in the Drafts
+    // folder. One that is gone, or not found, is no predecessor: nothing is removed and
+    // the draft is saved all the same ("removed_elsewhere"), but its files cannot be kept.
+    const found = savedCopyId === null ? undefined : box.drafts.get(savedCopyId);
+    const foundMessage =
+      savedCopyId === null
+        ? undefined
+        : box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === savedCopyId);
+    // As the engine: a copy written as another draft than the request's `draftId` is no
+    // predecessor of this one (nothing of it is removed, and its files cannot be kept).
+    const otherDraft =
+      found !== undefined &&
+      draftId !== null &&
+      found.draftId !== null &&
+      found.draftId !== draftId;
+    const old =
+      found && foundMessage?.meta.folderId === folder.id && !otherDraft ? found : undefined;
+    const baseGone = savedCopyId !== null && !old;
+    const keptMissing = (place: number): FieldProblem => ({
+      field: `keptAttachments[${String(place)}]`,
+      code: "kept_file_missing",
+      message: "This file of the saved draft could not be found. Add it again, or remove it.",
+    });
+    if (baseGone && kept.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [
+          {
+            field: "savedCopyId",
+            code: "not_found",
+            message: "The saved draft was not found. It may have been sent or deleted elsewhere.",
+          },
+          ...kept.map((_, i) => keptMissing(i)),
+        ],
+      });
+    const keptFiles: FakeAttachment[] = [];
+    const missing: FieldProblem[] = [];
+    for (const [i, index] of kept.entries()) {
+      const file = old?.files.find((f) => f.index === index);
+      if (file) keptFiles.push(file);
+      else missing.push(keptMissing(i));
+    }
+    if (missing.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: missing });
+    const forwardedFiles: FakeAttachment[] = [];
+    if (original && link?.kind === "forward") {
+      const files =
+        (original.body as { attachments?: FakeAttachment[] } | undefined)?.attachments ?? [];
+      for (const index of forwarded) {
+        const file = files.find((f) => f.index === index && f.forwardable);
+        if (!file)
+          return err(422, "validation_failed", "Some values need attention.", {
+            fields: [
+              {
+                field: "forwardAttachments",
+                code: "not_found",
+                message: "The original has no such attachment to forward.",
+              },
+            ],
+          });
+        forwardedFiles.push(file);
+      }
+    }
+    const total = size + [...keptFiles, ...forwardedFiles].reduce((n, f) => n + f.size, 0);
+    // As the engine: only the direct predecessor is ever removed. Any other copy of the
+    // same draft in the folder (another tab, browser or device) means it was changed
+    // elsewhere: that copy is kept and this one is saved as a new draft.
+    const continued = old ? old.draftId : draftId;
+    const others =
+      continued === null
+        ? []
+        : [...box.drafts.entries()].filter(
+            ([mid, d]) =>
+              d.draftId === continued &&
+              mid !== savedCopyId &&
+              box.conversations.some(
+                (c) => c.folderId === folder.id && c.messages.some((m) => m.meta.id === mid),
+              ),
+          );
+    const elsewhere = old?.changedElsewhere === true || others.length > 0;
+    // As the engine's size fence: the predecessor itself was rewritten in place by another
+    // program. It is kept (and no longer this draft's), this save keeps the draft id.
+    const rewritten = !elsewhere && old?.rewritten === true;
+    let note: string | null = elsewhere || rewritten ? "newer_copy_elsewhere" : null;
+    const otherCopyId = elsewhere ? (others[0]?.[0] ?? savedCopyId) : null;
+    let id = elsewhere ? null : (old?.draftId ?? null);
+    if (!old && !elsewhere) {
+      if (baseGone) note = "removed_elsewhere";
+      if (draftId !== null) {
+        // A draft saved before whose copy is not named continues from its id; it was
+        // removed elsewhere (sent or deleted) when no copy carries that id any more.
+        if (box.draftIds.has(draftId)) note = "removed_elsewhere";
+        box.draftIds.add(draftId);
+        id = draftId;
+      }
+    }
+    // Large drafts: an automatic save at most every two minutes per draft (per account
+    // while the draft has no copy yet); a save the person asked for is never held back.
+    const paceKey = continued !== null && (old || others.length > 0) ? continued : "account";
+    if (total > BIG_DRAFT_BYTES && !manual) {
+      const last = box.bigSaves.get(paceKey);
+      if (last !== undefined && this.now - last < BIG_DRAFT_SECONDS)
+        return err(
+          429,
+          "mail_busy",
+          "This draft is large, so it is saved automatically at most every two minutes. Save it yourself to save it now.",
+          { retryAfterSeconds: BIG_DRAFT_SECONDS - (this.now - last) },
+        );
+    }
+    // A save the person asked for is never held back by that, but a large draft is saved
+    // that way at most every 10 seconds (so a client cannot upload it continuously).
+    if (total > BIG_DRAFT_BYTES && manual) {
+      const last = box.bigSaves.get(`manual:${paceKey}`);
+      if (last !== undefined && this.now - last < MANUAL_BIG_DRAFT_SECONDS)
+        return err(
+          429,
+          "mail_busy",
+          "This draft is large, so saving it yourself works at most every 10 seconds. Try again in a moment.",
+          { retryAfterSeconds: MANUAL_BIG_DRAFT_SECONDS - (this.now - last) },
+        );
+    }
+    const newId = id ?? this.newDraftId(box);
+    if (total > BIG_DRAFT_BYTES) {
+      box.bigSaves.set(newId, this.now);
+      box.bigSaves.set("account", this.now);
+      if (manual) {
+        box.bigSaves.set(`manual:${newId}`, this.now);
+        box.bigSaves.set("manual:account", this.now);
+      }
+    }
+    const files = [...keptFiles, ...forwardedFiles, ...uploaded].map((f, index) => ({
+      ...f,
+      index,
+    }));
+    const revision = old && !elsewhere ? old.revision + 1 : 1;
+    const record: FakeDraft = {
+      draftId: newId,
+      revision,
+      to: lists.to,
+      cc: lists.cc,
+      bcc: lists.bcc,
+      subject,
+      text,
+      html,
+      files,
+      link:
+        link &&
+        (link.kind === "reply" || link.kind === "forward") &&
+        typeof link.messageId === "string"
+          ? { kind: link.kind, messageId: link.messageId }
+          : null,
+      changedElsewhere: false,
+      editable: true,
+    };
+    const messageId = this.storeDraft(box, folder.id, record, total);
+    let oldCopy = "none";
+    if (old && savedCopyId !== null) {
+      if (elsewhere) oldCopy = "kept";
+      else if (rewritten) {
+        // Kept and listed, no longer this engine's copy.
+        old.rewritten = false;
+        oldCopy = "kept";
+      } else if (old.draftId === null) {
+        // A draft of another program goes to Trash, never removed.
+        const trash = box.folders.find((f) => f.role === "trash");
+        if (trash) {
+          this.mailAction(box, folder, "move", { messageIds: [savedCopyId], target: "trash" });
+          oldCopy = "moved_to_trash";
+        } else oldCopy = "kept";
+      } else {
+        // `draftOldCopy`: the engine could not remove it now ("pending": the next sync
+        // tries again) or keeps it ("kept": no size to check, or neither UIDPLUS nor MOVE).
+        // Either way it is no longer listed.
+        this.removeStored(box, savedCopyId);
+        oldCopy = this.draftOldCopy ?? "removed";
+        this.draftOldCopy = null;
+      }
+    }
+    return ok({
+      draftId: newId,
+      revision,
+      folderId: folder.id,
+      messageId,
+      savedAt: this.now,
+      note,
+      otherCopyId,
+      oldCopy,
+      attachments: files,
+    });
+  }
+
+  private newDraftId(box: FakeMailbox): string {
+    const n = box.draftIds.size + 1;
+    const id = n.toString(16).padStart(32, "0");
+    box.draftIds.add(id);
+    return id;
+  }
+
+  /** Stores a draft as its own conversation in the Drafts folder; answers its message id. */
+  private storeDraft(box: FakeMailbox, folderId: string, record: FakeDraft, size: number): string {
+    this.draftSeq += 1;
+    const id = `m-draft-${String(this.draftSeq)}`;
+    const me = { name: box.account.displayName, address: box.account.email };
+    const snippet = record.text.slice(0, 80);
+    box.drafts.set(id, record);
+    box.conversations.unshift({
+      folderId,
+      summary: {
+        id: `c-${id}`,
+        subject: record.subject,
+        participants: [me, ...record.to],
+        messageCount: 1,
+        unreadCount: 0,
+        flagged: false,
+        hasAttachments: record.files.length > 0,
+        latestDate: this.now,
+        snippet,
+      },
+      messages: [
+        {
+          meta: {
+            id,
+            folderId,
+            date: this.now,
+            subject: record.subject,
+            from: [me],
+            to: record.to,
+            cc: record.cc,
+            flags: { seen: true, answered: false, flagged: false, draft: true, forwarded: false },
+            hasAttachments: record.files.length > 0,
+            snippet,
+            size,
+          },
+          body: { messageId: id, text: record.text, hasHtml: false, attachments: record.files },
+        },
+      ],
+    });
+    recount(box);
+    return id;
+  }
+
+  /** Removes one stored message (the engine's `UID EXPUNGE` of a replaced or sent draft). */
+  private removeStored(box: FakeMailbox, messageId: string): void {
+    box.drafts.delete(messageId);
+    for (const c of box.conversations)
+      c.messages = c.messages.filter((m) => m.meta.id !== messageId);
+    box.conversations = box.conversations.filter((c) => c.messages.length > 0);
+    for (const c of box.conversations) refreshSummary(c);
+    recount(box);
+  }
+
+  /** `GET /mail/messages/{id}/draft`: only a draft in its account's Drafts folder opens. */
+  private openDraft(box: FakeMailbox, messageId: string): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    const folder = this.draftsFolderOf(box);
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    const record = box.drafts.get(messageId);
+    if (!folder || !message || !record || message.meta.folderId !== folder.id) return notFound;
+    const original = record.link?.messageId
+      ? box.conversations
+          .flatMap((c) => c.messages)
+          .some((m) => m.meta.id === record.link?.messageId)
+      : false;
+    return ok({
+      messageId,
+      accountId: box.account.id,
+      draftId: record.draftId,
+      revision: record.draftId === null ? null : record.revision,
+      to: record.to,
+      cc: record.cc,
+      bcc: record.bcc,
+      subject: record.subject,
+      text: record.text,
+      html: record.html,
+      attachments: record.files,
+      link: record.link
+        ? { kind: record.link.kind, messageId: original ? record.link.messageId : null }
+        : null,
+      editable: record.editable,
+    });
+  }
+
+  /** Tests: the drafts in `email`'s Drafts folder, by message id (content included). */
+  savedDrafts(email: string): Map<string, Readonly<FakeDraft>> {
+    return this.storedDrafts(email, (folderId, box) => folderId === this.draftsFolderOf(box)?.id);
+  }
+
+  /** Tests: the saved drafts that were moved to Trash (Discard), by message id. */
+  trashedDrafts(email: string): Map<string, Readonly<FakeDraft>> {
+    return this.storedDrafts(
+      email,
+      (folderId, box) => box.folders.find((f) => f.id === folderId)?.role === "trash",
+    );
+  }
+
+  private storedDrafts(
+    email: string,
+    where: (folderId: string, box: FakeMailbox) => boolean,
+  ): Map<string, Readonly<FakeDraft>> {
+    const box = this.mailboxes.get(email);
+    const found = new Map<string, Readonly<FakeDraft>>();
+    if (!box) return found;
+    for (const c of box.conversations) {
+      if (!where(c.folderId, box)) continue;
+      for (const m of c.messages) {
+        const draft = box.drafts.get(m.meta.id);
+        if (draft) found.set(m.meta.id, draft);
+      }
+    }
+    return found;
+  }
+
+  /** Tests: the draft `messageId` was changed on another device (the next save keeps it). */
+  changeDraftElsewhere(email: string, messageId: string): void {
+    const draft = this.mailboxes.get(email)?.drafts.get(messageId);
+    if (!draft) throw new Error(`no draft ${messageId}`);
+    draft.changedElsewhere = true;
+  }
+
+  /**
+   * Tests: another program rewrote the copy `messageId` in place (same headers, other bytes):
+   * the next save naming it keeps it and answers `newer_copy_elsewhere` with the same
+   * `draftId`, no `otherCopyId` and `oldCopy: "kept"`, as the engine's size check does.
+   */
+  rewriteDraftElsewhere(email: string, messageId: string): void {
+    const draft = this.mailboxes.get(email)?.drafts.get(messageId);
+    if (!draft) throw new Error(`no draft ${messageId}`);
+    draft.rewritten = true;
+  }
+
+  /** Tests: the draft `messageId` was sent or deleted on another device. */
+  removeDraftElsewhere(email: string, messageId: string): void {
+    const box = this.mailboxes.get(email);
+    if (!box) throw new Error(`no mailbox for ${email}`);
+    this.removeStored(box, messageId);
+    this.changedMail(email);
+  }
+
+  /**
+   * Tests: a draft stored by another program (no WeMailIt draft id), or one WeMailIt
+   * cannot rebuild (`editable: false`); answers its message id. Text only, as given.
+   */
+  storeOtherDraft(
+    email: string,
+    draft: {
+      subject: string;
+      text: string;
+      html?: string | null;
+      to?: string[];
+      editable?: boolean;
+    },
+  ): string {
+    const box = this.mailboxes.get(email);
+    const folder = box ? this.draftsFolderOf(box) : undefined;
+    if (!box || !folder) throw new Error(`no Drafts folder for ${email}`);
+    return this.storeDraft(
+      box,
+      folder.id,
+      {
+        draftId: null,
+        revision: 0,
+        to: (draft.to ?? []).map((address) => ({ name: null, address })),
+        cc: [],
+        bcc: [],
+        subject: draft.subject,
+        text: draft.text,
+        html: draft.html ?? null,
+        files: [],
+        link: null,
+        changedElsewhere: false,
+        editable: draft.editable ?? true,
+      },
+      draft.text.length,
+    );
+  }
+
   /**
    * GET /mail/messages/{id}/attachments/{index}: the bytes with the server's download
    * headers (the recorded `response` is undefined: the answer is not JSON). The same 404
    * for a missing message, a foreign one and a missing attachment, as on the server.
    */
+  /**
+   * POST /mail/messages/{id}/images (Load Images) like the server's: `404` for a message
+   * that is not there, `409 conflict` in Junk, else the next of `imagesAnswers` (by
+   * default every remote image of the message loads).
+   */
+  private loadImages(box: FakeMailbox, messageId: string): Answer {
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    if (!message) return err(404, "not_found", "Not found.");
+    const folder = box.folders.find((f) => f.id === message.meta.folderId);
+    if (folder?.role === "junk") return err(409, "conflict", "Images are never loaded in Junk.");
+    const answer =
+      this.imagesAnswers.length > 1 ? this.imagesAnswers.shift() : this.imagesAnswers[0];
+    if (answer === 409) return err(409, "conflict", "Images are never loaded in Junk.");
+    if (answer === 429)
+      return err(429, "mail_busy", "Images were not loaded: the server is busy.", {
+        retryAfterSeconds: 5,
+      });
+    if (answer === 430)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: 30,
+      });
+    if (typeof answer === "number") return err(answer, "internal", "Something went wrong.");
+    if (answer) return ok(answer);
+    const html = (message.body as { html?: { remoteImagesBlocked?: number } | null }).html;
+    const total = html?.remoteImagesBlocked ?? 0;
+    return ok({ total, loaded: total, failed: 0, leftOut: 0, reasons: [], asked: total > 0 });
+  }
+
   private download(box: FakeMailbox, messageId: string, index: string): Answer {
     const notFound = err(404, "not_found", "Not found.");
     if (!/^\d{1,10}$/.test(index)) return notFound;
@@ -2693,7 +3809,7 @@ export class FakeServer implements ApiClients {
       .sort((a, b) => Number(b.summary.latestDate ?? 0) - Number(a.summary.latestDate ?? 0));
     return ok({
       items: found.slice(offset, offset + limit).map((c) => ({
-        ...c.summary,
+        ...wireSummary(c),
         accountId: box?.account.id ?? "",
         folderId: c.folderId,
       })),
@@ -2872,6 +3988,12 @@ export class FakeServer implements ApiClients {
         };
       };
       const moved = moving.map((m) => {
+        // A saved draft keeps its content under its new id (to Trash and back again).
+        const draft = box.drafts.get(m.meta.id);
+        if (draft) {
+          box.drafts.delete(m.meta.id);
+          box.drafts.set(`${m.meta.id}-${to.id}`, draft);
+        }
         results.push({
           messageId: m.meta.id,
           outcome: "done",
@@ -2900,6 +4022,471 @@ export class FakeServer implements ApiClients {
     });
   }
 
+  /**
+   * Tests: a sync by itself brings one new conversation into `email`'s INBOX, from
+   * `sender`, dated now, and every folder is synced now (as the server's background sync).
+   */
+  deliver(email: string, subject: string, sender = "New Sender"): void {
+    const box = this.mailboxes.get(email);
+    if (!box) throw new Error(`no mailbox for ${email}`);
+    const n = box.conversations.length + 1;
+    const from = { name: sender, address: "new.sender@example.test" };
+    const me = { name: FAKE_MAILBOX.name, address: email };
+    const id = `m-new-${String(n)}`;
+    const conv: FakeMailbox["conversations"][number] = {
+      folderId: "f1",
+      summary: { id: `c-new-${String(n)}`, subject, participants: [from, me] },
+      messages: [
+        {
+          meta: {
+            id,
+            folderId: "f1",
+            date: this.now,
+            subject,
+            from: [from],
+            to: [me],
+            cc: [],
+            flags: { seen: false, answered: false, flagged: false, draft: false, forwarded: false },
+            hasAttachments: false,
+            snippet: "Just arrived.",
+            size: 300,
+          },
+          body: { messageId: id, text: "Just arrived.", hasHtml: false, attachments: [] },
+        },
+      ],
+    };
+    refreshSummary(conv);
+    box.conversations.push(conv);
+    recount(box);
+    box.synced = true;
+    for (const f of box.folders) f.lastSyncedAt = this.now;
+    this.changedMail(email);
+  }
+
+  /**
+   * Tests: a sync by itself brings a reply from `sender` into the conversation
+   * `conversationId` of `email`'s mail, dated now.
+   */
+  deliverReply(email: string, conversationId: string, sender = "New Sender"): void {
+    const box = this.mailboxes.get(email);
+    const conv = box?.conversations.find((c) => c.summary.id === conversationId);
+    const last = conv?.messages.at(-1);
+    if (!box || !conv || !last) throw new Error(`no conversation ${conversationId}`);
+    const id = `${conversationId}-reply-${String(conv.messages.length + 1)}`;
+    const from = { name: sender, address: "new.sender@example.test" };
+    conv.messages.push({
+      meta: {
+        ...last.meta,
+        id,
+        date: this.now,
+        from: [from],
+        to: [{ name: FAKE_MAILBOX.name, address: email }],
+        cc: [],
+        flags: { seen: false, answered: false, flagged: false, draft: false, forwarded: false },
+        hasAttachments: false,
+        snippet: "A reply that just arrived.",
+      },
+      body: { messageId: id, text: "A reply that just arrived.", hasHtml: false, attachments: [] },
+    });
+    refreshSummary(conv);
+    recount(box);
+    for (const f of box.folders) f.lastSyncedAt = this.now;
+    this.changedMail(email);
+  }
+
+  /** Tests: a sync by itself finds `conversationId` gone (moved or deleted elsewhere). */
+  removeElsewhere(email: string, conversationId: string): void {
+    const box = this.mailboxes.get(email);
+    if (!box) throw new Error(`no mailbox for ${email}`);
+    box.conversations = box.conversations.filter((c) => c.summary.id !== conversationId);
+    recount(box);
+    for (const f of box.folders) f.lastSyncedAt = this.now;
+    this.changedMail(email);
+  }
+
+  /** Tests: another mail program marked `messageId` replied to or forwarded (seen at sync). */
+  markElsewhere(
+    email: string,
+    messageId: string,
+    marks: { answered?: boolean; forwarded?: boolean },
+  ): void {
+    const message = this.mailboxes
+      .get(email)
+      ?.conversations.flatMap((c) => c.messages)
+      .find((m) => m.meta.id === messageId);
+    if (!message) throw new Error(`no message ${messageId}`);
+    Object.assign(message.meta.flags as object, marks);
+    this.changedMail(email);
+  }
+
+  /** Tests: the stored `messageId` lost its attachments (changed on the mail server). */
+  dropAttachments(email: string, messageId: string): void {
+    const message = this.mailboxes
+      .get(email)
+      ?.conversations.flatMap((c) => c.messages)
+      .find((m) => m.meta.id === messageId);
+    if (!message) throw new Error(`no message ${messageId}`);
+    (message.body as { attachments: unknown[] }).attachments = [];
+  }
+
+  /**
+   * Tests: `messageId` of `email` gets one more attachment; `contentId` says whether the
+   * part has a Content-ID (only an inline part with one cannot be forwarded). Returns its index.
+   */
+  addAttachment(
+    email: string,
+    messageId: string,
+    file: { filename: string; contentType: string; size: number; inline: boolean },
+    contentId = false,
+  ): number {
+    const message = this.mailboxes
+      .get(email)
+      ?.conversations.flatMap((c) => c.messages)
+      .find((m) => m.meta.id === messageId);
+    if (!message) throw new Error(`no message ${messageId}`);
+    const body = message.body as { attachments: FakeAttachment[] };
+    const index = body.attachments.length;
+    body.attachments.push({ ...file, index, forwardable: !(file.inline && contentId) });
+    return index;
+  }
+
+  /** A sync changed `email`'s stored mail: the status's change marker moves on. */
+  changedMail(email: string): void {
+    this.mailChanges.set(email, (this.mailChanges.get(email) ?? 0) + 1);
+  }
+
+  /**
+   * A sync by itself that found nothing new: the time of the last sync moves on, the
+   * change marker does not.
+   */
+  syncedNothing(email: string): void {
+    const box = this.mailboxes.get(email);
+    if (!box) throw new Error(`no mailbox for ${email}`);
+    for (const f of box.folders) f.lastSyncedAt = this.now;
+  }
+
+  /** The choices as the server offers them: none more frequent than its own interval. */
+  private offeredSyncChoices(): { choice: SyncChoice; minutes: number | null }[] {
+    const floor = this.backgroundSyncMinutes ?? 5;
+    const offered: { choice: SyncChoice; minutes: number | null }[] = [];
+    for (const [choice, own] of SYNC_CHOICE_MINUTES) {
+      const minutes = own === null ? null : Math.max(own, floor);
+      const same = offered.findIndex((o) => o.minutes === minutes);
+      // The choice with more minutes of its own stands for the ones it equals.
+      if (same >= 0) offered[same] = { choice, minutes };
+      else offered.push({ choice, minutes });
+    }
+    return offered;
+  }
+
+  private syncSettingsOf(email: string) {
+    const choices = this.offeredSyncChoices();
+    const chosen = this.syncChoices.get(email) ?? "every5";
+    const own = SYNC_CHOICE_MINUTES.find(([c]) => c === chosen)?.[1] ?? null;
+    const minutes = own === null ? null : Math.max(own, this.backgroundSyncMinutes ?? 5);
+    const shown = choices.find((c) => c.minutes === minutes)?.choice ?? chosen;
+    return { choice: shown, choices, serverMinutes: this.backgroundSyncMinutes };
+  }
+
+  private putSyncSettings(email: string, body: unknown): Answer {
+    const keys = typeof body === "object" && body !== null ? Object.keys(body) : [];
+    const choice = (body as { choice?: unknown } | null)?.choice;
+    if (keys.length !== 1 || !SYNC_CHOICE_MINUTES.some(([c]) => c === choice))
+      return err(400, "invalid_body", "The request could not be read.");
+    if (!this.offeredSyncChoices().some((c) => c.choice === choice))
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [
+          {
+            field: "choice",
+            code: "not_offered",
+            message: "This server does not sync that often. Choose one of the offered choices.",
+          },
+        ],
+      });
+    this.syncChoices.set(email, choice as SyncChoice);
+    return ok(this.syncSettingsOf(email));
+  }
+
+  private syncStatusOf(email: string, box: FakeMailbox | undefined) {
+    const times = (box?.folders ?? []).flatMap((f) =>
+      f.lastSyncedAt === null ? [] : [f.lastSyncedAt],
+    );
+    const last = times.length > 0 ? Math.max(...times) : null;
+    const settings = this.syncSettingsOf(email);
+    const minutes = settings.choices.find((c) => c.choice === settings.choice)?.minutes ?? null;
+    const interval = this.backgroundSyncMinutes === null ? null : minutes;
+    return {
+      running: this.backgroundSyncRunning,
+      nextSyncAt: interval === null ? null : (last ?? this.now) + interval * 60,
+      lastSyncedAt: last,
+      intervalMinutes: interval,
+      changeMarker: String(this.mailChanges.get(email) ?? 0),
+      problems: interval === null ? [] : this.syncProblems,
+    };
+  }
+
+  private filtersOf(email: string): { rules: FilterRuleWire[]; version: number } {
+    let state = this.filterState.get(email);
+    if (!state) {
+      state = { rules: structuredClone([...FAKE_FILTER_RULES]), version: 1 };
+      this.filterState.set(email, state);
+    }
+    return state;
+  }
+
+  /** `FiltersView` of one person's (only) account. */
+  private filtersView(email: string, box: FakeMailbox): Record<string, unknown> {
+    const base = {
+      accountId: box.account.id,
+      host: this.filterServer?.host ?? "mail.example.test",
+      port: this.filterServer?.port ?? 4190,
+      customServer: this.filterServer !== null,
+      code: [] as string[],
+      attachments: this.filtersAttachments,
+      maxRedirects: this.filtersMaxRedirects,
+      limits: FAKE_FILTER_LIMITS,
+    };
+    if (this.filtersStatus !== "ready")
+      return {
+        ...base,
+        status: this.filtersStatus,
+        version: null,
+        editable: false,
+        rules: [],
+        madeElsewhere: null,
+        scripts: [],
+        forwardLimit: null,
+      };
+    const state = this.filtersOf(email);
+    const elsewhere = this.filtersMadeElsewhere;
+    const rules = elsewhere ? [] : state.rules;
+    const forwarding = rules.filter(
+      (r) => r.enabled && r.actions.some((a) => a.action === "forward_to"),
+    ).length;
+    const max = this.filtersMaxRedirects;
+    return {
+      ...base,
+      status: "ready",
+      version: `v${String(state.version)}`,
+      editable: elsewhere === null,
+      rules,
+      // Show Sieve Code: what a real server would hold, roughly (text only).
+      code: rules.map(
+        (r) =>
+          `# wemailit:rule {"id":${JSON.stringify(r.id)},"name":${JSON.stringify(r.name)}}\nif ${r.match === "all" ? "allof" : "anyof"} (…) {\n  …\n}`,
+      ),
+      madeElsewhere: elsewhere,
+      scripts: [
+        { name: elsewhere ? elsewhere.scriptName : "wemailit", active: true },
+        ...this.filterScripts.map((name) => ({ name, active: false })),
+      ],
+      forwardLimit:
+        max !== null && forwarding > max
+          ? { forwardingRules: forwarding, maxRedirects: max }
+          : null,
+    };
+  }
+
+  /** `PUT /mail/accounts/{id}/filters` like the server's: read, compare, write. */
+  private putFilters(email: string, box: FakeMailbox, body: unknown): Answer {
+    if (
+      !isObject(body) ||
+      typeof body.version !== "string" ||
+      !Array.isArray(body.rules) ||
+      Object.keys(body).some((k) => k !== "version" && k !== "rules")
+    )
+      return err(400, "invalid_body", "The request could not be read.");
+    const state = this.filtersOf(email);
+    const asked = /^v[0-9]{1,9}$/.test(body.version) ? Number(body.version.slice(1)) : 0;
+    if (asked < 1 || asked > state.version)
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: "version", code: "unknown_version", message: "Load the filters again." }],
+      });
+    const rules = body.rules as FilterRuleWire[];
+    const problems = filterProblems(rules);
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    const outcome = (name: string, extra: Record<string, unknown> = {}): Answer =>
+      ok({
+        outcome: name,
+        filters: null,
+        warnings: false,
+        missingExtensions: [],
+        overQuota: false,
+        scriptName: null,
+        ...extra,
+      });
+    const trouble = this.nextFilterSaves.shift();
+    switch (trouble) {
+      case "invalid":
+        return err(422, "validation_failed", "Some values need attention.", {
+          fields: [
+            {
+              field: "rules[0].conditions[0]",
+              code: "empty_value",
+              message: "Enter what to look for.",
+            },
+          ],
+        });
+      case "failed":
+        return err(
+          502,
+          "filter_service_failed",
+          "The filter service of the mail server refused the request. Nothing was saved.",
+        );
+      case "timeout":
+        return err(
+          504,
+          "filter_service_failed",
+          "The filter service of the mail server did not answer in time. Nothing was saved.",
+        );
+      case "busy":
+        return err(429, "mail_busy", "These filters are being saved already.");
+      case "throttled":
+        return err(429, "rate_limited", "Too many filter requests.", { retryAfterSeconds: 30 });
+      case "noStoredPassword":
+        return err(422, "mail_authentication_failed", "No password is saved for this account.");
+      case "changed_elsewhere":
+        // Someone else saved in the meantime: the version moves on.
+        state.version += 1;
+        return outcome("changed_elsewhere");
+      case "over_quota":
+        return outcome("not_accepted", { overQuota: true });
+      case "missing_extensions":
+        return outcome("missing_extensions", { missingExtensions: ["mime", "copy"] });
+      case "name_taken":
+        return outcome("name_taken", { scriptName: "wemailit" });
+      case "not_accepted":
+      case "no_space":
+      case "unavailable":
+      case "sign_in_refused":
+        return outcome(trouble);
+      case "warnings":
+      case undefined:
+        break;
+    }
+    if (this.filtersStatus !== "ready") return outcome(this.filtersStatus);
+    if (this.filtersMadeElsewhere) return outcome("read_only");
+    if (asked !== state.version) return outcome("changed_elsewhere");
+    state.rules = structuredClone(rules);
+    state.version += 1;
+    return ok({
+      outcome: "saved",
+      filters: this.filtersView(email, box),
+      warnings: trouble === "warnings",
+      missingExtensions: [],
+      overQuota: false,
+      scriptName: null,
+    });
+  }
+
+  /**
+   * `POST /mail/accounts/{id}/filters/apply` like the server's: the rule is checked on
+   * the stored Inbox messages (A Header cannot be: `cannot_check`), and carried out with
+   * the fake's own flag and move actions. Forward To and Copy To are never applied;
+   * Delete is a move to Trash.
+   */
+  private applyFilter(box: FakeMailbox, body: unknown): Answer {
+    if (
+      !isObject(body) ||
+      (body.mode !== "count" && body.mode !== "apply") ||
+      !isObject(body.rule) ||
+      Object.keys(body).some((k) => k !== "mode" && k !== "rule")
+    )
+      return err(400, "invalid_body", "The request could not be read.");
+    const trouble = this.nextFilterApplies.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "Other changes of yours are still running.");
+    if (trouble === "throttled")
+      return err(429, "rate_limited", "Too many requests.", { retryAfterSeconds: 30 });
+    const rule = body.rule as unknown as FilterRuleWire;
+    const problems = filterProblems([rule]).map((p) => ({
+      ...p,
+      field: p.field.replace(/^rules\[0\]/, "rule"),
+    }));
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    const inbox = box.folders.find((f) => f.role === "inbox");
+    if (!inbox)
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: "rule", code: "no_inbox", message: "No Inbox yet." }],
+      });
+    const metas = box.synced
+      ? box.conversations
+          .filter((c) => c.folderId === inbox.id)
+          .flatMap((c) => c.messages.map((m) => m.meta as unknown as FakeMeta))
+      : [];
+    const cap = this.limits.maxActionMessages;
+    const notApplied: string[] = [];
+    if (rule.actions.some((a) => a.action === "forward_to")) notApplied.push("forward_to");
+    if (rule.actions.some((a) => a.action === "copy_to")) notApplied.push("copy_to");
+    const result = (outcome: string, extra: Record<string, unknown> = {}): Answer =>
+      ok({
+        outcome,
+        folderId: inbox.id,
+        folderName: inbox.name,
+        total: metas.length,
+        scanned: 0,
+        matched: 0,
+        changed: 0,
+        failed: 0,
+        remaining: 0,
+        partlyChanged: 0,
+        cap,
+        notApplied,
+        header: null,
+        missingFolder: null,
+        ...extra,
+      });
+    const header = rule.conditions.find((c) => c.field === "header");
+    if (header) return result("cannot_check", { header: header.header });
+    const seen = rule.actions.some((a) => a.action === "mark_read") ? true : null;
+    const flagged = rule.actions.some((a) => a.action === "flag") ? true : null;
+    const move = rule.actions.find((a) => a.action === "move_to" || a.action === "move_to_trash");
+    if (seen === null && flagged === null && !move) return result("nothing_to_apply");
+    const target =
+      move?.action === "move_to_trash"
+        ? box.folders.find((f) => f.role === "trash")
+        : move?.action === "move_to"
+          ? box.folders.find((f) => f.name === move.folder)
+          : undefined;
+    if (move && !target)
+      return result("folder_missing", {
+        missingFolder: "folder" in move ? move.folder : "Trash",
+      });
+    const matches = metas.filter((m) => fakeRuleMatches(rule, m));
+    const counts = { scanned: metas.length, matched: matches.length };
+    if (body.mode === "count") return result("counted", counts);
+    const chosen = matches
+      .filter(
+        (m) =>
+          move !== undefined ||
+          (seen !== null && !m.flags.seen) ||
+          (flagged !== null && !m.flags.flagged),
+      )
+      .slice(0, cap);
+    const ids = chosen.map((m) => m.id);
+    let failed = 0;
+    if (ids.length > 0 && (seen !== null || flagged !== null)) {
+      const done = this.mailAction(box, inbox, "flags", { messageIds: ids, seen, flagged });
+      if (done.status !== 200) return done;
+    }
+    if (ids.length > 0 && target) {
+      const done = this.mailAction(box, inbox, "move", {
+        messageIds: ids,
+        targetFolderId: target.id,
+      });
+      if (done.status !== 200) return done;
+      failed = (done.body as { failed: number }).failed;
+    }
+    return result("applied", {
+      ...counts,
+      changed: ids.length - failed,
+      failed,
+      remaining: Math.max(0, matches.length - cap),
+    });
+  }
+
   private mailRoute(method: string, fullPath: string, session: Session, body: unknown): Answer {
     if (session.kind === "recovery")
       return err(
@@ -2913,9 +4500,90 @@ export class FakeServer implements ApiClients {
     const parts = path.split("/").slice(2); // ["accounts", "a1", "folders"]
     const route = `${method} ${parts[0] ?? ""}/${parts.length > 1 ? "{id}" : ""}${parts.length > 2 ? `/${parts[2] ?? ""}` : ""}`;
     const id = parts[1] ?? "";
+    if (
+      session.method === "single_sign_on" &&
+      (parts[0] === "contacts" ||
+        parts[0] === "address-books" ||
+        parts[2] === "contacts" ||
+        parts[0] === "calendars" ||
+        parts[0] === "calendar-settings" ||
+        parts[2] === "calendars")
+    )
+      return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
+    const contacts = this.contacts.route(
+      method,
+      parts,
+      body,
+      session.email,
+      box ? box.account.id : null,
+    );
+    if (contacts) return contacts;
+    if (parts[0] === "messages" && parts[2] === "invitation" && parts.length <= 4) {
+      if (session.method === "single_sign_on")
+        return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
+      const conv = box?.synced
+        ? box.conversations.find((c) => c.messages.some((m) => m.meta.id === id))
+        : undefined;
+      const folderRole = conv ? box?.folders.find((f) => f.id === conv.folderId)?.role : null;
+      return this.calendar.invitationRoute(
+        method,
+        parts[3] ?? null,
+        id,
+        conv !== undefined,
+        folderRole === "junk",
+        body,
+        session.email,
+      );
+    }
+    const calendar = this.calendar.route(
+      method,
+      parts,
+      query,
+      body,
+      session.email,
+      box ? box.account.id : null,
+    );
+    if (calendar) return calendar;
     if (route === "GET accounts/") return ok(box ? [box.account] : []);
     if (route === "GET limits/") return ok(this.limits);
     if (route === "POST search/") return this.searchMail(box, body);
+    if (route === "GET sync-settings/") return ok(this.syncSettingsOf(session.email));
+    if (route === "PUT sync-settings/" && this.partialMailAccess)
+      return err(
+        403,
+        "partial_mail_access",
+        "This sign-in opens only some of your mail accounts, so it cannot change how often all of them sync. Sign in with your WeMailIt password to change it.",
+      );
+    if (route === "PUT sync-settings/") return this.putSyncSettings(session.email, body);
+    if (route === "GET sync-status/") return ok(this.syncStatusOf(session.email, box));
+    if (
+      method === "POST" &&
+      parts.length === 4 &&
+      parts[0] === "accounts" &&
+      parts[2] === "filters" &&
+      parts[3] === "apply"
+    ) {
+      if (this.filtersForbidden || session.method === "single_sign_on")
+        return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
+      if (!box || id !== box.account.id) return notFound;
+      return this.applyFilter(box, body);
+    }
+    if (route === "GET accounts/{id}/filters" || route === "PUT accounts/{id}/filters") {
+      if (this.filtersForbidden || session.method === "single_sign_on")
+        return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
+      if (!box || id !== box.account.id) return notFound;
+      if (method === "GET") {
+        if (this.failingFilters)
+          return err(
+            502,
+            "filter_service_failed",
+            "The filter service of the mail server could not be reached securely.",
+          );
+        if (this.busyFilters) return err(429, "mail_busy", "The filters are busy.");
+        return ok(this.filtersView(session.email, box));
+      }
+      return this.putFilters(session.email, box, body);
+    }
     if (!box) return notFound;
     if (
       method === "GET" &&
@@ -2935,6 +4603,21 @@ export class FakeServer implements ApiClients {
     }
     if (route === "POST accounts/{id}/send")
       return id === box.account.id ? this.sendMessage(box, body) : notFound;
+    if (
+      route === "GET accounts/{id}/drafts-folder" ||
+      route === "POST accounts/{id}/drafts-folder" ||
+      route === "POST accounts/{id}/drafts" ||
+      route === "GET messages/{id}/draft"
+    ) {
+      // As the server: counted before any id or the body is looked at.
+      const limited = this.countDraftRequest(box);
+      if (limited) return limited;
+      if (route === "GET messages/{id}/draft") return this.openDraft(box, id);
+      if (id !== box.account.id) return notFound;
+      if (route === "GET accounts/{id}/drafts-folder") return ok(this.draftsFolderView(box));
+      if (route === "POST accounts/{id}/drafts-folder") return this.setDraftsFolder(box, body);
+      return this.saveDraft(box, body);
+    }
     if (
       method === "GET" &&
       parts.length === 4 &&
@@ -2958,10 +4641,13 @@ export class FakeServer implements ApiClients {
           f.unreadCount = messages.filter((m) => !(m.meta.flags as { seen: boolean }).seen).length;
           f.lastSyncedAt = this.now;
         }
+        if (fresh > 0) this.changedMail(session.email);
         return ok({ status: "completed", newMessages: fresh, failedFolders: 0, partial: false });
       }
       case "GET folders/{id}/conversations": {
         if (!folder) return notFound;
+        if (this.failingLists)
+          return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
         const params = new URLSearchParams(query);
         const offset = Number(params.get("offset") ?? "0");
         const limit = Number(params.get("limit") ?? "50");
@@ -2972,8 +4658,13 @@ export class FakeServer implements ApiClients {
             ],
           });
         const all = box.synced ? box.conversations.filter((c) => c.folderId === folder.id) : [];
+        const inDrafts = this.draftsFolderOf(box)?.id === folder.id;
         return ok({
-          items: all.slice(offset, offset + limit).map((c) => c.summary),
+          items: all
+            .slice(offset, offset + limit)
+            .map((c) =>
+              inDrafts ? { ...wireSummary(c), draft: draftEntry(c, box.drafts) } : wireSummary(c),
+            ),
           total: all.length,
           offset,
           limit,
@@ -2994,6 +4685,8 @@ export class FakeServer implements ApiClients {
         return this.mailAction(box, folder, "flags", body);
       case "POST folders/{id}/move":
         return this.mailAction(box, folder, "move", body);
+      case "POST messages/{id}/images":
+        return this.loadImages(box, id);
       case "GET messages/{id}/body": {
         if (this.failingBodies.has(id))
           return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
@@ -3007,6 +4700,84 @@ export class FakeServer implements ApiClients {
         return err(404, "not_found", "No such API endpoint");
     }
   }
+}
+
+/** The stored message fields the fake's Apply To Mail Already Here looks at. */
+interface FakeMeta {
+  id: string;
+  subject?: string | null;
+  from: { address: string }[];
+  to: { address: string }[];
+  cc: { address: string }[];
+  flags: { seen: boolean; flagged: boolean };
+  hasAttachments: boolean;
+  size: number;
+}
+
+/** A stored message's attachment as the body route lists it (`MailAttachmentWire`). */
+interface FakeAttachment {
+  index: number;
+  filename?: string | null;
+  contentType: string;
+  size: number;
+  inline: boolean;
+  /** The engine's rule (`forwardable`): every file except an inline part with a Content-ID. */
+  forwardable: boolean;
+}
+
+/** Sieve's `:matches` (`*`, `?`, `\` escapes) as a whole-text pattern, ignoring case. */
+function fakeGlob(pattern: string): RegExp {
+  let out = "";
+  for (let i = 0; i < pattern.length; i += 1) {
+    const c = pattern.charAt(i);
+    if (c === "\\" && i + 1 < pattern.length) {
+      i += 1;
+      out += pattern.charAt(i).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    } else if (c === "*") out += ".*";
+    else if (c === "?") out += ".";
+    else out += c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${out}$`, "is");
+}
+
+function fakeText(op: string, value: string, have: string): boolean {
+  const a = have.toLowerCase();
+  const b = value.toLowerCase();
+  switch (op) {
+    case "is":
+      return a === b;
+    case "begins_with":
+      return a.startsWith(b);
+    case "ends_with":
+      return a.endsWith(b);
+    case "matches_pattern":
+      return fakeGlob(value).test(have);
+    default:
+      return a.includes(b);
+  }
+}
+
+/** Whether a stored message matches the rule (A Header is never checked here). */
+function fakeRuleMatches(rule: FilterRuleWire, m: FakeMeta): boolean {
+  const one = (c: FilterRuleWire["conditions"][number]): boolean => {
+    switch (c.field) {
+      case "from":
+        return m.from.some((a) => fakeText(c.op, c.value, a.address));
+      case "to_or_cc":
+        return [...m.to, ...m.cc].some((a) => fakeText(c.op, c.value, a.address));
+      case "subject":
+        return typeof m.subject === "string" && fakeText(c.op, c.value, m.subject);
+      case "size": {
+        const limit = c.amount * (c.unit === "mb" ? 1024 * 1024 : 1024);
+        return c.op === "larger_than" ? m.size > limit : m.size < limit;
+      }
+      case "has_attachment":
+        return m.hasAttachments;
+      default:
+        return false;
+    }
+  };
+  return rule.match === "all" ? rule.conditions.every(one) : rule.conditions.some(one);
 }
 
 interface FakeMailbox {
@@ -3042,6 +4813,42 @@ interface FakeMailbox {
         polls: number;
       }
   >;
+  /** Saved drafts by their message id (the content the engine would read back). */
+  drafts: Map<string, FakeDraft>;
+  /** The folder the person chose for drafts; null: the one with the Drafts role. */
+  draftsFolderId: string | null;
+  /** Draft ids ever given out (a known id whose copy is gone was removed elsewhere). */
+  draftIds: Set<string>;
+  /** When each draft over 5 MB was last saved (Unix seconds), by draft id. */
+  bigSaves: Map<string, number>;
+  /** The draft routes' requests (Unix seconds), for the `mail_drafts` limit. */
+  draftRequests: number[];
+}
+
+/** A saved draft as the fake's engine keeps it. Never logged. */
+interface FakeDraft {
+  /** null: a draft of another program. */
+  draftId: string | null;
+  revision: number;
+  to: { name: string | null; address: string }[];
+  cc: { name: string | null; address: string }[];
+  bcc: { name: string | null; address: string }[];
+  subject: string;
+  text: string;
+  html: string | null;
+  files: FakeAttachment[];
+  link: { kind: "reply" | "forward"; messageId: string | null } | null;
+  /** Changed on another device since it was saved here (a save keeps it). */
+  changedElsewhere: boolean;
+  /** Rewritten in place by another program (see `rewriteDraftElsewhere`). */
+  rewritten?: boolean;
+  /** false: an encrypted or signed draft that opens to read only. */
+  editable: boolean;
+  /**
+   * Its message was sent: `kept_here` (the copy in Sent failed, so it stays as the copy)
+   * or `removing` (not removed yet; the next sync tries again).
+   */
+  sent?: "kept_here" | "removing" | null;
 }
 
 /** A conversation's summary after its messages changed (counts, flag, newest message). */
@@ -3065,6 +4872,39 @@ function refreshSummary(conv: FakeMailbox["conversations"][number]): void {
   conv.summary.snippet = newest?.snippet ?? null;
 }
 
+/**
+ * A conversation's summary as the server sends it: `answered` and `forwarded` when any of
+ * its messages carries `\Answered` or `$Forwarded`.
+ */
+function wireSummary(conv: FakeMailbox["conversations"][number]): Record<string, unknown> {
+  const flags = conv.messages.map(
+    (m) => m.meta.flags as { answered?: boolean; forwarded?: boolean } | undefined,
+  );
+  return {
+    ...conv.summary,
+    answered: flags.some((f) => f?.answered === true),
+    forwarded: flags.some((f) => f?.forwarded === true),
+  };
+}
+
+/** A Drafts folder row's `draft`: its newest message, with its first five recipients. */
+function draftEntry(
+  conv: FakeMailbox["conversations"][number],
+  drafts: FakeMailbox["drafts"],
+): Record<string, unknown> | null {
+  let newest: (typeof conv.messages)[number] | undefined;
+  for (const m of conv.messages)
+    if (!newest || Number(m.meta.date ?? 0) >= Number(newest.meta.date ?? 0)) newest = m;
+  if (!newest) return null;
+  const to = Array.isArray(newest.meta.to) ? (newest.meta.to as unknown[]) : [];
+  return {
+    messageId: newest.meta.id,
+    subject: typeof newest.meta.subject === "string" ? newest.meta.subject : null,
+    to: to.slice(0, 5),
+    sent: drafts.get(newest.meta.id)?.sent ?? null,
+  };
+}
+
 /** Folder counts from the stored messages, as the server computes them. */
 function recount(box: FakeMailbox): void {
   for (const f of box.folders) {
@@ -3084,8 +4924,52 @@ function sendOutcomeUnknown(): Answer {
   );
 }
 
+/** Round three: the fictional invitation messages (opt-in, `calendar.withInvitations`). */
+function invitationConversations(email: string): FakeMailbox["conversations"] {
+  const me = { name: FAKE_MAILBOX.name, address: email };
+  const at = 1_799_990_000;
+  return fakeInvitationMail().map((m, i) => {
+    const folderId = m.junk ? "f5" : "f1";
+    const date = at + 1200 + i * 60;
+    return {
+      folderId,
+      summary: {
+        id: m.conversationId,
+        subject: m.subject,
+        participants: [m.from, me],
+        messageCount: 1,
+        unreadCount: 1,
+        flagged: false,
+        hasAttachments: false,
+        latestDate: date,
+        snippet: m.text.slice(0, 80),
+      },
+      messages: [
+        {
+          meta: {
+            id: m.messageId,
+            folderId,
+            date,
+            subject: m.subject,
+            from: [m.from],
+            to: [me],
+            cc: [],
+            flags: { seen: false, answered: false, flagged: false, draft: false, forwarded: false },
+            hasAttachments: false,
+            // As the server: the message's structure shows a `text/calendar` part.
+            hasInvitation: true,
+            snippet: m.text.slice(0, 80),
+            size: 1200,
+          },
+          body: { messageId: m.messageId, text: m.text, hasHtml: false, attachments: [] },
+        },
+      ],
+    };
+  });
+}
+
 /** Fictional mail for `FAKE_MAILBOX`. Bodies are text; one message is HTML only. */
-function fakeMailbox(email: string): FakeMailbox {
+function fakeMailbox(email: string, withDrafts = true, withNotes = false): FakeMailbox {
   const sender = { name: "Test Sender", address: "sender@example.test" };
   const me = { name: FAKE_MAILBOX.name, address: email };
   const flags = (seen: boolean, flagged = false) => ({
@@ -3093,6 +4977,7 @@ function fakeMailbox(email: string): FakeMailbox {
     answered: false,
     flagged,
     draft: false,
+    forwarded: false,
   });
   const at = 1_799_990_000;
   const folder = (id: string, name: string, role: string | null) => ({
@@ -3115,9 +5000,18 @@ function fakeMailbox(email: string): FakeMailbox {
       folder("f3", "Archive", "archive"),
       folder("f4", "Trash", "trash"),
       folder("f5", "Junk", "junk"),
+      ...(withDrafts ? [folder("f6", "Drafts", "drafts")] : []),
+      // A plain folder with no special use: the only kind besides Drafts that can be
+      // chosen for drafts (`FakeServer.plainFolder`).
+      ...(withNotes ? [folder("f9", "Notes", null)] : []),
     ],
     synced: false,
     sends: new Map(),
+    drafts: new Map(),
+    draftsFolderId: null,
+    draftIds: new Set(),
+    bigSaves: new Map(),
+    draftRequests: [],
     files: new Map([["m3/0", csv]]),
     conversations: [
       {
@@ -3220,6 +5114,7 @@ function fakeMailbox(email: string): FakeMailbox {
                   contentType: "text/csv",
                   size: csv.length,
                   inline: false,
+                  forwardable: true,
                 },
                 // Above the download limit: the server answers 413.
                 {
@@ -3228,6 +5123,7 @@ function fakeMailbox(email: string): FakeMailbox {
                   contentType: "application/zip",
                   size: 60 * MIB,
                   inline: false,
+                  forwardable: true,
                 },
                 // A name disguised with a right-to-left override (it would show as
                 // "invoiceexe.pdf"): shown, labelled and saved as "invoice_fdp.exe".
@@ -3237,6 +5133,7 @@ function fakeMailbox(email: string): FakeMailbox {
                   contentType: "application/octet-stream",
                   size: 3,
                   inline: false,
+                  forwardable: true,
                 },
               ],
             },

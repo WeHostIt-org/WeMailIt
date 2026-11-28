@@ -2,29 +2,48 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
   type RefObject,
 } from "react";
 
-import { useCompose } from "../compose/composeApi.ts";
+import { newComposerKey, useCompose } from "../compose/composeApi.ts";
 import { NEW_DRAFT, replyKey, withConversation } from "../compose/composeState.ts";
 import { Composer } from "../compose/Composer.tsx";
 import type { ReplyMode } from "../compose/replyDefaults.ts";
+import { DraftToastView } from "../compose/DraftParts.tsx";
+import { DraftCallout, DraftToolbar } from "./DraftPreview.tsx";
 import { PartialResult, PopPlaceholder, SentToast } from "../compose/SendResults.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
-import { asyncValue, useAsync } from "../ui/useAsync.ts";
+import { asyncValue, useAsync, useKeptValue } from "../ui/useAsync.ts";
 import { bodyBlocks, fileBadge, fileSize, messageTime, spokenDay, threadTitle } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
-import { frameTitle, HTML_FRAME_SANDBOX, HTML_PROBLEM_NOTES, imagesNote } from "./htmlFrame.ts";
+import { BY_ITSELF } from "./source.ts";
+import {
+  frameTitle,
+  HTML_FRAME_SANDBOX,
+  HTML_PROBLEM_NOTES,
+  imagesNote,
+  imagesStrip,
+  type ImagesState,
+  type ImagesStripView,
+} from "./htmlFrame.ts";
+import { ApiError } from "../api/types.ts";
 import type { ActionNotice } from "./actionNotice.ts";
 import { keyName } from "./floating.ts";
-import type { Attachment, Conversation, Message, Person, Tag } from "./model.ts";
+import type { Attachment, Conversation, Message, MessageHtml, Person, Tag } from "./model.ts";
 import { safeFileName, saveFile } from "./saveFile.ts";
+import { InvitationCard } from "./InvitationCard.tsx";
+import { LookAlikeNote, SenderLine } from "./SenderCard.tsx";
+import { givenName, useSenderFacts } from "./senderFacts.ts";
+import { useContactsNav } from "../contacts/contactsClient.ts";
+import { senderLabel } from "../contacts/names.ts";
 
 /**
  * Mail actions of the chosen conversations (the open one, or every chosen one while
@@ -62,13 +81,67 @@ export interface SeveralChosen {
   onClear: () => void;
 }
 
+/** The phone layout's reading screen (design/mockups/phone-layout.html, view 3). */
+export interface PhoneReader {
+  /** Back to the list. */
+  onBack: () => void;
+  /** Opens the More sheet (Flag, Move To, Junk, Contact Details, Tag). */
+  onMore: () => void;
+  moreOpen: boolean;
+  /** Reply, Reply All or Forward from the bottom bar: the full-screen composer. */
+  onReply: (mode: ReplyMode) => void;
+}
+
+/**
+ * The two-pane layout (720 to 1099 px): More is a working menu, with Contact Details, Tag
+ * and Open In New Window, and Junk and Flag when they do not fit (decision 38).
+ */
+export interface NarrowReader {
+  onMore: () => void;
+  moreOpen: boolean;
+  /** Junk (or Not Junk) is in More instead of the toolbar. */
+  junkInMore: boolean;
+  /** Flag is in More instead of the toolbar. */
+  flagInMore: boolean;
+}
+
 interface ReadingPaneProps {
   conversation: Conversation | null;
   owner: Person;
   tags: Tag[];
   actions?: ReaderActions | undefined;
-  /** While two or more conversations are chosen: shown instead of a conversation. */
+  /** While conversations are chosen: shown instead of a conversation. */
   several?: SeveralChosen | null | undefined;
+  phone?: PhoneReader | undefined;
+  narrow?: NarrowReader | undefined;
+  /**
+   * The wide layout: More is a working menu (Create Rule From This Message) when the mail
+   * has filters; without it More is not available yet.
+   */
+  wideMore?: { onMore: () => void; moreOpen: boolean } | undefined;
+  /** The More button of the phone or two-pane toolbar (the focus comes back to it). */
+  moreRef?: RefObject<HTMLButtonElement | null> | undefined;
+  /**
+   * The conversation was moved or deleted in another mail program while it was open: it
+   * stays here, with a note, until the person leaves it.
+   */
+  movedAway?: boolean | undefined;
+  /**
+   * The list the conversation comes from was loaded by itself after a sync by itself: when
+   * the conversation changed, its messages load again by itself too (`ReadOptions.byItself`).
+   */
+  listedByItself?: boolean | undefined;
+}
+
+const MOVED_AWAY = "This conversation was moved or deleted in another mail program.";
+
+function MovedAwayNote() {
+  return (
+    <p className="reader-note" role="status">
+      <Icon name="info" size="sm" />
+      {MOVED_AWAY}
+    </p>
+  );
 }
 
 /** A toolbar button that runs `run`, or the "Not Available Yet" one without it. */
@@ -151,7 +224,13 @@ function ActionButton({
 }
 
 /** The strip under the toolbar after an action that failed or partly failed. */
-function NoticeStrip({ notice, onDismiss }: { notice: ActionNotice; onDismiss: () => void }) {
+export function NoticeStrip({
+  notice,
+  onDismiss,
+}: {
+  notice: ActionNotice;
+  onDismiss: () => void;
+}) {
   return (
     <div className="reader-error action-error" role="alert">
       <div className="msgs">
@@ -238,10 +317,121 @@ const REPLY_BUTTONS: { mode: ReplyMode; label: string; icon: "reply" | "replyAll
     { mode: "forward", label: "Forward", icon: "forward" },
   ];
 
-export function ReadingPane({ conversation, owner, tags, actions, several }: ReadingPaneProps) {
+export function ReadingPane({
+  conversation,
+  owner,
+  tags,
+  actions,
+  several,
+  phone,
+  narrow,
+  wideMore,
+  moreRef,
+  movedAway = false,
+  listedByItself = false,
+}: ReadingPaneProps) {
   const compose = useCompose();
   const notice = compose.notice;
-  const toast = notice?.kind === "sent" ? <SentToast notice={notice} /> : null;
+  const toast = (
+    <>
+      {notice?.kind === "sent" && <SentToast notice={notice} />}
+      <DraftToastView />
+    </>
+  );
+
+  // The phone's reading screen: Back, Archive, Delete, Mark Read or Unread and More on
+  // top; Reply, Reply All and Forward at the bottom (view 3).
+  if (phone)
+    return (
+      <article
+        className="reader reader--phone"
+        data-mail-reader="true"
+        aria-labelledby={conversation ? "conv-title" : undefined}
+        aria-label={conversation ? undefined : "Conversation"}
+      >
+        <div className="appbar reader-bar" role="toolbar" aria-label="Message Actions">
+          <button
+            type="button"
+            className="icon-btn tap"
+            aria-label="Back"
+            title="Back"
+            onClick={phone.onBack}
+          >
+            <Icon name="arrowLeft" size="lg" />
+          </button>
+          <span className="spacer" />
+          <ActionButton
+            label="Archive"
+            shortcut="E"
+            className="icon-btn tap"
+            run={actions?.onArchive}
+            enabled={conversation !== null}
+          >
+            <Icon name="archive" size="lg" />
+          </ActionButton>
+          <ActionButton
+            label="Delete"
+            shortcut="Del"
+            className="icon-btn tap btn-danger"
+            run={actions?.onDelete}
+            enabled={conversation !== null}
+          >
+            <Icon name="trash" size="lg" />
+          </ActionButton>
+          {actions?.markRead === false ? (
+            <ActionButton
+              label="Mark Unread"
+              shortcut="Shift+U"
+              className="icon-btn tap"
+              run={actions.onToggleRead}
+              enabled={conversation !== null}
+            >
+              <Icon name="mailDot" size="lg" />
+            </ActionButton>
+          ) : (
+            <ActionButton
+              label="Mark Read"
+              shortcut="Shift+I"
+              className="icon-btn tap"
+              run={actions?.onToggleRead}
+              enabled={conversation !== null}
+            >
+              <Icon name="mailOpen" size="lg" />
+            </ActionButton>
+          )}
+          <button
+            ref={moreRef}
+            type="button"
+            className="icon-btn tap"
+            aria-label="More"
+            title="More"
+            aria-haspopup="dialog"
+            aria-expanded={phone.moreOpen}
+            disabled={conversation === null}
+            onClick={phone.onMore}
+          >
+            <Icon name="moreV" size="lg" />
+          </button>
+        </div>
+        {actions?.notice && (
+          <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+        )}
+        {conversation && movedAway && <MovedAwayNote />}
+        {conversation && (
+          <Thread
+            key={conversation.id}
+            conversation={conversation}
+            owner={owner}
+            tags={tags}
+            phone={phone}
+            listedByItself={listedByItself}
+            inJunk={actions?.notJunk ?? false}
+            onNotJunk={actions?.notJunk ? actions.onJunk : undefined}
+          />
+        )}
+        {toast}
+      </article>
+    );
 
   // New Message is docked here (or shows where it went while popped out).
   if (compose.newOpen && compose.drafts.has(NEW_DRAFT))
@@ -251,7 +441,7 @@ export function ReadingPane({ conversation, owner, tags, actions, several }: Rea
           {compose.popped === NEW_DRAFT ? (
             <PopPlaceholder />
           ) : (
-            <Composer key={NEW_DRAFT} draftKey={NEW_DRAFT} layout="docked" />
+            <Composer key={newComposerKey(compose)} draftKey={NEW_DRAFT} layout="docked" />
           )}
         </div>
       </article>
@@ -266,10 +456,32 @@ export function ReadingPane({ conversation, owner, tags, actions, several }: Rea
       </article>
     );
 
-  const multi = (several?.conversations.length ?? 0) > 1;
+  // (One chosen conversation is a choice too while choosing by touch.)
+  const multi = (several?.conversations.length ?? 0) > 0;
   const shown = multi ? null : conversation;
   const draft = shown ? compose.drafts.get(replyKey(shown.id)) : undefined;
   const enabled = multi || shown !== null;
+
+  // A saved draft: Edit Draft and Discard Draft instead of Reply and Forward (view 3).
+  if (shown?.draft && compose.savesDrafts)
+    return (
+      <article className="reader" data-mail-reader="true" aria-labelledby="conv-title">
+        <DraftToolbar conversation={shown} onDiscard={actions?.onDelete} />
+        {actions?.notice && (
+          <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
+        )}
+        {movedAway && <MovedAwayNote />}
+        <DraftCallout conversation={shown} />
+        <Thread
+          key={shown.id}
+          conversation={shown}
+          owner={owner}
+          tags={tags}
+          listedByItself={listedByItself}
+        />
+        {toast}
+      </article>
+    );
 
   return (
     <article
@@ -333,7 +545,7 @@ export function ReadingPane({ conversation, owner, tags, actions, several }: Rea
           <Icon name="trash" />
           <span className="lbl-opt">Delete</span>
         </ActionButton>
-        {actions?.notJunk ? (
+        {narrow?.junkInMore ? null : actions?.notJunk ? (
           <ActionButton
             label="Not Junk"
             shortcut="Ctrl+Alt+J"
@@ -372,10 +584,12 @@ export function ReadingPane({ conversation, owner, tags, actions, several }: Rea
           <span className="lbl-opt">Move To</span>
           <Icon name="chevronDown" size="sm" />
         </ActionButton>
-        <InertButton label="Tag" className="btn btn-ghost opt-narrow">
-          <Icon name="tag" />
-          <span className="lbl-opt">Tag</span>
-        </InertButton>
+        {!narrow && (
+          <InertButton label="Tag" className="btn btn-ghost opt-narrow">
+            <Icon name="tag" />
+            <span className="lbl-opt">Tag</span>
+          </InertButton>
+        )}
         <span className="spacer" />
         {actions?.markRead === false ? (
           <ActionButton
@@ -398,32 +612,79 @@ export function ReadingPane({ conversation, owner, tags, actions, several }: Rea
             <Icon name="mailOpen" />
           </ActionButton>
         )}
-        <ActionButton
-          label="Flag"
-          title={actions?.flagged ? "Remove Flag" : "Flag"}
-          className="icon-btn"
-          run={actions?.onToggleFlag}
-          enabled={enabled}
-          pressed={actions?.flagged ?? false}
-        >
-          <Icon name="flag" />
-        </ActionButton>
-        <InertButton label="Open in New Window" className="icon-btn opt-narrow">
-          <Icon name="expand" />
-        </InertButton>
-        <InertButton label="More Actions" className="btn btn-ghost">
-          <Icon name="more" />
-          <span className="lbl-core">More</span>
-        </InertButton>
+        {!narrow?.flagInMore && (
+          <ActionButton
+            label="Flag"
+            title={actions?.flagged ? "Remove Flag" : "Flag"}
+            className="icon-btn"
+            run={actions?.onToggleFlag}
+            enabled={enabled}
+            pressed={actions?.flagged ?? false}
+          >
+            <Icon name="flag" />
+          </ActionButton>
+        )}
+        {narrow ? (
+          <button
+            ref={moreRef}
+            type="button"
+            className="btn btn-ghost"
+            aria-label="More"
+            title="More"
+            aria-haspopup="menu"
+            aria-expanded={narrow.moreOpen}
+            disabled={!enabled}
+            onClick={narrow.onMore}
+          >
+            <Icon name="more" />
+            <span className="lbl-core">More</span>
+          </button>
+        ) : (
+          <>
+            <InertButton label="Open in New Window" className="icon-btn opt-narrow">
+              <Icon name="expand" />
+            </InertButton>
+            {wideMore ? (
+              <button
+                ref={moreRef}
+                type="button"
+                className="btn btn-ghost"
+                aria-label="More Actions"
+                title="More Actions"
+                aria-haspopup="menu"
+                aria-expanded={wideMore.moreOpen}
+                disabled={!enabled}
+                onClick={wideMore.onMore}
+              >
+                <Icon name="more" />
+                <span className="lbl-core">More</span>
+              </button>
+            ) : (
+              <InertButton label="More Actions" className="btn btn-ghost">
+                <Icon name="more" />
+                <span className="lbl-core">More</span>
+              </InertButton>
+            )}
+          </>
+        )}
       </div>
       {actions?.notice && (
         <NoticeStrip notice={actions.notice} onDismiss={actions.onDismissNotice} />
       )}
 
+      {!multi && shown && movedAway && <MovedAwayNote />}
       {multi && several ? (
         <SeveralSummary several={several} />
       ) : shown ? (
-        <Thread key={shown.id} conversation={shown} owner={owner} tags={tags} />
+        <Thread
+          key={shown.id}
+          conversation={shown}
+          owner={owner}
+          tags={tags}
+          listedByItself={listedByItself}
+          inJunk={actions?.notJunk ?? false}
+          onNotJunk={actions?.notJunk ? actions.onJunk : undefined}
+        />
       ) : (
         <div className="reader-scroll">
           <div className="pane-empty">
@@ -444,38 +705,105 @@ function Thread({
   conversation,
   owner,
   tags,
+  phone,
+  listedByItself = false,
+  inJunk = false,
+  onNotJunk,
 }: {
   conversation: Conversation;
   owner: Person;
   tags: Tag[];
+  /** The conversation is in Junk: remote images are never loaded (Load Images). */
+  inJunk?: boolean | undefined;
+  /** Not Junk (in Junk only): an invitation card offers it too. */
+  onNotJunk?: (() => void) | undefined;
+  /** The phone: only the newest message open, and the Reply bar (decisions 13, 14). */
+  phone?: PhoneReader | undefined;
+  /** The row comes from a list loaded by itself (see `ReadingPaneProps`). */
+  listedByItself?: boolean | undefined;
 }) {
   const source = useMailSource();
   const compose = useCompose();
   const draftKey = replyKey(conversation.id);
   const hasDraft = compose.drafts.has(draftKey);
-  const load = useCallback(() => source.getMessages(conversation.id), [source, conversation.id]);
-  const messages = useAsync(load);
+  // A reply closed with Save Draft while offline stays on this device, not shown.
+  const showsDraft = hasDraft && compose.drafts.get(draftKey)?.parked !== true;
+  // The conversation's messages load again only when the conversation itself changed (a
+  // background sync brought a reply): the list row's count or date moved. Meanwhile, and
+  // when such a reload fails, the messages shown stay (design/mockups/background-sync.html,
+  // view 2).
+  const revision = `${String(conversation.messageCount)}:${String(conversation.lastDate.getTime())}`;
+  // A reload because the row changed in a list that was loaded by itself is made by itself
+  // too, and marked so (ReadOptions.byItself); the first load, a new source (a pressed Sync)
+  // and a change the person made load as usual. Read by the load, set before it runs.
+  const latest = useRef({ revision, listedByItself });
+  useLayoutEffect(() => {
+    latest.current = { revision, listedByItself };
+  });
+  const loaded = useRef<{ source: unknown; revision: string } | null>(null);
+  const load = useCallback(() => {
+    const now = latest.current;
+    const before = loaded.current;
+    loaded.current = { source, revision: now.revision };
+    const byItself =
+      now.listedByItself && before?.source === source && before.revision !== now.revision;
+    return source.getMessages(conversation.id, byItself ? BY_ITSELF : undefined);
+  }, [source, conversation.id]);
+  const messages = useAsync(load, revision);
+  const kept = useKeptValue(messages, [source, conversation.id]);
   // A reply's defaults and quote once the conversation has loaded, or why there are
   // none when it failed or is empty, so Send is never held for good. Here rather than
-  // in the composer, so a reply that was popped out is settled too.
+  // in the composer, so a reply that was popped out is settled too. A reply that has its
+  // context already is left as it is (withConversation), so typing goes on undisturbed.
   const { update, mine } = compose;
-  const settled = messages.status === "loading" ? null : messages;
+  const settled = useMemo(
+    () =>
+      kept.value !== undefined
+        ? { messages: kept.value }
+        : kept.error !== null
+          ? { error: kept.error }
+          : null,
+    [kept.value, kept.error],
+  );
   useEffect(() => {
     if (!hasDraft || !settled) return;
-    update(draftKey, (d) =>
-      withConversation(
-        d,
-        settled.status === "ready" ? { messages: settled.value } : { error: settled.error },
-        mine,
-      ),
-    );
+    update(draftKey, (d) => withConversation(d, settled, mine));
   }, [hasDraft, settled, update, draftKey, mine]);
-  // Messages the user expanded or collapsed, relative to the default (the newest two open).
+  // Messages the user expanded or collapsed, relative to the default (the newest two
+  // open; on a phone only the newest).
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const now = source.now();
 
-  const list = messages.status === "ready" ? messages.value : [];
-  const isExpanded = (m: Message, index: number) => index >= list.length - 2 !== toggled.has(m.id);
+  const list = kept.value ?? [];
+  const openByDefault = phone ? 1 : 2;
+  // The messages of the first load, and which of them were open by default. Messages that
+  // arrive later are added collapsed and marked New; the ones open stay open.
+  const [first, setFirst] = useState<{
+    ids: ReadonlySet<string>;
+    open: ReadonlySet<string>;
+  } | null>(null);
+  if (first === null && kept.value !== undefined)
+    setFirst({
+      ids: new Set(list.map((m) => m.id)),
+      open: new Set(list.slice(Math.max(0, list.length - openByDefault)).map((m) => m.id)),
+    });
+  const arrived = first ? list.filter((m) => !first.ids.has(m.id)) : [];
+  // How many arrived messages "New Message Below" already pointed to.
+  const [pointed, setPointed] = useState(0);
+  const isExpanded = (m: Message) => (first ? first.open.has(m.id) : false) !== toggled.has(m.id);
+  const isNew = (m: Message) => first !== null && !first.ids.has(m.id);
+  const threadRef = useRef<HTMLDivElement>(null);
+  const showArrived = () => {
+    setPointed(arrived.length);
+    const firstNew = arrived[0];
+    if (!firstNew) return;
+    const card = threadRef.current?.querySelector<HTMLElement>(
+      `[data-message-id="${CSS.escape(firstNew.id)}"]`,
+    );
+    card?.scrollIntoView({ block: "start" });
+    card?.querySelector<HTMLElement>(".mail-head .head-toggle")?.focus();
+  };
+  const below = arrived.length - pointed;
   const toggle = (id: string) => {
     setToggled((current) => {
       const next = new Set(current);
@@ -495,7 +823,9 @@ function Thread({
       <div className="reader-scroll">
         <div className="reader-inner">
           <div className="conv-head">
-            <h1 id="conv-title">{threadTitle(conversation.subject)}</h1>
+            <h1 id="conv-title" {...(phone ? { tabIndex: -1 } : {})}>
+              {threadTitle(conversation.subject)}
+            </h1>
             <div className="conv-meta">
               <span className="participants" aria-hidden="true">
                 {others.map((p) => (
@@ -514,28 +844,38 @@ function Thread({
                   {t.name}
                 </span>
               ))}
+              {phone && conversation.flagged && (
+                <span className="conv-flagged">
+                  <Icon name="flag" size="sm" />
+                  Flagged
+                </span>
+              )}
             </div>
           </div>
 
-          {messages.status === "error" && (
+          {kept.error !== null && (
             <p className="reader-error" role="alert">
-              Cannot load this conversation: {messages.error}
+              Cannot load this conversation: {kept.error}
             </p>
           )}
-          <div className="thread">
-            {list.map((m, i) => (
+          <div className="thread" ref={threadRef}>
+            {list.map((m) => (
               <MessageCard
                 key={m.id}
                 message={m}
+                accountId={conversation.accountId}
                 owner={owner}
                 now={now}
-                expanded={isExpanded(m, i)}
+                isNew={isNew(m)}
+                expanded={isExpanded(m)}
+                inJunk={inJunk}
+                onNotJunk={onNotJunk}
                 onToggle={() => {
                   toggle(m.id);
                 }}
               />
             ))}
-            {hasDraft && (
+            {showsDraft && !phone && (
               <div className="inline-reply">
                 {compose.popped === draftKey ? (
                   <PopPlaceholder />
@@ -548,7 +888,40 @@ function Thread({
         </div>
       </div>
 
-      {!hasDraft && (
+      {below > 0 && (
+        <div className="new-below-wrap">
+          <button type="button" className="new-pill is-new" onClick={showArrived}>
+            <Icon name="arrowDown" size="sm" />
+            {below === 1 ? "1 New Message Below" : `${String(below)} New Messages Below`}
+          </button>
+        </div>
+      )}
+      {phone && (
+        <div className="reply-bar" role="toolbar" aria-label="Reply">
+          {REPLY_BUTTONS.map((b) =>
+            compose.available ? (
+              <button
+                key={b.mode}
+                type="button"
+                className="reply-bar__btn"
+                onClick={() => {
+                  phone.onReply(b.mode);
+                }}
+              >
+                <Icon name={b.icon} size="lg" />
+                {b.label}
+              </button>
+            ) : (
+              <InertButton key={b.mode} label={b.label} className="reply-bar__btn">
+                <Icon name={b.icon} size="lg" />
+                {b.label}
+              </InertButton>
+            ),
+          )}
+        </div>
+      )}
+      {/* Reply and Forward are not offered for a saved draft (drafts.html, view 3). */}
+      {!showsDraft && !phone && !(conversation.draft && compose.savesDrafts) && (
         <form
           className="quick-reply"
           aria-label="Quick Reply"
@@ -622,10 +995,18 @@ function Thread({
 
 interface MessageCardProps {
   message: Message;
+  /** The account the message came to (Add To Contacts saves in its address book). */
+  accountId: string;
   owner: Person;
   now: Date;
+  /** Arrived by a background sync while the conversation was open. */
+  isNew?: boolean;
   expanded: boolean;
   onToggle: () => void;
+  /** In Junk: remote images are never loaded. */
+  inJunk?: boolean;
+  /** Not Junk (in Junk only), offered on an invitation card too. */
+  onNotJunk?: (() => void) | undefined;
 }
 
 function firstLineOf(text: string): string {
@@ -633,7 +1014,17 @@ function firstLineOf(text: string): string {
   return blocks[0]?.kind === "paragraph" ? blocks[0].lines.join(" ") : text;
 }
 
-function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCardProps) {
+function MessageCard({
+  message: m,
+  accountId,
+  owner,
+  now,
+  isNew = false,
+  expanded,
+  onToggle,
+  inJunk = false,
+  onNotJunk,
+}: MessageCardProps) {
   const bodyId = `body-${m.id}`;
   const firstLine = m.bodyText === null ? (m.snippet ?? "") : firstLineOf(m.bodyText);
   const recipients = [
@@ -642,24 +1033,58 @@ function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCard
   ]
     .filter(Boolean)
     .join(" · ");
+  // Saved names and the look-alike check: the name never hides the address.
+  const given = givenName(m.from);
+  const asked = useMemo(() => [{ address: m.from.address, name: given }], [m.from.address, given]);
+  const facts = useSenderFacts(asked)(m.from.address, given);
+  const label = senderLabel(m.from.address, given, facts);
+  const nav = useContactsNav();
+  const clash = facts?.nameClash ?? null;
+  const clashId = clash?.contactId ?? null;
+  const when = messageTime(m.date, now);
 
   return (
     <section
       className={expanded ? "card mail" : "card mail collapsed"}
-      aria-label={`Message from ${m.from.name}, ${spokenDay(m.date, now)}`}
+      data-message-id={m.id}
+      aria-label={`${isNew ? "New message" : "Message"} from ${label.text}, ${spokenDay(m.date, now)}`}
     >
-      <button
-        type="button"
-        className="mail-head toggle"
-        aria-expanded={expanded}
-        aria-controls={expanded ? bodyId : undefined}
-        onClick={onToggle}
-      >
-        <Avatar name={m.from.name} color={m.from.avatarColor} />
+      {/* The whole header expands and collapses (its button stretches over it); the
+          sender's name inside is a button of its own, above it. */}
+      <div className="mail-head toggle">
+        <button
+          type="button"
+          className="head-toggle"
+          aria-expanded={expanded}
+          aria-controls={expanded ? bodyId : undefined}
+          aria-label={`${label.text}${label.text === m.from.address ? "" : `, ${m.from.address}`}, ${when}${m.answered ? ", Replied" : ""}${m.forwarded ? ", Forwarded" : ""}${expanded ? "" : `, ${firstLine}`}`}
+          onClick={onToggle}
+        />
+        <Avatar name={label.text} color={m.from.avatarColor} />
         <span className="who">
           <span className="name">
-            {m.from.name}
-            {expanded && <span className="addr"> &lt;{m.from.address}&gt;</span>}
+            {expanded ? (
+              <SenderLine
+                address={m.from.address}
+                given={given}
+                facts={facts}
+                label={label}
+                accountId={accountId}
+              />
+            ) : (
+              // Collapsed too: a display name never hides the real address.
+              <>
+                {label.warning && <Icon name="alert" size="sm" className="warn-i" />}
+                <bdi>{label.text}</bdi>
+                {label.text !== m.from.address && (
+                  <span className="addr">
+                    {" "}
+                    &lt;<bdi>{m.from.address}</bdi>&gt;
+                  </span>
+                )}
+              </>
+            )}
+            {isNew && <span className="msg-new-badge">New</span>}
           </span>
           {expanded ? (
             recipients && <span className="to">{recipients}</span>
@@ -667,12 +1092,55 @@ function MessageCard({ message: m, owner, now, expanded, onToggle }: MessageCard
             <span className="preview">{firstLine}</span>
           )}
         </span>
-        <span className="when">{messageTime(m.date, now)}</span>
-      </button>
+        <span className="when">
+          {(m.answered || m.forwarded) && (
+            // Named in the header button's label; the titles are for pointing.
+            <span className="msg-marks">
+              {m.answered && (
+                <span title="Replied">
+                  <Icon name="reply" size="sm" />
+                </span>
+              )}
+              {m.forwarded && (
+                <span title="Forwarded">
+                  <Icon name="forward" size="sm" />
+                </span>
+              )}
+            </span>
+          )}
+          {when}
+        </span>
+      </div>
+      {expanded && label.warning && (
+        <LookAlikeNote
+          warning={label.warning}
+          given={given}
+          address={m.from.address}
+          clashAddresses={clash?.addresses ?? []}
+          onOpenContact={
+            clashId !== null && nav
+              ? () => {
+                  nav.openContact(clashId);
+                }
+              : null
+          }
+        />
+      )}
+
+      {/* Round three: an invitation in the message (read only; answers on a press). */}
+      {expanded && (
+        <InvitationCard
+          key={m.id}
+          messageId={m.id}
+          inJunk={inJunk}
+          hasInvitation={m.hasInvitation}
+          onNotJunk={onNotJunk}
+        />
+      )}
 
       {expanded &&
         (m.bodyText === null ? (
-          <LoadedContent messageId={m.id} bodyId={bodyId} sender={m.from.name} />
+          <LoadedContent messageId={m.id} bodyId={bodyId} sender={m.from.name} inJunk={inJunk} />
         ) : (
           <MessageContent
             messageId={m.id}
@@ -697,6 +1165,7 @@ function MessageContent({
   signature,
   attachments,
   note,
+  strip,
   frame,
 }: {
   messageId?: string;
@@ -705,7 +1174,10 @@ function MessageContent({
   signature?: string | undefined;
   attachments: Attachment[];
   note?: string | undefined;
-  frame?: { src: string; title: string } | undefined;
+  /** The Load Images strip, shown where the note would be. */
+  strip?: ReactNode;
+  /** `key`: a new one shows the document again (after Load Images). */
+  frame?: { src: string; title: string; key?: string } | undefined;
 }) {
   // Text is rendered as React text nodes, never as HTML; HTML only ever reaches the
   // sandboxed frame, as the server's sanitised document. The attachments' names are the
@@ -716,8 +1188,9 @@ function MessageContent({
   return (
     <>
       <div className="mail-body" id={bodyId}>
+        {strip}
         {note && <p className="sig">{note}</p>}
-        {frame && <HtmlFrame src={frame.src} title={frame.title} />}
+        {frame && <HtmlFrame key={frame.key ?? frame.src} src={frame.src} title={frame.title} />}
         {!frame &&
           blocks.map((block, i) =>
             block.kind === "list" ? (
@@ -871,6 +1344,128 @@ function HtmlFrame({ src, title }: { src: string; title: string }) {
 }
 
 /**
+ * Load Images (design/mockups/load-images.html): a shown HTML message with remote images,
+ * blocked as it opens, with the strip that loads them for this message only. The engine
+ * fetches them (the server, or the desktop app's own) and makes the document again with
+ * them embedded; the page never contacts the sender's sites and never sees their
+ * addresses. Nothing is remembered: collapsing the message or opening it again shows it
+ * blocked. In Junk nothing is offered (and the engine refuses anyway).
+ */
+function WithRemoteImages({
+  messageId,
+  bodyId,
+  sender,
+  inJunk,
+  html,
+  attachments,
+}: {
+  messageId: string;
+  bodyId: string;
+  sender: string;
+  inJunk: boolean;
+  html: MessageHtml & { src: string };
+  attachments: Attachment[];
+}) {
+  const source = useMailSource();
+  const [state, setState] = useState<ImagesState>(inJunk ? { kind: "junk" } : { kind: "blocked" });
+  // The frame shows the document again once per answer with new pictures.
+  const [shown, setShown] = useState<{ src: string; loads: number }>({ src: html.src, loads: 0 });
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const loadImages = source.loadImages?.bind(source);
+  const load = useCallback(async () => {
+    if (!loadImages) return;
+    setState({ kind: "loading" });
+    try {
+      const result = await loadImages(messageId);
+      if (!mounted.current) return;
+      setState({ kind: "done", result });
+      if (result.loaded > 0 && result.src !== null) {
+        const src = result.src;
+        setShown((s) => ({ src, loads: s.loads + 1 }));
+      }
+    } catch (error) {
+      if (!mounted.current) return;
+      const code = error instanceof ApiError ? error.code : undefined;
+      const text =
+        error instanceof Error && error.message ? error.message : "Something went wrong.";
+      setState(
+        code === "conflict"
+          ? { kind: "junk" }
+          : code === "mail_busy"
+            ? { kind: "busy", text }
+            : { kind: "failed", text },
+      );
+    }
+  }, [loadImages, messageId]);
+  return (
+    <MessageContent
+      messageId={messageId}
+      bodyId={bodyId}
+      text=""
+      attachments={attachments}
+      strip={
+        <ImagesStrip
+          view={imagesStrip(
+            state,
+            { remote: html.remoteImagesBlocked, removed: html.imagesRemoved },
+            source.imagesFetchedBy ?? "server",
+          )}
+          onLoad={() => {
+            void load();
+          }}
+        />
+      }
+      frame={{
+        src: shown.src,
+        title: frameTitle(sender),
+        key: `${shown.src}#${String(shown.loads)}`,
+      }}
+    />
+  );
+}
+
+/** The Load Images strip above the frame (`role="status"`: its changes are announced). */
+function ImagesStrip({ view, onLoad }: { view: ImagesStripView; onLoad: () => void }) {
+  const tone = view.tone === "plain" ? "" : ` ${view.tone}`;
+  return (
+    <div className={`img-note${tone}`} role="status">
+      <Icon name={view.icon} {...(view.icon === "loader" ? { className: "spin" } : {})} />
+      <div className="txt">
+        <p>{view.text}</p>
+        <p className="faint">{view.faint}</p>
+      </div>
+      {view.action && (
+        <div className="acts">
+          {view.action === "load" && (
+            <button type="button" className="btn btn-secondary" onClick={onLoad}>
+              <Icon name="image" size="sm" />
+              Load Images
+            </button>
+          )}
+          {view.action === "loading" && (
+            <button type="button" className="btn btn-secondary" disabled aria-busy="true">
+              Loading…
+            </button>
+          )}
+          {view.action === "retry" && (
+            <button type="button" className="btn btn-secondary" onClick={onLoad}>
+              <Icon name="refresh" size="sm" />
+              Try Again
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * A body loaded on its own (the server's mail). A message with HTML that the server could
  * sanitise is shown in the sandboxed frame, with a note when images were left out;
  * otherwise its plain text is shown, with a note saying why the formatting is not.
@@ -879,10 +1474,12 @@ function LoadedContent({
   messageId,
   bodyId,
   sender,
+  inJunk = false,
 }: {
   messageId: string;
   bodyId: string;
   sender: string;
+  inJunk?: boolean;
 }) {
   const source = useMailSource();
   const load = useCallback(() => source.getBody(messageId), [source, messageId]);
@@ -903,7 +1500,18 @@ function LoadedContent({
       </div>
     );
   const html = body.html;
-  if (html?.status === "ready" && html.src !== null)
+  if (html?.status === "ready" && html.src !== null) {
+    if (html.remoteImagesBlocked > 0 && source.loadImages)
+      return (
+        <WithRemoteImages
+          messageId={messageId}
+          bodyId={bodyId}
+          sender={sender}
+          inJunk={inJunk}
+          html={{ ...html, src: html.src }}
+          attachments={body.attachments}
+        />
+      );
     return (
       <MessageContent
         messageId={messageId}
@@ -914,6 +1522,7 @@ function LoadedContent({
         frame={{ src: html.src, title: frameTitle(sender) }}
       />
     );
+  }
   const problem = html && html.status !== "ready" ? HTML_PROBLEM_NOTES[html.status] : undefined;
   const missing =
     body.text === null

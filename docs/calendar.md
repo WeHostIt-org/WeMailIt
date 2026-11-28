@@ -1,0 +1,429 @@
+# Calendar
+
+WeMailIt shows the calendars on your Mailcow server (SOGo, CalDAV): your own and the
+ones shared with you. You can look at them (round one) and, since **round two**, add,
+change and delete events in your own calendars, with reminders. Calendar works in the
+web client (after a WeMailIt or Mail Account sign-in) and in the desktop app. Sample
+data and single sign-on sessions have no calendars.
+
+## Finding Your Calendars
+
+The first time you open **Calendar** (Ctrl+2 in the module rail, or the menu on a
+phone), WeMailIt asks first: **Find Calendars** looks on the mail server your mail
+comes from and signs in with the same saved password. Nothing is changed on the
+server. Until you press it, nothing looks for calendars by itself. While WeMailIt
+looks, the window shows each account and how far it is ("Finding the calendar
+service", then "Getting events: 2 of 5 calendars"); during the very first sync the
+calendars show as they are found, with grey placeholders until their events arrive.
+
+Your own calendars start shown; calendars shared with you start hidden, so a busy
+colleague's calendar does not fill yours. A hidden calendar is not downloaded, so it
+takes no space and no time to sync. Tick it in the list to show it: WeMailIt then
+syncs that account's calendars, and its events appear when the sync ends.
+
+## The Calendar Window
+
+- **The left pane**: the month picker (today is ringed, the days on screen are
+  shaded, a dot marks days with events; choosing a day goes to it) and the calendars
+  of each mail account, each in its colour with a box to show or hide it. Hiding is
+  WeMailIt's own choice and does not change the calendar on the server; WeMailIt
+  forgets the hidden calendar's events until you show it again. Calendars
+  shared with you that you cannot change are marked with a lock (**Read Only**). On a
+  phone, and when the window is narrow, the pane is in the drawer (**Calendars** in
+  the top bar).
+- **The toolbar**: **Today**, the previous and next arrows, the dates shown, and
+  **Day**, **Work Week** (Monday to Friday), **Week**, **Month** and **Agenda** (the
+  next two weeks, days with events only). The calendar opens on **Week** on a
+  computer and **Agenda** on a phone; after that each device remembers the last view.
+  The week starts on the day usual for your language and region (Monday when it is
+  not known), and times are shown as 24-hour or AM/PM in the same way.
+- **The grid**: the hours of the day, with your work hours light and the rest shaded,
+  and the days outside your work week shaded all day (08:00 to 18:00, Monday to Friday,
+  until you set them in Settings → Calendar); it opens scrolled to 07:30. All-day events and
+  events of a whole day or more are in the row above the hours. Events at the same time
+  are side by side. A coloured line shows the current time on today. Click a day's heading
+  to open that day.
+- **How events look**: in their calendar's colour; **tentative** events striped with
+  a dashed edge; **cancelled** events grey and struck through (they stay until the
+  calendar on the server removes them); a repeat mark on repeating events, with a dot
+  when one day of the series was changed on its own; a lock on events of read-only
+  calendars.
+- **Month** shows up to three events a day; **N More** opens that day.
+- **The details pane** (right) opens when you choose an event: when (with the
+  repeat rule, such as "Every Weekday", and whether this day was changed or days were
+  left out), where, which calendar and account, the organizer and attendees with their
+  answers (shown only), and the description. Everything is shown as plain text:
+  descriptions written as HTML elsewhere stay text, and only `http` and `https`
+  addresses are links, which open in a new tab (web) or your default browser (desktop).
+  Read-only and cancelled events say so. A repeating event whose rule WeMailIt cannot
+  work out (rules it does not read, a rule that never repeats, or a series too long to
+  count) is shown only at its first occurrence, and its details say so.
+- **The status bar** says when calendars were last synced, how many calendars there
+  are and how many are hidden, and the time zone the times are shown in.
+
+### Time Zones
+
+Times are shown in your device's time zone, or in the zone chosen in Settings →
+Calendar → **Time Zone**: the days, the hours, the current-time line, reminders and
+Recently Deleted then all follow that zone. An event made in another zone shows its own
+times too, for example "15:00–16:00 (14:00–15:00 Europe/London)". (When the chosen zone
+differs from the device's, a time that does not exist on the device on the day its own
+clocks change can show an hour off.)
+
+### Keys
+
+Inside the calendar: **T** goes to today, **Alt+Left** and **Alt+Right** go back and
+forward, and **1** to **5** choose Day, Work Week, Week, Month and Agenda. The arrow
+keys move between events (Up and Down within a day, Left and Right to the next day
+with events); in Month they move between days, and Enter opens the day. Enter opens
+an event's details; Escape closes them and goes back to the event. Anywhere in WeMailIt,
+**F6** moves to the reminder notices while one is shown, and **F6** again goes back.
+
+### Syncing
+
+Once you have found your calendars, they sync **together with your mail** (see
+Settings → Mail). The sync chip in the toolbar shows when they were last synced and
+syncs them now. Opening the window does not sync every time: it starts a sync by
+itself only when an account's calendars were never synced or not for 15 minutes. If a
+sync takes very long, the window stops waiting for it after a few minutes and says so.
+If one calendar cannot be synced, the others still are, and the window names the
+problem of the one that failed. To stay quick, one view shows at most 3,000 events (400
+of one repeating event), shared fairly between the calendars; when more would be in
+the view, the window says some are left out. When many views are loaded at once, the
+window waits a moment and asks again.
+
+| What you see | What it means |
+|---|---|
+| **Find Your Calendars** | Calendars were not looked for yet. **Find Calendars** looks. |
+| **Looking For Calendars…** | The first sync is running. |
+| **No Calendars Found** | Your mail server answered, but no calendar service was found. **What Was Tried** lists the addresses asked. |
+| **The Mail Server Refused The Sign-In For Calendars** | The mail password was not accepted for calendars, although mail works with it. In Mailcow an app password allows only the services ticked for it: tick DAV, or use one that has it. |
+| **The Calendar Service Cannot Be Reached** | The calendar service did not answer; your calendars as last synced are still shown, with the time, and **Try Again**. |
+| **Offline** | Your device has no connection. The days already loaded stay; other days load when the connection is back. |
+| **Cannot Load The Events** | The events could not be loaded. This is never shown as an empty calendar; **Try Again** asks again. |
+| **Calendars Need Your Mail Account** | This sign-in (single sign-on, or the administrator recovery sign-in) cannot open mail, so it has no calendars. |
+
+### On A Phone
+
+The calendar opens on **Agenda**. The chips under the top bar switch between
+**Agenda**, **Day** and **Month**. **Day** has a strip of the week's days, buttons for
+the previous and next day, and you can swipe left or right. **Month** shows the month
+with dots on the days with events, and the chosen day's events below. An event's
+details fill the screen, with **Back**.
+
+## Adding And Changing Events
+
+- **New Event** (in the toolbar, **N** inside the calendar, or the round **+** button on
+  a phone) opens the editor on the day shown, at the next whole hour today or 09:00 on
+  another day, for one hour. Choose the calendar it goes in: only your own calendars
+  are offered, never ones shared with you read-only.
+- **Edit** and **Delete** are in an event's details.
+- **The editor** has the title, the calendar, **All Day**, the start and end (for an
+  all-day event, the first and last day), **Change Time Zone** (an event can start and
+  end in different zones, for a flight), **Repeat**, the location, the reminder,
+  **Show As** (Busy or Free) and the description. Moving the start moves the end with
+  it, so the event keeps its length. A time that does not exist on a day the clocks
+  change is refused, with the reason.
+- **Repeat** offers Every Day, Every Weekday (Monday To Friday), Every Week, Every
+  Month (on the date or on a weekday such as the second Tuesday), Every Year and
+  **Custom…**: every 1 to 99 days, weeks, months or years, the days of the week, and
+  an end (never, on a date, or after a number of times). A series whose rule was made in
+  another program and that the editor cannot show keeps its rule as it is; WeMailIt says
+  so. The Custom panel says the rule in words with the day it really uses, for example
+  "Every Month On The 26th".
+- **Changing the start date** carries the repeat along when it follows the start: "Every
+  Month On The 26th" becomes "Every Month On The 1st" when the event moves to the 1st, and
+  "Every Week On Thursday" becomes the new weekday. Several weekdays, or Monday To
+  Friday, stay as they are.
+- A floating event (one made elsewhere without a time zone, the same clock time wherever
+  you are) says **Time Zone: None (Floating Time)**; **Change Time Zone** gives it one.
+- **Save** checks only what you changed, as the mail server does: an event made elsewhere
+  with no length or no title can still get a new reminder without changing its times.
+- **Save** saves the event on the mail server at once, so your other devices see it
+  too. Nothing is saved while you are offline.
+- **Cancel** or **Escape** with changes made asks **Discard Your Changes?** first. Going
+  to another part of WeMailIt, signing out or closing the window asks the same.
+- On a phone the editor fills the screen, with **Close** and **Save** in the top bar.
+  While it is open, Tab stays in the editor and the calendar behind it cannot be reached
+  (also not by a screen reader); reminder notices still show over it, and **F6** reaches
+  them.
+
+### Repeating Events
+
+Changing or deleting one day of a repeating event asks **This Event Only** or **All
+Events In The Series**.
+
+- **This Event Only** changes only that day; the other days stay as they are. Its
+  repeat cannot be changed (that belongs to the series).
+- **All Events In The Series** changes every day. Days you changed on their own keep
+  their own changes; moving the series moves them along with it, and the editor says
+  so.
+- **Deleting This Event Only** removes the day from the series. If that day was changed
+  on its own, it is first kept under Recently Deleted (with its own time, place and
+  notes), and **Put Back** brings it back as an event of its own; the question says so.
+  A day that was not changed on its own is simply left out of the series.
+- A day of a series that reached you on its own (without the rest of the series) is
+  treated as an event of its own: there is no question about the series. When it is
+  someone else's meeting, only the organizer can change it (see
+  [What Cannot Be Changed Here](#what-cannot-be-changed-here)); you can answer it or
+  delete it.
+- If you change **This Event Only** and that day was meanwhile changed on its own
+  elsewhere in a way the open editor cannot show, **Was Changed Elsewhere** says so and
+  offers only **Close The Editor** (and **Keep Editing**); open the event again to change
+  that day. The editor never turns into one for the whole series: the version shown is
+  that day's own.
+- Moving a series whose repeat was made in another program (**Repeats (Rule Made Elsewhere)**)
+  moves its end date along with it, so the last day stays the last day. A repeat with
+  times of its own (for example several times a day) keeps the series' start and end
+  times as they are.
+
+### Deleting And Recently Deleted
+
+Delete always asks first and says which calendar the event is deleted from (for a
+repeating event in the **Delete A Repeating Event** question). Calendars have no Trash
+on the mail server, so WeMailIt keeps a copy of each event you delete (or each whole
+series) for 30 days under **Recently Deleted Events** (in the left pane, and in the
+message after a delete). **Put Back** saves it in its calendar on the mail server again.
+If WeMailIt cannot keep the copy, nothing is deleted and it says so. A single day deleted
+from a series is kept there only when it was changed on its own (it comes back as an
+event of its own); a plain day of the series is just left out of it. If the mail server
+did not answer when such a day was deleted, **Put Back** first checks the series: when
+the day is still in it (the delete did not happen), it answers **Already In The
+Calendar** and drops the copy, so the day never shows twice.
+
+### Changed Elsewhere
+
+If the event was changed on the mail server (in another program or on another
+device) after you opened it, nothing is saved and **Was Changed Elsewhere** shows the
+version on the server beside your changes. **Use The Server's Version** shows it in the
+editor, **Save Mine Over It** saves your changes over it, and **Keep Editing** goes back.
+An event deleted elsewhere meanwhile is reported as no longer on the server.
+
+### What Cannot Be Changed Here
+
+**Edit** and **Delete** are greyed out, with the reason, for:
+
+- events of calendars shared with you read-only;
+- cancelled events, and repeating events whose rule WeMailIt cannot work out (a
+  cancelled event can still be removed, see [Meetings](#meetings));
+- everything while you are offline.
+
+**Edit** alone is greyed out for **meetings organized by someone else**: "Only the
+organizer can change this event. You can change your answer." You can answer them and
+delete them, but only as a whole: one day of someone else's repeating meeting cannot be
+deleted on its own.
+
+The people invited cannot be changed in the editor when the meeting has more than 100
+of them, when some were invited in another program by something other than an email
+address (a group or a room), or for **This Event Only** of a series; the field says which
+of these applies.
+
+Parts of an event the editor cannot show faithfully (for example several reminders,
+or a reminder at a fixed time) are kept as they are and cannot be changed in the
+editor; the editor says which.
+
+## Meetings
+
+### Inviting People
+
+The editor has **Attendees**: type an address and press Enter, comma or Tab. You can
+also paste several addresses at once, as a mail's To line has them (`Dana Reyes
+<dana@example.com>, "Lee, Sam" <sam@example.com>`): each address becomes one entry and
+the names are left out. A wrong address is marked and blocks **Save**; one already in
+the list is ignored; your own address cannot be added (you are the organizer: the
+account of the calendar the event is in).
+
+With people in the list, **Save** says **Save And Send Invitations** for a new meeting,
+with the line "Your calendar server sends the invitations to N people when you save (the
+calendar server does this, not WeMailIt)". For a meeting you change it says **Save And
+Send Updates** only when the change is one the people invited see: the title, the
+place, the time, how it repeats, or who is invited. A change of only your own reminder,
+**Show As** or the notes says **Save**, and the line says nothing is sent for it.
+
+WeMailIt only saves the people on the event; your calendar server (SOGo on Mailcow)
+sends the invitations, the updates and the cancellations, and records the answers.
+When you move a meeting or change how it repeats, everyone is asked again (their answers
+are reset to "not answered yet").
+
+Deleting your meeting asks first, with **Tell The N Attendees It Is Cancelled** ticked:
+the calendar server sends them a cancellation. Unticked, nobody is told. Deleting one
+day of your repeating meeting always tells them. A copy is kept under Recently Deleted
+as for any event; **Put Back** saves the meeting again, so the calendar server sends the
+invitations again.
+
+### Answering
+
+A meeting someone else organized shows **Your Answer** in its details: **Accept**,
+**Tentative** and **Decline**, the one you gave pressed. The line under it says who
+sends your answer to the organizer: "Your calendar server" when the server put the
+meeting in your calendar, or "WeMailIt" when you added it from a mail. An answer is for
+the whole meeting: in a repeating meeting it is for every day of the series, also when
+you open a day that was changed on its own, and the line says so. Meetings you have not
+answered and tentative ones are drawn striped. On a phone the answer buttons are at the
+bottom of the details.
+
+The message after an answer says what happened: who sends your answer (WeMailIt, or
+your calendar server on the mail server), that none was sent, or that sending it
+**failed** (then the organizer has not been told; answer again to send it).
+
+Declined meetings are no longer shown in the calendar and do not remind you. The
+message after a decline has **Undo**, which gives your earlier answer again (or, when
+you had not answered before, **Show Declined Meetings**). **Show Declined Meetings**,
+under the calendars in the left pane, shows them again, grey and struck through, so you
+can open one and answer again; WeMailIt remembers it on this device.
+
+Deleting a meeting someone else organized (**Delete An Invitation**) asks first, with
+**Tell The Organizer I Decline** ticked. Such a meeting is always deleted whole, never
+one day of it.
+
+A cancelled meeting says **Cancelled By The Organizer** and offers **Remove From
+Calendar**, which asks first and tells nobody. A copy is kept under Recently Deleted.
+
+### Invitations In Mail
+
+A mail with an invitation (`text/calendar`) shows an invitation card above its text:
+the title, when (in your time zone, and in the organizer's when it differs), where, the
+organizer, how many people are invited and **Your Day**, the events of your shown
+calendars at the same time. Nothing is ever added to your calendar or sent when a mail
+arrives or when you open it: only the buttons do something.
+
+- **New** (an invitation not in your calendar yet): choose the calendar it goes in
+  (**Add To**: the shown calendars of the account the mail came to that you can write
+  to, calendars shared with you with write access included; the first one listed is
+  chosen), then **Accept**, **Tentative** or **Decline**. Accepting adds it there;
+  declining adds nothing, and the card says "Nothing was added to your calendar".
+  **Send A Reply To** the organizer is ticked; WeMailIt sends the answer itself, through
+  the same sending path and limits as any mail, only to the organizer. **Add A Comment**
+  goes with it. Declining with **Send A Reply To** unticked does nothing at all, and the
+  card says so.
+- **Already in your calendar** (the calendar server put it there): answering changes
+  your answer there and the calendar server tells the organizer; a comment cannot go
+  with it, so none is offered.
+- **Updated**: the old and new title, time and place are shown. **Update My Calendar**
+  changes your copy (nothing is sent). When the time changed, your earlier answer no
+  longer counts and you are asked again. Answering waits until you have updated.
+- **Outdated**: an invitation older than the copy in your calendar (the organizer changed
+  the meeting again later) says so and offers no answer; open the meeting in the calendar
+  to see the newer version and answer there.
+- **Cancelled**: **Remove From Calendar** (asks first, tells nobody).
+- **An answer to your invitation**: who answered (name and address) what, and how
+  everyone answered so far. Your calendar server records it; there is nothing to do.
+- **In Junk**: the details only, no answer buttons, and **Not Junk**, which moves the
+  mail to the inbox; the card then offers the answers.
+
+"You Answer As <address>" shows when the invitation went to another of your addresses.
+
+Only mails with an invitation get a card, and WeMailIt asks the server for one only for
+those.
+
+Invitations are treated as coming from strangers. The card shows who sent the mail and
+who the organizer is; when they differ, it says "Sent by <address>, not by the
+organizer" and offers nothing. On an answer to your invitation the sender is compared
+with the person answering instead: "Sent by <address>, not by <the person answering>,
+who the answer is from". An update or cancellation applies only to the same event in
+your own calendar, only from its organizer and only when it is newer than your copy (by
+its sequence number and time stamp).
+
+The sender of a mail is only what the mail says, and anyone can write any address
+there. When your mail server did not confirm the sender (its sender checks, such as
+DKIM and DMARC, did not pass), the card warns that WeMailIt cannot confirm who sent it,
+and **Update My Calendar** and **Remove From Calendar** ask again before they change
+your calendar (**Update Anyway**, **Remove Anyway**).
+
+Everything in an invitation is shown as plain text: nothing in it is fetched from the
+internet, no attachment of it is opened, and links in it are not links. A mail with
+several invitations shows the first WeMailIt can read. An invitation, update or
+cancellation about just one day of a series is shown but offers nothing, a new one
+included: answer, change or remove that day in SOGo (Mailcow's web calendar) or another
+calendar program. Answers that suggest another time (counter proposals) are not shown.
+
+### Needs A Real SOGo Test
+
+Meetings were tested only against a fake server shaped like SOGo, not against a real
+Mailcow. WeMailIt relies on SOGo sending the invitations, updates and cancellations of
+your meetings, and on SOGo not sending an answer that WeMailIt sends itself (and the
+other way round). Until this is tested on a real server:
+
+- an answer you give may reach the organizer **twice** (once from WeMailIt, once from
+  SOGo), or an invitation may reach the people you invite twice;
+- removing a cancelled meeting could still send the organizer a decline;
+- a colleague's invitation that arrives before your calendar has synced may show as new,
+  and accepting it may add it a second time; let the calendar sync first (or open the
+  calendar) when you can.
+
+## Reminders
+
+A reminder shows as a notice in the corner of the WeMailIt window, never as a dialog
+in your way: the event, when it starts, where, and **Snooze** (5, 10 or 15 minutes, 1
+hour, or until it starts; "Until It Starts" is offered only when the event starts
+within a week, the longest snooze WeMailIt keeps), **Dismiss** and **Open** (goes to the
+event). With several reminders at once the newest is at the top, at most five are shown
+(then "N More"), and **Dismiss All** clears them. In the web client the tab's title
+shows the newest reminder too; in the desktop app the taskbar button flashes when a new
+reminder shows while the WeMailIt window is not in front.
+
+A screen reader hears each new reminder once, politely, without the notice taking the
+focus from what you are typing; it is not read again as "In 15 Minutes" counts down.
+**F6** moves to the notices, and **F6** there goes back to where you were.
+
+An event's title and place can come from someone else (an invitation). Outside the
+window, in system notifications and the tab title, they are shown as one short line of
+plain text (at most 60 characters of the title and 80 of the place), with "Calendar
+Reminder" in the notification, so they cannot pass for a message from WeMailIt itself. Snooze and Dismiss are remembered by WeMailIt (in the web client
+for your WeMailIt account, in the desktop app on this computer), so a reminder you
+dismissed does not come back on your other open windows.
+
+Nothing reminds you while WeMailIt is closed: there is no background service. Reminders
+that were due meanwhile show when you open WeMailIt, marked **Missed While WeMailIt Was
+Closed**, as long as the event has not ended and the reminder was due in the last 7
+days. Reminders are saved with the event, so
+other calendar programs (such as SOGo or your phone) remind you too. Calendars shared
+with you read-only do not remind you.
+
+## Settings → Calendar
+
+- **Reminders**: the reminder new events get (timed events: none, at the start, or 5
+  minutes to 1 day before; all-day events: none, 09:00 the day before or 09:00 on the
+  day). The notice in the window is always on. **Also Show System Notifications**
+  shows the browser's (or the computer's) notifications too; only ticking it asks the
+  browser for permission, and WeMailIt never asks by itself. **Play A Sound** plays a
+  short tone.
+- **Week And Hours**: the day the week starts on, the view the calendar opens in, the
+  days of the Work Week view (the other days are shaded), your work hours (the hours
+  outside them are shaded in Day, Work Week and Week), and the **Time Zone** the
+  calendar shows its days and times in and new events are made in (by default **Follow
+  This Browser** or **Follow This Computer**, which names the zone it follows).
+- In the desktop app, ticking **Also Show System Notifications** asks the WeMailIt
+  window for permission; if no notifications show, allow them for WeMailIt in the
+  system settings.
+
+Every change is saved at once. In the web client the settings belong to your WeMailIt
+account; in the desktop app to this computer.
+
+## Privacy
+
+Your calendars are yours alone: nobody else on the WeMailIt server can see them, and a
+Mail Account sign-in sees only the calendars of that mail account. Nothing in an event
+makes WeMailIt fetch anything from the internet. WeMailIt's records of what you
+added, changed, deleted or answered say which calendar and which answer, never the
+title, the people, a comment or anything else of the event or the mail.
+
+## Not Supported Yet
+
+- Moving an event to another calendar.
+- Changing the people of one day of a repeating meeting on its own; answering for one
+  day of a series only (an answer is for the whole series); invitations, updates and
+  cancellations in mail that are about one day of a series, new ones included (shown,
+  nothing to do here).
+- Counter proposals (an answer suggesting another time), delegating, and room or
+  resource booking.
+- Seeing whether invited people are free (free/busy).
+- **Copy To My Calendar** for events of shared calendars.
+- **Subscribe To A Calendar** (web calendar addresses).
+- Searching events.
+- Calendars with sample data and for single sign-on sessions.
+
+Nothing here has met a real Mailcow (SOGo) server yet: reading and, since round two,
+writing calendars, and since round three meetings and invitations, were tested only
+against a fake server shaped like SOGo as Mailcow serves it (see
+[Needs A Real SOGo Test](#needs-a-real-sogo-test)).

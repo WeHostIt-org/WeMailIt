@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
 use crate::engine::{Engine, EngineLimits, Scope};
 use crate::error::{Error, ErrorCode, MailError};
-use crate::imap::fake::{FakeConfig, FakeServer, Hold, Spec};
+use crate::imap::fake::{FakeConfig, FakeServer, Hold, PermanentFlags, Spec};
 use crate::imap::session::Connector;
 use crate::model::{
     Account, ActionOutcome, ActionReport, ActionSelection, ConversationId, FlagChange, Folder,
@@ -813,7 +813,8 @@ async fn junk_and_not_junk_set_keywords_where_allowed() {
     f.assert_no_drift().await;
 
     // A folder that does not allow keywords: the move still happens, no keyword.
-    f.server.with(|s| s.no_keywords = true);
+    f.server
+        .with(|s| s.permanent_flags = PermanentFlags::NoKeywords);
     f.clear_commands();
     f.engine
         .mark_junk(messages(inbox.id, &[lunch.id]))
@@ -828,7 +829,7 @@ async fn junk_and_not_junk_set_keywords_where_allowed() {
     // A move into Junk the server refuses leaves no $Junk on the message that
     // stays in the Inbox.
     f.server.with(|s| {
-        s.no_keywords = false;
+        s.permanent_flags = PermanentFlags::All;
         s.fail
             .push(("UID MOVE".into(), "NO [SERVERBUG] Oops".into()));
     });
@@ -1016,6 +1017,95 @@ async fn an_action_waits_for_a_running_sync_then_gives_up() {
     // Once the sync is done, the action goes through.
     f.engine
         .set_flags(messages(inbox.id, &[plan.id]), seen(true))
+        .await
+        .unwrap();
+    f.assert_no_drift().await;
+}
+
+/// A background sync holding the account gives way to a mail action at once
+/// (it ends as busy), where a manual sync makes the action wait; a manual sync
+/// meeting a background sync is refused as busy, as when any sync runs.
+#[tokio::test]
+async fn a_background_sync_gives_way_to_a_mail_action() {
+    // Long enough that the action could only fail by waiting it out.
+    let limits = EngineLimits {
+        action_lock_wait: Duration::from_secs(120),
+        ..EngineLimits::default()
+    };
+    let f = setup_with(FakeConfig::default(), limits, |_| {}).await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    let hold = Hold::new("LIST");
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let engine = f.engine.clone();
+    let account = f.account.id;
+    let flushes = f.engine.html_flushes();
+    let background = tokio::spawn(async move { engine.sync_account_in_background(account).await });
+    hold.reached.notified().await;
+    // A manual sync meanwhile: busy, as when any sync runs.
+    let err = f.engine.sync_account(f.account.id).await.unwrap_err();
+    assert_eq!(client(&err).code, ErrorCode::Busy, "{err:?}");
+    // The action does not wait for the held sync: the background sync ends.
+    let report = tokio::time::timeout(
+        Duration::from_secs(60),
+        f.engine
+            .set_flags(messages(inbox.id, &[plan.id]), seen(true)),
+    )
+    .await
+    .expect("the action did not wait for the background sync")
+    .unwrap();
+    assert_eq!(report.results.len(), 1);
+    let err = background.await.unwrap().unwrap_err();
+    assert_eq!(client(&err).code, ErrorCode::Busy, "{err:?}");
+    // Giving way is not a failed sync: the remembered display outcomes stay.
+    assert_eq!(f.engine.html_flushes(), flushes);
+    // The next background sync works as usual.
+    f.server.with(|s| s.hold = None);
+    hold.release.notify_one();
+    f.engine
+        .sync_account_in_background(f.account.id)
+        .await
+        .unwrap();
+    f.assert_no_drift().await;
+}
+
+/// A background sync gives way only to work that waits for the account while
+/// it holds it: actions that waited and finished before it started (also one
+/// cancelled while it waited) do not end it.
+#[tokio::test]
+async fn a_background_sync_ignores_actions_that_ended_before_it() {
+    let f = setup(FakeConfig::default()).await;
+    seed(&f.server);
+    f.engine.sync_account(f.account.id).await.unwrap();
+    let inbox = f.folder("INBOX").await;
+    let plan = f.message("INBOX", "Plan").await;
+    // An action that ran before.
+    f.engine
+        .set_flags(messages(inbox.id, &[plan.id]), seen(true))
+        .await
+        .unwrap();
+    // An action that waited for a sync and was dropped while it waited.
+    let hold = Hold::new("LIST");
+    f.server.with(|s| s.hold = Some(hold.clone()));
+    let engine = f.engine.clone();
+    let account = f.account.id;
+    let manual = tokio::spawn(async move { engine.sync_account(account).await });
+    hold.reached.notified().await;
+    let waiting = tokio::time::timeout(
+        Duration::from_millis(50),
+        f.engine
+            .set_flags(messages(inbox.id, &[plan.id]), seen(false)),
+    )
+    .await;
+    assert!(waiting.is_err(), "the action did not wait for the sync");
+    f.server.with(|s| s.hold = None);
+    hold.release.notify_one();
+    manual.await.unwrap().unwrap();
+    // Neither ends the next background sync.
+    f.engine
+        .sync_account_in_background(f.account.id)
         .await
         .unwrap();
     f.assert_no_drift().await;

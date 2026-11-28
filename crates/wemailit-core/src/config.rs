@@ -94,9 +94,70 @@ pub struct AccountConfig {
     pub imap: ServerEndpoint,
     /// Outgoing mail server (SMTP submission).
     pub smtp: ServerEndpoint,
+    /// The filter service (ManageSieve), when it is not on the IMAP host's
+    /// port 4190 (Server Settings, "Filters (ManageSieve)"). `None`, the
+    /// default and what older settings read as: the IMAP host on 4190. Always
+    /// STARTTLS, with the certificate checked, like every other server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<FilterServer>,
+}
+
+/// Where an account's filter service (ManageSieve) is, when it is not on the
+/// IMAP host's port 4190 ([`AccountConfig::filters`]). Connected to with
+/// STARTTLS only. The saved mail password is sent there, so a custom host or
+/// port passes the same connect policy as a mail server the person enters
+/// (see [`crate::net::ConnectPolicy`]): on a server engine, only where the
+/// administrator allows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilterServer {
+    /// DNS name or IP address.
+    pub host: String,
+    /// TCP port (4190 is ManageSieve's own).
+    pub port: u16,
+}
+
+impl FilterServer {
+    /// Creates a filter server setting.
+    pub fn new(host: impl Into<String>, port: u16) -> Self {
+        Self {
+            host: host.into(),
+            port,
+        }
+    }
+
+    /// Checks that the setting is structurally valid (as a server endpoint's
+    /// host and port: `filters.host`, `filters.port`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InvalidConfig`] naming the field.
+    pub fn validate(&self) -> Result<()> {
+        ServerEndpoint::new(self.host.clone(), self.port, TransportSecurity::StartTls)
+            .validate("filters.host", "filters.port")
+    }
+
+    /// Whether this is just the default for an account whose IMAP host is
+    /// `imap_host`: that host (ignoring case and a trailing dot) on 4190.
+    pub fn is_default_for(&self, imap_host: &str) -> bool {
+        self.port == crate::managesieve::DEFAULT_PORT
+            && crate::engine::same_host(&self.host, imap_host)
+    }
 }
 
 impl AccountConfig {
+    /// The filter service's host and port: [`AccountConfig::filters`], else
+    /// the IMAP host on 4190. The second value says whether it was set.
+    pub fn filter_server(&self) -> (FilterServer, bool) {
+        match &self.filters {
+            Some(f) if !f.is_default_for(&self.imap.host) => {
+                (FilterServer::new(f.host.trim(), f.port), true)
+            }
+            _ => (
+                FilterServer::new(self.imap.host.trim(), crate::managesieve::DEFAULT_PORT),
+                false,
+            ),
+        }
+    }
     /// Settings for a Mailcow server using its standard ports
     /// (IMAPS 993, SMTP submission with STARTTLS on 587).
     pub fn mailcow(
@@ -111,6 +172,7 @@ impl AccountConfig {
             username: None,
             imap: ServerEndpoint::new(host.clone(), 993, TransportSecurity::Tls),
             smtp: ServerEndpoint::new(host, 587, TransportSecurity::StartTls),
+            filters: None,
         }
     }
 
@@ -136,6 +198,9 @@ impl AccountConfig {
         }
         self.imap.validate("imap.host", "imap.port")?;
         self.smtp.validate("smtp.host", "smtp.port")?;
+        if let Some(filters) = &self.filters {
+            filters.validate()?;
+        }
         Ok(())
     }
 
@@ -176,6 +241,39 @@ mod tests {
 
     fn sample() -> AccountConfig {
         AccountConfig::mailcow("Ada Lovelace", "ada@example.org", "mail.example.org")
+    }
+
+    #[test]
+    fn the_filter_server_setting_is_optional_and_checked() {
+        // Settings stored before the setting existed still read, as the
+        // default, and are written back without it.
+        let mut json = serde_json::to_value(sample()).unwrap();
+        assert!(json.get("filters").is_none());
+        json.as_object_mut().unwrap().remove("filters");
+        let old: AccountConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(old.filters, None);
+        let (server, custom) = old.filter_server();
+        assert_eq!(server, FilterServer::new("mail.example.org", 4190));
+        assert!(!custom);
+
+        // The IMAP host on 4190 (any case, trailing dot) is the default.
+        let mut cfg = sample();
+        cfg.filters = Some(FilterServer::new("Mail.Example.org.", 4190));
+        assert!(!cfg.filter_server().1);
+        cfg.filters = Some(FilterServer::new("sieve.example.org", 4190));
+        assert_eq!(
+            cfg.filter_server(),
+            (FilterServer::new("sieve.example.org", 4190), true)
+        );
+        cfg.filters = Some(FilterServer::new("mail.example.org", 2000));
+        assert!(cfg.filter_server().1);
+        assert!(cfg.validate().is_ok());
+
+        // Checked as a server endpoint's host and port.
+        for (host, port) in [("", 4190), ("mail.example.org", 0), ("bad host", 4190)] {
+            cfg.filters = Some(FilterServer::new(host, port));
+            assert!(cfg.validate().is_err(), "{host}:{port}");
+        }
     }
 
     #[test]

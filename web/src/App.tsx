@@ -16,6 +16,18 @@ import { SampleMailSource } from "./mail/sampleSource.ts";
 import { ServerMailSource } from "./mail/serverSource.ts";
 import type { MailSource } from "./mail/source.ts";
 import { usePreferences } from "./preferences/usePreferences.ts";
+import {
+  CalendarClientContext,
+  calendarClient,
+  InvitationClientContext,
+  invitationClient,
+} from "./calendar/calendarClient.ts";
+import { ContactsClientContext, contactsClient } from "./contacts/contactsClient.ts";
+import { FiltersClientContext } from "./settings/filtersClientContext.ts";
+import { filtersClient } from "./settings/filtersModel.ts";
+import { syncSettingsClient } from "./settings/syncSettings.ts";
+import { WebSettings } from "./settings/WebSettings.tsx";
+import type { SyncStatusSource } from "./shell/useSyncStatus.ts";
 import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
 import { WebSetup } from "./setup/web/WebSetup.tsx";
 import type { AccountPage } from "./shell/AccountMenu.tsx";
@@ -23,6 +35,8 @@ import { AppShell } from "./shell/AppShell.tsx";
 import type { EngineStatus } from "./shell/engineStatus.ts";
 import { RecoveryPage } from "./signin/RecoveryPage.tsx";
 import { SignInPage } from "./signin/SignInPage.tsx";
+import { usePageBackStack } from "./layout/hooks.ts";
+import { BackContext } from "./layout/layout.ts";
 import { InertTooltip, NotAvailableDescription } from "./ui/Inert.tsx";
 import { localFirstRunStore, type FirstRunStore } from "./start/firstRun.ts";
 import {
@@ -45,6 +59,9 @@ import "./signin/signin.css";
 import "./twostep/twostep.css";
 import "./admin/admin.css";
 import "./accounts/accounts.css";
+import "./layout/narrow.css";
+import "./settings/settings.css";
+import "./settings/filters.css";
 
 /** The desktop app shows built-in sample data until its engine is connected. */
 const sampleSource: MailSource = new SampleMailSource();
@@ -86,6 +103,8 @@ export function App({
   desktop: desktopProp,
 }: AppProps) {
   const prefs = usePreferences();
+  // One back stack for the whole page: the mail window, setup, sign-in and settings.
+  const back = usePageBackStack();
   const [clients] = useState<ApiClients>(() => clientsProp ?? createHttpClients());
   const [runtime] = useState<Runtime>(() => runtimeProp ?? (isTauri() ? "desktop" : "web"));
   const [desktop] = useState<DesktopHost | undefined>(
@@ -213,6 +232,36 @@ export function App({
         : undefined,
     [source, serverSource, people, clients, localMail, limits],
   );
+  // Mail that syncs by itself: asked about once a minute. A sync that changed the mail
+  // loads the folder counts and the list again in place (the window, see AppShell); the
+  // source is kept, so the open conversation and a reply being typed stay as they are.
+  const statusClient = source === serverSource ? mailClient : null;
+  const syncStatus = useMemo<SyncStatusSource | undefined>(() => {
+    if (!statusClient?.syncStatus || (runtime === "web" && !signedInUser)) return undefined;
+    const client = statusClient;
+    return {
+      load: () => (client.syncStatus ? client.syncStatus() : Promise.reject(new Error("none"))),
+    };
+    // `signedInUser`: asked afresh for the next person who signs in.
+  }, [statusClient, signedInUser, runtime]);
+  const syncSettings = useMemo(() => syncSettingsClient(mailClient), [mailClient]);
+  const filterSettings = useMemo(() => filtersClient(mailClient), [mailClient]);
+  // Create Rule From This Message: the filters of the mail the window shows (the same
+  // ones as Settings → Filters), none for sample data.
+  const mailFilters =
+    source === serverSource && (runtime === "web" || localMail) ? filterSettings : null;
+  // Contacts (address books on the mail server, completion, the sender check): of the
+  // same mail as the filters, none for sample data.
+  const contactsOfClient = useMemo(() => contactsClient(mailClient), [mailClient]);
+  const mailContacts =
+    source === serverSource && (runtime === "web" || localMail) ? contactsOfClient : null;
+  // Calendar (round one, read-only): of the same mail, none for sample data.
+  const calendarOfClient = useMemo(() => calendarClient(mailClient), [mailClient]);
+  const mailCalendar =
+    source === serverSource && (runtime === "web" || localMail) ? calendarOfClient : null;
+  // Round three: the invitation card of a message (the same mail and calendars).
+  const invitationsOfClient = useMemo(() => invitationClient(mailClient), [mailClient]);
+  const mailInvitations = mailCalendar ? invitationsOfClient : null;
   const syncServerMail = useCallback(async () => {
     if (!serverSource) throw new Error("Nothing to sync.");
     const report = await serverSource.sync();
@@ -332,54 +381,96 @@ export function App({
       }
       screen = (
         <MailSourceContext value={source}>
-          <AppShell
-            prefs={prefs}
-            engine={engine}
-            onRetryEngine={retryEngine}
-            account={
-              start.user ? { user: start.user, onSignOut: signOut, onOpenPage: setPage } : undefined
-            }
-            onSync={source === serverSource ? syncServerMail : undefined}
-            compose={composeServices}
-            desktopAccounts={
-              runtime === "desktop" && desktop && localMail && source === serverSource
-                ? { client: desktop.accounts, toast: showToast }
-                : undefined
-            }
-            settings={
-              runtime === "desktop" && desktop
-                ? ({ onBack, owner }) => (
-                    <DesktopSettings
-                      client={desktop.accounts}
-                      prefs={prefs}
-                      toast={showToast}
-                      onBack={onBack}
-                      owner={owner}
-                      onAccountsChanged={(count) => {
-                        setStart(
-                          count > 0
-                            ? { kind: "mail", user: null, local: true }
-                            : { kind: "mail", user: null },
-                        );
-                        setSyncRevision((n) => n + 1);
-                      }}
-                    />
-                  )
-                : undefined
-            }
-            {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
-          />
+          <FiltersClientContext value={mailFilters}>
+            <ContactsClientContext value={mailContacts}>
+              <CalendarClientContext value={mailCalendar}>
+                <InvitationClientContext value={mailInvitations}>
+                  <AppShell
+                    prefs={prefs}
+                    engine={engine}
+                    onRetryEngine={retryEngine}
+                    account={
+                      start.user
+                        ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                        : undefined
+                    }
+                    onSync={source === serverSource ? syncServerMail : undefined}
+                    compose={composeServices}
+                    syncStatus={syncStatus}
+                    windowClose={runtime === "desktop" ? desktop?.windowClose : undefined}
+                    requestAttention={runtime === "desktop" ? desktop?.requestAttention : undefined}
+                    desktopAccounts={
+                      runtime === "desktop" && desktop && localMail && source === serverSource
+                        ? { client: desktop.accounts, toast: showToast }
+                        : undefined
+                    }
+                    settings={
+                      runtime === "desktop" && desktop
+                        ? ({ onBack, owner, onSyncSaved, onCalendarSaved }) => (
+                            <DesktopSettings
+                              client={desktop.accounts}
+                              prefs={prefs}
+                              toast={showToast}
+                              onBack={onBack}
+                              owner={owner}
+                              sync={localMail ? syncSettings : null}
+                              filters={localMail ? filterSettings : null}
+                              calendar={localMail ? (calendarOfClient?.write ?? null) : null}
+                              onCalendarSaved={onCalendarSaved}
+                              onSyncSaved={onSyncSaved}
+                              onAccountsChanged={(count) => {
+                                setStart(
+                                  count > 0
+                                    ? { kind: "mail", user: null, local: true }
+                                    : { kind: "mail", user: null },
+                                );
+                                setSyncRevision((n) => n + 1);
+                              }}
+                            />
+                          )
+                        : runtime === "web" && start.user && syncSettings && source === serverSource
+                          ? ({ onBack, onSyncSaved, onCalendarSaved }) => (
+                              <WebSettings
+                                client={syncSettings}
+                                filters={filterSettings}
+                                calendar={
+                                  // A single sign-on session cannot open calendars yet.
+                                  start.user?.method === "single_sign_on"
+                                    ? null
+                                    : (calendarOfClient?.write ?? null)
+                                }
+                                onCalendarSaved={onCalendarSaved}
+                                session={start.user?.method}
+                                onBack={onBack}
+                                account={
+                                  start.user
+                                    ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                                    : undefined
+                                }
+                                onSaved={onSyncSaved}
+                              />
+                            )
+                          : undefined
+                    }
+                    {...(initialSidebarOpen === undefined ? {} : { initialSidebarOpen })}
+                  />
+                </InvitationClientContext>
+              </CalendarClientContext>
+            </ContactsClientContext>
+          </FiltersClientContext>
         </MailSourceContext>
       );
       break;
   }
 
   return (
-    <ClientsContext value={clients}>
-      {screen}
-      {toast}
-      <NotAvailableDescription />
-      <InertTooltip />
-    </ClientsContext>
+    <BackContext value={back}>
+      <ClientsContext value={clients}>
+        {screen}
+        {toast}
+        <NotAvailableDescription />
+        <InertTooltip />
+      </ClientsContext>
+    </BackContext>
   );
 }

@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 
+import { useAccountMarks } from "../shell/accountMarks.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { ROLE_ICON } from "./folderIcons.ts";
 import { sameView, type Folder, type MailboxOverview, type MailboxView } from "./model.ts";
@@ -77,6 +78,8 @@ function Section({
 }
 
 export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
+  // Accounts that are not syncing (background-sync.html, view 3): a key or alert mark.
+  const marks = useAccountMarks();
   const inboxUnread = overview.folders
     .filter((f) => f.role === "inbox")
     .reduce((sum, f) => sum + f.unreadCount, 0);
@@ -124,11 +127,17 @@ export function FolderPane({ overview, view, onSelect }: FolderPaneProps) {
                 className="folder-heading"
                 aria-expanded={expanded}
                 aria-controls={listId}
-                aria-label={`${account.address}, ${SERVER_LABEL[account.serverKind]}`}
+                aria-label={`${account.address}, ${SERVER_LABEL[account.serverKind]}${marks.get(account.id) ? `. ${marks.get(account.id)?.text ?? ""}` : ""}`}
+                title={marks.get(account.id)?.text}
                 onClick={toggle}
               >
                 <span className={`acct-dot acct-${String(account.color)}`} />
                 <span className="acct-addr">{account.address}</span>
+                {marks.get(account.id) && (
+                  <span className="acct-mark" aria-hidden="true">
+                    <Icon name={marks.get(account.id)?.icon ?? "alert"} size="sm" />
+                  </span>
+                )}
                 <span className="server-badge">{SERVER_LABEL[account.serverKind]}</span>
               </button>
             )}

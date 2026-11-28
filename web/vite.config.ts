@@ -15,8 +15,9 @@ export default defineConfig({
       "/api": apiTarget,
     },
     // The web root, plus ../api for the contract test (src/api/contract.test.ts), which
-    // reads the server's api/openapi.json.
-    fs: { allow: [".", "../api"] },
+    // reads the server's api/openapi.json, and the engine's fold test vectors for
+    // src/contacts/names.test.ts.
+    fs: { allow: [".", "../api", "../crates/wemailit-core/src/contacts"] },
   },
   build: {
     outDir: "dist",

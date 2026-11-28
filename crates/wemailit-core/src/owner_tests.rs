@@ -12,8 +12,8 @@ use crate::error::{Error, ErrorCode, MailError};
 use crate::imap::fake::{FakeConfig, FakeServer, Hold, Spec};
 use crate::imap::session::Connector;
 use crate::model::{
-    Account, AccountId, ActionSelection, ConversationId, EmailAddress, FlagChange, FolderId,
-    FolderRole, MessageId, MoveTarget, Paging, SearchQuery, SentCopy,
+    Account, AccountId, ActionSelection, ConversationId, DavCollectionId, EmailAddress, FlagChange,
+    FolderId, FolderRole, MessageId, MoveTarget, Paging, SearchQuery, SentCopy,
 };
 use crate::net::{ConnectPolicy, Dialer, FixedDns, Resolver};
 use crate::owner::OwnerId;
@@ -110,6 +110,26 @@ struct Ids {
     cached: MessageId,
     /// A message whose body is not cached.
     message: MessageId,
+    /// A stored calendar.
+    dav_collection: DavCollectionId,
+    /// A stored address book.
+    address_book: DavCollectionId,
+    /// A stored contact (in `address_book`).
+    contact: crate::model::DavItemId,
+    /// A stored event (in `dav_collection`).
+    event: crate::model::CalendarEventId,
+    /// A copy under Recently Deleted.
+    deleted: i64,
+    /// A copy under Recently Deleted events.
+    deleted_event: i64,
+}
+
+/// Fields of a valid new contact.
+fn contact_fields() -> crate::contacts::edit::ContactFields {
+    crate::contacts::edit::ContactFields {
+        given: "Mallory".into(),
+        ..crate::contacts::edit::ContactFields::default()
+    }
 }
 
 /// Runs `op` through `handle` with `ids`, returning every outcome that must be
@@ -126,8 +146,20 @@ async fn attempt(
 ) -> Vec<Result<(), MailError>> {
     let key = || Some(IdempotencyKey::new("cross-owner-key").unwrap());
     match op {
-        // No id: covered by checking the listing below.
-        Operation::Accounts | Operation::AddAccount => Vec::new(),
+        // No id: covered by checking the listings below.
+        Operation::Accounts
+        | Operation::AddAccount
+        | Operation::AddressBooks
+        | Operation::Calendars
+        | Operation::CalendarEvents
+        | Operation::CompleteAddresses
+        | Operation::CheckSenders
+        | Operation::DeletedContacts
+        | Operation::DeletedCalendarEvents
+        | Operation::CalendarSettings
+        | Operation::SetCalendarSettings
+        | Operation::CalendarReminders
+        | Operation::ForgetRecent => Vec::new(),
         Operation::RemoveAccount => vec![handle.remove_account(ids.account).await],
         Operation::SetPassword => vec![
             handle
@@ -165,6 +197,14 @@ async fn attempt(
         Operation::SyncOutcomeOf => vec![handle.sync_outcome(ids.account).await.map(drop)],
         Operation::ListFolders => vec![handle.list_folders(ids.account).await.map(drop)],
         Operation::SyncAccount => vec![handle.sync_account(ids.account).await.map(drop)],
+        Operation::SyncAccountInBackground => vec![handle
+            .sync_account_in_background(ids.account)
+            .await
+            .map(drop)],
+        Operation::WatchInbox => vec![handle
+            .watch_inbox(ids.account, crate::watch::WatchControl::new(|_| {}).0)
+            .await
+            .map(drop)],
         Operation::SyncFolder => vec![handle.sync_folder(ids.folder).await.map(drop)],
         Operation::ListConversations => vec![handle
             .list_conversations(ids.folder, Paging::first(10))
@@ -219,6 +259,299 @@ async fn attempt(
             handle.render_html(ids.cached).await.map(drop),
             handle.render_html(ids.message).await.map(drop),
         ],
+        // Another owner's message: not found before anything is fetched.
+        Operation::LoadRemoteImages => vec![
+            handle.load_remote_images(ids.cached).await.map(drop),
+            handle.load_remote_images(ids.message).await.map(drop),
+        ],
+        Operation::RenderHtmlWithImages => vec![
+            handle.render_html_with_images(ids.cached).await.map(drop),
+            handle.render_html_with_images(ids.message).await.map(drop),
+        ],
+        // Another owner's account: not found before any connection.
+        Operation::ReadFilters => vec![handle.filters(ids.account).await.map(drop)],
+        Operation::SaveFilters => vec![handle
+            .save_filters(
+                ids.account,
+                crate::filters::FiltersSave {
+                    version: "none".into(),
+                    rules: Vec::new(),
+                },
+            )
+            .await
+            .map(drop)],
+        // Another owner's account: not found before any folder is looked at.
+        Operation::ApplyFilterRule => {
+            let rule = crate::sieve::Rule {
+                id: "r1".into(),
+                name: "Plan".into(),
+                enabled: true,
+                match_kind: crate::sieve::MatchKind::All,
+                conditions: vec![crate::sieve::Condition::Subject {
+                    op: crate::sieve::TextOp::Contains,
+                    value: "Plan".into(),
+                }],
+                actions: vec![crate::sieve::Action::MarkRead],
+                stop: false,
+            };
+            let mut out = Vec::new();
+            for mode in [
+                crate::filter_apply::ApplyMode::Count,
+                crate::filter_apply::ApplyMode::Apply,
+            ] {
+                out.push(
+                    handle
+                        .apply_filter_rule(ids.account, rule.clone(), mode)
+                        .await
+                        .map(drop),
+                );
+            }
+            out
+        }
+        Operation::SetFilterServer => vec![
+            handle
+                .set_filter_server(
+                    ids.account,
+                    Some(crate::config::FilterServer::new("sieve.example.org", 4190)),
+                )
+                .await
+                .map(drop),
+            handle.set_filter_server(ids.account, None).await.map(drop),
+        ],
+        Operation::DiscoverDav => vec![handle
+            .discover_dav(ids.account, crate::dav::DavKind::Calendar)
+            .await
+            .map(drop)],
+        Operation::DavCollections => vec![handle
+            .dav_collections(ids.account, crate::dav::DavKind::Calendar)
+            .await
+            .map(drop)],
+        Operation::SetDavCollectionShown => vec![handle
+            .set_dav_collection_shown(ids.dav_collection, false)
+            .await
+            .map(drop)],
+        Operation::SyncDavCollection => vec![handle
+            .sync_dav_collection(ids.dav_collection)
+            .await
+            .map(drop)],
+        Operation::DavItems => vec![handle
+            .dav_items(ids.dav_collection, Paging::first(10))
+            .await
+            .map(drop)],
+        Operation::SyncContacts => vec![handle
+            .sync_contacts(ids.account, Duration::from_millis(10))
+            .await
+            .map(drop)],
+        Operation::ContactsSyncOf => vec![handle.contacts_sync(ids.account).await.map(drop)],
+        Operation::SyncContactsInBackground => vec![handle
+            .sync_contacts_in_background(ids.account)
+            .await
+            .map(drop)],
+        Operation::Contacts => vec![
+            handle
+                .contacts(crate::contacts::ContactQuery {
+                    show: crate::contacts::ContactShow::All,
+                    account: Some(ids.account),
+                    book: None,
+                    text: String::new(),
+                    sort: crate::contacts::ContactSort::FirstName,
+                    offset: 0,
+                    limit: 10,
+                })
+                .await
+                .map(drop),
+            handle
+                .contacts(crate::contacts::ContactQuery {
+                    show: crate::contacts::ContactShow::All,
+                    account: None,
+                    book: Some(ids.address_book),
+                    text: String::new(),
+                    sort: crate::contacts::ContactSort::FirstName,
+                    offset: 0,
+                    limit: 10,
+                })
+                .await
+                .map(drop),
+        ],
+        Operation::Contact => vec![handle.contact(ids.contact).await.map(drop)],
+        Operation::ContactRecipients => {
+            vec![handle.contact_recipients(vec![ids.contact]).await.map(drop)]
+        }
+        // Writes: the id is checked before the fields, the book or a server.
+        Operation::CheckAddressBook => vec![handle.check_address_book(ids.address_book).await],
+        Operation::CheckContact => vec![handle.check_contact(ids.contact).await],
+        Operation::CreateContact => vec![
+            handle
+                .create_contact(ids.address_book, contact_fields())
+                .await
+                .map(drop),
+            // A calendar is not an address book.
+            handle
+                .create_contact(ids.dav_collection, contact_fields())
+                .await
+                .map(drop),
+        ],
+        Operation::UpdateContact => vec![handle
+            .update_contact(
+                ids.contact,
+                "\"any\"".to_owned(),
+                contact_fields(),
+                contact_fields(),
+            )
+            .await
+            .map(drop)],
+        Operation::DeleteContacts => {
+            vec![handle.delete_contacts(vec![ids.contact]).await.map(drop)]
+        }
+        Operation::CopyContact => vec![handle
+            .copy_contact(ids.contact, ids.address_book)
+            .await
+            .map(drop)],
+        Operation::RestoreContacts => {
+            vec![handle.restore_contacts(vec![ids.deleted]).await.map(drop)]
+        }
+        Operation::ExportContacts => vec![
+            handle
+                .export_contacts(crate::contacts::ExportTarget::Contacts(vec![ids.contact]))
+                .await
+                .map(drop),
+            handle
+                .export_contacts(crate::contacts::ExportTarget::Book(ids.address_book))
+                .await
+                .map(drop),
+        ],
+        Operation::SyncCalendars => vec![handle
+            .sync_calendars(ids.account, Duration::from_millis(10))
+            .await
+            .map(drop)],
+        Operation::CalendarSyncOf => vec![handle.calendar_sync(ids.account).await.map(drop)],
+        Operation::SyncCalendarsInBackground => vec![handle
+            .sync_calendars_in_background(ids.account)
+            .await
+            .map(drop)],
+        Operation::SetCalendarShown => vec![handle
+            .set_calendar_shown(ids.dav_collection, false)
+            .await
+            .map(drop)],
+        Operation::CalendarEvent => vec![handle.calendar_event(ids.event).await.map(drop)],
+        Operation::CheckCalendar => vec![handle.check_calendar(ids.dav_collection).await.map(drop)],
+        Operation::CheckCalendarEvent => {
+            vec![handle.check_calendar_event(ids.event).await.map(drop)]
+        }
+        Operation::CalendarEventEditor => vec![
+            handle
+                .calendar_event_editor(ids.event, None)
+                .await
+                .map(drop),
+            handle
+                .calendar_event_editor(ids.event, Some(0))
+                .await
+                .map(drop),
+        ],
+        Operation::CreateCalendarEvent => vec![
+            handle
+                .create_calendar_event(
+                    ids.dav_collection,
+                    event_fields(),
+                    crate::calendar::meeting::SendGate::unlimited(),
+                )
+                .await
+                .map(drop),
+            // An address book is not a calendar.
+            handle
+                .create_calendar_event(
+                    ids.address_book,
+                    event_fields(),
+                    crate::calendar::meeting::SendGate::unlimited(),
+                )
+                .await
+                .map(drop),
+        ],
+        Operation::UpdateCalendarEvent => vec![handle
+            .update_calendar_event(
+                ids.event,
+                None,
+                "\"any\"".to_owned(),
+                event_fields(),
+                event_fields(),
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
+            .await
+            .map(drop)],
+        Operation::DeleteCalendarEvent => vec![
+            handle
+                .delete_calendar_event(
+                    ids.event,
+                    None,
+                    true,
+                    "\"any\"".to_owned(),
+                    true,
+                    crate::calendar::meeting::SendGate::unlimited(),
+                )
+                .await
+                .map(drop),
+            handle
+                .delete_calendar_event(
+                    ids.event,
+                    Some(0),
+                    false,
+                    "\"any\"".to_owned(),
+                    true,
+                    crate::calendar::meeting::SendGate::unlimited(),
+                )
+                .await
+                .map(drop),
+        ],
+        Operation::AnswerCalendarEvent => vec![handle
+            .answer_calendar_event(
+                ids.event,
+                crate::calendar::PartStat::Accepted,
+                "\"any\"".to_owned(),
+                true,
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
+            .await
+            .map(drop)],
+        Operation::MessageInvitation => {
+            vec![handle.message_invitation(ids.message, None).await.map(drop)]
+        }
+        Operation::AnswerInvitation => vec![handle
+            .answer_invitation(
+                ids.message,
+                crate::calendar::meeting::InvitationAnswer {
+                    answer: crate::calendar::PartStat::Accepted,
+                    send_reply: true,
+                    comment: String::new(),
+                    calendar: Some(ids.dav_collection),
+                    revision: None,
+                },
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
+            .await
+            .map(drop)],
+        Operation::UpdateFromInvitation => vec![handle
+            .update_from_invitation(ids.message, "\"any\"".to_owned(), true)
+            .await
+            .map(drop)],
+        Operation::RemoveFromInvitation => vec![handle
+            .remove_from_invitation(ids.message, "\"any\"".to_owned(), true)
+            .await
+            .map(drop)],
+        Operation::RestoreCalendarEvents => vec![handle
+            .restore_calendar_events(
+                vec![ids.deleted_event],
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
+            .await
+            .map(drop)],
+        Operation::SetReminderState => vec![handle
+            .set_reminder_state(
+                ids.event,
+                0,
+                crate::calendar::write::ReminderAction::Dismiss,
+            )
+            .await
+            .map(drop)],
         Operation::SendMessage => vec![
             handle
                 .send_message(ids.account, draft(None), None)
@@ -237,7 +570,142 @@ async fn attempt(
                 .send_message(own, draft(Some(DraftLink::Forward(ids.cached))), key())
                 .await
                 .map(drop),
+            // A send that continues another owner's message as its draft.
+            handle
+                .send_message(
+                    own,
+                    Draft {
+                        saved_copy: Some(ids.message),
+                        ..draft(None)
+                    },
+                    None,
+                )
+                .await
+                .map(drop),
+            handle
+                .send_message(
+                    own,
+                    Draft {
+                        saved_copy: Some(ids.cached),
+                        kept_attachments: vec![0],
+                        ..draft(None)
+                    },
+                    None,
+                )
+                .await
+                .map(drop),
         ],
+        Operation::DraftsFolderOf => vec![handle.drafts_folder(ids.account).await.map(drop)],
+        Operation::SetDraftsFolder => vec![
+            handle
+                .set_drafts_folder(ids.account, crate::DraftsFolderChoice::Create)
+                .await
+                .map(drop),
+            handle
+                .set_drafts_folder(ids.account, crate::DraftsFolderChoice::Choose(ids.folder))
+                .await
+                .map(drop),
+            // The caller's own account with another owner's folder.
+            handle
+                .set_drafts_folder(own, crate::DraftsFolderChoice::Choose(ids.folder))
+                .await
+                .map(drop),
+        ],
+        Operation::SaveDraft => vec![
+            handle
+                .save_draft(ids.account, None, draft(None), false)
+                .await
+                .map(drop),
+            // From the caller's own account: another owner's message as the
+            // saved copy (with its files kept), as the original of a reply or
+            // of a forward's files.
+            handle
+                .save_draft(
+                    own,
+                    None,
+                    Draft {
+                        saved_copy: Some(ids.cached),
+                        kept_attachments: vec![0],
+                        ..draft(None)
+                    },
+                    true,
+                )
+                .await
+                .map(drop),
+            handle
+                .save_draft(
+                    own,
+                    None,
+                    Draft {
+                        saved_copy: Some(ids.message),
+                        kept_attachments: vec![0],
+                        ..draft(None)
+                    },
+                    false,
+                )
+                .await
+                .map(drop),
+            // Another owner's message as the saved copy, no files kept: like
+            // a copy that is gone, it is no predecessor. Nothing of it is
+            // touched; the draft is saved in the caller's own Drafts folder
+            // with the note a missing one gets (or refused like one).
+            handle
+                .save_draft(
+                    own,
+                    None,
+                    Draft {
+                        saved_copy: Some(ids.message),
+                        ..draft(None)
+                    },
+                    false,
+                )
+                .await
+                .and_then(|saved| {
+                    if saved.note == Some(crate::DraftNote::RemovedElsewhere)
+                        && saved.old_copy == crate::OldCopy::None
+                    {
+                        Err(MailError::new(
+                            ErrorCode::NotFound,
+                            "treated as a missing saved copy",
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(|e| {
+                    if e.code == ErrorCode::NotFound {
+                        e
+                    } else {
+                        // No Drafts folder, or no server: the same for a
+                        // foreign and a missing id.
+                        MailError::new(ErrorCode::NotFound, "treated as a missing saved copy")
+                    }
+                }),
+            handle
+                .save_draft(own, None, draft(Some(DraftLink::Reply(ids.message))), false)
+                .await
+                .map(drop),
+            handle
+                .save_draft(
+                    own,
+                    None,
+                    Draft {
+                        forward_attachments: vec![0],
+                        ..draft(Some(DraftLink::Forward(ids.cached)))
+                    },
+                    false,
+                )
+                .await
+                .map(drop),
+        ],
+        Operation::OpenDraft => vec![
+            handle.open_draft(ids.message).await.map(drop),
+            handle.open_draft(ids.cached).await.map(drop),
+        ],
+        Operation::SendKeyRecorded => vec![handle
+            .send_key_recorded(ids.account, IdempotencyKey::new("probe-1").unwrap())
+            .await
+            .map(drop)],
         Operation::SetFlags => {
             let mut out = Vec::new();
             for selection in selections(handle, own, ids).await {
@@ -301,6 +769,250 @@ async fn attempt(
             .await
             .map(drop)],
     }
+}
+
+/// Stores one calendar for `account` of `owner` (as a discovery on the
+/// fakes' host would), returning its id.
+/// An event of Alice's that nobody else may see (in [`seed_calendar`]).
+const SECRET_EVENT: &[u8] = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:secret\r\nDTSTART:20250106T100000Z\r\nDTEND:20250106T110000Z\r\nSUMMARY:Secret Board Meeting\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+/// Stores one calendar for `account` of `owner` with one event (the Secret
+/// Board Meeting, 6 January 2025 10:00 UTC), returning their ids.
+async fn seed_calendar_event(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+) -> (DavCollectionId, crate::model::CalendarEventId) {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let found = crate::dav::discover::FoundCollection::for_tests(
+                "/dav/cal/home/",
+                "/dav/cal/home/work/",
+            );
+            let calendar = s
+                .replace_dav_collections(
+                    &owner,
+                    account,
+                    crate::dav::DavKind::Calendar,
+                    "127.0.0.1",
+                    &[found],
+                )?
+                .unwrap()[0]
+                .id;
+            let limits = EngineLimits::default();
+            let caps = crate::store::DavCaps::new(
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_account,
+                    bytes: limits.max_dav_bytes_per_account,
+                },
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_owner,
+                    bytes: limits.max_dav_bytes_per_owner,
+                },
+            );
+            s.store_dav_items(
+                &owner,
+                account,
+                calendar,
+                "127.0.0.1",
+                &[crate::store::NewItem {
+                    href: "/dav/cal/home/work/secret.ics",
+                    key: "/dav/cal/home/work/secret.ics",
+                    etag: None,
+                    raw: SECRET_EVENT,
+                    index: &crate::store::ItemIndex::of(
+                        crate::dav::DavKind::Calendar,
+                        SECRET_EVENT,
+                    ),
+                }],
+                caps,
+            )?;
+            let visible = [crate::store::Visible {
+                account,
+                host: "127.0.0.1".to_owned(),
+            }];
+            let event = s
+                .calendar_range(&owner, &visible, i64::MIN / 2, i64::MAX / 2, 10, 1 << 20)?
+                .rows[0]
+                .id;
+            Ok((calendar, event))
+        })
+        .await
+        .unwrap()
+}
+
+const CAROL_CARD: &[u8] =
+    b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Carol Secret\r\nEMAIL:carol@example.net\r\nEND:VCARD\r\n";
+
+/// Stores one address book for `account` of `owner` with one contact
+/// (Carol, carol@example.net), returning their ids.
+async fn seed_contact(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+) -> (DavCollectionId, crate::model::DavItemId) {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let found = crate::dav::discover::FoundCollection::for_tests(
+                "/dav/card/home/",
+                "/dav/card/home/personal/",
+            );
+            let book = s
+                .replace_dav_collections(
+                    &owner,
+                    account,
+                    crate::dav::DavKind::Contacts,
+                    "127.0.0.1",
+                    &[found],
+                )?
+                .unwrap()[0]
+                .id;
+            let limits = EngineLimits::default();
+            let caps = crate::store::DavCaps::new(
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_account,
+                    bytes: limits.max_dav_bytes_per_account,
+                },
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_owner,
+                    bytes: limits.max_dav_bytes_per_owner,
+                },
+            );
+            s.store_dav_items(
+                &owner,
+                account,
+                book,
+                "127.0.0.1",
+                &[crate::store::NewItem {
+                    href: "/dav/card/home/personal/carol.vcf",
+                    key: "/dav/card/home/personal/carol.vcf",
+                    etag: None,
+                    raw: CAROL_CARD,
+                    index: &crate::store::ItemIndex::of(crate::dav::DavKind::Contacts, CAROL_CARD),
+                }],
+                caps,
+            )?;
+            let item = s.dav_items(&owner, book, Paging::first(1))?[0].id;
+            Ok((book, item))
+        })
+        .await
+        .unwrap()
+}
+
+const DAN_CARD: &[u8] =
+    b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Dan Deleted\r\nEMAIL:dan@example.net\r\nEND:VCARD\r\n";
+
+/// Stores Dan in `book` of `account` of `owner` and moves him to Recently
+/// Deleted (as a delete on the server would), returning the copy's id.
+/// A copy of `event` under Recently Deleted events of `owner`.
+async fn seed_deleted_event(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+    event: crate::model::CalendarEventId,
+) -> i64 {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let visible = [crate::store::Visible {
+                account,
+                host: "127.0.0.1".to_owned(),
+            }];
+            let e = s
+                .writable_calendar_event(&owner, &visible, event)?
+                .expect("the seeded event");
+            let facts = crate::store::DeletedEventFacts {
+                summary: "Secret".to_owned(),
+                start: 0,
+                all_day: false,
+                start_date: None,
+            };
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+            match s.keep_deleted_event(&owner, &e, &facts, now)? {
+                crate::store::KeptCopy::Kept(id) => Ok(id),
+                other => panic!("not kept: {other:?}"),
+            }
+        })
+        .await
+        .unwrap()
+}
+
+/// Fields of a valid new event.
+fn event_fields() -> crate::calendar::edit::EventFields {
+    crate::calendar::edit::EventFields {
+        summary: "Planning".to_owned(),
+        start_date: "2026-11-25".to_owned(),
+        start_time: "10:00".to_owned(),
+        end_date: "2026-11-25".to_owned(),
+        end_time: "11:00".to_owned(),
+        start_zone: Some("Europe/Berlin".to_owned()),
+        end_zone: Some("Europe/Berlin".to_owned()),
+        ..crate::calendar::edit::EventFields::default()
+    }
+}
+
+async fn seed_deleted(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+    book: DavCollectionId,
+) -> i64 {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let limits = EngineLimits::default();
+            let caps = crate::store::DavCaps::new(
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_account,
+                    bytes: limits.max_dav_bytes_per_account,
+                },
+                crate::store::Cap {
+                    items: limits.max_dav_items_per_owner,
+                    bytes: limits.max_dav_bytes_per_owner,
+                },
+            );
+            s.store_dav_items(
+                &owner,
+                account,
+                book,
+                "127.0.0.1",
+                &[crate::store::NewItem {
+                    href: "/dav/card/home/personal/dan.vcf",
+                    key: "/dav/card/home/personal/dan.vcf",
+                    etag: Some("\"dan-1\""),
+                    raw: DAN_CARD,
+                    index: &crate::store::ItemIndex::of(crate::dav::DavKind::Contacts, DAN_CARD),
+                }],
+                caps,
+            )?;
+            let visible = [crate::store::Visible {
+                account,
+                host: "127.0.0.1".to_owned(),
+            }];
+            let dan = s
+                .dav_items(&owner, book, Paging::first(10))?
+                .into_iter()
+                .find(|i| i.href.ends_with("dan.vcf"))
+                .unwrap()
+                .id;
+            let writable = s.writable_contact(&owner, &visible, dan)?.unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let now = i64::try_from(now).unwrap();
+            Ok(s.move_to_deleted(&owner, &writable, now)?.unwrap())
+        })
+        .await
+        .unwrap()
 }
 
 fn read() -> FlagChange {
@@ -394,12 +1106,22 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     };
     // One body is cached.
     alice.handle.fetch_body(messages[0]).await.unwrap();
+    let (address_book, contact) = seed_contact(&engine, &alice_id(), alice.account.id).await;
+    let (calendar, event) = seed_calendar_event(&engine, &alice_id(), alice.account.id).await;
+    let deleted = seed_deleted(&engine, &alice_id(), alice.account.id, address_book).await;
+    let deleted_event = seed_deleted_event(&engine, &alice_id(), alice.account.id, event).await;
     let foreign = Ids {
+        deleted,
+        deleted_event,
         account: alice.account.id,
         folder: inbox.id,
         conversation,
         cached: messages[0],
         message: messages[1],
+        dav_collection: calendar,
+        address_book,
+        contact,
+        event,
     };
     let missing = Ids {
         account: AccountId(9_000),
@@ -407,6 +1129,12 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         conversation: ConversationId(9_000),
         cached: MessageId(9_000),
         message: MessageId(9_001),
+        dav_collection: DavCollectionId(9_000),
+        address_book: DavCollectionId(9_001),
+        contact: crate::model::DavItemId(9_000),
+        event: crate::model::CalendarEventId(9_000),
+        deleted: 9_000,
+        deleted_event: 9_000,
     };
 
     let snapshot = |u: &User| {
@@ -459,6 +1187,92 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     assert_eq!(
         found(bob.handle.search(SearchQuery::new("a1")).await.unwrap()),
         0
+    );
+
+    // Nothing of Alice's contacts reaches Bob: no book, no completion, no
+    // saved name, no search hit; and Alice sees her own.
+    let bob_books = bob.handle.address_books().await.unwrap();
+    assert!(
+        bob_books.iter().all(|a| a.books.is_empty()),
+        "{bob_books:?}"
+    );
+    let all = |text: &str| crate::contacts::ContactQuery {
+        show: crate::contacts::ContactShow::All,
+        account: None,
+        book: None,
+        text: text.to_owned(),
+        sort: crate::contacts::ContactSort::FirstName,
+        offset: 0,
+        limit: 10,
+    };
+    assert_eq!(bob.handle.contacts(all("")).await.unwrap().total, 0);
+    assert_eq!(alice.handle.contacts(all("carol")).await.unwrap().total, 1);
+    let completion = bob
+        .handle
+        .complete_addresses("carol".to_owned(), 5)
+        .await
+        .unwrap();
+    assert!(completion.contacts.is_empty() && completion.recent.is_empty());
+    let senders = bob
+        .handle
+        .check_senders(vec![crate::contacts::SenderQuery {
+            address: "carol@example.net".to_owned(),
+            name: Some("Carol Secret".to_owned()),
+        }])
+        .await
+        .unwrap();
+    assert!(senders[0].saved.is_none() && senders[0].name_clash.is_none());
+    assert_eq!(bob.handle.forget_recent(None).await.unwrap(), 0);
+    // Recently Deleted: Dan is Alice's alone, and still hers after Bob's tries.
+    assert_eq!(
+        bob.handle.deleted_contacts().await.unwrap(),
+        Vec::<crate::contacts::DeletedContact>::new()
+    );
+    let alice_deleted = alice.handle.deleted_contacts().await.unwrap();
+    assert_eq!(alice_deleted.len(), 1);
+    assert_eq!(alice_deleted[0].id, deleted);
+    // Carol is still Alice's.
+    alice.handle.contact(contact).await.unwrap();
+
+    // Nothing of Alice's calendars reaches Bob: no calendar, no event in any
+    // range; and Alice sees her own.
+    let bob_calendars = bob.handle.calendars().await.unwrap();
+    assert!(
+        bob_calendars
+            .accounts
+            .iter()
+            .all(|a| a.calendars.is_empty()),
+        "{bob_calendars:?}"
+    );
+    let range = |time_zone: &str| crate::calendar::EventQuery {
+        from: 1_735_689_600, // 2025-01-01
+        to: 1_735_689_600 + 31 * 86_400,
+        time_zone: time_zone.to_owned(),
+        show_declined: false,
+    };
+    assert_eq!(
+        bob.handle
+            .calendar_events(range("UTC"))
+            .await
+            .unwrap()
+            .occurrences
+            .len(),
+        0
+    );
+    let alice_range = alice.handle.calendar_events(range("UTC")).await.unwrap();
+    assert_eq!(alice_range.occurrences.len(), 1);
+    assert_eq!(alice_range.occurrences[0].summary, "Secret Board Meeting");
+    let alice_senders = alice
+        .handle
+        .check_senders(vec![crate::contacts::SenderQuery {
+            address: "CAROL@example.net".to_owned(),
+            name: None,
+        }])
+        .await
+        .unwrap();
+    assert_eq!(
+        alice_senders[0].saved.as_ref().map(|s| s.contact),
+        Some(contact)
     );
 
     // Nothing of Alice's was touched: data, secrets, servers, locks.
@@ -517,6 +1331,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
 /// other servers — not even cached bodies — exactly as if they did not exist, and
 /// cannot add an account at another server.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
 async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
     let engine = engine(EngineLimits::default());
     // Two accounts of the same owner, at different IMAP servers.
@@ -548,12 +1363,22 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         messages.extend(conversation.messages.iter().map(|m| m.id));
     }
     other.handle.fetch_body(messages[0]).await.unwrap();
+    let (address_book, contact) = seed_contact(&engine, &alice_id(), other.account.id).await;
+    let (calendar, event) = seed_calendar_event(&engine, &alice_id(), other.account.id).await;
+    let deleted = seed_deleted(&engine, &alice_id(), other.account.id, address_book).await;
+    let deleted_event = seed_deleted_event(&engine, &alice_id(), other.account.id, event).await;
     let hidden = Ids {
+        deleted,
+        deleted_event,
         account: other.account.id,
         folder: inbox.id,
         conversation: page.items[0].id,
         cached: messages[0],
         message: messages[1],
+        dav_collection: calendar,
+        address_book,
+        contact,
+        event,
     };
     let missing = Ids {
         account: AccountId(9_000),
@@ -561,6 +1386,12 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         conversation: ConversationId(9_000),
         cached: MessageId(9_000),
         message: MessageId(9_001),
+        dav_collection: DavCollectionId(9_000),
+        address_book: DavCollectionId(9_001),
+        contact: crate::model::DavItemId(9_000),
+        event: crate::model::CalendarEventId(9_000),
+        deleted: 9_000,
+        deleted_event: 9_000,
     };
 
     let restricted = engine
@@ -577,6 +1408,11 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         }
     }
     assert_eq!(other.imap.with(|s| s.logins), logins, "hidden server used");
+    // Recently Deleted skips the hidden account's copies.
+    assert_eq!(
+        restricted.deleted_contacts().await.unwrap(),
+        Vec::<crate::contacts::DeletedContact>::new()
+    );
     // Searching everything skips the hidden account's mail.
     assert_eq!(
         restricted

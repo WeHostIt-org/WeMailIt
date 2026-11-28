@@ -123,6 +123,29 @@ pub enum ErrorCode {
     /// Two-step verification cannot be turned off: the policy requires it for
     /// this person (403).
     TwoStepRequired,
+    /// This sign-in (Mailbox Login) opens only some of the person's mail
+    /// accounts, so it cannot change what applies to all of them, such as how
+    /// often their mail syncs by itself (403). Sign in with the WeMailIt
+    /// password, or with Mailbox Login of an account at the same mail server
+    /// as all the others.
+    PartialMailAccess,
+    /// Filters: the mail server's filter service (ManageSieve) failed: it
+    /// could not be reached securely (a certificate, the connection policy),
+    /// refused a request, answered something unusable (502), or did not answer
+    /// in time (504). `message` says which in WeMailIt's words, never the
+    /// server's. Nothing was saved. A server without a filter service, and one
+    /// that refuses the sign-in for filters, are not errors (see the filters
+    /// `status`).
+    FilterServiceFailed,
+    /// Drafts: the account has no Drafts folder (none marked `\Drafts`, none
+    /// named "Drafts", none chosen), so nothing was saved (409). Ask the person
+    /// once: Create Drafts Folder or Choose A Folder (`POST
+    /// /mail/accounts/{accountId}/drafts-folder`). WeMailIt never makes one
+    /// without being asked.
+    DraftsFolderMissing,
+    /// Drafts: the mail server refused to store the draft because the mailbox
+    /// is full (507). Nothing was saved there; keep the text on the device.
+    MailboxFull,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }

@@ -16,9 +16,23 @@
 //! lookup under the account's lock; they are never reached with a caller's id.
 
 mod actions;
+mod calendar;
+mod calendar_write;
+mod contacts;
+mod dav;
+mod drafts;
 mod migrations;
 
 pub(crate) use actions::{ActionTarget, Moved};
+pub(crate) use calendar::{RangeRow, RangeRows};
+pub(crate) use calendar_write::{
+    DeletedEventFacts, ReminderState, WritableCalendar, WritableEvent,
+};
+pub(crate) use contacts::{DeletedCopy, ExportText, KeptCopy, Visible, WritableContact};
+#[cfg(test)]
+pub(crate) use dav::ItemsStored;
+pub(crate) use dav::{Cap, DavCaps, ItemIndex, NewItem, StoredCollection, SyncEnd, SyncState};
+pub(crate) use drafts::{CopyState, DraftCopy, NewDraftCopy};
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -43,6 +57,11 @@ use crate::thread::{normalize_subject, ThreadScope};
 /// SQL for the [`ThreadScope`] of the folder aliased `f` (see
 /// [`ThreadScope::sql_value`]).
 const FOLDER_SCOPE_SQL: &str = "(CASE f.role WHEN 'junk' THEN 1 WHEN 'trash' THEN 2 ELSE 0 END)";
+
+/// SQL: whether the message aliased `m` has the `$Forwarded` keyword (keywords
+/// compare without case; `keywords_json` is a JSON array of strings).
+const FORWARDED_SQL: &str = "EXISTS (SELECT 1 FROM json_each(m.keywords_json) \
+     WHERE lower(json_each.value) = '$forwarded')";
 
 /// Messages read per conversation to collect list-view participants.
 const PARTICIPANT_ROWS: i64 = 50;
@@ -92,6 +111,8 @@ pub(crate) struct NewMessage {
     pub size: u32,
     pub has_attachments: bool,
     pub snippet: Option<String>,
+    /// Holds a calendar part (from `BODYSTRUCTURE`); `None`: not known.
+    pub has_invitation: Option<bool>,
 }
 
 /// What a folder's message lookup needs to fetch a body from the server. Also the
@@ -212,7 +233,7 @@ const MESSAGE_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.conversation_i
      m.seen, m.answered, m.flagged, m.deleted, m.draft, m.keywords_json, \
      COALESCE(m.date, m.internal_date), m.subject, m.from_json, m.to_json, m.cc_json, \
      m.message_id_header, m.in_reply_to_json, m.references_json, m.size, \
-     m.has_attachments, m.snippet";
+     m.has_attachments, m.snippet, m.has_invitation";
 
 fn now() -> i64 {
     SystemTime::now()
@@ -308,6 +329,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
         size: u32_col(row, 19)?,
         has_attachments: row.get(20)?,
         snippet: row.get(21)?,
+        has_invitation: row.get(22)?,
     })
 }
 
@@ -375,6 +397,40 @@ impl Store {
         result
     }
 
+    /// Rolls back a transaction a panic left open (the engine calls it when
+    /// it takes the writer back after a panic), and clears the deadline and
+    /// the interrupt flag.
+    pub(crate) fn roll_back_open_transaction(&mut self) {
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        self.deadline.store(0, Ordering::Relaxed);
+        *self
+            .interrupt
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+
+    /// Opens a transaction and leaves it open, as an operation that panics
+    /// mid-way would (tests).
+    #[cfg(test)]
+    pub(crate) fn begin_and_leave_open_for_tests(&mut self) -> Result<()> {
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE; CREATE TABLE half_done (x INTEGER);")?;
+        Ok(())
+    }
+
+    /// Whether no transaction is open, and whether `half_done` exists (tests).
+    #[cfg(test)]
+    pub(crate) fn idle_and_half_done_for_tests(&self) -> Result<(bool, bool)> {
+        let exists: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'half_done'",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((self.conn.is_autocommit(), exists > 0))
+    }
+
     /// Opens a private in-memory database.
     pub fn open_in_memory() -> Result<Self> {
         Self::init(Connection::open_in_memory()?)
@@ -390,11 +446,20 @@ impl Store {
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         migrations::migrate(&mut conn)?;
         let (deadline, interrupt) = watch_deadline(&mut conn)?;
-        Ok(Self {
+        let mut store = Self {
             conn,
             deadline,
             interrupt,
-        })
+        };
+        // A failure leaves the request in place for the next open; the old
+        // index still answers meanwhile.
+        if let Err(err) = store.reindex_contacts(contacts::REINDEX_TIME) {
+            tracing::warn!(error = %err, "indexing the stored contacts again failed");
+        }
+        if let Err(err) = store.reindex_calendar(calendar::REINDEX_TIME) {
+            tracing::warn!(error = %err, "indexing the stored events again failed");
+        }
+        Ok(store)
     }
 
     /// The database's random identifier (see `migrations::ensure_store_id`).
@@ -553,9 +618,17 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM conversations WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM send_keys WHERE account_id = ?1", [id.0])?;
+        dav::delete_account_dav(&tx, id)?;
         let n = tx.execute(
             "DELETE FROM accounts WHERE id = ?1 AND owner = ?2",
             params![id.0, owner.as_str()],
+        )?;
+        // The owner's last account gone: "asked for calendars once" goes
+        // too, so a later account is not searched without a new request.
+        tx.execute(
+            "DELETE FROM dav_consent WHERE owner = ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM accounts WHERE owner = ?1)",
+            [owner.as_str()],
         )?;
         tx.commit()?;
         Ok(n > 0)
@@ -616,12 +689,31 @@ impl Store {
             return Err(crate::imap::session::too_many_folders());
         }
         let tx = self.conn.transaction()?;
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT config_json FROM accounts WHERE id = ?1 AND owner = ?2",
+                params![id.0, owner.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(old) = old else {
+            return Ok(false);
+        };
         let n = tx.execute(
             "UPDATE accounts SET config_json = ?3 WHERE id = ?1 AND owner = ?2",
             params![id.0, owner.as_str(), to_json(config)?],
         )?;
         if n == 0 {
             return Ok(false);
+        }
+        // Calendars and address books live on the mail host: pointing the
+        // account at another host drops them (an unreadable old config too),
+        // so nothing found on the old host is ever asked of the new one.
+        let old_host = from_json::<AccountConfig>(&old)
+            .ok()
+            .map(|c| crate::dav::host_key(&c.imap.host));
+        if old_host.as_deref() != Some(crate::dav::host_key(&config.imap.host).as_str()) {
+            dav::delete_account_dav(&tx, id)?;
         }
         if let Some(folders) = fresh_folders {
             tx.execute("DELETE FROM message_bodies WHERE account_id = ?1", [id.0])?;
@@ -711,6 +803,29 @@ impl Store {
         };
         tx.commit()?;
         Ok(state)
+    }
+
+    /// Whether `key` of `account` is recorded (sent, pending or with an unknown
+    /// outcome) and younger than `retention_secs`: a send with it would answer
+    /// from the record ([`Self::send_key_begin`]) and never send. Changes
+    /// nothing.
+    pub fn send_key_known(
+        &self,
+        account: AccountId,
+        key: &str,
+        retention_secs: i64,
+    ) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .prepare_cached(
+                "SELECT 1 FROM send_keys WHERE account_id = ?1 AND key = ?2 AND created_at >= ?3",
+            )?
+            .query_row(
+                params![account.0, key, now().saturating_sub(retention_secs)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
     }
 
     /// Records the outcome of a send with `key`: `Some(report)` sent, `None` the
@@ -957,9 +1072,9 @@ impl Store {
                 "INSERT INTO messages (account_id, folder_id, conversation_id, uid, modseq, \
                    seen, answered, flagged, deleted, draft, keywords_json, date, internal_date, \
                    subject, from_json, to_json, cc_json, message_id_header, in_reply_to_json, \
-                   references_json, size, has_attachments, snippet) \
+                   references_json, size, has_attachments, snippet, has_invitation) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                   ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+                   ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
                 params![
                     account.0,
                     folder.0,
@@ -984,6 +1099,7 @@ impl Store {
                     m.size,
                     m.has_attachments,
                     m.snippet,
+                    m.has_invitation,
                 ],
             )?;
             let message_id = tx.last_insert_rowid();
@@ -1087,6 +1203,56 @@ impl Store {
             .prepare_cached(&sql)?
             .query_row(params![id.0, owner.as_str()], message_from_row)
             .optional()?)
+    }
+
+    /// How many messages `folder` of `owner` holds, and what Apply To Mail
+    /// Already Here checks of its newest `limit` (by date, then id): only the
+    /// columns a rule can test. Nothing for another owner's folder.
+    pub(crate) fn apply_candidates(
+        &self,
+        owner: &OwnerId,
+        folder: FolderId,
+        limit: u32,
+    ) -> Result<(u32, Vec<crate::filter_apply::Candidate>)> {
+        let total: i64 = self
+            .conn
+            .prepare_cached(
+                "SELECT COUNT(*) FROM messages m JOIN accounts a ON a.id = m.account_id \
+                 WHERE m.folder_id = ?1 AND a.owner = ?2",
+            )?
+            .query_row(params![folder.0, owner.as_str()], |r| r.get(0))?;
+        let addresses = |json: String| -> rusqlite::Result<Vec<String>> {
+            Ok(from_json::<Vec<EmailAddress>>(&json)?
+                .into_iter()
+                .map(|a| a.address)
+                .collect())
+        };
+        let rows = self
+            .conn
+            .prepare_cached(
+                "SELECT m.id, m.seen, m.flagged, m.deleted, m.subject, m.from_json, \
+                 m.to_json, m.cc_json, m.size, m.has_attachments \
+                 FROM messages m JOIN accounts a ON a.id = m.account_id \
+                 WHERE m.folder_id = ?1 AND a.owner = ?2 \
+                 ORDER BY COALESCE(m.date, m.internal_date) DESC, m.id DESC LIMIT ?3",
+            )?
+            .query_map(params![folder.0, owner.as_str(), i64::from(limit)], |r| {
+                let mut to_cc = addresses(r.get(6)?)?;
+                to_cc.extend(addresses(r.get(7)?)?);
+                Ok(crate::filter_apply::Candidate {
+                    id: MessageId(r.get(0)?),
+                    seen: r.get(1)?,
+                    flagged: r.get(2)?,
+                    deleted: r.get(3)?,
+                    subject: r.get(4)?,
+                    from: addresses(r.get(5)?)?,
+                    to_cc,
+                    size: u32_col(r, 8)?,
+                    has_attachments: r.get(9)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((u32::try_from(total).unwrap_or(u32::MAX), rows))
     }
 
     /// Where the message `id` of `owner` lives on the server.
@@ -1255,11 +1421,26 @@ impl Store {
     /// Trash never contribute to the listing of another folder, and vice versa.
     ///
     /// `None` if the folder does not exist or belongs to another owner.
+    #[cfg(test)]
     pub fn conversations_in_folder(
         &self,
         owner: &OwnerId,
         folder: FolderId,
         paging: Paging,
+    ) -> Result<Option<ConversationPage>> {
+        self.conversations_listing(owner, folder, paging, false)
+    }
+
+    /// [`Self::conversations_in_folder`]; with `drafts` (the folder is the
+    /// account's Drafts folder, as the engine resolves it) one row per draft
+    /// message instead, each naming its draft ([`ConversationSummary::draft`],
+    /// see [`Self::drafts_listing`]).
+    pub fn conversations_listing(
+        &self,
+        owner: &OwnerId,
+        folder: FolderId,
+        paging: Paging,
+        drafts: bool,
     ) -> Result<Option<ConversationPage>> {
         let paging = Paging {
             offset: paging.offset,
@@ -1276,6 +1457,9 @@ impl Store {
         else {
             return Ok(None);
         };
+        if drafts {
+            return self.drafts_listing(folder, paging).map(Some);
+        }
         let scope = ThreadScope::of(role.as_deref().and_then(FolderRole::parse)).sql_value();
         let total: i64 = self.conn.query_row(
             "SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE folder_id = ?1",
@@ -1284,7 +1468,8 @@ impl Store {
         )?;
         let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT m.conversation_id, COUNT(*), SUM(m.seen = 0), MAX(m.flagged), \
-               MAX(m.has_attachments), MAX(COALESCE(m.date, m.internal_date)) AS latest \
+               MAX(m.has_attachments), MAX(COALESCE(m.date, m.internal_date)) AS latest, \
+               MAX(m.answered), MAX({FORWARDED_SQL}) \
              FROM messages m JOIN folders f ON f.id = m.folder_id \
              WHERE m.conversation_id IN \
                (SELECT conversation_id FROM messages WHERE folder_id = ?1) \
@@ -1301,12 +1486,15 @@ impl Store {
                 r.get::<_, bool>(3)?,
                 r.get::<_, bool>(4)?,
                 r.get::<_, Option<i64>>(5)?,
+                (r.get::<_, bool>(6)?, r.get::<_, bool>(7)?),
             ))
         })?;
         let rows: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
-        for (id, message_count, unread_count, flagged, has_attachments, latest_date) in rows {
+        for (id, message_count, unread_count, flagged, has_attachments, latest_date, marks) in rows
+        {
             let (subject, snippet, participants) = self.summary_parts(id, scope)?;
+            let (answered, forwarded) = marks;
             items.push(ConversationSummary {
                 id,
                 subject,
@@ -1314,9 +1502,12 @@ impl Store {
                 message_count,
                 unread_count,
                 flagged,
+                answered,
+                forwarded,
                 has_attachments,
                 latest_date,
                 snippet,
+                draft: None,
             });
         }
         Ok(Some(ConversationPage {
@@ -1432,11 +1623,12 @@ impl Store {
 
     /// A conversation as a folder listing shows it, over folders of `scope`.
     fn conversation_summary(&self, id: ConversationId, scope: i64) -> Result<ConversationSummary> {
-        let (message_count, unread_count, flagged, has_attachments, latest_date) = self
+        let (message_count, unread_count, flagged, has_attachments, latest_date, marks) = self
             .conn
             .prepare_cached(&format!(
                 "SELECT COUNT(*), COALESCE(SUM(m.seen = 0), 0), COALESCE(MAX(m.flagged), 0), \
-                   COALESCE(MAX(m.has_attachments), 0), MAX(COALESCE(m.date, m.internal_date)) \
+                   COALESCE(MAX(m.has_attachments), 0), MAX(COALESCE(m.date, m.internal_date)), \
+                   COALESCE(MAX(m.answered), 0), COALESCE(MAX({FORWARDED_SQL}), 0) \
                  FROM messages m JOIN folders f ON f.id = m.folder_id \
                  WHERE m.conversation_id = ?1 AND {FOLDER_SCOPE_SQL} = ?2"
             ))?
@@ -1447,9 +1639,11 @@ impl Store {
                     r.get::<_, bool>(2)?,
                     r.get::<_, bool>(3)?,
                     r.get::<_, Option<i64>>(4)?,
+                    (r.get::<_, bool>(5)?, r.get::<_, bool>(6)?),
                 ))
             })?;
         let (subject, snippet, participants) = self.summary_parts(id, scope)?;
+        let (answered, forwarded) = marks;
         Ok(ConversationSummary {
             id,
             subject,
@@ -1457,9 +1651,12 @@ impl Store {
             message_count,
             unread_count,
             flagged,
+            answered,
+            forwarded,
             has_attachments,
             latest_date,
             snippet,
+            draft: None,
         })
     }
 

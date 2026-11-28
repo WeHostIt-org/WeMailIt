@@ -271,7 +271,7 @@ async fn own_folder(mail: &MailAccess, folder: &str) -> ApiResult<(FolderId, Acc
 /// Maps an engine error of a mail action to the answer.
 async fn action_error(mail: &MailAccess, account: AccountId, err: &MailError) -> AppError {
     match err.code {
-        MailCode::AuthenticationFailed => mail.password_rejected(account).await,
+        MailCode::AuthenticationFailed => mail.password_rejected(account, err).await,
         // Engine texts only (no server or message data): safe to show.
         MailCode::InvalidInput => {
             let field = match err.field {

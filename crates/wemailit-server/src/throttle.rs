@@ -123,6 +123,60 @@ pub struct Policies {
     /// `POST /mail/folders/{folderId}/flags` and `.../move`: mail actions per
     /// signed-in user (marking a message read when it is opened counts too).
     pub mail_action: WindowLimit,
+    /// Draft saves and Drafts folder changes (`POST
+    /// /mail/accounts/{accountId}/drafts`, `POST .../drafts-folder`) per
+    /// signed-in user. Autosave makes at most about one save a minute per
+    /// open draft.
+    pub mail_drafts: WindowLimit,
+    /// Drafts folder reads and drafts opened for editing (`GET
+    /// /mail/accounts/{accountId}/drafts-folder`, `GET
+    /// /mail/messages/{messageId}/draft`) per signed-in user: a window of
+    /// their own, so looking up the folder or opening drafts never uses up
+    /// the saves.
+    pub mail_drafts_read: WindowLimit,
+    /// `POST /mail/messages/{messageId}/images` (Load Images): loads per
+    /// signed-in user. Each load may make up to 50 requests to other sites,
+    /// so this is lower than the other mail limits.
+    pub mail_images: WindowLimit,
+    /// Reading and saving filter rules (`/mail/accounts/{accountId}/filters`)
+    /// per signed-in user. Each request signs in to the mail server's filter
+    /// service (ManageSieve), so this is low: a page load and a few saves a
+    /// minute are far below it.
+    pub mail_filters: WindowLimit,
+    /// Apply To Mail Already Here (`POST /mail/accounts/{accountId}/filters/apply`,
+    /// counting and applying) per signed-in user. Each request may look at
+    /// up to 50 000 stored messages and change up to 1000.
+    pub mail_filter_apply: WindowLimit,
+    /// Contacts reads (`/mail/address-books`, `/mail/contacts/query`, one
+    /// contact, the sync status, the sender check and forgetting a recent
+    /// address) per signed-in user. Nothing here asks a server: it bounds
+    /// the store work.
+    pub mail_contacts: WindowLimit,
+    /// Address completion (`POST /mail/contacts/complete`) per signed-in
+    /// user: one request per pause in typing.
+    pub mail_contacts_complete: WindowLimit,
+    /// Contacts syncs started (`POST /mail/accounts/{accountId}/contacts/sync`)
+    /// per signed-in user; each finds and downloads address books.
+    pub mail_contacts_sync: WindowLimit,
+    /// Contacts changes (new, changed, copied, deleted, restored, and
+    /// exports) per signed-in user; each change is written to a mail server.
+    pub mail_contacts_write: WindowLimit,
+    /// Contacts and lists turned into recipients
+    /// (`POST /mail/contacts/recipients`) per signed-in user. Each may look
+    /// at up to 5,000 list members, so it has a window of its own, smaller
+    /// than the reads'.
+    pub mail_contacts_recipients: WindowLimit,
+    /// Calendar reads and show/hide (`/mail/calendars`, events of a range,
+    /// one event, the sync status) per signed-in user. Nothing here asks a
+    /// server: it bounds the store and expansion work.
+    pub mail_calendar: WindowLimit,
+    /// Calendar syncs started (`POST /mail/accounts/{accountId}/calendars/sync`)
+    /// per signed-in user; each finds and downloads calendars.
+    pub mail_calendar_sync: WindowLimit,
+    /// Calendar changes (new, changed and deleted events, restores,
+    /// Settings → Calendar, reminders dismissed or snoozed) per signed-in
+    /// user.
+    pub mail_calendar_write: WindowLimit,
     /// Two-step verification codes and recovery codes (at sign-in, when turning
     /// it on, and in "Confirm It Is You"): lock per account, never per address,
     /// shared by every kind of code.
@@ -140,7 +194,15 @@ pub struct Policies {
     pub max_entries: usize,
 }
 
+impl WindowLimit {
+    /// At most `max` events a minute.
+    const fn per_minute(max: u32) -> Self {
+        Self { max, window: 60 }
+    }
+}
+
 impl Default for Policies {
+    #[allow(clippy::too_many_lines)] // one entry per policy
     fn default() -> Self {
         Self {
             login_ip_attempts: WindowLimit {
@@ -213,6 +275,31 @@ impl Default for Policies {
                 max: 120,
                 window: 60,
             },
+            mail_drafts: WindowLimit {
+                max: 120,
+                window: 10 * 60,
+            },
+            mail_drafts_read: WindowLimit {
+                max: 600,
+                window: 10 * 60,
+            },
+            mail_images: WindowLimit::per_minute(30),
+            mail_filters: WindowLimit::per_minute(30),
+            mail_filter_apply: WindowLimit::per_minute(20),
+            mail_contacts: WindowLimit::per_minute(300),
+            mail_contacts_complete: WindowLimit::per_minute(300),
+            mail_contacts_sync: WindowLimit {
+                max: 20,
+                window: 5 * 60,
+            },
+            mail_contacts_write: WindowLimit::per_minute(60),
+            mail_contacts_recipients: WindowLimit::per_minute(60),
+            mail_calendar: WindowLimit::per_minute(300),
+            mail_calendar_sync: WindowLimit {
+                max: 20,
+                window: 5 * 60,
+            },
+            mail_calendar_write: WindowLimit::per_minute(60),
             two_step_codes: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
@@ -269,6 +356,32 @@ pub enum Scope {
     MailDownload,
     /// Mail actions (flags, moves) per signed-in user.
     MailAction,
+    /// Draft saves and Drafts folder changes per signed-in user.
+    MailDrafts,
+    /// Drafts folder reads and drafts opened per signed-in user.
+    MailDraftsRead,
+    /// Load Images requests per signed-in user.
+    MailImages,
+    /// Filter reads and saves per signed-in user.
+    MailFilters,
+    /// Apply To Mail Already Here requests per signed-in user.
+    MailFilterApply,
+    /// Contacts reads per signed-in user.
+    MailContacts,
+    /// Address completions per signed-in user.
+    MailContactsComplete,
+    /// Contacts syncs started per signed-in user.
+    MailContactsSync,
+    /// Contacts changes and exports per signed-in user.
+    MailContactsWrite,
+    /// Contacts and lists turned into recipients per signed-in user.
+    MailContactsRecipients,
+    /// Calendar reads per signed-in user.
+    MailCalendar,
+    /// Calendar syncs started per signed-in user.
+    MailCalendarSync,
+    /// Calendar changes per signed-in user.
+    MailCalendarWrite,
     /// Wrong two-step codes and recovery codes per account.
     TwoStepCodes,
     /// Pending sign-in requests per address.

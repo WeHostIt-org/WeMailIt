@@ -23,7 +23,7 @@ sends with the same engine on your computer.
   number of attachments. Subjects, names and file names in any language work, and
   messages display correctly in other mail programs.
 - **Keeps Bcc private.** Blind-copy recipients get the message but do not appear in
-  it. Your own copy in *Sent* lists them, so you can see who you sent it to.
+  it. Your own copy in _Sent_ lists them, so you can see who you sent it to.
 - **Threads replies.** A reply carries the information that lets your and your
   recipients' mail programs show it in the same conversation as the original. Forwards
   are linked to the original too.
@@ -31,10 +31,40 @@ sends with the same engine on your computer.
   below yours. The composer keeps **Send** unavailable until the original has loaded;
   if it cannot be loaded, the composer says that the original is not included and why,
   and you can then send the message knowingly without it.
+- **Forwards the original's attachments.** When you forward a message, its attached
+  files are listed in the composer under **Include Attachments From The Original**,
+  all ticked. Untick any you do not want to send. The server takes the ticked files
+  from its stored copy of the original (or from your mail server), so they are never
+  downloaded to your browser and uploaded again. Only one kind of part is left out:
+  an inline part with a Content-ID, which is an image the original's HTML shows by
+  `cid:`. It is not listed and not sent. A file sent inline without a Content-ID
+  (some phones and Apple Mail send photos and PDFs that way) is listed and sent like
+  any other attached file. Each forwarded file keeps its name, cleaned the same way
+  as a name offered for saving (see **Attachment names** in
+  [Your Mail in the Web Client](mail-window.md#your-mail-in-the-web-client)):
+  control characters, direction-changing and other invisible characters, and path
+  separators are replaced, so a name cannot disguise its type. A message attached to
+  the original (`message/…`) arrives as a plain file (`application/octet-stream`)
+  whose name ends in `.eml`: recipients can still open it as a message, but mail
+  filters do not read it as part of yours. The
+  forwarded files count towards the attachment limits below like files you attach
+  yourself; a file over the limit is marked **Too Large** and must be unticked before
+  you can send. Only files of the message you are forwarding can be sent this way, and
+  only from your own account: anything else is refused, and nothing is sent. If the
+  original changed in the meantime and one of its files is gone, nothing is sent and
+  the composer names the file and asks you to untick it.
+- **Marks the original as replied to or forwarded.** After a reply has been sent,
+  WeMailIt marks the original as answered on your mail server; after a forward, as
+  forwarded. The message list and the reading pane show a reply or forward symbol on
+  it, and other mail programs see the same marks. Marks set by other mail programs are
+  shown too, after the next sync. A folder that does not allow the forwarded mark (some
+  servers allow only standard flags) is left as it is, without a message. If the mark
+  cannot be set (for example the folder is read-only or the connection drops), the
+  message is still sent; only the mark is missing.
 - **Saves a copy in your Sent folder.** Mailcow does not do this by itself, so
-  WeMailIt stores the message in *Sent*, marked as read, and it appears in the
+  WeMailIt stores the message in _Sent_, marked as read, and it appears in the
   conversation. WeMailIt reports that the message was sent as soon as the server
-  accepted it; the copy in *Sent* is saved right after, in the background (if a sync
+  accepted it; the copy in _Sent_ is saved right after, in the background (if a sync
   of the account is running, after it), and its result is reported separately.
 - **Checks limits before sending.** By default a message may have at most 100
   recipients and 50 attachments of up to 20 MB each, and be at most 25 MB in total
@@ -49,8 +79,8 @@ sends with the same engine on your computer.
     reason, shortened to 100 characters (for example an address that does not
     exist). If some recipients are
     refused, the message still goes to the others;
-  - if *every* recipient is refused, nothing is sent;
-  - if the message was sent but the copy in *Sent* could not be saved, WeMailIt says
+  - if _every_ recipient is refused, nothing is sent;
+  - if the message was sent but the copy in _Sent_ could not be saved, WeMailIt says
     so separately. The message is not sent again;
   - if the connection breaks right after the message was handed over, WeMailIt cannot
     know whether the server got it, and says so instead of guessing, so you can check
@@ -61,9 +91,11 @@ sends with the same engine on your computer.
 - **Pressing Send twice sends once.** The web client gives each press of Send a key.
   If the answer is lost on the way back (for example a dropped connection to the
   WeMailIt server), it asks again with the same key, up to three more times; the
-  server then reports the first result instead of sending the message again. When it
+  server then reports the first result instead of sending the message again. This
+  holds for a reply or forward too: a retry answers what happened the first time, even
+  if the original, its files or the limits changed in the meantime. When it
   still cannot tell, the composer says **May Have Been Sent** and offers no way to send
-  the message again: look in *Sent* first.
+  the message again: look in _Sent_ first.
 - **A refused sign-in for sending is not treated as a wrong password.** If the
   outgoing server rejects the sign-in (SMTP code 535), the message is not sent and the
   composer says so, but your saved password is kept and you stay signed in: some mail
@@ -95,6 +127,134 @@ sends with the same engine on your computer.
   the account and contacts no server. Sign in with your mailbox password to get an
   account at the new server.
 
+## Drafts
+
+A message you start and do not send is saved in the **Drafts folder of the account in
+From**, on your mail server, so you can finish it on another device or in another mail
+program.
+
+- **Which folder is Drafts:** the folder the server marks as Drafts (the `\Drafts`
+  special-use mark; Mailcow marks its Drafts folder this way). Without a mark, a folder
+  named exactly "Drafts" is used. If the account has neither, WeMailIt asks once:
+  **Create Drafts Folder** makes one (marked as Drafts when the server allows it), and
+  **Choose A Folder** uses a folder you pick, remembered for the account. WeMailIt never
+  makes a folder without asking. Any folder you can open can be chosen except one with a
+  special use WeMailIt knows: Inbox, Sent, Trash, Junk and Archive (their mail would be
+  treated as drafts) and the server's All and Flagged views. A folder with a mark
+  WeMailIt does not know (for example `\Important`) counts as a plain folder and can be
+  chosen. Create Drafts Folder does not take an existing folder named "Drafts" that has
+  another special use. A folder you chose works everywhere like one marked Drafts: saves
+  go there, Open Drafts Folder goes there, its messages show as drafts and open with Edit
+  Draft, and the indicator's details show its own name.
+- **When it saves:** 5 seconds after you stop typing, at least once a minute while you
+  keep typing, on Ctrl+S, when you close the composer, when you change From (the draft
+  then moves to that account's Drafts), and in the web client when the page is hidden
+  (for example when you switch apps on a phone). An empty message is never saved. A
+  draft larger than 5 MB (files kept from the saved copy and a forward's files included)
+  is saved automatically at most every 2 minutes; the server tells WeMailIt the real
+  wait, and the next automatic save comes then. A save you ask for (Ctrl+S, Save Draft on
+  close, the page being hidden, leaving) is never held back by those 2 minutes, but the
+  server takes such a save of a large draft at most every 10 seconds. When the server
+  asks a save you asked for to wait a few seconds (up to 15), WeMailIt waits once and the
+  indicator says so ("Saving In 10 Seconds"), not Could Not Save; Save Draft on close
+  then closes once that save worked. A longer wait on close is said in the close
+  question, and the draft is saved by itself when the wait is over. If a save fails, WeMailIt tries again after 30
+  seconds, then every 2 minutes, while the composer is open; Try Again tries at once, and
+  if that fails too the next try is again after 30 seconds, then every 2 minutes.
+- **The indicator** in the composer says Saving…, Saved To Drafts with the time the
+  server confirmed and the folder's name, Could Not Save (with the reason and Try Again),
+  or Saved On This Device Only. Until a save is confirmed, the text stays where you typed
+  it: in the desktop app, and in the open browser tab of the web client (never in browser
+  storage).
+- **Offline:** nothing is saved to the server while you are offline; the indicator says
+  Saved On This Device Only. Closing the composer then asks: **Save Draft** keeps the
+  draft in this window (it is not lost when the composer closes) and saves it to Drafts
+  as soon as you are back online, as long as the app or the page stays open. Closing the
+  page or the app while offline loses a draft that was never saved to the server, so
+  WeMailIt asks first.
+- **Closing the composer:** Save Draft saves and closes. If the save does not work, the
+  question says so and offers Try Again, Discard Draft or Keep Writing; the composer
+  never closes over a draft that is not saved.
+- **Closing the window or signing out** (the desktop window's close button, Sign Out, or
+  Sign In Again) first saves every open draft with changes. WeMailIt asks only when that
+  does not work: **Close Anyway** or **Sign Out Anyway** leaves without them, and Keep
+  Writing goes back.
+- **Each save stores the whole message** as a new copy (marked `\Draft` and read), and
+  only then the copy it replaces goes. The draft carries WeMailIt's own draft id and a
+  revision number (`X-WeMailIt-Draft-Id`, `X-WeMailIt-Draft-Rev`), so WeMailIt can tell
+  its own copy from anything else in the folder.
+- **Changed elsewhere:** if another copy of the same draft is in Drafts (saved from
+  another tab, device or program), nothing is overwritten or removed: both are kept,
+  this one is saved as a new draft, and the composer says so ("A Newer Copy Was Found":
+  both copies are in Drafts). When the server names the other copy, **Open The Other
+  Copy** shows it in the Drafts folder (Edit Draft opens it from there); otherwise the
+  note shows without that button. If the copy this composer saved last is gone (sent or
+  deleted elsewhere), the text is saved as a new draft and the composer says so
+  ("Removed From Drafts Elsewhere"). Choosing which copy to keep comes in a later round.
+- **Files of a saved draft:** a draft opened from Drafts keeps its files in the copy on
+  the server; each save asks the server to carry them over. If the server no longer has
+  one (the file or the whole copy was deleted elsewhere), nothing is saved, the file
+  stays listed, marked **Not In Drafts Any More**, and the composer says which file and
+  what to do: attach it again, or remove it. Nothing is saved or sent until then, so no
+  file disappears without a word. When the whole copy was gone, the next save is a new
+  draft.
+- **Replies and forwards** keep their link in the draft itself, in the standard headers
+  (`In-Reply-To`, `References`, and `X-Forwarded-Message-Id` for a forward), so the link
+  survives a restart and another device. A forward's files are copied into the draft on
+  its first save, so it still works if the original is deleted later. A reopened reply
+  or forward shows what it answers on its link line, with **Open Original** to read the
+  original's text.
+- **Limits:** the sending limits apply to drafts, so every draft can be sent; a draft
+  needs no recipient. On a shared WeMailIt server, at most 120 draft saves per person in
+  10 minutes, one at a time per draft. Opening drafts has its own, larger allowance, so
+  it never uses up the saves.
+- **Mailbox full:** if the server has no room, nothing is saved there; the draft stays
+  in the composer and the composer says what to do.
+- **Discard** of a saved draft moves it to Trash: "Draft Moved To Trash." with Undo; it
+  is never deleted at once. Discard of a draft that was never saved on the server says
+  "Draft Discarded." with Undo, which brings the text back into the composer.
+- **Opening a draft:** in the Drafts folder, each saved draft is its own row (two drafts
+  of the same conversation are two rows), showing who it is to, with a Draft tag. Edit
+  Draft opens it in the composer with From, To, Cc, Bcc, the subject, the text, the files
+  and the link to the original. Drafts written by other programs open the same way, as
+  well as WeMailIt can read them; an encrypted or signed draft opens to read only. A
+  draft already open in a composer is not opened twice: **Go To It** brings that
+  composer forward. On a phone, a draft that cannot be opened says why.
+- **After Send** the draft is removed only once the copy in Sent is saved; the toast
+  says what became of it. If the copy in Sent could not be saved, the draft stays in
+  Drafts as your copy, marked **Sent · Kept Here**. If it could not be removed yet (for
+  example the connection was lost), it is marked **Sent · Removing** and WeMailIt tries
+  again at the next sync. If another tab or device saved the draft again while it was
+  being sent, nothing is removed and the toast says the draft was not removed. A send
+  names the saved copy and its draft id; if the copy is gone or is no longer that draft,
+  nothing is sent and the composer says so. The sent message gets its own new Message-ID
+  and none of WeMailIt's draft headers.
+
+### The Only Messages WeMailIt Removes For Good
+
+Everywhere else, what you delete goes to Trash. Drafts have exactly two exceptions,
+because the content is safe elsewhere:
+
+1. **The copy this composer saved just before** (its direct predecessor), after the new
+   copy is stored. Never another copy, never an older one, and never a copy saved from
+   another tab, device or program: those are kept (see Changed Elsewhere above).
+2. **The draft of a message just sent**, after its copy in Sent is saved.
+
+Both are removed with IMAP `REPLACE` when the server offers it, otherwise by marking that
+one message deleted and removing it with `UID EXPUNGE` of its UID only. A server without
+`UIDPLUS` cannot remove a single message: WeMailIt never uses a plain `EXPUNGE` there
+(which would also remove messages other programs marked deleted), so the old copy is
+moved to Trash, or, when the server cannot move messages either, kept in Drafts but
+hidden: WeMailIt does not list it and never takes it for a copy changed elsewhere.
+
+Before removing, WeMailIt checks that the message is still the copy it wrote: WeMailIt's
+own record of that copy (account, folder, draft id and the copy's own random Message-ID),
+and on the server exactly one `X-WeMailIt-Draft-Id` and one `Message-ID` with those
+values; the copy is found by those headers. A draft of another program is never removed
+this way: replacing or sending it moves it to Trash. If a check fails, nothing is removed
+and the old copy is kept. A removal that could not be done (a lost connection) is tried
+again, checked again, at the next sync.
+
 ## Your Password
 
 The same rules as for reading mail apply: passwords are never written to the local mail
@@ -102,12 +262,18 @@ store, to logs or to error messages.
 
 ## Not Supported Yet
 
-- Drafts saved on the server, and editing a message over several sessions. The web
-  client keeps a draft only in the open browser tab.
-- Including the original's attachments when forwarding (only its text is forwarded).
+- Choosing which copy of a draft to keep when it changed on two devices (both are kept
+  for now), and saving large drafts without uploading their files again (IMAP
+  `CATENATE`).
+- Keeping drafts across a restart while offline: a draft that was never saved to the
+  server lives only in the open app or page until the connection is back.
+- Upload progress for a draft's files: a large save shows Saving… until it is done.
+- Save To Sent for a draft marked Sent · Kept Here (the draft itself is your copy). It
+  comes in a later round.
+- Comparing the two copies of a draft changed elsewhere, Keep My Copy and Use The Other
+  Copy (round one keeps both and can show the other copy).
 - An outbox: sending while offline, or retrying later automatically. If sending fails,
   you try again yourself.
-- Marking the original message as answered or forwarded after you reply or forward.
 - Encryption and signatures (PGP, S/MIME).
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
 - Inline images referenced from the HTML (`cid:` images); images can be attached as

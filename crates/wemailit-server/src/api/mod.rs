@@ -44,17 +44,26 @@
 pub mod account;
 pub mod admin;
 pub mod auth;
+pub mod calendar;
+pub mod calendar_meeting;
+pub mod calendar_write;
+pub mod contacts;
+pub mod contacts_write;
 pub mod download;
+pub mod drafts;
 pub mod error;
 pub mod extract;
+pub mod filters;
 pub mod mail;
 pub mod mail_actions;
 pub mod mail_html;
+pub mod mail_images;
 pub mod mailbox_login;
 pub mod oidc;
 pub mod send;
 pub mod setup;
 pub mod sso_admin;
+pub mod sync_settings;
 pub mod two_step;
 
 use std::collections::BTreeMap;
@@ -108,6 +117,57 @@ pub struct RouteInfo {
     pub path: &'static str,
     /// Access class.
     pub access: Access,
+    /// A passive request: it does not refresh the session's `last_seen_at`, so
+    /// it neither keeps the session from idling out nor counts as the person
+    /// being active (background sync). Only `GET /mail/sync-status`, which an
+    /// open mail window asks about by itself; `tests/routes.rs` pins it.
+    pub passive: bool,
+    /// Passive when asked: a `GET` mail read that the mail window also makes by
+    /// itself (loading the lists again after a sync by itself), or the one
+    /// `POST` lookup that changes nothing (`POST /mail/contacts/senders`). A
+    /// request of the route's method that carries [`extract::PASSIVE_HEADER`]
+    /// is checked as a [`passive`] one; without the header, and on every other
+    /// method, it is ordinary. The
+    /// passive check enforces everything the ordinary one does and differs only
+    /// in not refreshing the idle time. `tests/routes.rs` pins the list.
+    ///
+    /// [`passive`]: RouteInfo::passive
+    pub passive_when_asked: bool,
+}
+
+/// How a route's session check treats the idle time (see [`RouteInfo::passive`]
+/// and [`RouteInfo::passive_when_asked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Idle {
+    /// The check refreshes `last_seen_at`.
+    Ordinary,
+    /// The check never refreshes it.
+    Passive,
+    /// Passive for a `GET` that carries [`extract::PASSIVE_HEADER`]; ordinary
+    /// otherwise.
+    PassiveWhenAsked,
+    /// Passive for a `POST` lookup that changes nothing (its words travel in
+    /// the body, not the URL) and carries [`extract::PASSIVE_HEADER`];
+    /// ordinary otherwise. The CSRF check is the same as on every `POST`.
+    LookupWhenAsked,
+}
+
+impl Idle {
+    /// Whether this request is checked passively. The header counts only on a
+    /// `GET` to a route marked passive when asked; everywhere else it is
+    /// ignored.
+    fn passive_for(self, req: &Request) -> bool {
+        match self {
+            Self::Ordinary => false,
+            Self::Passive => true,
+            Self::PassiveWhenAsked => {
+                *req.method() == Method::GET && extract::asks_passive(req.headers())
+            }
+            Self::LookupWhenAsked => {
+                *req.method() == Method::POST && extract::asks_passive(req.headers())
+            }
+        }
+    }
 }
 
 /// Builds the route table. Every route goes through [`Routes::add`].
@@ -145,7 +205,7 @@ impl Routes {
         let Ok(filter) = MethodFilter::try_from(method.clone()) else {
             panic!("unsupported method {method}");
         };
-        self.insert(method, path, access, on(filter, handler))
+        self.insert(method, path, access, Idle::Ordinary, on(filter, handler))
     }
 
     /// Registers a mail handler for `method path` under [`Access::Mail`]. The
@@ -165,7 +225,49 @@ impl Routes {
             panic!("unsupported method {method}");
         };
         let mr: MethodRouter<AppState> = on(filter, handler).with_state(());
-        self.insert(method, path, Access::Mail, mr)
+        self.insert(method, path, Access::Mail, Idle::Ordinary, mr)
+    }
+
+    /// [`Routes::mail`] for a passive `GET` that the mail window sends by
+    /// itself, not because the person did something: it does not refresh the
+    /// session's idle time (see [`RouteInfo::passive`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Routes::add`].
+    fn mail_passive<H, T>(self, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        let mr: MethodRouter<AppState> = on(MethodFilter::GET, handler).with_state(());
+        self.insert(Method::GET, path, Access::Mail, Idle::Passive, mr)
+    }
+
+    /// [`Routes::mail`] for a `GET` mail read that the mail window also makes by
+    /// itself: passive when the request asks with [`extract::PASSIVE_HEADER`]
+    /// (see [`RouteInfo::passive_when_asked`]), ordinary otherwise.
+    fn mail_read<H, T>(self, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        let mr: MethodRouter<AppState> = on(MethodFilter::GET, handler).with_state(());
+        self.insert(Method::GET, path, Access::Mail, Idle::PassiveWhenAsked, mr)
+    }
+
+    /// [`Routes::mail`] for a `POST` lookup that changes nothing and that the
+    /// mail window also makes by itself (the sender check of a message list
+    /// loaded again after a sync by itself): passive when the request asks
+    /// with [`extract::PASSIVE_HEADER`], ordinary otherwise. A `POST` keeps
+    /// the addresses looked up out of the URL.
+    fn mail_lookup<H, T>(self, path: &'static str, handler: H) -> Self
+    where
+        H: Handler<T, ()>,
+        T: 'static,
+    {
+        let mr: MethodRouter<AppState> = on(MethodFilter::POST, handler).with_state(());
+        self.insert(Method::POST, path, Access::Mail, Idle::LookupWhenAsked, mr)
     }
 
     #[allow(clippy::panic)]
@@ -174,6 +276,7 @@ impl Routes {
         method: Method,
         path: &'static str,
         access: Access,
+        idle: Idle,
         mr: MethodRouter<AppState>,
     ) -> Self {
         assert!(
@@ -185,7 +288,9 @@ impl Routes {
         );
         let mr = mr.route_layer(from_fn_with_state(
             self.state.clone(),
-            move |state: State<AppState>, req: Request, next: Next| guard(access, state, req, next),
+            move |state: State<AppState>, req: Request, next: Next| {
+                guard(access, idle, state, req, next)
+            },
         ));
         let merged = match self.paths.remove(path) {
             Some(existing) => existing.merge(mr),
@@ -196,6 +301,8 @@ impl Routes {
             method,
             path,
             access,
+            passive: idle == Idle::Passive,
+            passive_when_asked: matches!(idle, Idle::PassiveWhenAsked | Idle::LookupWhenAsked),
         });
         self
     }
@@ -500,20 +607,17 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Administrator,
             admin::audit_log,
         )
-        // Mail (the signed-in person's own; see `mail`).
-        .mail(Method::GET, "/mail/accounts", mail::accounts)
-        .mail(
-            Method::GET,
-            "/mail/accounts/{accountId}/folders",
-            mail::folders,
-        )
+        // Mail (the signed-in person's own; see `mail`). `mail_read`: the reads
+        // the mail window also makes by itself after a sync by itself; passive
+        // when a GET asks with `X-Passive-Request: 1` (see `RouteInfo`).
+        .mail_read("/mail/accounts", mail::accounts)
+        .mail_read("/mail/accounts/{accountId}/folders", mail::folders)
         .mail(
             Method::POST,
             "/mail/accounts/{accountId}/sync",
             mail::sync_account,
         )
-        .mail(
-            Method::GET,
+        .mail_read(
             "/mail/folders/{folderId}/conversations",
             mail::conversations,
         )
@@ -522,16 +626,22 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/folders/{folderId}/sync",
             mail::sync_folder,
         )
-        .mail(
-            Method::GET,
-            "/mail/conversations/{conversationId}",
-            mail::conversation,
-        )
+        .mail_read("/mail/conversations/{conversationId}", mail::conversation)
         .mail(Method::GET, "/mail/messages/{messageId}/body", mail::body)
         .mail(
             Method::GET,
             "/mail/messages/{messageId}/html",
             mail_html::message_document,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/html/with-images",
+            mail_html::message_document_with_images,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/images",
+            mail_images::load_images,
         )
         .mail(Method::POST, "/mail/search", mail::search)
         .mail(
@@ -540,7 +650,204 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             download::attachment,
         )
         .mail(Method::GET, "/mail/limits", send::limits)
+        // Background sync: the person's choice and its status (see `sync_settings`).
+        .mail(
+            Method::GET,
+            "/mail/sync-settings",
+            sync_settings::get_sync_settings,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/sync-settings",
+            sync_settings::put_sync_settings,
+        )
+        // Passive: an open window asks about it by itself, so it must not keep
+        // the session alive or count as the person being active.
+        .mail_passive("/mail/sync-status", sync_settings::sync_status)
+        // Filters (see `filters`): the rules kept on the account's mail server.
+        .mail(
+            Method::GET,
+            "/mail/accounts/{accountId}/filters",
+            filters::get_filters,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/accounts/{accountId}/filters",
+            filters::put_filters,
+        )
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/filters/apply",
+            filters::apply_filter,
+        )
+        // Contacts (see `contacts`): read-only address books found and synced
+        // through the DAV base, completion and the sender check.
+        .mail_read("/mail/address-books", contacts::address_books)
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/contacts/sync",
+            contacts::start_sync,
+        )
+        .mail_read(
+            "/mail/accounts/{accountId}/contacts/sync",
+            contacts::sync_status,
+        )
+        .mail(Method::POST, "/mail/contacts/query", contacts::query)
+        .mail_read("/mail/contacts/{contactId}", contacts::contact)
+        .mail(Method::POST, "/mail/contacts/complete", contacts::complete)
+        // Contacts round three: lists (and people) as recipients.
+        .mail(
+            Method::POST,
+            "/mail/contacts/recipients",
+            contacts::recipients,
+        )
+        .mail_lookup("/mail/contacts/senders", contacts::senders)
+        .mail(
+            Method::POST,
+            "/mail/contacts/recent/forget",
+            contacts::forget_recent,
+        )
+        // Contacts changes (see `contacts_write`): written to the address
+        // books on the mail server, only the writable ones.
+        .mail(
+            Method::POST,
+            "/mail/address-books/{bookId}/contacts",
+            contacts_write::create_contact,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/contacts/{contactId}",
+            contacts_write::update_contact,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contacts/{contactId}/copy",
+            contacts_write::copy_contact,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contacts/delete",
+            contacts_write::delete_contacts,
+        )
+        .mail_read("/mail/contacts/deleted", contacts_write::deleted_contacts)
+        .mail(
+            Method::POST,
+            "/mail/contacts/deleted/restore",
+            contacts_write::restore_contacts,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contacts/export",
+            contacts_write::export_contacts,
+        )
+        // Calendars, round one (see `calendar`): read-only calendars found
+        // and synced through the DAV base, answered from the range index.
+        .mail_read("/mail/calendars", calendar::calendars)
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/calendars/sync",
+            calendar::start_sync,
+        )
+        .mail_read(
+            "/mail/accounts/{accountId}/calendars/sync",
+            calendar::sync_status,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/shown",
+            calendar::set_shown,
+        )
+        .mail_read("/mail/calendars/events", calendar::events)
+        .mail_read("/mail/calendars/events/{eventId}", calendar::event)
+        // Calendars, round two (see `calendar_write`): events written to the
+        // calendars on the mail server, only the writable ones.
+        .mail_read(
+            "/mail/calendars/events/{eventId}/editor",
+            calendar_write::event_editor,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/{calendarId}/events",
+            calendar_write::create_event,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/calendars/events/{eventId}",
+            calendar_write::update_event,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/events/{eventId}/delete",
+            calendar_write::delete_event,
+        )
+        .mail_read("/mail/calendars/deleted", calendar_write::deleted_events)
+        .mail(
+            Method::POST,
+            "/mail/calendars/deleted/restore",
+            calendar_write::restore_events,
+        )
+        .mail_read("/mail/calendar-settings", calendar_write::calendar_settings)
+        .mail(
+            Method::PUT,
+            "/mail/calendar-settings",
+            calendar_write::set_calendar_settings,
+        )
+        .mail_passive("/mail/calendars/reminders", calendar_write::reminders)
+        .mail(
+            Method::POST,
+            "/mail/calendars/reminders/state",
+            calendar_write::set_reminder_state,
+        )
+        // Calendars, round three (see `calendar_meeting`): answers to
+        // meetings, invitations in mail.
+        .mail(
+            Method::POST,
+            "/mail/calendars/events/{eventId}/answer",
+            calendar_meeting::event_answer,
+        )
+        // Opened with its message (like its body): never passive.
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/invitation",
+            calendar_meeting::message_invitation,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/invitation/answer",
+            calendar_meeting::invitation_answer,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/invitation/update",
+            calendar_meeting::invitation_update,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/invitation/remove",
+            calendar_meeting::invitation_remove,
+        )
         .mail(Method::POST, "/mail/accounts/{accountId}/send", send::send)
+        // Drafts saved on the server (see `drafts`).
+        .mail(
+            Method::GET,
+            "/mail/accounts/{accountId}/drafts-folder",
+            drafts::drafts_folder,
+        )
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/drafts-folder",
+            drafts::set_drafts_folder,
+        )
+        .mail(
+            Method::POST,
+            "/mail/accounts/{accountId}/drafts",
+            drafts::save_draft,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/draft",
+            drafts::open_draft,
+        )
         .mail(
             Method::GET,
             "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
@@ -624,6 +931,7 @@ pub async fn require_classified(req: Request, next: Next) -> Response {
 /// Enforces a route's [`Access`] class, including the CSRF token for unsafe methods.
 async fn guard(
     access: Access,
+    idle: Idle,
     State(state): State<AppState>,
     mut req: Request,
     next: Next,
@@ -634,7 +942,10 @@ async fn guard(
         Access::PendingSignIn => two_step::authorize(&state, &mut req).await,
         Access::SignedIn => auth::authorize(&state, &mut req, false).await,
         Access::Administrator => auth::authorize(&state, &mut req, true).await,
-        Access::Mail => mail::authorize(&state, &mut req).await,
+        Access::Mail => {
+            let passive = idle.passive_for(&req);
+            mail::authorize(&state, &mut req, passive).await
+        }
     };
     match result {
         Ok(()) => next.run(req).await,
@@ -833,7 +1144,12 @@ impl Modify for SecuritySchemes {
         description = "HTTP API of the WeMailIt engine, used by the web client.\n\n\
 Every error response has the `ApiError` body. Unsafe requests (POST, PUT, DELETE) are \
 refused with `csrf_rejected` when they come from another site; with a session they also \
-need the `X-CSRF-Token` header. Request bodies must be `application/json`, at most 64 KiB \
+need the `X-CSRF-Token` header. The mail window sends `X-Passive-Request: 1` on the \
+reads it makes by itself after a sync by itself (`GET /mail/accounts`, \
+`/mail/accounts/{accountId}/folders`, `/mail/folders/{folderId}/conversations` and \
+`/mail/conversations/{conversationId}`): the session is checked as usual but its idle \
+time is not refreshed, as for `GET /mail/sync-status`; every other route ignores it. \
+Request bodies must be `application/json`, at most 64 KiB \
 (sending mail: `maxRequestBytes` from `GET /mail/limits`), \
 and unknown fields are rejected. Secrets (passwords, client secrets, API keys) are \
 write-only: responses only say whether one is set. Times are Unix seconds."
@@ -900,6 +1216,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail::conversation,
         mail::body,
         mail_html::message_document,
+        mail_html::message_document_with_images,
+        mail_images::load_images,
         mail::search,
         mail_actions::set_flags,
         mail_actions::move_messages,
@@ -907,6 +1225,53 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         send::limits,
         send::send,
         send::sent_copy,
+        drafts::drafts_folder,
+        drafts::set_drafts_folder,
+        drafts::save_draft,
+        drafts::open_draft,
+        sync_settings::get_sync_settings,
+        sync_settings::put_sync_settings,
+        sync_settings::sync_status,
+        filters::get_filters,
+        filters::put_filters,
+        filters::apply_filter,
+        contacts::address_books,
+        contacts::start_sync,
+        contacts::sync_status,
+        contacts::query,
+        contacts::contact,
+        contacts::complete,
+        contacts::recipients,
+        contacts::senders,
+        contacts::forget_recent,
+        contacts_write::create_contact,
+        contacts_write::update_contact,
+        contacts_write::copy_contact,
+        contacts_write::delete_contacts,
+        contacts_write::deleted_contacts,
+        contacts_write::restore_contacts,
+        contacts_write::export_contacts,
+        calendar::calendars,
+        calendar::start_sync,
+        calendar::sync_status,
+        calendar::set_shown,
+        calendar::events,
+        calendar::event,
+        calendar_write::event_editor,
+        calendar_write::create_event,
+        calendar_write::update_event,
+        calendar_write::delete_event,
+        calendar_write::deleted_events,
+        calendar_write::restore_events,
+        calendar_write::calendar_settings,
+        calendar_write::set_calendar_settings,
+        calendar_write::reminders,
+        calendar_write::set_reminder_state,
+        calendar_meeting::event_answer,
+        calendar_meeting::message_invitation,
+        calendar_meeting::invitation_answer,
+        calendar_meeting::invitation_update,
+        calendar_meeting::invitation_remove,
     ),
     components(schemas(HealthResponse, HealthStatus, ApiError, ErrorCode)),
     modifiers(&SecuritySchemes),
@@ -916,7 +1281,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "auth", description = "Signing in and out, including the second step of two-step verification"),
         (name = "account", description = "The signed-in person's own security: two-step verification, trusted browsers, sessions"),
         (name = "admin", description = "Administration (administrators only)"),
-        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving and sending; nothing is deleted permanently). Not available to recovery sessions; administrators see only their own."),
+        (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving, sending and drafts; no message is deleted permanently, except WeMailIt's own replaced copy of a draft and a draft once its message was sent and saved in Sent), contacts and calendars (a deleted contact or event is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."),
     )
 )]
 pub struct ApiDoc;

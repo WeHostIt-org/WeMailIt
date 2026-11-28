@@ -7,12 +7,14 @@ import type {
   ConversationSelection,
   MailboxOverview,
   Message,
+  ImagesFetchedBy,
   MessageBody,
+  RemoteImages,
   MoveDestination,
   SearchQuery,
   SearchResults,
 } from "./model.ts";
-import type { SaveOutcome } from "../api/types.ts";
+import type { ReadOptions, SaveOutcome } from "../api/types.ts";
 
 /**
  * Where the mail view gets its data.
@@ -31,11 +33,20 @@ export interface MailSource {
   /** The source's clock. Date groups ("Today", "Yesterday") are relative to it. */
   now(): Date;
 
-  /** Accounts, folders with counts, tags, quarantine and connection status. */
-  getOverview(): Promise<MailboxOverview>;
+  /**
+   * Accounts, folders with counts, tags, quarantine and connection status. `options.byItself`:
+   * loaded again by itself after a sync by itself (see `ReadOptions`), not for the person.
+   */
+  getOverview(options?: ReadOptions): Promise<MailboxOverview>;
+
+  /**
+   * A sync by itself changed the stored mail: the next loads read the accounts and
+   * folders (counts, last sync) again instead of the ones kept since the source was made.
+   */
+  forgetFolders?(): void;
 
   /** Conversations for a folder, tag or virtual view, filtered and sorted. */
-  listConversations(query: ConversationQuery): Promise<Conversation[]>;
+  listConversations(query: ConversationQuery, options?: ReadOptions): Promise<Conversation[]>;
 
   /**
    * Conversations whose messages match the search, the newest match first (then
@@ -44,11 +55,27 @@ export interface MailSource {
    */
   search?(query: SearchQuery): Promise<SearchResults>;
 
-  /** The messages of one conversation, oldest first. */
-  getMessages(conversationId: string): Promise<Message[]>;
+  /** The messages of one conversation, oldest first (`options`: as for `getOverview`). */
+  getMessages(conversationId: string, options?: ReadOptions): Promise<Message[]>;
 
   /** The body of a message whose `bodyText` is null. Plain text only. */
   getBody(messageId: string): Promise<MessageBody>;
+
+  /**
+   * Load Images: the engine (the server, or the desktop app's) fetches the remote
+   * pictures of this one message itself and makes its document with them; the page never
+   * contacts the sender's sites. Not remembered: the message shows blocked again when
+   * opened again. Try Again (calling it again) fetches only the pictures that failed.
+   * Throws an error whose message can be shown as it is (`ApiError.code`: `mail_busy`,
+   * `rate_limited`, `conflict` in Junk…). Sources without it show no Load Images.
+   */
+  loadImages?(messageId: string): Promise<RemoteImages>;
+
+  /**
+   * Who fetches remote images for `loadImages`, so whose address the sender sees: the
+   * WeMailIt server (the web, the default) or this computer (the desktop app).
+   */
+  readonly imagesFetchedBy?: ImagesFetchedBy;
 
   /**
    * The bytes of one attachment of a message from `getBody` (its `Attachment.id`). Throws
@@ -108,3 +135,6 @@ export interface MailSource {
     options: { excludeId?: string; limit: number },
   ): Promise<Conversation[]>;
 }
+
+/** A load the window makes by itself after a sync by itself (see `ReadOptions`). */
+export const BY_ITSELF: ReadOptions = { byItself: true };

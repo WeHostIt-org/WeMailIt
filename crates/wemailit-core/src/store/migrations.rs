@@ -401,6 +401,409 @@ CREATE TABLE meta (
 ALTER TABLE accounts ADD COLUMN sync_outcome TEXT;
 ALTER TABLE accounts ADD COLUMN sync_outcome_at INTEGER;
 ",
+    // 8: calendars and address books (DAV, `crate::dav`). `dav_collections`
+    //    holds what discovery found per account and kind, with the mail host
+    //    it was found on (`host`, compared with the account's IMAP host on
+    //    every use; the collection's data is dropped when the account is
+    //    pointed at another host), its path (`href`, as the server wrote it,
+    //    and `href_key`, the form that compares equal for equivalent
+    //    spellings), the person's shown/hidden choice and the sync state.
+    //    `dav_items` holds each item's raw bytes exactly as received, with
+    //    its ETag; `raw` is the last column, so reading the other columns
+    //    never reads past it. Each collection keeps running totals of its
+    //    items (`item_count`, `item_bytes`), kept by the triggers below in
+    //    the same transaction as every insert, change and delete, so the
+    //    storage caps (per collection, and per account and owner as sums
+    //    over their few collections) never count the items themselves.
+    //    `sync_gen` and `full_pending` carry a full listing over several
+    //    rounds and syncs: each member it lists gets `seen_gen = sync_gen`,
+    //    and at its end the items not seen are removed. Both tables go with
+    //    the account.
+    r"
+CREATE TABLE dav_collections (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id     INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    kind           TEXT    NOT NULL CHECK (kind IN ('calendar', 'contacts')),
+    host           TEXT    NOT NULL,
+    href           TEXT    NOT NULL,
+    href_key       TEXT    NOT NULL,
+    home           TEXT    NOT NULL,
+    display_name   TEXT,
+    color          TEXT,
+    ctag           TEXT,
+    sync_token     TEXT,
+    components     TEXT    NOT NULL DEFAULT '',
+    read_only      INTEGER NOT NULL DEFAULT 0,
+    shown          INTEGER NOT NULL DEFAULT 1,
+    sync_supported INTEGER NOT NULL DEFAULT 0,
+    discovered_at  INTEGER NOT NULL,
+    last_synced_at INTEGER,
+    item_count     INTEGER NOT NULL DEFAULT 0,
+    item_bytes     INTEGER NOT NULL DEFAULT 0,
+    sync_gen       INTEGER NOT NULL DEFAULT 0,
+    full_pending   INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, kind, href_key)
+);
+
+CREATE TABLE dav_items (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    collection_id INTEGER NOT NULL REFERENCES dav_collections(id) ON DELETE CASCADE,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    href          TEXT    NOT NULL,
+    href_key      TEXT    NOT NULL,
+    etag          TEXT,
+    size          INTEGER NOT NULL,
+    last_seen     INTEGER NOT NULL,
+    seen_gen      INTEGER NOT NULL DEFAULT 0,
+    raw           BLOB    NOT NULL,
+    UNIQUE (collection_id, href_key)
+);
+CREATE INDEX dav_items_account ON dav_items (account_id);
+
+CREATE TRIGGER dav_items_added AFTER INSERT ON dav_items BEGIN
+    UPDATE dav_collections
+       SET item_count = item_count + 1, item_bytes = item_bytes + NEW.size
+     WHERE id = NEW.collection_id;
+END;
+
+CREATE TRIGGER dav_items_removed AFTER DELETE ON dav_items BEGIN
+    UPDATE dav_collections
+       SET item_count = item_count - 1, item_bytes = item_bytes - OLD.size
+     WHERE id = OLD.collection_id;
+END;
+
+CREATE TRIGGER dav_items_resized AFTER UPDATE OF size, collection_id ON dav_items BEGIN
+    UPDATE dav_collections
+       SET item_count = item_count - 1, item_bytes = item_bytes - OLD.size
+     WHERE id = OLD.collection_id;
+    UPDATE dav_collections
+       SET item_count = item_count + 1, item_bytes = item_bytes + NEW.size
+     WHERE id = NEW.collection_id;
+END;
+",
+    // 9: contacts (`crate::contacts`). `contact_index` holds, per stored
+    //    card of an address book, what listing, search and completion need
+    //    (written in the same transaction as the card, removed with it by
+    //    the foreign key); `contact_emails` the addresses of a card (at
+    //    most 20) with their label, order and words, for completion and the
+    //    sender check (neither reads a card); `recent_recipients` the
+    //    addresses messages were sent to (Recently Written To), per account
+    //    and the mail host it pointed at (removed when the host changes;
+    //    at most 500 per account). Address book items
+    //    stored before the index existed are dropped with their sync
+    //    state, so the next sync fetches and indexes them (no release ever
+    //    stored any).
+    r"
+CREATE TABLE contact_index (
+    item_id         INTEGER PRIMARY KEY REFERENCES dav_items(id) ON DELETE CASCADE,
+    collection_id   INTEGER NOT NULL REFERENCES dav_collections(id) ON DELETE CASCADE,
+    account_id      INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    is_group        INTEGER NOT NULL DEFAULT 0,
+    name            TEXT    NOT NULL,
+    name_last_first TEXT    NOT NULL,
+    first_email     TEXT,
+    company         TEXT    NOT NULL,
+    sort_first      TEXT    NOT NULL,
+    sort_last       TEXT    NOT NULL,
+    letter_first    TEXT    NOT NULL,
+    letter_last     TEXT    NOT NULL,
+    name_key        TEXT    NOT NULL,
+    name_text       TEXT    NOT NULL,
+    search_text     TEXT    NOT NULL,
+    email_count     INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX contact_index_collection ON contact_index (collection_id);
+CREATE INDEX contact_index_account ON contact_index (account_id);
+CREATE INDEX contact_index_name_key ON contact_index (name_key);
+
+CREATE TABLE contact_emails (
+    item_id      INTEGER NOT NULL REFERENCES contact_index(item_id) ON DELETE CASCADE,
+    account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    address_key  TEXT    NOT NULL,
+    address      TEXT    NOT NULL,
+    position     INTEGER NOT NULL,
+    label_kind   TEXT    NOT NULL,
+    label_custom TEXT,
+    search       TEXT    NOT NULL,
+    PRIMARY KEY (item_id, address_key)
+);
+CREATE INDEX contact_emails_address ON contact_emails (address_key);
+
+CREATE TABLE recent_recipients (
+    account_id   INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host         TEXT    NOT NULL,
+    address_key  TEXT    NOT NULL,
+    address      TEXT    NOT NULL,
+    name         TEXT,
+    last_sent_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, address_key)
+);
+CREATE INDEX recent_recipients_account ON recent_recipients (account_id, last_sent_at);
+
+DELETE FROM dav_items
+ WHERE collection_id IN (SELECT id FROM dav_collections WHERE kind = 'contacts');
+UPDATE dav_collections
+   SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
+ WHERE kind = 'contacts';
+",
+    // 10: calendars (`crate::calendar`). `calendar_events` holds, per
+    //    stored item of a calendar, one row per event of it (the series and
+    //    each changed occurrence): its span in UTC seconds (floating and
+    //    all-day ones widened; a series without an end reaches
+    //    9223372036854775807), what a range needs (`data`, JSON) and what
+    //    the details need (`details`, JSON), written in the same
+    //    transaction as the item and removed with it by the foreign key.
+    //    Ranges are read by `(collection_id, span_end)`: past events end
+    //    before the range and are never visited. `dav_consent` remembers
+    //    that a person asked for calendars once (Find Calendars). Calendar
+    //    items stored before the index existed are dropped with their sync
+    //    state (no release ever stored any).
+    r"
+CREATE TABLE calendar_events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    item_id       INTEGER NOT NULL REFERENCES dav_items(id) ON DELETE CASCADE,
+    collection_id INTEGER NOT NULL REFERENCES dav_collections(id) ON DELETE CASCADE,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    span_start    INTEGER NOT NULL,
+    span_end      INTEGER NOT NULL,
+    data          TEXT    NOT NULL,
+    details       TEXT    NOT NULL
+);
+CREATE INDEX calendar_events_item ON calendar_events (item_id);
+CREATE INDEX calendar_events_span ON calendar_events (collection_id, span_end);
+CREATE INDEX calendar_events_account ON calendar_events (account_id);
+
+CREATE TABLE dav_consent (
+    owner TEXT    NOT NULL,
+    kind  TEXT    NOT NULL,
+    at    INTEGER NOT NULL,
+    PRIMARY KEY (owner, kind)
+);
+
+DELETE FROM dav_items
+ WHERE collection_id IN (SELECT id FROM dav_collections WHERE kind = 'calendar');
+UPDATE dav_collections
+   SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
+ WHERE kind = 'calendar';
+",
+    // 11: each event of an item gets its key (`event_key`, a digest of its
+    //    UID and RECURRENCE-ID), so an item changed on the server updates
+    //    its rows in place and every event keeps its id. The index format
+    //    changed too (a series' last start, sorted lists): calendar items
+    //    are dropped with their sync state and fetched again.
+    r"
+ALTER TABLE calendar_events ADD COLUMN event_key TEXT NOT NULL DEFAULT '';
+
+DELETE FROM dav_items
+ WHERE collection_id IN (SELECT id FROM dav_collections WHERE kind = 'calendar');
+UPDATE dav_collections
+   SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
+ WHERE kind = 'calendar';
+",
+    // 12: Recently Deleted (`crate::contacts`, round two): a copy of each
+    //    contact WeMailIt deleted on the mail server, with where it was
+    //    (`collection_id`, `href`, the host and book it was on) for Restore.
+    //    Kept 30 days, at most 1000 copies and 64 MiB per account (the
+    //    oldest dropped), removed with the account and when the account
+    //    points at another mail host. Not a foreign key to the book: a copy
+    //    outlives a book dropped by discovery (Restore then says so).
+    r"
+CREATE TABLE contact_deleted (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    collection_id INTEGER NOT NULL,
+    book_name     TEXT    NOT NULL,
+    href          TEXT    NOT NULL,
+    name          TEXT    NOT NULL,
+    email         TEXT,
+    raw           BLOB    NOT NULL,
+    size          INTEGER NOT NULL,
+    deleted_at    INTEGER NOT NULL
+);
+CREATE INDEX contact_deleted_account ON contact_deleted (account_id, deleted_at);
+",
+    // 13: calendars, round two (`crate::calendar::edit`). `calendar_deleted`
+    //    keeps a copy of each event WeMailIt deleted on the mail server
+    //    (Recently Deleted, as `contact_deleted`: 30 days, at most 1000
+    //    copies and 64 MiB per account). `calendar_settings` holds each
+    //    person's Settings → Calendar (JSON). `calendar_reminders` remembers
+    //    reminders dismissed or snoozed, per event occurrence (dropped 30
+    //    days after the occurrence). The index now keeps each event's
+    //    reminders (`VALARM`): calendar items are dropped with their sync
+    //    state and fetched again.
+    r"
+CREATE TABLE calendar_deleted (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    collection_id INTEGER NOT NULL,
+    calendar_name TEXT    NOT NULL,
+    href          TEXT    NOT NULL,
+    summary       TEXT    NOT NULL,
+    start         INTEGER NOT NULL,
+    all_day       INTEGER NOT NULL,
+    start_date    TEXT,
+    raw           BLOB    NOT NULL,
+    size          INTEGER NOT NULL,
+    deleted_at    INTEGER NOT NULL
+);
+CREATE INDEX calendar_deleted_account ON calendar_deleted (account_id, deleted_at);
+
+CREATE TABLE calendar_settings (
+    owner      TEXT    PRIMARY KEY,
+    settings   TEXT    NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE calendar_reminders (
+    owner         TEXT    NOT NULL,
+    event_id      INTEGER NOT NULL REFERENCES calendar_events(id) ON DELETE CASCADE,
+    occurrence    INTEGER NOT NULL,
+    starts_at     INTEGER NOT NULL,
+    dismissed     INTEGER NOT NULL,
+    snoozed_until INTEGER,
+    PRIMARY KEY (owner, event_id, occurrence)
+);
+CREATE INDEX calendar_reminders_event ON calendar_reminders (event_id);
+
+DELETE FROM dav_items
+ WHERE collection_id IN (SELECT id FROM dav_collections WHERE kind = 'calendar');
+UPDATE dav_collections
+   SET sync_token = NULL, ctag = NULL, full_pending = 0, last_synced_at = NULL
+ WHERE kind = 'calendar';
+",
+    // 14: a Recently Deleted copy of one changed day of a series remembers
+    //    that series' item (`origin_href`) and the day's event key
+    //    (`origin_key`), so putting it back is refused while that day is
+    //    still in the series (a delete that got no answer may not have
+    //    happened).
+    r"
+ALTER TABLE calendar_deleted ADD COLUMN origin_href TEXT;
+ALTER TABLE calendar_deleted ADD COLUMN origin_key TEXT;
+",
+    // 15: contact lists (`crate::contacts`, round three). Each card's `UID`
+    //    as lists find it (`uid_key`, looked up per address book) and a
+    //    list's member count; `contact_members` holds a list's members in
+    //    its order (at most 1000): a card's `uid_key`, a plain address, or
+    //    neither (found nowhere). The index format changed: the stored
+    //    cards are indexed again from their stored text when the store
+    //    opens (`contacts_reindex` in `meta`, `Store::reindex_contacts`),
+    //    so nothing is emptied or downloaded again.
+    r"
+ALTER TABLE contact_index ADD COLUMN uid_key TEXT;
+ALTER TABLE contact_index ADD COLUMN member_count INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX contact_index_uid ON contact_index (collection_id, uid_key);
+
+CREATE TABLE contact_members (
+    item_id  INTEGER NOT NULL REFERENCES contact_index(item_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    uid_key  TEXT,
+    address  TEXT,
+    PRIMARY KEY (item_id, position)
+);
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
+",
+    // 16: SOGo's own lists (`BEGIN:VLIST`). Each card's file name as such
+    //    a list finds it (`file_key`, looked up per address book) and
+    //    whether the card could be read (`readable`); a list member may be
+    //    a file name (`contact_members.file_key`) with the name the list
+    //    saved beside its address (`contact_members.name`, the address in
+    //    `address`). The stored cards are indexed again when the store
+    //    opens, as after 15.
+    r"
+ALTER TABLE contact_index ADD COLUMN file_key TEXT;
+ALTER TABLE contact_index ADD COLUMN readable INTEGER NOT NULL DEFAULT 1;
+CREATE INDEX contact_index_file ON contact_index (collection_id, file_key);
+
+ALTER TABLE contact_members ADD COLUMN file_key TEXT;
+ALTER TABLE contact_members ADD COLUMN name TEXT;
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
+",
+    // 17: meetings (`crate::calendar`, round three). The index rows now
+    //    hold a meeting's organizer and each invited person's answer
+    //    (`Indexed`), and invitations in mail find an event by its key
+    //    across calendars (`calendar_events_key`). The stored items are
+    //    indexed again from their stored text when the store opens
+    //    (`calendar_reindex` in `meta`, `Store::reindex_calendar`): rows
+    //    keep their ids, so reminder states stay; nothing is downloaded
+    //    again.
+    r"
+CREATE INDEX calendar_events_key ON calendar_events (event_key);
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('calendar_reindex', '1');
+",
+    // 18: meetings, the fixes of round three. A collection knows whether
+    //    it is someone else's, shared with the account (`shared`: its
+    //    `DAV:owner` is another principal; set at the next discovery,
+    //    unknown ones read as the account's own until then), so the
+    //    account's own copy of a meeting is looked for only in its own
+    //    calendars. The index rows keep the answers of every person
+    //    invited, not only the first hundred (`Indexed::more_answers`): the
+    //    stored items are indexed again when the store opens. A message
+    //    knows whether it holds a calendar part (`has_invitation`, from
+    //    `BODYSTRUCTURE` at sync; NULL for those stored before), so only
+    //    those are asked for an invitation card.
+    r"
+ALTER TABLE dav_collections ADD COLUMN shared INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE messages ADD COLUMN has_invitation INTEGER;
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('calendar_reindex', '1');
+",
+    // 19: drafts saved on the server (`crate::engine::drafts`). The folder a
+    //    person chose for an account's drafts (`draft_folders`, by path: it
+    //    stays when the folder list is read again), and every copy of a draft
+    //    this store's engine wrote (`draft_copies`): its draft id, its own
+    //    Message-ID, where it went and, once known, its UID. Only a copy
+    //    listed here, and found on the server with the same draft id and
+    //    Message-ID, is ever removed permanently. `remove` marks a copy whose
+    //    removal is still to be done (retried at the next sync).
+    r"
+CREATE TABLE draft_folders (
+    account_id  INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    folder_path TEXT    NOT NULL
+);
+
+CREATE TABLE draft_copies (
+    id          INTEGER PRIMARY KEY,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    draft_id    TEXT    NOT NULL,
+    message_id  TEXT    NOT NULL,
+    folder_path TEXT    NOT NULL,
+    uidvalidity INTEGER,
+    uid         INTEGER,
+    revision    INTEGER NOT NULL,
+    remove      INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL,
+    UNIQUE (account_id, message_id)
+);
+CREATE INDEX draft_copies_draft ON draft_copies (account_id, draft_id);
+CREATE INDEX draft_copies_remove ON draft_copies (account_id, remove);
+",
+    // 20: drafts, round one fixes. `state` of a copy: 0 the live copy of its
+    //    draft; 1 superseded by a newer save but kept on the server (no
+    //    UIDPLUS and no MOVE): still ours, not listed, never a conflict; 2
+    //    being written (recorded before the APPEND; a save cut off leaves it
+    //    so, and it is not mistaken for a copy written elsewhere). `size`: the
+    //    bytes appended, checked against `RFC822.SIZE` before a removal. `sent`:
+    //    the draft's message was sent but the draft stays (`kept_here`: the
+    //    Sent copy failed; `removing`: removal still to be done).
+    r"
+ALTER TABLE draft_copies ADD COLUMN state INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE draft_copies ADD COLUMN size INTEGER;
+ALTER TABLE draft_copies ADD COLUMN sent TEXT;
+",
+    // 21: drafts, second fix pass. `alone`: a copy left in the old account by
+    //    a From change whose removal is still to be done; the retry at the
+    //    next sync keeps it when it is no longer the only live copy of its
+    //    draft there (as the first try does). `size` now holds the
+    //    `RFC822.SIZE` the server reported for the copy right after it was
+    //    saved (none: the copy is never removed permanently).
+    r"
+ALTER TABLE draft_copies ADD COLUMN alone INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

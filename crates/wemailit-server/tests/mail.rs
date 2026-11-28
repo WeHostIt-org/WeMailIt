@@ -9,7 +9,7 @@ use axum::http::{Method, StatusCode};
 use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
 use common::{Client, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD};
 use serde_json::json;
-use wemailit_core::testing::FakeSmtpOptions;
+use wemailit_core::testing::{FakeContacts, FakeSmtpOptions};
 use wemailit_server::api::{routes, Access};
 
 /// The search route (`POST`, the words in the JSON body).
@@ -78,6 +78,86 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
     ])
 }
 
+/// Syncs the contacts of `account` and returns the id of the first one.
+async fn contact_of(c: &mut Client<'_>, account: &str) -> String {
+    let r = c
+        .send(
+            Method::POST,
+            &format!("/api/v1/mail/accounts/{account}/contacts/sync"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for _ in 0..100 {
+        let sync = c
+            .get(&format!("/api/v1/mail/accounts/{account}/contacts/sync"))
+            .await
+            .json();
+        if sync["state"] == "finished" {
+            assert_eq!(sync["outcome"], "synced", "{sync}");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let page = c.post("/api/v1/mail/contacts/query", &json!({})).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    page.json()["items"][0]["id"].as_str().unwrap().to_owned()
+}
+
+/// The id of the first address book of the first account (after a contacts
+/// sync, see [`contact_of`]).
+async fn book_of(c: &mut Client<'_>) -> String {
+    let books = c.get("/api/v1/mail/address-books").await;
+    assert_eq!(books.status, StatusCode::OK, "{}", books.body);
+    books.json()["accounts"][0]["books"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The body of a change to the contact `id` that the mail server accepts:
+/// its revision and fields as read, with a job title added.
+async fn change_of(c: &mut Client<'_>, id: &str) -> serde_json::Value {
+    let view = c.get(&format!("/api/v1/mail/contacts/{id}")).await;
+    assert_eq!(view.status, StatusCode::OK, "{}", view.body);
+    let view = view.json();
+    assert_eq!(view["editable"], true, "{view}");
+    let mut fields = view["fields"].clone();
+    fields["title"] = json!("Treasurer");
+    json!({ "revision": view["revision"], "base": view["fields"], "fields": fields })
+}
+
+/// Syncs the calendars of `account` and returns the ids of its first
+/// calendar and of the first event of the week of 6 January 2025.
+async fn calendar_of(c: &mut Client<'_>, account: &str) -> (String, String) {
+    let path = format!("/api/v1/mail/accounts/{account}/calendars/sync");
+    let r = c.send(Method::POST, &path, None, &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for _ in 0..100 {
+        let sync = c.get(&path).await.json();
+        if sync["state"] == "finished" {
+            assert_eq!(sync["outcome"], "synced", "{sync}");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let list = c.get("/api/v1/mail/calendars").await.json();
+    let calendar = list["accounts"][0]["calendars"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let range = c
+        .get("/api/v1/mail/calendars/events?from=1736121600&to=1736726400&timeZone=UTC")
+        .await;
+    assert_eq!(range.status, StatusCode::OK, "{}", range.body);
+    let event = range.json()["occurrences"][0]["eventId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (calendar, event)
+}
+
 /// The route-table path with each `{param}` replaced by `ids[param]`.
 fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
     let mut out = String::from("/api/v1");
@@ -116,6 +196,25 @@ async fn mailbox_login_signs_in_adds_the_mailbox_and_shows_its_mail() {
         .await
         .json();
     assert_eq!(conv["messages"][0]["subject"], "Quarterly Numbers");
+    // The marks of a reply or forward: not set on a fresh message.
+    assert_eq!(
+        conv["messages"][0]["flags"],
+        json!({ "seen": false, "answered": false, "flagged": false, "draft": false,
+            "forwarded": false }),
+        "{conv}"
+    );
+    let page = c
+        .get(&fill("/mail/folders/{folderId}/conversations", &ids))
+        .await
+        .json();
+    assert_eq!(
+        (
+            &page["items"][0]["answered"],
+            &page["items"][0]["forwarded"]
+        ),
+        (&json!(false), &json!(false)),
+        "{page}"
+    );
     let body = c.get(&fill("/mail/messages/{messageId}/body", &ids)).await;
     assert_eq!(body.status, StatusCode::OK, "{}", body.body);
     let body = body.json();
@@ -145,22 +244,105 @@ async fn mailbox_login_signs_in_adds_the_mailbox_and_shows_its_mail() {
 /// id, for each of user B's ids. Driven by the route table: a new mail route is
 /// covered automatically, and a new kind of id fails until the test knows it.
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // one sweep over every route, read top to bottom
 async fn other_peoples_ids_are_not_found_on_every_mail_route() {
-    let (_fakes, s) = mailfake::start_sending().await;
+    // Bea has one contact (the contacts service accepts her only).
+    let contacts = FakeContacts::start(BEA, BEA_PASSWORD).await;
+    let book = contacts.add_book("personal", "Personal");
+    contacts.put_card(
+        &book,
+        "cy.vcf",
+        b"BEGIN:VCARD
+VERSION:3.0
+FN:Cy Park
+EMAIL:cy@example.net
+END:VCARD
+",
+    );
+    // ... and one event (the same service is her calendar service).
+    let work = contacts.add_calendar("work", "Work", None);
+    contacts.put_event(
+        &work,
+        "board.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:board\r\nDTSTART:20250106T100000Z\r\nDTEND:20250106T110000Z\r\nSUMMARY:Board\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
+    let (_fakes, s) = mailfake::start_with_contacts(&contacts).await;
     let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
     let a_ids = ids_of(&mut a).await;
-    let b_ids = ids_of(&mut b).await;
+    let mut b_ids = ids_of(&mut b).await;
+    b_ids.insert("contactId", contact_of(&mut b, &b_ids["accountId"]).await);
+    b_ids.insert("bookId", book_of(&mut b).await);
+    let change = change_of(&mut b, &b_ids["contactId"]).await;
+    let (calendar, event) = calendar_of(&mut b, &b_ids["accountId"]).await;
+    b_ids.insert("calendarId", calendar);
+    b_ids.insert("eventId", event);
+    // B's event as the editor opens it: the revision and fields B's own
+    // change is made over.
+    let editor = b
+        .get(&fill("/mail/calendars/events/{eventId}/editor", &b_ids))
+        .await
+        .json();
+    assert_eq!(editor["editable"], true, "{editor}");
+    let mut event_fields = editor["fields"].clone();
+    event_fields["location"] = json!("Room 4");
     // The body each route needs for the owner's own request to succeed. B's send
     // below makes B's idempotency key known (the send route comes before the
     // sent-copy route in the table). The flag and move routes come last, so B's
     // message is moved to Trash only after every other route has been checked.
-    let body_for = |path: &str| -> Option<serde_json::Value> {
-        if path.ends_with("/send") {
+    // B's contact is changed (over the revision read above) only by B's own
+    // request, after A's were refused, and copied into B's own address book.
+    // B's event is changed the same way (over the revision read above); B's
+    // delete carries a revision that is not the event's, so it ends
+    // `changed` and the event stays.
+    let body_for = |method: &Method, path: &str| -> Option<serde_json::Value> {
+        if path == "/mail/calendars/{calendarId}/events" {
+            Some(json!({ "fields": {
+                "summary": "Planning",
+                "startDate": "2025-01-07", "startTime": "10:00",
+                "endDate": "2025-01-07", "endTime": "11:00",
+                "startZone": "UTC", "endZone": "UTC",
+                "repeat": { "kind": "none" } } }))
+        } else if method == Method::PUT && path == "/mail/calendars/events/{eventId}" {
+            Some(
+                json!({ "revision": editor["revision"], "base": editor["fields"],
+                "fields": event_fields }),
+            )
+        } else if path == "/mail/calendars/events/{eventId}/delete" {
+            Some(json!({ "revision": "\"not-the-event's\"", "series": true }))
+        } else if path == "/mail/calendars/events/{eventId}/answer" {
+            Some(json!({ "answer": "accepted", "revision": editor["revision"] }))
+        } else if path == "/mail/messages/{messageId}/invitation/answer" {
+            Some(json!({ "answer": "accepted" }))
+        } else if path.starts_with("/mail/messages/{messageId}/invitation/") {
+            Some(json!({ "revision": "\"not-the-event's\"" }))
+        } else if path.ends_with("/{bookId}/contacts") {
+            Some(json!({ "fields": { "given": "Dee", "family": "Hart",
+                "emails": [{ "label": { "kind": "home" }, "value": "dee@example.net" }] } }))
+        } else if method == Method::PUT && path == "/mail/contacts/{contactId}" {
+            Some(change.clone())
+        } else if path.ends_with("/{contactId}/copy") {
+            Some(json!({ "bookId": b_ids["bookId"] }))
+        } else if path.ends_with("/filters/apply") {
+            // Count only: nothing of B's mail changes.
+            Some(json!({ "mode": "count", "rule": {
+                "id": "r1", "name": "Read", "enabled": true, "match": "all",
+                "conditions": [{ "field": "subject", "op": "contains", "value": "x" }],
+                "actions": [{ "action": "mark_read" }], "stop": false } }))
+        } else if path.ends_with("/filters") {
+            (method == Method::PUT).then(|| json!({ "version": "none", "rules": [] }))
+        } else if path.ends_with("/drafts-folder") {
+            // B has a Drafts folder: nothing is made.
+            (method == Method::POST).then(|| json!({ "action": "create" }))
+        } else if path.ends_with("/drafts") {
+            Some(json!({ "subject": "Not yet", "text": "Half a thought." }))
+        } else if path.ends_with("/send") {
             Some(
                 json!({ "idempotencyKey": b_ids["idempotencyKey"], "to": [{ "address": BEA }],
                 "subject": "To myself", "text": "Hello." }),
             )
+        } else if path.ends_with("/shown") {
+            Some(json!({ "shown": true }))
         } else if path.ends_with("/flags") {
             Some(json!({ "messageIds": [b_ids["messageId"]], "seen": true }))
         } else if path.ends_with("/move") {
@@ -172,10 +354,31 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     for (k, v) in a_ids.iter().filter(|(k, _)| **k != "index") {
         assert_ne!(v, &b_ids[k], "{k}: the two people must have different ids");
     }
+    // A draft of B's, for the route that opens one (B's message in the Inbox
+    // is not a draft: B gets 404 for it too).
+    let saved = b
+        .post(
+            &format!("/api/v1/mail/accounts/{}/drafts", b_ids["accountId"]),
+            &json!({ "to": [{ "address": BEA }], "subject": "Plans", "text": "Draft." }),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let mut b_draft_ids = b_ids.clone();
+    b_draft_ids.insert(
+        "messageId",
+        saved.json()["messageId"].as_str().unwrap().to_owned(),
+    );
+    let ids_for = |path: &str| {
+        if path == "/mail/messages/{messageId}/draft" {
+            &b_draft_ids
+        } else {
+            &b_ids
+        }
+    };
     let missing: HashMap<&'static str, String> =
-        a_ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
+        b_ids.keys().map(|k| (*k, "987654321".to_owned())).collect();
     let malformed: HashMap<&'static str, String> =
-        a_ids.keys().map(|k| (*k, "abc".to_owned())).collect();
+        b_ids.keys().map(|k| (*k, "abc".to_owned())).collect();
 
     let (_, table) = routes(&s.state);
     let mail_routes: Vec<_> = table.iter().filter(|r| r.access == Access::Mail).collect();
@@ -184,9 +387,10 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
         if !r.path.contains('{') {
             continue;
         }
-        let body = body_for(r.path);
+        let body = body_for(&r.method, r.path);
+        let b_ids = ids_for(r.path);
         let foreign = a
-            .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
+            .send(r.method.clone(), &fill(r.path, b_ids), body.as_ref(), &[])
             .await;
         let absent = a
             .send(
@@ -218,8 +422,26 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
         assert_eq!(bad.status, StatusCode::NOT_FOUND);
         // The owner still reaches their own.
         let own = b
-            .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
+            .send(r.method.clone(), &fill(r.path, b_ids), body.as_ref(), &[])
             .await;
+        // B's event is not an invitation and B's message has none: B's own
+        // answer, update and removal get past the id check and are refused
+        // (see tests/calendar_meeting.rs for the ones that are done).
+        let meeting_action = r.method == Method::POST
+            && (r.path.ends_with("/answer") || r.path.contains("/invitation/"));
+        if meeting_action {
+            assert_eq!(
+                own.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{} {}: {}",
+                r.method,
+                r.path,
+                own.body
+            );
+            assert_eq!(own.json()["code"], "mail_action_refused", "{}", own.body);
+            checked += 1;
+            continue;
+        }
         assert!(
             own.status.is_success(),
             "{} {}: {}",
@@ -227,12 +449,42 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
             r.path,
             own.body
         );
+        // A contacts change of B's is saved: A's refused requests wrote
+        // nothing (B's change went over the revision B read before them).
+        let contacts_change =
+            r.path.starts_with("/mail/address-books/") || r.path.starts_with("/mail/contacts/");
+        let calendar_change = r.path.starts_with("/mail/calendars/") && !r.path.ends_with("/shown");
+        if (contacts_change || calendar_change) && r.method != Method::GET {
+            let expected = if r.path.ends_with("/delete") {
+                "changed"
+            } else {
+                "saved"
+            };
+            assert_eq!(
+                own.json()["outcome"],
+                expected,
+                "{} {}: {}",
+                r.method,
+                r.path,
+                own.body
+            );
+        }
         checked += 1;
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 3,
-        "GET /mail/accounts, GET /mail/limits and POST /mail/search"
+        without_ids, 24,
+        "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and PUT \
+         /mail/sync-settings, GET /mail/sync-status (each person's own; see \
+         tests/background_sync.rs), GET /mail/address-books and the contacts \
+         query, completion, sender check, forgetting and contacts as recipients \
+         (see tests/contacts.rs and other_peoples_contact_ids_in_a_body_are_not_found), \
+         deleting, Recently Deleted, restoring and exporting contacts (ids in \
+         the body: see other_peoples_contact_ids_in_a_body_are_not_found below), \
+         GET /mail/calendars and the events of a range (see tests/calendar.rs), \
+         calendar Recently Deleted and restoring, GET and PUT \
+         /mail/calendar-settings, the reminders and a reminder's state (ids in \
+         the body: see tests/calendar_write.rs)"
     );
     assert_eq!(
         checked,
@@ -244,6 +496,162 @@ async fn other_peoples_ids_are_not_found_on_every_mail_route() {
     let list = a.get("/api/v1/mail/accounts").await.json();
     assert_eq!(list.as_array().unwrap().len(), 1);
     assert_eq!(list[0]["email"], ADA);
+}
+
+/// A request body with the given id in it.
+type BodyWith<'a> = Box<dyn Fn(&str) -> serde_json::Value + 'a>;
+
+/// The contacts routes that take ids in the body (deleting, restoring and
+/// exporting contacts, contacts and lists as recipients, and the address
+/// book of a copy or of an export), so
+/// the sweep above cannot fill them in: A naming B's ids gets exactly the
+/// answer of ids that do not exist or are malformed, also when they come
+/// with A's own; nothing of B's changes; both reach their own.
+/// (`tests/contacts_write.rs` covers a body never being read for someone
+/// else's id in the path.)
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn other_peoples_contact_ids_in_a_body_are_not_found() {
+    let contacts = FakeContacts::start(BEA, BEA_PASSWORD).await;
+    let book_path = contacts.add_book("personal", "Personal");
+    let cy = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:cy-1\r\nFN:Cy Park\r\nEMAIL:cy@example.net\r\nEND:VCARD\r\n";
+    contacts.put_card(&book_path, "cy.vcf", cy);
+    let (_fakes, s) = mailfake::start_with_contacts(&contacts).await;
+    let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let b_account = ids_of(&mut b).await["accountId"].clone();
+    let b_contact = contact_of(&mut b, &b_account).await;
+    let b_book = book_of(&mut b).await;
+    // A copy of B's under Recently Deleted: a new contact, deleted.
+    let r = b
+        .post(
+            &format!("/api/v1/mail/address-books/{b_book}/contacts"),
+            &json!({ "fields": { "given": "Di", "family": "Moss" } }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "saved", "{}", r.body);
+    let di = r.json()["contact"]["summary"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = b
+        .post("/api/v1/mail/contacts/delete", &json!({ "ids": [di] }))
+        .await;
+    assert_eq!(r.json()["results"][0]["outcome"], "deleted", "{}", r.body);
+    let b_copy = r.json()["results"][0]["deletedId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A gets address books of her own: the same service, now signing her in.
+    contacts.set_user(ADA, ADA_PASSWORD);
+    let a_account = ids_of(&mut a).await["accountId"].clone();
+    let a_contact = contact_of(&mut a, &a_account).await;
+    let a_book = book_of(&mut a).await;
+    assert_ne!(a_contact, b_contact);
+    assert_ne!(a_book, b_book);
+    let writes = contacts.writes().len();
+
+    let (delete, restore, export, recipients) = (
+        "/api/v1/mail/contacts/delete",
+        "/api/v1/mail/contacts/deleted/restore",
+        "/api/v1/mail/contacts/export",
+        "/api/v1/mail/contacts/recipients",
+    );
+    let copy = format!("/api/v1/mail/contacts/{a_contact}/copy");
+    let missing = "987654321";
+    // Each: the path, then the body with B's id, a missing one or a
+    // malformed one in its place (after one of A's own, in the mixed ones).
+    let cases: Vec<(&str, BodyWith<'_>)> = vec![
+        (delete, Box::new(|id| json!({ "ids": [id] }))),
+        (delete, Box::new(|id| json!({ "ids": [a_contact, id] }))),
+        (restore, Box::new(|id| json!({ "ids": [id] }))),
+        (export, Box::new(|id| json!({ "ids": [id] }))),
+        (export, Box::new(|id| json!({ "ids": [a_contact, id] }))),
+        (export, Box::new(|id| json!({ "bookId": id }))),
+        (copy.as_str(), Box::new(|id| json!({ "bookId": id }))),
+        (recipients, Box::new(|id| json!({ "ids": [id] }))),
+        (recipients, Box::new(|id| json!({ "ids": [a_contact, id] }))),
+    ];
+    let foreign_of = |path: &str, body: &serde_json::Value| {
+        if path == restore {
+            b_copy.clone()
+        } else if body.get("bookId").is_some() {
+            b_book.clone()
+        } else {
+            b_contact.clone()
+        }
+    };
+    for (path, body) in &cases {
+        let foreign_id = foreign_of(path, &body("x"));
+        let foreign = a.post(path, &body(&foreign_id)).await;
+        let absent = a.post(path, &body(missing)).await;
+        let bad = a.post(path, &body("abc")).await;
+        let shown = body(&foreign_id);
+        assert_eq!(
+            (foreign.status, foreign.code().as_str()),
+            (StatusCode::NOT_FOUND, "not_found"),
+            "{path} {shown}: {}",
+            foreign.body
+        );
+        assert_eq!(foreign.body, absent.body, "{path} {shown}");
+        assert_eq!(foreign.body, bad.body, "{path} {shown}");
+    }
+
+    // Nothing of B's (or of A's, named with B's) was written or deleted;
+    // A has no copies under Recently Deleted, B's is still there.
+    assert_eq!(contacts.writes().len(), writes);
+    assert_eq!(contacts.items(&book_path).len(), 1);
+    assert_eq!(contacts.items(&book_path)["cy.vcf"], cy.to_vec());
+    assert_eq!(
+        a.get("/api/v1/mail/contacts/deleted").await.json()["items"],
+        json!([])
+    );
+    let r = b.get(&format!("/api/v1/mail/contacts/{b_contact}")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let deleted = b.get("/api/v1/mail/contacts/deleted").await.json();
+    assert_eq!(deleted["items"][0]["id"], b_copy.as_str(), "{deleted}");
+
+    // A reaches her own (the service signs her in).
+    for body in [json!({ "ids": [a_contact] }), json!({ "bookId": a_book })] {
+        let r = a.post(export, &body).await;
+        assert_eq!(r.status, StatusCode::OK, "{body}: {}", r.body);
+        assert_eq!(r.json()["count"], 1, "{body}: {}", r.body);
+    }
+    let r = a.post(recipients, &json!({ "ids": [a_contact] })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        r.json()["recipients"].as_array().map(Vec::len),
+        Some(1),
+        "{}",
+        r.body
+    );
+    let r = a.post(&copy, &json!({ "bookId": a_book })).await;
+    assert_eq!(r.json()["outcome"], "saved", "{}", r.body);
+
+    // B reaches her own (the service signs her in again).
+    contacts.set_user(BEA, BEA_PASSWORD);
+    for body in [json!({ "ids": [b_contact] }), json!({ "bookId": b_book })] {
+        let r = b.post(export, &body).await;
+        assert_eq!(r.status, StatusCode::OK, "{body}: {}", r.body);
+    }
+    let r = b
+        .post(
+            &format!("/api/v1/mail/contacts/{b_contact}/copy"),
+            &json!({ "bookId": b_book }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "saved", "{}", r.body);
+    let r = b.post(recipients, &json!({ "ids": [b_contact] })).await;
+    assert_eq!(
+        r.json()["recipients"],
+        json!([{ "name": "Cy Park", "address": "cy@example.net" }]),
+        "{}",
+        r.body
+    );
+    let r = b.post(restore, &json!({ "ids": [b_copy] })).await;
+    assert_eq!(r.json()["results"][0]["outcome"], "restored", "{}", r.body);
+    let r = b.post(delete, &json!({ "ids": [b_contact] })).await;
+    assert_eq!(r.json()["results"][0]["outcome"], "deleted", "{}", r.body);
 }
 
 /// Search takes ids in its body (so the sweep above cannot fill them in): B's
@@ -307,6 +715,8 @@ async fn search_is_validated_private_and_limited() {
     );
     assert_eq!(page["items"][0]["messageCount"], 1);
     assert_eq!(page["items"][0]["hasAttachments"], true);
+    assert_eq!(page["items"][0]["answered"], false);
+    assert_eq!(page["items"][0]["forwarded"], false);
     assert!(page["items"][0]["participants"].is_array());
 
     // Query syntax is plain text; punctuation alone finds nothing.
@@ -431,7 +841,12 @@ async fn searches_are_rate_limited_per_person() {
 async fn administrators_cannot_read_other_peoples_mail() {
     let (fake, s) = mailfake::start().await;
     let mut b = mailbox_user(&s, BEA, BEA_PASSWORD).await;
-    let b_ids = ids_of(&mut b).await;
+    let mut b_ids = ids_of(&mut b).await;
+    // No contacts or calendar service here: the first ids they would get.
+    b_ids.insert("contactId", "1".to_owned());
+    b_ids.insert("bookId", "1".to_owned());
+    b_ids.insert("calendarId", "1".to_owned());
+    b_ids.insert("eventId", "1".to_owned());
 
     let mut admin = s.client();
     assert_eq!(

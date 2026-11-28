@@ -430,3 +430,26 @@ fn text_containing_the_boundary_prefix_is_encoded() {
     assert_eq!(m.body_text(0).unwrap().trim_end(), d.text);
     assert_eq!(m.attachments().count(), 1);
 }
+
+#[test]
+fn an_answer_to_an_invitation_carries_its_calendar_part() {
+    let part = CalendarPart {
+        method: "REPLY",
+        text: "BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n".to_owned(),
+    };
+    let c = compose_with(
+        &draft(),
+        &identity(),
+        &Threading::default(),
+        &env(),
+        Some(&part),
+    )
+    .unwrap();
+    let raw = text(&c.raw);
+    assert!(raw.contains("multipart/alternative"));
+    assert!(raw.contains("text/calendar; charset=utf-8; method=REPLY"));
+    assert!(raw.contains("METHOD:REPLY"));
+    // Without one, the message is as before.
+    let plain = build(&draft());
+    assert!(!text(&plain.raw).contains("text/calendar"));
+}

@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { createDesktopHost, TauriMailClient, type Invoke } from "./tauri.ts";
+import {
+  createDesktopHost,
+  createWindowCloseGuard,
+  TauriMailClient,
+  type Invoke,
+} from "./tauri.ts";
 import { ApiError, type SendRequestWire } from "./types.ts";
 
 /** A command error as the desktop app sends it. */
@@ -42,6 +47,180 @@ const sendRequest: SendRequestWire = {
 };
 
 describe("TauriMailClient", () => {
+  it("changes contacts with integer ids, the bodies under request", async () => {
+    const fields = {
+      given: "Nina",
+      family: "",
+      additional: "",
+      nickname: "",
+      company: "",
+      title: "",
+      emails: [],
+      phones: [],
+      addresses: [],
+      birthday: null,
+      website: "",
+      note: "",
+    };
+    const { invoke, calls } = fakeInvoke({
+      mail_contact_create: { outcome: "gone" },
+      mail_contact_update: { outcome: "gone" },
+      mail_contacts_delete: { results: [{ id: "5", outcome: "deleted", deletedId: "9" }] },
+      mail_contact_copy: { outcome: "gone" },
+      mail_contacts_deleted: { items: [] },
+      mail_contacts_restore: { results: [{ id: "9", outcome: "restored", contactId: "5" }] },
+      mail_contacts_export: { saved: true, count: 2, skipped: 1 },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.createContact("3", fields)).toEqual({ outcome: "gone" });
+    expect(await mail.updateContact("5", '"e1"', fields, fields)).toEqual({ outcome: "gone" });
+    expect(await mail.deleteContacts(["5"])).toEqual([
+      { id: "5", outcome: "deleted", deletedId: "9" },
+    ]);
+    await mail.copyContact("6", "3");
+    expect(await mail.deletedContacts()).toEqual([]);
+    expect(await mail.restoreContacts(["9"])).toEqual([
+      { id: "9", outcome: "restored", contactId: "5" },
+    ]);
+    expect(await mail.exportContacts({ bookId: "3" })).toEqual({
+      kind: "saved",
+      saved: true,
+      count: 2,
+      skipped: 1,
+    });
+    expect(calls).toEqual([
+      { command: "mail_contact_create", args: { bookId: 3, request: { fields } } },
+      {
+        command: "mail_contact_update",
+        args: { contactId: 5, request: { revision: '"e1"', base: fields, fields } },
+      },
+      { command: "mail_contacts_delete", args: { request: { ids: [5] } } },
+      { command: "mail_contact_copy", args: { contactId: 6, request: { bookId: 3 } } },
+      { command: "mail_contacts_deleted", args: {} },
+      { command: "mail_contacts_restore", args: { request: { ids: [9] } } },
+      { command: "mail_contacts_export", args: { request: { bookId: 3 } } },
+    ]);
+    // Read-only books are refused with the server's text.
+    const refused = fakeInvoke({
+      mail_contact_create: reject(commandError(422, "mail_action_refused")),
+    });
+    await expect(
+      new TauriMailClient(refused.invoke).createContact("4", fields),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+  });
+
+  it("calendar round three: answers and invitations with integer ids, bodies under request", async () => {
+    const invitation = {
+      messageId: "20",
+      accountId: "1",
+      method: "request",
+      kind: "new",
+      junk: false,
+      summary: "Review",
+      location: "",
+      start: 0,
+      end: 3600,
+      allDay: false,
+      repeats: false,
+      occurrence: false,
+      organizer: { name: "Jo", address: "jo@example.org" },
+      senderAddress: "jo@example.org",
+      senderMatches: true,
+      attendeeCount: 2,
+      addressedToYou: true,
+      conflicts: [],
+      calendars: [{ id: "3", name: "Work" }],
+      replyBy: "wemailit",
+      actions: { answer: true, update: false, remove: false },
+      reason: null,
+    };
+    const action = { outcome: "saved", sent: true, eventId: "9", deletedId: null, invitation };
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_event_answer: {
+        outcome: "saved",
+        reply: "by_server",
+        sent: true,
+        eventId: "12",
+      },
+      mail_calendar_event_delete: { outcome: "deleted", deletedId: "4" },
+      mail_message_invitation: { invitation },
+      mail_message_invitation_answer: action,
+      mail_message_invitation_update: action,
+      mail_message_invitation_remove: { ...action, outcome: "deleted", sent: false },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.answerEvent("12", { answer: "tentative", revision: '"e"', sendReply: false }),
+    ).toEqual({
+      outcome: "saved",
+      reply: "by_server",
+      replyError: null,
+      sent: true,
+      eventId: "12",
+    });
+    await mail.deleteEvent("12", { series: true, revision: '"e"', tell: false });
+    expect(await mail.messageInvitation("20")).toMatchObject({
+      kind: "new",
+      replyBy: "wemailit",
+      // Missing from the answer: verified, not outdated.
+      senderVerified: true,
+      outdated: false,
+    });
+    await mail.messageInvitation("20", "Europe/Berlin");
+    expect(
+      await mail.answerInvitation("20", {
+        answer: "accepted",
+        sendReply: true,
+        comment: "Yes",
+        calendarId: "3",
+        revision: null,
+      }),
+    ).toMatchObject({ outcome: "saved", eventId: "9" });
+    await mail.updateInvitation("20", { revision: '"e"', confirmUnverified: true });
+    expect(await mail.removeInvitation("20", { revision: '"e"' })).toMatchObject({
+      outcome: "deleted",
+      sent: false,
+    });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_event_answer",
+        args: { eventId: 12, request: { answer: "tentative", revision: '"e"', sendReply: false } },
+      },
+      {
+        command: "mail_calendar_event_delete",
+        args: {
+          eventId: 12,
+          request: { occurrence: null, series: true, revision: '"e"', tell: false },
+        },
+      },
+      { command: "mail_message_invitation", args: { messageId: 20 } },
+      { command: "mail_message_invitation", args: { messageId: 20, timeZone: "Europe/Berlin" } },
+      {
+        command: "mail_message_invitation_answer",
+        args: {
+          messageId: 20,
+          request: {
+            answer: "accepted",
+            sendReply: true,
+            comment: "Yes",
+            calendarId: 3,
+            revision: null,
+          },
+        },
+      },
+      {
+        command: "mail_message_invitation_update",
+        args: { messageId: 20, request: { revision: '"e"', confirmUnverified: true } },
+      },
+      {
+        command: "mail_message_invitation_remove",
+        args: { messageId: 20, request: { revision: '"e"' } },
+      },
+    ]);
+    // A message id that is not one is a 404 without a call.
+    await expect(mail.messageInvitation("not-a-number")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(7);
+  });
   it("calls one command per method, with integer ids", async () => {
     const { invoke, calls } = fakeInvoke({
       mail_accounts: [{ id: "1", email: "ada@example.com", displayName: "Ada" }],
@@ -74,7 +253,7 @@ describe("TauriMailClient", () => {
         sentCopy: { status: "saved", folderId: "4", messageId: null },
         replayed: false,
       },
-      mail_sent_copy: { status: "saved", folderId: "4", messageId: "30" },
+      mail_sent_copy: { status: "saved", folderId: "4", messageId: "30", draftRemoval: null },
     });
     const mail = new TauriMailClient(invoke);
 
@@ -101,6 +280,7 @@ describe("TauriMailClient", () => {
       status: "saved",
       folderId: "4",
       messageId: "30",
+      draftRemoval: null,
     });
 
     expect(calls).toEqual([
@@ -220,6 +400,171 @@ describe("TauriMailClient", () => {
     expect(other.htmlUrl("7")).toBe("wemailit-mail://localhost/7");
     // Outside the app (no `convertFileSrc`): no frame, the text is shown.
     expect(new TauriMailClient(fakeInvoke({}).invoke).htmlUrl("11")).toBeNull();
+    // With the pictures Load Images fetched: `{id}-images`, from plain ids only.
+    expect(mail.htmlUrl("11", true)).toBe("http://wemailit-mail.localhost/11-images");
+    expect(other.htmlUrl("7", true)).toBe("wemailit-mail://localhost/7-images");
+    for (const bad of ["0", "a", "11-images", "11/x"]) expect(mail.htmlUrl(bad, true)).toBeNull();
+  });
+
+  it("loads images with the message id only, and reads the engine's refusals", async () => {
+    let answer: unknown = {
+      total: 2,
+      loaded: 1,
+      failed: 1,
+      leftOut: 0,
+      reasons: ["timed_out"],
+      asked: true,
+    };
+    const { invoke, calls } = fakeInvoke({ mail_load_images: () => answer });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.loadImages("11")).toEqual({
+      total: 2,
+      loaded: 1,
+      failed: 1,
+      leftOut: 0,
+      reasons: ["timed_out"],
+      asked: true,
+    });
+    expect(calls).toEqual([{ command: "mail_load_images", args: { messageId: 11 } }]);
+    answer = new Rejection(commandError(429, "mail_busy"));
+    await expect(mail.loadImages("11")).rejects.toMatchObject({
+      status: 429,
+      code: "mail_busy",
+      message: "Images were not loaded: WeMailIt is busy.",
+    });
+    answer = new Rejection(commandError(409, "conflict"));
+    await expect(mail.loadImages("11")).rejects.toMatchObject({ status: 409, code: "conflict" });
+    // An id that is not a plain number never reaches the app.
+    await expect(mail.loadImages("x")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(3);
+  });
+
+  it("applies a rule to mail already here with an integer account id", async () => {
+    const answer = {
+      outcome: "applied",
+      folderId: "3",
+      folderName: "INBOX",
+      total: 10,
+      scanned: 10,
+      matched: 2,
+      changed: 2,
+      failed: 0,
+      remaining: 0,
+      partlyChanged: 0,
+      cap: 1000,
+      notApplied: ["forward_to"],
+      header: null,
+      missingFolder: null,
+    };
+    const { invoke, calls } = fakeInvoke({
+      mail_apply_filter: () =>
+        calls.length > 1
+          ? new Rejection({
+              status: 422,
+              code: "validation_failed",
+              message: "x",
+              fields: [{ field: "rule.name", code: "invalid", message: "Enter a name." }],
+            })
+          : answer,
+    });
+    const mail = new TauriMailClient(invoke);
+    const rule = {
+      id: "r1",
+      name: "R",
+      enabled: true,
+      match: "all" as const,
+      conditions: [{ field: "from" as const, op: "is" as const, value: "a@example.test" }],
+      actions: [{ action: "flag" as const }],
+      stop: false,
+    };
+    expect(await mail.applyFilter("1", { mode: "apply", rule })).toEqual(answer);
+    expect(calls[0]).toEqual({
+      command: "mail_apply_filter",
+      args: { accountId: 1, request: { mode: "apply", rule } },
+    });
+    await expect(mail.applyFilter("1", { mode: "count", rule })).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "rule.name" }],
+    });
+    await expect(mail.applyFilter("x", { mode: "count", rule })).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(calls).toHaveLength(2);
+  });
+
+  it("reads and saves filters with an integer account id, mapping errors like the server's", async () => {
+    const view = {
+      accountId: "1",
+      host: "mail.example.com",
+      port: 4190,
+      customServer: false,
+      code: [],
+      status: "ready",
+      version: "abc",
+      editable: true,
+      rules: [],
+      madeElsewhere: null,
+      scripts: [],
+      attachments: true,
+      maxRedirects: null,
+      forwardLimit: null,
+      limits: {
+        maxRules: 500,
+        maxNameChars: 100,
+        maxValueBytes: 1000,
+        maxHeaderNameBytes: 100,
+        maxFolderBytes: 1000,
+        maxAddressBytes: 254,
+      },
+    };
+    const answers: Record<string, unknown> = {
+      mail_filters: view,
+      mail_save_filters: {
+        outcome: "saved",
+        filters: view,
+        warnings: false,
+        missingExtensions: [],
+        overQuota: false,
+        scriptName: null,
+      },
+    };
+    const { invoke, calls } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.filters("1")).toEqual(view);
+    const request = { version: "abc", rules: [] };
+    expect(await mail.saveFilters("1", request)).toMatchObject({ outcome: "saved", filters: view });
+    expect(calls).toEqual([
+      { command: "mail_filters", args: { accountId: 1 } },
+      { command: "mail_save_filters", args: { accountId: 1, request } },
+    ]);
+    answers.mail_save_filters = reject(
+      commandError(422, "validation_failed", {
+        fields: [{ field: "rules[0].name", code: "empty_name", message: "Give it a name." }],
+      }),
+    );
+    await expect(mail.saveFilters("1", request)).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "rules[0].name", code: "empty_name" }],
+    });
+    answers.mail_filters = reject({
+      status: 504,
+      code: "filter_service_failed",
+      message: "The filter service did not answer in time.",
+    });
+    await expect(mail.filters("1")).rejects.toMatchObject({
+      status: 504,
+      message: "The filter service did not answer in time.",
+    });
+    answers.mail_filters = reject(commandError(422, "mail_authentication_failed"));
+    await expect(mail.filters("1")).rejects.toThrow(
+      "The mail server no longer accepts the password saved on this computer for this account.",
+    );
+    answers.mail_filters = reject(commandError(429, "mail_busy"));
+    await expect(mail.filters("1")).rejects.toMatchObject({ status: 429, code: "mail_busy" });
+    answers.mail_filters = { status: "odd" };
+    await expect(mail.filters("1")).rejects.toBeInstanceOf(ApiError);
+    await expect(mail.filters("x")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(7);
   });
 
   it("saves attachments through the app with the two ids only, and reads its errors", async () => {
@@ -304,6 +649,292 @@ describe("TauriMailClient", () => {
       request: { link: { kind: "forward", messageId: 0 } },
     });
   });
+
+  // ------------------------------------------------- drafts saved on the server
+  const saved = {
+    draftId: "0123456789abcdef0123456789abcdef",
+    revision: 2,
+    folderId: "6",
+    messageId: "41",
+    savedAt: 1_700_000_000_000,
+    note: null,
+    oldCopy: "replaced",
+    attachments: [],
+  };
+  const saveRequest = {
+    draftId: saved.draftId,
+    savedCopyId: "40",
+    keptAttachments: [0],
+    to: [{ address: "bea@example.net" }],
+    cc: [],
+    bcc: [],
+    subject: "Plans",
+    text: "Draft text",
+    attachments: [],
+    link: { kind: "reply" as const, messageId: "11" },
+    // Passed on as it is (the desktop's `SaveDraftRequest.manual`).
+    manual: true,
+  };
+
+  it("drafts: one command each, integer ids, the bodies under request", async () => {
+    const folder = { accountId: "1", folder: null, chosen: false };
+    const { invoke, calls } = fakeInvoke({
+      mail_drafts_folder: folder,
+      mail_set_drafts_folder: { ...folder, chosen: true },
+      mail_save_draft: saved,
+      mail_open_draft: {
+        messageId: "41",
+        accountId: "1",
+        draftId: saved.draftId,
+        revision: 2,
+        to: [],
+        cc: [],
+        bcc: [],
+        subject: "Plans",
+        text: "Draft text",
+        attachments: [],
+        link: null,
+        editable: true,
+      },
+      mail_send: {
+        messageId: "m@x",
+        accepted: ["bea@example.net"],
+        rejected: [],
+        sentCopy: { status: "saved", folderId: "4", messageId: null, draftRemoval: "removing" },
+        replayed: false,
+      },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.draftsFolder("1")).toEqual(folder);
+    await mail.setDraftsFolder("1", { action: "create" });
+    await mail.setDraftsFolder("1", { action: "choose", folderId: "6" });
+    expect(await mail.saveDraft("1", saveRequest)).toMatchObject({
+      kind: "saved",
+      saved: { draftId: saved.draftId, messageId: "41", oldCopy: "replaced" },
+    });
+    expect((await mail.openDraft("41")).subject).toBe("Plans");
+    expect(
+      await mail.send("1", {
+        ...sendRequest,
+        draft: { messageId: "41", draftId: saved.draftId, keptAttachments: [0, 2] },
+      }),
+    ).toMatchObject({ kind: "sent", sentCopy: { draftRemoval: "removing" } });
+
+    expect(calls).toEqual([
+      { command: "mail_drafts_folder", args: { accountId: 1 } },
+      { command: "mail_set_drafts_folder", args: { accountId: 1, request: { action: "create" } } },
+      {
+        command: "mail_set_drafts_folder",
+        args: { accountId: 1, request: { action: "choose", folderId: 6 } },
+      },
+      {
+        command: "mail_save_draft",
+        args: {
+          accountId: 1,
+          request: { ...saveRequest, savedCopyId: 40, link: { kind: "reply", messageId: 11 } },
+        },
+      },
+      { command: "mail_open_draft", args: { messageId: 41 } },
+      {
+        command: "mail_send",
+        args: {
+          accountId: 1,
+          request: {
+            ...sendRequest,
+            link: { kind: "reply", messageId: 11 },
+            draft: { messageId: 41, draftId: saved.draftId, keptAttachments: [0, 2] },
+          },
+        },
+      },
+    ]);
+  });
+
+  it("drafts: an unreadable id is sent as 0 (the engine's not found), or answered 404", async () => {
+    const answers: Record<string, unknown> = {
+      mail_save_draft: reject(commandError(422, "validation_failed")),
+      mail_set_drafts_folder: reject(commandError(422, "validation_failed")),
+      mail_send: reject(commandError(422, "validation_failed")),
+    };
+    const { invoke, calls } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    await mail.saveDraft("1", {
+      ...saveRequest,
+      savedCopyId: "nope",
+      link: { kind: "forward", messageId: "x1" },
+    });
+    expect(calls.at(-1)?.args).toMatchObject({
+      request: { savedCopyId: 0, link: { kind: "forward", messageId: 0 } },
+    });
+    await expect(
+      mail.setDraftsFolder("1", { action: "choose", folderId: "../6" }),
+    ).rejects.toBeDefined();
+    expect(calls.at(-1)?.args).toMatchObject({ request: { action: "choose", folderId: 0 } });
+    await mail.send("1", {
+      ...sendRequest,
+      draft: { messageId: "-3", draftId: null, keptAttachments: [] },
+    });
+    expect(calls.at(-1)?.args).toMatchObject({
+      request: { draft: { messageId: 0, draftId: null } },
+    });
+    // Account and message ids that are not ids: 404 without a call.
+    const before = calls.length;
+    await expect(mail.openDraft("abc")).rejects.toMatchObject({ status: 404 });
+    await expect(mail.draftsFolder("0")).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(before);
+  });
+
+  it("drafts: reads save outcomes like the server's; a lost answer is kept to try again", async () => {
+    const answers: Record<string, unknown> = {};
+    const { invoke } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    const cases: [unknown, unknown][] = [
+      [commandError(409, "drafts_folder_missing"), { kind: "folderMissing" }],
+      [commandError(507, "mailbox_full"), { kind: "mailboxFull" }],
+      [commandError(413, "message_too_large"), { kind: "tooLarge" }],
+      [
+        commandError(429, "mail_busy", { retryAfterSeconds: 5 }),
+        { kind: "busy", retryAfterSeconds: 5, throttled: false },
+      ],
+      [
+        commandError(429, "rate_limited", { retryAfterSeconds: 60 }),
+        { kind: "busy", retryAfterSeconds: 60, throttled: true },
+      ],
+      [
+        commandError(422, "validation_failed", {
+          fields: [{ field: "savedCopyId", code: "not_found", message: "x" }],
+        }),
+        { kind: "invalid", fields: [{ field: "savedCopyId", code: "not_found", message: "x" }] },
+      ],
+      ["the app is closing", { kind: "network" }],
+    ];
+    for (const [error, expected] of cases) {
+      answers.mail_save_draft = reject(error);
+      expect(await mail.saveDraft("1", saveRequest)).toEqual(expected);
+    }
+    answers.mail_open_draft = reject(commandError(404, "not_found"));
+    await expect(mail.openDraft("41")).rejects.toThrow(/no longer in Drafts/);
+  });
+});
+
+describe("address books' personal book", () => {
+  it("keeps the server's personal book, at most one per account, false when not said", async () => {
+    const sync = {
+      state: "idle",
+      contacts: 0,
+      startedAt: null,
+      finding: false,
+      booksDone: 0,
+      booksTotal: 0,
+      finishedAt: null,
+      outcome: null,
+      complete: false,
+      tried: [],
+      reason: null,
+      limit: null,
+      errorCode: null,
+      errorMessage: null,
+      running: false,
+      background: false,
+      lastSyncedAt: null,
+    };
+    const book = (id: string, personal?: boolean) => ({
+      id,
+      accountId: "1",
+      name: `Book ${id}`,
+      readOnly: false,
+      ...(personal === undefined ? {} : { personal }),
+      contacts: 0,
+      lastSyncedAt: null,
+    });
+    const { invoke } = fakeInvoke({
+      mail_address_books: {
+        accounts: [
+          { accountId: "1", books: [book("4", false), book("5", true), book("6", true)], sync },
+          { accountId: "2", books: [book("7")], sync },
+        ],
+      },
+    });
+    const view = await new TauriMailClient(invoke).addressBooks();
+    expect(view.accounts.map((a) => a.books.map((b) => [b.id, b.personal]))).toEqual([
+      [
+        ["4", false],
+        ["5", true],
+        ["6", false],
+      ],
+      [["7", false]],
+    ]);
+  });
+});
+
+describe("createWindowCloseGuard", () => {
+  /** Fake channels: each remembers its handler, as Tauri's `Channel.onmessage`. */
+  function channels() {
+    const made: { id: number; send: () => void }[] = [];
+    const open = (onMessage: () => void) => {
+      const channel = { id: made.length + 1, send: onMessage };
+      made.push(channel);
+      return Promise.resolve(channel);
+    };
+    return { made, open };
+  }
+
+  it("guards with a channel, tells only the latest handler, and closes on Discard", async () => {
+    const { invoke, calls } = fakeInvoke({ window_close_guard: null, window_close: null });
+    const { made, open } = channels();
+    const guard = createWindowCloseGuard(invoke, open);
+    const first = vi.fn();
+    const second = vi.fn();
+    await guard.guard(first);
+    await guard.guard(second);
+    expect(calls).toEqual([
+      { command: "window_close_guard", args: { guarded: true, onCloseRequested: made[0] } },
+      { command: "window_close_guard", args: { guarded: true, onCloseRequested: made[1] } },
+    ]);
+    // The app tells the page through the channel: only the latest handler runs.
+    made[0]?.send();
+    made[1]?.send();
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+    // No draft any more: the window closes as usual.
+    await guard.guard(null);
+    expect(calls[2]).toEqual({
+      command: "window_close_guard",
+      args: { guarded: false, onCloseRequested: made[2] },
+    });
+    made[1]?.send();
+    expect(second).toHaveBeenCalledTimes(1);
+    // Discard Changes: `window_close`, and an older handler is not called again.
+    await guard.guard(first);
+    await guard.close();
+    expect(calls.at(-1)).toEqual({ command: "window_close", args: {} });
+    made[3]?.send();
+    expect(first).not.toHaveBeenCalled();
+  });
+
+  it("sends the calls in order and never throws when the app does not answer", async () => {
+    const order: string[] = [];
+    let release: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const invoke = vi.fn<Invoke>(async (command, args) => {
+      order.push(`${command}:${String(args.guarded)}`);
+      if (order.length === 1) await slow;
+      if (command === "window_close") throw new Error("no ipc");
+      return null;
+    });
+    const guard = createWindowCloseGuard(invoke, channels().open);
+    const on = guard.guard(() => undefined);
+    const off = guard.guard(null);
+    const close = guard.close();
+    release();
+    await expect(Promise.all([on, off, close])).resolves.toBeDefined();
+    expect(order).toEqual([
+      "window_close_guard:true",
+      "window_close_guard:false",
+      "window_close:undefined",
+    ]);
+  });
 });
 
 describe("createDesktopHost", () => {
@@ -331,5 +962,13 @@ describe("createDesktopHost", () => {
     });
     const odd = fakeInvoke({ startup_status: 42 });
     expect((await createDesktopHost(odd.invoke).startupStatus()).status).toBe("error");
+  });
+
+  it("asks for attention with no arguments, and never throws", async () => {
+    const ok = fakeInvoke({ window_request_attention: null });
+    await createDesktopHost(ok.invoke).requestAttention?.();
+    expect(ok.calls).toEqual([{ command: "window_request_attention", args: {} }]);
+    const silent = fakeInvoke({ window_request_attention: reject(new Error("no ipc")) });
+    await expect(createDesktopHost(silent.invoke).requestAttention?.()).resolves.toBeUndefined();
   });
 });

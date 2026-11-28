@@ -43,6 +43,7 @@ fn input(html: &str) -> HtmlInput {
     HtmlInput {
         html: html.to_owned(),
         inline: Vec::new(),
+        remote: Vec::new(),
     }
 }
 
@@ -208,7 +209,11 @@ fn newsletter() -> HtmlInput {
             )
         })
         .collect();
-    HtmlInput { html, inline }
+    HtmlInput {
+        html,
+        inline,
+        remote: Vec::new(),
+    }
 }
 
 /// The shapes that cost the sanitiser most memory and are still shown, from
@@ -219,10 +224,12 @@ fn heavy_shown_messages() -> Vec<(&'static str, HtmlInput)> {
     let line_feeds = HtmlInput {
         html: format!("<table>{}", "\n".repeat(2 * 1024 * 1024 - 7)),
         inline: Vec::new(),
+        remote: Vec::new(),
     };
     let nodes = HtmlInput {
         html: "<i>a</i>".repeat(49_000),
         inline: Vec::new(),
+        remote: Vec::new(),
     };
     vec![
         ("newsletter", newsletter()),
@@ -307,6 +314,9 @@ async fn the_corpus_comes_out_of_the_worker_as_in_process() {
             b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>".to_vec(),
         ),
     ];
+    // A remote picture as Load Images hands it over: used where a case
+    // names its address, the same in the worker as here.
+    let remote = vec![("https://pics.example/a.png".to_owned(), PNG.to_vec())];
     let mut shown = 0;
     let mut images = 0;
     for case in cases {
@@ -314,6 +324,7 @@ async fn the_corpus_comes_out_of_the_worker_as_in_process() {
         let html = HtmlInput {
             html: case_html(case),
             inline: inline.clone(),
+            remote: remote.clone(),
         };
         let here = sanitize_html(&HtmlWorker::InProcess, html.clone(), &limits)
             .await
@@ -402,8 +413,7 @@ async fn a_misbehaving_worker_is_mapped_to_an_outcome() {
     let timing_out = small_limits();
     let ok = Ok(SafeHtml {
         html: "<p>from the helper</p>".into(),
-        remote_images_blocked: 0,
-        images_removed: 0,
+        ..SafeHtml::default()
     });
     // The helper's valid answer is accepted: the path works.
     let r = sanitize_html(&helper(&["valid"]), input("<p>x</p>"), &finishing)

@@ -74,6 +74,17 @@ impl Limits {
         max_command_bytes: MAX_COMMAND_BYTES,
         max_command_responses: MAX_COMMAND_RESPONSES,
     };
+    /// For a connection that only watches a mailbox (IMAP IDLE,
+    /// [`crate::watch`]): it never fetches anything, so a response (line plus
+    /// literals) over 64 KiB, more than 1 MiB or 10 000 responses in reply to
+    /// one command (one whole IDLE counts as one) fail it, and the watcher
+    /// reconnects later.
+    pub const WATCH: Self = Self {
+        max_literal: 64 * 1024,
+        max_response: 64 * 1024,
+        max_command_bytes: 1024 * 1024,
+        max_command_responses: 10_000,
+    };
     /// For `UID FETCH <uid> (BODY.PEEK[])` with bodies of at most `max_body` bytes
     /// (capped at [`MAX_RESPONSE`]).
     pub fn full_body(max_body: usize) -> Self {
@@ -215,6 +226,21 @@ pub(crate) struct Tagged {
     pub text: String,
     /// A `[COPYUID ...]` response code (RFC 4315), if present and well formed.
     pub copy_uid: Option<CopyUid>,
+    /// An `[APPENDUID <uidvalidity> <uid>]` response code (RFC 4315) naming
+    /// exactly one message, if present and well formed: `(uidvalidity, uid)`.
+    pub append_uid: Option<(u32, u32)>,
+}
+
+/// `(uidvalidity, uid)` of an `APPENDUID` code that names exactly one message
+/// (one `APPEND` stores one message; a set or a UID of 0 is not used).
+pub(crate) fn append_uid_of(code: &ResponseCode<'_>) -> Option<(u32, u32)> {
+    match code {
+        ResponseCode::AppendUid(validity, set) if *validity != 0 => match set.as_slice() {
+            [UidSetMember::Uid(uid)] if *uid != 0 => Some((*validity, *uid)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// A `COPYUID` response code: where copied or moved messages landed.
@@ -421,6 +447,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             if out.len() - start > MAX_LINE {
                 return Err(Error::protocol("response line too long"));
             }
+            // Refused as soon as it is too large, not once the line ends: under
+            // tight limits ([`Limits::WATCH`]) no more than that is buffered.
+            if out.len() > self.limits.max_response {
+                return Err(Error::protocol("response too large"));
+            }
         }
     }
 
@@ -584,12 +615,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     where
         F: FnMut(Vec<u8>),
     {
-        if self.broken {
-            return Err(Error::Io {
-                context: "using the IMAP connection",
-                message: "the connection is unusable after an earlier error".into(),
-            });
-        }
+        self.check_usable()?;
         self.command_bytes = 0;
         self.command_responses = 0;
         self.deadline = Some(Instant::now() + self.command_timeout);
@@ -610,8 +636,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     where
         F: FnMut(Vec<u8>),
     {
-        let tag = format!("W{}", self.next_tag);
-        self.next_tag = self.next_tag.wrapping_add(1);
+        let tag = self.new_tag();
         let name = command.name();
         tracing::trace!(tag = %tag, command = %name, "IMAP command");
 
@@ -675,6 +700,152 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 });
             }
             sink(raw);
+        }
+    }
+
+    /// Fails once an earlier error left the stream position unknown.
+    fn check_usable(&self) -> Result<()> {
+        if self.broken {
+            return Err(Error::Io {
+                context: "using the IMAP connection",
+                message: "the connection is unusable after an earlier error".into(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Marks the connection unusable (a read or write was cut off half-way).
+    pub fn mark_broken(&mut self) {
+        self.broken = true;
+        self.deadline = None;
+    }
+
+    fn new_tag(&mut self) -> String {
+        let tag = format!("W{}", self.next_tag);
+        self.next_tag = self.next_tag.wrapping_add(1);
+        tag
+    }
+
+    /// Starts `IDLE` (RFC 2177): sends it and waits for the server's
+    /// continuation, at most `wait`. Untagged responses before it go to
+    /// `on_untagged`. Returns the command's tag for [`Self::idle_done`]. The
+    /// responses of the whole IDLE, until [`Self::idle_done`] has read its
+    /// completion, count as those of one command against the [`Limits`].
+    /// Not cancel safe: a caller that gives up on it must
+    /// [`Self::mark_broken`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CommandFailed`] when the server answers `IDLE` with `NO` or
+    /// `BAD` instead; the usual read and write errors (a time-out after
+    /// `wait` leaves the connection unusable).
+    pub async fn idle_start<F>(&mut self, wait: Duration, mut on_untagged: F) -> Result<String>
+    where
+        F: FnMut(Untagged<'_>),
+    {
+        self.check_usable()?;
+        self.command_bytes = 0;
+        self.command_responses = 0;
+        self.deadline = Some(Instant::now() + wait);
+        let result = self.idle_start_inner(&mut on_untagged).await;
+        self.deadline = None;
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
+    }
+
+    async fn idle_start_inner<F>(&mut self, on_untagged: &mut F) -> Result<String>
+    where
+        F: FnMut(Untagged<'_>),
+    {
+        let tag = self.new_tag();
+        tracing::trace!(tag = %tag, command = "IDLE", "IMAP command");
+        self.write(format!("{tag} IDLE\r\n").as_bytes()).await?;
+        loop {
+            let raw = self.read_response().await?;
+            if raw.starts_with(b"+") {
+                return Ok(tag);
+            }
+            if let Some(done) = parse_tagged(&raw, &tag)? {
+                return Err(Error::CommandFailed {
+                    command: "IDLE",
+                    code: done.code,
+                    reason: done.text,
+                });
+            }
+            dispatch_untagged(&raw, on_untagged);
+        }
+    }
+
+    /// While idling: waits until the server sends something (`true`; read it
+    /// with [`Self::read_response`]) or `until` passes (`false`). Consumes
+    /// nothing, so it is cancel safe: giving up on it loses no data and
+    /// leaves the connection usable.
+    ///
+    /// # Errors
+    ///
+    /// The connection was closed or a read failed (the connection is
+    /// unusable afterwards).
+    pub async fn idle_wait(&mut self, until: Instant) -> Result<bool> {
+        self.check_usable()?;
+        let waited = timeout_at(until, async {
+            self.stream.fill_buf().await.map(<[u8]>::is_empty)
+        })
+        .await;
+        match waited {
+            Err(_) => Ok(false),
+            Ok(Err(e)) => {
+                self.broken = true;
+                Err(Error::io("reading from the IMAP server", &e))
+            }
+            Ok(Ok(true)) => {
+                self.broken = true;
+                Err(Error::Io {
+                    context: "reading from the IMAP server",
+                    message: "connection closed by the server".into(),
+                })
+            }
+            Ok(Ok(false)) => Ok(true),
+        }
+    }
+
+    /// Ends `IDLE` with `DONE` and reads to the completion of the IDLE
+    /// command `tag` (within the command deadline); untagged responses go to
+    /// `on_untagged`.
+    ///
+    /// # Errors
+    ///
+    /// The usual read and write errors.
+    pub async fn idle_done<F>(&mut self, tag: &str, mut on_untagged: F) -> Result<Tagged>
+    where
+        F: FnMut(Untagged<'_>),
+    {
+        self.check_usable()?;
+        self.deadline = Some(Instant::now() + self.command_timeout);
+        let result = self.idle_done_inner(tag, &mut on_untagged).await;
+        self.deadline = None;
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
+    }
+
+    async fn idle_done_inner<F>(&mut self, tag: &str, on_untagged: &mut F) -> Result<Tagged>
+    where
+        F: FnMut(Untagged<'_>),
+    {
+        self.write(b"DONE\r\n").await?;
+        loop {
+            let raw = self.read_response().await?;
+            if raw.starts_with(b"+") {
+                self.broken = true;
+                return Err(Error::protocol("unexpected continuation request"));
+            }
+            if let Some(done) = parse_tagged(&raw, tag)? {
+                return Ok(done);
+            }
+            dispatch_untagged(&raw, on_untagged);
         }
     }
 }
@@ -794,7 +965,27 @@ fn literal_end(raw: &[u8], open: usize) -> Option<usize> {
 /// [`MAX_NESTING`] (the parser recurses per level).
 pub(crate) fn parse_response(raw: &[u8]) -> Option<Response<'_>> {
     if exceeds_nesting(raw, MAX_NESTING) {
-        tracing::warn!(len = raw.len(), "response nested too deeply; not parsed");
+        // At most one warning a minute in the whole process: a hostile server
+        // (an unattended watcher connection, for one) could send thousands.
+        static LAST_WARNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let last = LAST_WARNED.load(std::sync::atomic::Ordering::Relaxed);
+        if now >= last.saturating_add(60)
+            && LAST_WARNED
+                .compare_exchange(
+                    last,
+                    now,
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            tracing::warn!(len = raw.len(), "response nested too deeply; not parsed");
+        } else {
+            tracing::debug!(len = raw.len(), "response nested too deeply; not parsed");
+        }
         return None;
     }
     Response::parse(raw).ok().map(|(_, r)| r)
@@ -817,7 +1008,7 @@ where
 }
 
 /// Parses `raw` as the tagged completion for `tag`, or returns `None` if it is not.
-fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
+pub(crate) fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
     let Some(rest) = raw
         .strip_prefix(tag.as_bytes())
         .and_then(|r| r.strip_prefix(b" "))
@@ -839,12 +1030,14 @@ fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
         };
         let text = server_text(outcome.information.as_deref().unwrap_or(""));
         let copy_uid = outcome.code.as_ref().and_then(CopyUid::from_code);
+        let append_uid = outcome.code.as_ref().and_then(append_uid_of);
         return Ok(Some(Tagged {
             status,
             capabilities,
             code: response_code(rest),
             text,
             copy_uid,
+            append_uid,
         }));
     }
     // Fall back to the status word for completions the parser rejects.
@@ -862,6 +1055,7 @@ fn parse_tagged(raw: &[u8], tag: &str) -> Result<Option<Tagged>> {
         code: response_code(rest),
         text: server_text(words.next().unwrap_or("")),
         copy_uid: None,
+        append_uid: None,
     }))
 }
 

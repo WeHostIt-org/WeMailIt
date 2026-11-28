@@ -142,6 +142,21 @@ impl FakeImap {
         })
     }
 
+    /// How many commands received start with `prefix` (for example `UID FETCH`).
+    pub fn count(&self, prefix: &str) -> usize {
+        self.server
+            .with(|s| s.commands.iter().filter(|c| c.starts_with(prefix)).count())
+    }
+
+    /// Removes message `uid` from `mailbox`, as another program's expunge.
+    ///
+    /// # Panics
+    ///
+    /// If the mailbox does not exist.
+    pub fn expunge(&self, mailbox: &str, uid: u32) {
+        self.server.expunge(mailbox, uid);
+    }
+
     /// The UIDs in `mailbox`, ascending.
     ///
     /// # Panics
@@ -209,6 +224,102 @@ impl FakeImap {
     pub fn set_login_reply(&self, reply: Option<&str>) {
         let reply = reply.map(str::to_owned);
         self.server.with(|s| s.login_reply = reply);
+    }
+}
+
+/// A running fake ManageSieve server (the filter service, STARTTLS on
+/// `127.0.0.1`). It stops when the test's Tokio runtime ends.
+///
+/// Point an engine at it with [`TestHooks::with_sieve_port`] (the account's
+/// mail host must be `127.0.0.1`) and trust [`FakeManageSieve::certificate_der`]
+/// with [`TestHooks::trust_roots`]. A script containing `BROKEN` is refused, one
+/// containing `WARN` gets warnings, one larger than the quota (100 000 bytes)
+/// is refused as over quota. It announces `MAXREDIRECTS 4`.
+pub struct FakeManageSieve {
+    server: crate::managesieve::fake::FakeSieve,
+    cert: Vec<u8>,
+}
+
+impl std::fmt::Debug for FakeManageSieve {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeManageSieve")
+            .field("port", &self.server.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeManageSieve {
+    /// Starts a server that accepts `user` with `password` and offers the Sieve
+    /// `extensions` (space-separated; `None`: Dovecot Pigeonhole's usual list,
+    /// with `mime`).
+    ///
+    /// # Panics
+    ///
+    /// If the listener cannot be bound or the certificate cannot be made.
+    pub async fn start(user: &str, password: &str, extensions: Option<&str>) -> Self {
+        use crate::managesieve::fake::{FakeSieve, FakeSieveConfig};
+        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
+        let defaults = FakeSieveConfig::default();
+        let config = FakeSieveConfig {
+            tls: FakeTls::StartTls(cert.server_config.clone()),
+            user: user.to_owned(),
+            password: password.to_owned(),
+            extensions: extensions.map_or(defaults.extensions.clone(), str::to_owned),
+            ..defaults
+        };
+        let server = FakeSieve::start(config).await;
+        Self {
+            server,
+            cert: cert.cert.to_vec(),
+        }
+    }
+
+    /// The TCP port it listens on (on `127.0.0.1`).
+    pub fn port(&self) -> u16 {
+        self.server.port
+    }
+
+    /// The server certificate (DER).
+    pub fn certificate_der(&self) -> &[u8] {
+        &self.cert
+    }
+
+    /// The scripts, by name.
+    pub fn scripts(&self) -> std::collections::BTreeMap<String, Vec<u8>> {
+        self.server.with(|s| s.scripts.clone())
+    }
+
+    /// The active script's name.
+    pub fn active(&self) -> Option<String> {
+        self.server.with(|s| s.active.clone())
+    }
+
+    /// Stores `script` as `name` (as another program would), and makes it
+    /// active if `active`.
+    pub fn put(&self, name: &str, script: &[u8], active: bool) {
+        self.server.with(|s| {
+            s.scripts.insert(name.to_owned(), script.to_vec());
+            if active {
+                s.active = Some(name.to_owned());
+            }
+        });
+    }
+
+    /// Sets the largest script accepted.
+    pub fn set_quota(&self, bytes: usize) {
+        self.server.with(|s| s.quota = bytes);
+    }
+
+    /// Command names received so far, in order (for example `PUTSCRIPT`).
+    pub fn commands(&self) -> Vec<String> {
+        self.server.with(|s| s.commands.clone())
+    }
+
+    /// Answers a correct sign-in with `reply` instead (for example
+    /// `NO "Sieve is off"`); `None` accepts it again.
+    pub fn set_auth_reply(&self, reply: Option<&str>) {
+        let reply = reply.map(str::to_owned);
+        self.server.with(|s| s.auth_reply = reply);
     }
 }
 
@@ -343,5 +454,206 @@ impl FakeSmtp {
         std::sync::Arc<tokio::sync::Notify>,
     )> {
         self.hold.clone()
+    }
+}
+
+/// A running fake contacts (CardDAV) server, shaped like `SOGo` as Mailcow
+/// serves it, over TLS on `127.0.0.1` with a fresh self-signed certificate.
+/// It accepts one user and password. Tell the engine its port with
+/// [`TestHooks::with_dav_port`] and trust its certificate with
+/// [`TestHooks::trust_roots`]; the account's mail host must be `127.0.0.1`
+/// (the DAV service is only ever looked for on the account's own host). It
+/// stops when dropped.
+pub struct FakeContacts {
+    dav: crate::dav::fake::FakeDav,
+    cert: Vec<u8>,
+}
+
+impl std::fmt::Debug for FakeContacts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeContacts")
+            .field("port", &self.dav.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl FakeContacts {
+    /// Starts a server that accepts `user` with `password` and has no
+    /// address books yet.
+    ///
+    /// # Panics
+    ///
+    /// If the listener cannot be bound or the certificate cannot be made.
+    pub async fn start(user: &str, password: &str) -> Self {
+        use crate::dav::fake::{DavState, FakeDav};
+        let cert = TestCert::new(&["127.0.0.1", "localhost"]);
+        let state = DavState {
+            user: user.to_owned(),
+            password: password.to_owned(),
+            ..DavState::default()
+        };
+        let dav = FakeDav::start(Some(cert.server_config.clone()), state).await;
+        Self {
+            dav,
+            cert: cert.cert.to_vec(),
+        }
+    }
+
+    /// The TCP port it listens on (on `127.0.0.1`).
+    pub fn port(&self) -> u16 {
+        self.dav.port
+    }
+
+    /// The server certificate (DER).
+    pub fn certificate_der(&self) -> &[u8] {
+        &self.cert
+    }
+
+    /// Adds an address book named `name`; returns its path (pass it to
+    /// [`FakeContacts::put_card`]).
+    pub fn add_book(&self, slug: &str, name: &str) -> String {
+        self.dav
+            .add_collection(crate::dav::DavKind::Contacts, slug, name)
+    }
+
+    /// Makes the address book at `path` read-only for the user.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such address book.
+    pub fn set_read_only(&self, path: &str) {
+        self.dav.with(|s| {
+            let book = s.collections.iter_mut().find(|c| c.path == path).unwrap();
+            book.read_only = true;
+        });
+    }
+
+    /// Adds or changes the card `name` (for example `ada.vcf`) of the
+    /// address book at `path`.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such address book.
+    pub fn put_card(&self, path: &str, name: &str, vcard: &[u8]) {
+        self.dav.put_item(path, name, vcard);
+    }
+
+    /// Adds a calendar (events and tasks) named `name`, with the server
+    /// colour `color` (`#rrggbb`) when given; returns its path (pass it to
+    /// [`FakeContacts::put_event`]). The same server is the calendar
+    /// (CalDAV) service.
+    pub fn add_calendar(&self, slug: &str, name: &str, color: Option<&str>) -> String {
+        let path = self
+            .dav
+            .add_collection(crate::dav::DavKind::Calendar, slug, name);
+        let color = color.map(str::to_owned);
+        self.dav.with(|s| {
+            if let Some(c) = s.collections.iter_mut().find(|c| c.path == path) {
+                c.color = color;
+            }
+        });
+        path
+    }
+
+    /// Adds or changes the iCalendar item `name` (for example `standup.ics`)
+    /// of the calendar at `path`.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such calendar.
+    pub fn put_event(&self, path: &str, name: &str, ics: &[u8]) {
+        self.dav.put_item(path, name, ics);
+    }
+
+    /// Removes the item `name` of the collection at `path`.
+    pub fn delete_item(&self, path: &str, name: &str) {
+        self.dav.delete_item(path, name);
+    }
+
+    /// From now on, every `PUT` and `DELETE` of the item at `path` (its
+    /// collection's path and its name) is answered `500` and changes nothing
+    /// (a write whose answer never came).
+    pub fn fail_writes_to(&self, path: &str) {
+        use crate::dav::fake::Canned;
+        for method in ["PUT", "DELETE"] {
+            self.dav.canned(method, path, Canned::status(500));
+        }
+    }
+
+    /// Writes are answered as usual again (after
+    /// [`FakeContacts::fail_writes_to`]).
+    pub fn answer_writes(&self) {
+        self.dav.with(|s| {
+            s.canned
+                .retain(|(method, _), _| method != "PUT" && method != "DELETE");
+        });
+    }
+
+    /// From now on, no contacts service is found: the well-known address
+    /// and the `SOGo` root answer `404`.
+    pub fn hide_service(&self) {
+        self.dav.with(|s| {
+            s.well_known = crate::dav::fake::WellKnown::NotFound;
+            s.sogo = false;
+        });
+    }
+
+    /// Accepts `password` (only) from now on.
+    pub fn set_password(&self, password: &str) {
+        let password = password.to_owned();
+        self.dav.with(|s| s.password = password);
+    }
+
+    /// Accepts `user` with `password` (only) from now on: the same address
+    /// books then sync into a second person's account too, so tests can
+    /// give two people address books of their own.
+    pub fn set_user(&self, user: &str, password: &str) {
+        let (user, password) = (user.to_owned(), password.to_owned());
+        self.dav.with(|s| {
+            s.user = user;
+            s.password = password;
+        });
+    }
+
+    /// Requests received so far.
+    pub fn requests(&self) -> usize {
+        self.dav.log().len()
+    }
+
+    /// The items of the collection at `path`: name → body.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such collection.
+    pub fn items(&self, path: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+        self.dav.with(|s| {
+            s.collections
+                .iter()
+                .find(|c| c.path == path)
+                .unwrap()
+                .items
+                .iter()
+                .map(|(name, (_, body))| (name.clone(), body.clone()))
+                .collect()
+        })
+    }
+
+    /// The writes received so far (`PUT` and `DELETE`), each as its method
+    /// and path.
+    pub fn writes(&self) -> Vec<(String, String)> {
+        self.dav
+            .log()
+            .into_iter()
+            .filter(|l| matches!(l.method.as_str(), "PUT" | "DELETE"))
+            .map(|l| (l.method, l.path))
+            .collect()
+    }
+
+    /// Every request so far only read (`PROPFIND`, `REPORT`, `GET`).
+    pub fn only_reads(&self) -> bool {
+        self.dav
+            .log()
+            .iter()
+            .all(|l| matches!(l.method.as_str(), "PROPFIND" | "REPORT" | "GET"))
     }
 }

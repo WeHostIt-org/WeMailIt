@@ -83,7 +83,7 @@ fn refusal(command: &'static str, done: &Tagged) -> Error {
     }
 }
 
-fn check(command: &'static str, done: &Tagged) -> Result<()> {
+pub(super) fn check(command: &'static str, done: &Tagged) -> Result<()> {
     match done.status {
         TaggedStatus::Ok => Ok(()),
         TaggedStatus::No | TaggedStatus::Bad => Err(refusal(command, done)),
@@ -97,7 +97,7 @@ fn invalid(field: &'static str, reason: &str) -> Error {
     }
 }
 
-fn timed_out() -> Error {
+pub(super) fn timed_out() -> Error {
     Error::Timeout("changing mail (time limit reached)")
 }
 
@@ -343,7 +343,7 @@ impl Scope {
     /// this future does not stop the task: an action, once started on the
     /// server, runs to its end (bounded by its time limits), and its store
     /// update with it.
-    async fn run_detached<T, F, Fut>(&self, account: AccountId, work: F) -> Result<T>
+    pub(super) async fn run_detached<T, F, Fut>(&self, account: AccountId, work: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(Scope, AccountAccess) -> Fut,

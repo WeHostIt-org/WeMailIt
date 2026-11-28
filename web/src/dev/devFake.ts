@@ -103,6 +103,10 @@ export function devFakeProps(env: ImportMetaEnv): AppProps {
     ...(singleSignOn ? { singleSignOn } : {}),
   };
   const clients = new FakeServer(options);
+  // The address books show the round-three lists too.
+  clients.contacts.withLists = true;
+  // Calendar round three: the inbox carries the example invitations.
+  clients.calendar.withInvitations = true;
   if (search?.failing) clients.failingSearch = true;
   if (actions) clients.nextActions.push(...Array.from({ length: 50 }, () => actions));
   console.info(`WeMailIt: development mode with the in-memory fake server (${mode}).`);

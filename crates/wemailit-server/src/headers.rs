@@ -2,7 +2,7 @@
 //!
 //! | Header | Value | Why |
 //! |---|---|---|
-//! | `Content-Security-Policy` (web UI) | [`UI_CSP`] | The built UI (`web/dist`, Vite) loads only same-origin module scripts and stylesheets, has no inline scripts or `<style>`, and may inline small assets as `data:` URLs. Frames only from the server itself (the sandboxed HTML mail document). Mirrors the desktop app's policy. |
+//! | `Content-Security-Policy` (web UI) | [`UI_CSP`] | The built UI (`web/dist`, Vite) loads only same-origin module scripts and stylesheets, has no inline scripts or `<style>`, and may inline small assets as `data:` URLs. Frames only from the server itself (the sandboxed HTML mail document). The web app manifest and the service worker (`/manifest.webmanifest`, `/sw.js`: the installable web app) only from the server itself. Mirrors the desktop app's policy, which has no manifest or service worker. |
 //! | `Content-Security-Policy` (API) | [`API_CSP`] | JSON is never a document; forbid everything. |
 //! | `Content-Security-Policy` (mail frame document) | [`frame_csp`](crate::api::mail_html::frame_csp) | Only on responses marked [`FrameDocument`]: the sanitised HTML mail shown in the reading pane's sandboxed frame. Nothing loads but embedded images and its own style sheet; only the app may frame it. |
 //! | `X-Content-Type-Options` | `nosniff` | No MIME sniffing. |
@@ -13,6 +13,8 @@
 //! | `Permissions-Policy` | camera, microphone, geolocation, payment, usb off | Not used. |
 //! | `Strict-Transport-Security` | `max-age=31536000` | Only when secure cookies are on (i.e. not in local development). No `includeSubDomains`: other services may share the domain. |
 //! | `Cache-Control` (API) | `no-store` | Session and settings data must not be cached. |
+//! | `Cache-Control` (service worker) | `no-cache` on [`SERVICE_WORKER_PATH`] | The browser checks the worker with the server on every page load, so a new version (or one that removes it) is never held back by a cache. |
+//! | `Service-Worker-Allowed` | removed from every response | The worker's scope stays its own directory, `/`; nothing may widen it. |
 
 use axum::{
     extract::Request,
@@ -23,12 +25,18 @@ use axum::{
 
 use crate::api::mail_html::{frame_csp, FrameDocument};
 
-/// Policy for the web UI. `frame-src 'self'` is the HTML mail frame; it was
-/// already allowed by `default-src 'self'`, and is stated so that a later
-/// change to `default-src` cannot widen or break it.
+/// Policy for the web UI. `frame-src 'self'` is the HTML mail frame;
+/// `manifest-src 'self'` and `worker-src 'self'` are the web app manifest and the
+/// service worker (`web/public/sw.js`). All three were already allowed by
+/// `default-src 'self'`, and are stated so that a later change to `default-src`
+/// cannot widen or break them.
 pub const UI_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; \
 img-src 'self' data:; font-src 'self' data:; connect-src 'self'; frame-src 'self'; \
+manifest-src 'self'; worker-src 'self'; \
 object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+/// The service worker's script (`web/public/sw.js`, copied to `web/dist`).
+pub const SERVICE_WORKER_PATH: &str = "/sw.js";
 
 /// Policy for API responses.
 pub const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'; sandbox";
@@ -36,6 +44,7 @@ pub const API_CSP: &str = "default-src 'none'; frame-ancestors 'none'; sandbox";
 /// Adds the security headers.
 pub async fn security_headers(secure: bool, req: Request, next: Next) -> Response {
     let is_api = req.uri().path().starts_with("/api/");
+    let is_worker = req.uri().path() == SERVICE_WORKER_PATH;
     let mut res = next.run(req).await;
     // Only the mail frame handler marks its response, and only under /api/.
     let frame = is_api && res.extensions_mut().remove::<FrameDocument>().is_some();
@@ -78,8 +87,11 @@ pub async fn security_headers(secure: bool, req: Request, next: Next) -> Respons
             HeaderValue::from_static("max-age=31536000"),
         );
     }
+    h.remove("service-worker-allowed");
     if is_api {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    } else if is_worker {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     }
     res
 }

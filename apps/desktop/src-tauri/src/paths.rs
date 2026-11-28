@@ -7,7 +7,9 @@
 //! - `mail.db` (plus SQLite's `-wal` and `-shm` files): the mail store,
 //! - `wemailit.log` and `wemailit.log.1`: the size-capped log,
 //! - `wemailit.lock`: held while the app runs, so a second process cannot open
-//!   the same database (see [`crate::engine_host`]).
+//!   the same database (see [`crate::engine_host`]),
+//! - `sync-settings.json`: how often mail syncs by itself (Settings → Mail;
+//!   see [`crate::commands::mail::SYNC_SETTINGS_FILE`]).
 //!
 //! Account passwords are not here: they are in the operating system's credential
 //! store ([`crate::secrets`]).

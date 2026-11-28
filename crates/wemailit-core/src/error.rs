@@ -147,6 +147,12 @@ pub enum Error {
         reason: String,
     },
 
+    /// Entries of [`crate::Draft::forward_attachments`] the original does not
+    /// have as a forwardable file, that are named twice, or that are over the
+    /// attachment size limit, by their place in the list. Nothing was sent.
+    #[error("{} forwarded attachments refused", .0.len())]
+    ForwardRefused(Vec<(usize, crate::compose::ForwardProblem)>),
+
     /// The SMTP server sent something the engine could not understand.
     #[error("SMTP protocol error: {0}")]
     SmtpProtocol(String),
@@ -235,6 +241,66 @@ pub enum Error {
     /// `UIDPLUS`). Engine text only.
     #[error("refused: {0}")]
     Refused(String),
+
+    /// A draft cannot be saved as asked (too large, too many files, a file of
+    /// the saved copy named twice). Like [`Error::InvalidDraft`], worded for
+    /// saving. Engine text only.
+    #[error("draft not saved: {field}: {reason}")]
+    DraftNotSaved {
+        /// The offending part of the draft.
+        field: &'static str,
+        /// End-user explanation (engine text, lower case, no full stop).
+        reason: String,
+    },
+
+    /// Files of a saved draft named to be kept
+    /// ([`Draft::kept_attachments`](crate::Draft::kept_attachments)) that
+    /// cannot be taken from it, by place in that list. With `copy_missing`
+    /// the saved copy itself is gone (every place is listed): nothing was
+    /// saved or sent, and nothing removed.
+    #[error("files of the saved draft cannot be kept")]
+    KeptFilesRefused {
+        /// Each refused entry by its place, with the reason.
+        problems: Vec<(usize, crate::compose::ForwardProblem)>,
+        /// The saved copy is not there at all.
+        copy_missing: bool,
+    },
+
+    /// A large draft saved again before the large-draft pace allows it: an
+    /// automatic save within two minutes of the last, or a save the person
+    /// asked for (`manual`) within ten seconds of the last such save. Try
+    /// again after `retry_after`.
+    #[error("a large draft was saved moments ago")]
+    DraftPaced {
+        /// Until the next save is allowed.
+        retry_after: std::time::Duration,
+        /// The pace of saves the person asked for.
+        manual: bool,
+    },
+
+    /// The account has no Drafts folder: none marked `\Drafts`, none named
+    /// "Drafts", none chosen. Nothing was saved; WeMailIt never makes one
+    /// without being asked.
+    #[error("the account has no Drafts folder")]
+    DraftsFolderMissing,
+
+    /// The mail server refused to store the draft because the mailbox is full
+    /// (`[OVERQUOTA]`, RFC 5530). Nothing was saved there.
+    #[error("the mailbox is full")]
+    MailboxFull,
+
+    /// A failure of the mail server's filter service (ManageSieve), wrapping
+    /// the session's error. Shown (and so logged) without any server text: a
+    /// refused sign-in or command shows its kind, command and response code
+    /// only (see [`Error::sieve_summary`]).
+    #[error("ManageSieve: {}", .0.sieve_summary())]
+    ManageSieve(Box<Error>),
+
+    /// A failure of the mail server's calendar and contacts service (DAV,
+    /// [`crate::dav`]), wrapping the session's error. Shown (and so logged)
+    /// without any server text, like [`Error::ManageSieve`].
+    #[error("DAV: {}", .0.sieve_summary())]
+    Dav(Box<Error>),
 }
 
 impl Error {
@@ -277,6 +343,42 @@ impl Error {
         }
     }
 
+    /// Wraps an error of a ManageSieve session (see [`Error::ManageSieve`]).
+    pub(crate) fn sieve(err: Self) -> Self {
+        match err {
+            already @ Self::ManageSieve(_) => already,
+            other => Self::ManageSieve(Box::new(other)),
+        }
+    }
+
+    /// Wraps an error of a DAV session (see [`Error::Dav`]).
+    pub(crate) fn dav(err: Self) -> Self {
+        match err {
+            already @ Self::Dav(_) => already,
+            other => Self::Dav(Box::new(other)),
+        }
+    }
+
+    /// How an error of a ManageSieve session reads in logs: no server text
+    /// (a sign-in refusal or a refused command may quote the mailbox, a
+    /// script or an address).
+    pub(crate) fn sieve_summary(&self) -> String {
+        match self {
+            Self::AuthenticationFailed(_) | Self::CredentialsRefused(_) => {
+                "the sign-in was refused".to_owned()
+            }
+            Self::AuthUnavailable(_) => "the sign-in cannot be checked now".to_owned(),
+            Self::CommandFailed { command, code, .. } => format!(
+                "{command} failed{}",
+                code.as_deref()
+                    .map_or_else(String::new, |c| format!(" [{}]", server_text(c)))
+            ),
+            Self::Protocol(_) => "the server sent a response WeMailIt could not use".to_owned(),
+            Self::Connect { source, .. } => format!("connecting failed: {source}"),
+            other => other.to_string(),
+        }
+    }
+
     /// Whether the connection the error happened on is unusable (the rest of a
     /// sync over it would fail too).
     pub(crate) fn breaks_connection(&self) -> bool {
@@ -299,6 +401,34 @@ impl From<rusqlite::Error> for Error {
 pub(crate) fn server_text(text: &str) -> String {
     truncate_clean(text, 200)
 }
+
+/// [`MailError::field`] of the error for an account without a Drafts folder
+/// ([`ErrorCode::Refused`]): hosts answer it with their own code.
+pub const DRAFTS_FOLDER_FIELD: &str = "drafts_folder";
+
+/// [`MailError::field`] of [`ErrorCode::InvalidInput`] / [`ErrorCode::TooLarge`]
+/// errors about kept files of a saved draft that is there; the places are in
+/// [`MailError::forward`].
+pub const KEPT_FILES_FIELD: &str = "kept_attachments";
+
+/// [`MailError::field`] of the [`ErrorCode::NotFound`] error for a saved draft
+/// that is gone while files of it were to be kept; every kept place is in
+/// [`MailError::forward`] (as not found).
+pub const SAVED_COPY_FIELD: &str = "saved_copy";
+
+/// [`MailError::field`] of the [`ErrorCode::Busy`] error of the large-draft
+/// pace; [`MailError::retry_after`] says when to try again.
+pub const DRAFT_PACE_FIELD: &str = "draft_pace";
+
+/// [`MailError::field`] of the [`ErrorCode::Busy`] error of the pace of saves
+/// the person asked for of a large draft (at most one every
+/// [`MANUAL_LARGE_DRAFT_INTERVAL`](crate::MANUAL_LARGE_DRAFT_INTERVAL));
+/// [`MailError::retry_after`] says when to try again.
+pub const DRAFT_MANUAL_PACE_FIELD: &str = "draft_manual_pace";
+
+/// [`MailError::field`] of the error for a draft the mail server refused
+/// because the mailbox is full ([`ErrorCode::ServerRejected`]).
+pub const MAILBOX_FULL_FIELD: &str = "mailbox_full";
 
 /// Longest server-supplied reason passed to clients.
 pub const MAX_REASON_CHARS: usize = 100;
@@ -396,6 +526,17 @@ pub struct MailError {
     /// to decide whether a saved password is removed.
     #[serde(skip)]
     pub auth: Option<AuthDetail>,
+    /// For a refusal of forwarded attachments (field `forward_attachments`):
+    /// each refused entry by its place in
+    /// [`Draft::forward_attachments`](crate::Draft::forward_attachments).
+    /// Answer it with [`crate::forward_refusal`]. Never serialised.
+    #[serde(skip)]
+    pub forward: Vec<(usize, crate::compose::ForwardProblem)>,
+    /// For [`ErrorCode::Busy`] when the engine knows when to try again: the
+    /// seconds until then (the large-draft pace). Never serialised; hosts put
+    /// it in their own retry hint.
+    #[serde(skip)]
+    pub retry_after: Option<u64>,
 }
 
 /// The detail of an [`ErrorCode::AuthenticationFailed`] error ([`MailError::auth`]).
@@ -409,6 +550,14 @@ pub enum AuthDetail {
     CredentialsRefused,
     /// No password is stored for the account; no server was asked.
     NoSavedPassword,
+}
+
+/// `text` with its first letter upper case.
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// The context of an [`Error::Io`] raised while resolving a server name.
@@ -506,6 +655,98 @@ impl MailError {
             field: None,
             rejected: Vec::new(),
             auth: None,
+            forward: Vec::new(),
+            retry_after: None,
+        }
+    }
+
+    /// The client-safe form of an error of the filter service (ManageSieve):
+    /// its own wording, never the server's text.
+    fn from_sieve(err: &Error, detailed_connect: bool) -> Self {
+        Self::from_service(
+            err,
+            detailed_connect,
+            "the mail server's filter service (ManageSieve)",
+        )
+    }
+
+    /// The client-safe form of an error of the calendar and contacts service
+    /// (DAV): its own wording (never "IMAP"), never the server's text.
+    fn from_dav(err: &Error, detailed_connect: bool) -> Self {
+        Self::from_service(
+            err,
+            detailed_connect,
+            "the mail server's calendar and contacts service (DAV)",
+        )
+    }
+
+    /// The client-safe form of an error of a service of the mail host other
+    /// than IMAP and SMTP, named `service` (lower case, with its article).
+    fn from_service(err: &Error, detailed_connect: bool, service: &str) -> Self {
+        use ErrorCode as C;
+        match err {
+            Error::AuthenticationFailed(_) | Error::CredentialsRefused(_) => Self::new(
+                C::AuthenticationFailed,
+                format!("{} did not accept the sign-in.", capital(service)),
+            ),
+            Error::AuthUnavailable(_) => Self::new(
+                C::ServerRejected,
+                format!(
+                    "{} cannot check the sign-in right now. Try again later.",
+                    capital(service)
+                ),
+            ),
+            Error::Connect { .. } => {
+                let imap = Self::from_internal(err, detailed_connect);
+                let hint = imap
+                    .message
+                    .strip_prefix("Could not connect to the mail server.")
+                    .unwrap_or_default();
+                Self::new(
+                    C::ConnectionFailed,
+                    format!("Could not connect to {service}.{hint}"),
+                )
+            }
+            Error::Io { .. } | Error::Tls(_) | Error::PolicyDenied(_) | Error::Insecure(_) => {
+                Self::new(
+                    C::ConnectionFailed,
+                    format!("The connection to {service} failed."),
+                )
+            }
+            Error::Timeout(_) => Self::new(
+                C::Timeout,
+                format!("{} did not answer in time.", capital(service)),
+            ),
+            Error::Protocol(_) => Self::new(
+                C::ServerRejected,
+                format!(
+                    "{} sent a response WeMailIt could not use.",
+                    capital(service)
+                ),
+            ),
+            Error::CommandFailed { command, .. } => Self::new(
+                C::ServerRejected,
+                format!("{} refused the request ({command}).", capital(service)),
+            ),
+            Error::Unsupported(_) => Self::new(
+                C::ServerRejected,
+                format!("{} cannot do this.", capital(service)),
+            ),
+            // Rules too large for a script: the client's to fix.
+            Error::InvalidConfig { field, .. } if *field == crate::sieve::SCRIPT_FIELD => {
+                Self::from_internal(err, detailed_connect)
+            }
+            // Something the server listed that WeMailIt cannot use (a script
+            // name with a control character, too many scripts): never "load
+            // the filters again" or "too many rules", which the client cannot
+            // fix.
+            Error::InvalidConfig { .. } | Error::TooMany(_) => Self::new(
+                C::ServerRejected,
+                format!("{} holds something WeMailIt cannot use.", capital(service)),
+            ),
+            Error::ManageSieve(inner) => Self::from_sieve(inner, detailed_connect),
+            Error::Dav(inner) => Self::from_dav(inner, detailed_connect),
+            other => Self::from_internal(other, detailed_connect),
         }
     }
 
@@ -516,6 +757,14 @@ impl MailError {
     pub(crate) fn from_internal(err: &Error, detailed_connect: bool) -> Self {
         use ErrorCode as C;
         match err {
+            Error::InvalidConfig { field, .. } if *field == crate::sieve::SCRIPT_FIELD => Self {
+                field: Some(field),
+                ..Self::new(
+                    C::TooLarge,
+                    "These filter rules make a larger filter script than WeMailIt writes. \
+                     Use fewer rules, or shorter text in them.",
+                )
+            },
             Error::InvalidConfig { field, reason } => Self {
                 field: Some(field),
                 ..Self::new(C::InvalidInput, format!("Invalid {field}: {reason}."))
@@ -529,6 +778,24 @@ impl MailError {
                 Self {
                     field: Some(field),
                     ..Self::new(code, format!("The message cannot be sent: {reason}."))
+                }
+            }
+            Error::ForwardRefused(problems) => {
+                let all_too_large = problems
+                    .iter()
+                    .all(|(_, p)| *p == crate::compose::ForwardProblem::TooLarge);
+                Self {
+                    field: Some("forward_attachments"),
+                    forward: problems.clone(),
+                    ..Self::new(
+                        if all_too_large {
+                            C::TooLarge
+                        } else {
+                            C::InvalidInput
+                        },
+                        "The message cannot be sent: attachments of the original cannot be \
+                         forwarded.",
+                    )
                 }
             }
             Error::NotFound { what, .. } => {
@@ -653,6 +920,88 @@ impl MailError {
                 ..Self::new(C::InvalidInput, reason.clone())
             },
             Error::Refused(reason) => Self::new(C::Refused, reason.clone()),
+            Error::DraftNotSaved { field, reason } => {
+                let code = if matches!(*field, "draft" | "attachments.data") {
+                    C::TooLarge
+                } else {
+                    C::InvalidInput
+                };
+                Self {
+                    field: Some(field),
+                    ..Self::new(code, format!("The draft cannot be saved: {reason}."))
+                }
+            }
+            Error::KeptFilesRefused {
+                problems,
+                copy_missing: true,
+            } => Self {
+                field: Some(SAVED_COPY_FIELD),
+                forward: problems.clone(),
+                ..Self::new(
+                    C::NotFound,
+                    "The saved draft was not found, so its files cannot be kept.",
+                )
+            },
+            Error::KeptFilesRefused { problems, .. } => {
+                let all_too_large = problems
+                    .iter()
+                    .all(|(_, p)| *p == crate::compose::ForwardProblem::TooLarge);
+                Self {
+                    field: Some(KEPT_FILES_FIELD),
+                    forward: problems.clone(),
+                    ..Self::new(
+                        if all_too_large {
+                            C::TooLarge
+                        } else {
+                            C::InvalidInput
+                        },
+                        "Files of the saved draft are not there any more.",
+                    )
+                }
+            }
+            Error::DraftPaced {
+                retry_after,
+                manual: false,
+            } => Self {
+                field: Some(DRAFT_PACE_FIELD),
+                retry_after: Some(retry_after.as_secs().max(1)),
+                ..Self::new(
+                    C::Busy,
+                    "A draft this large is saved at most every two minutes. It is saved again \
+                     shortly.",
+                )
+            },
+            Error::DraftPaced {
+                retry_after,
+                manual: true,
+            } => Self {
+                field: Some(DRAFT_MANUAL_PACE_FIELD),
+                // Rounded up: a wait of 9.4 s is 10, never less than the rest.
+                retry_after: Some(
+                    (retry_after.as_secs() + u64::from(retry_after.subsec_nanos() > 0)).max(1),
+                ),
+                ..Self::new(
+                    C::Busy,
+                    "A draft this large can be saved by hand at most every 10 seconds. Try \
+                     again in a moment.",
+                )
+            },
+            Error::DraftsFolderMissing => Self {
+                field: Some(DRAFTS_FOLDER_FIELD),
+                ..Self::new(
+                    C::Refused,
+                    "This account has no Drafts folder. Create one, or choose a folder for drafts.",
+                )
+            },
+            Error::MailboxFull => Self {
+                field: Some(MAILBOX_FULL_FIELD),
+                ..Self::new(
+                    C::ServerRejected,
+                    "The mailbox is full, so the draft was not saved on the mail server.",
+                )
+            },
+            Error::ManageSieve(inner) => Self::from_sieve(inner, detailed_connect),
+            Error::Dav(inner) => Self::from_dav(inner, detailed_connect),
             Error::Store(_) | Error::SecretStore(_) | Error::Mime(_) | Error::Internal(_) => {
                 Self::new(C::Internal, "Something went wrong in WeMailIt.")
             }
@@ -835,6 +1184,57 @@ mod tests {
         };
         assert_eq!(err.to_string(), "IMAP SELECT failed");
         assert!(!format!("{err}").contains("Lawyer"));
+    }
+
+    /// Filter service errors read as ManageSieve, never as IMAP, and carry
+    /// none of the server's text, in logs or for clients.
+    #[test]
+    fn managesieve_errors_have_their_own_wording_and_no_server_text() {
+        let secret = "Private/Lawyer forward@evil.example";
+        for (inner, code) in [
+            (
+                Error::AuthenticationFailed(secret.into()),
+                ErrorCode::AuthenticationFailed,
+            ),
+            (
+                Error::AuthUnavailable(secret.into()),
+                ErrorCode::ServerRejected,
+            ),
+            (
+                Error::CommandFailed {
+                    command: "PUTSCRIPT",
+                    code: Some("TRYLATER".into()),
+                    reason: secret.into(),
+                },
+                ErrorCode::ServerRejected,
+            ),
+            (Error::protocol(secret), ErrorCode::ServerRejected),
+            (Error::Timeout("reading"), ErrorCode::Timeout),
+            (
+                Error::connect("ManageSieve")(Error::Io {
+                    context: "connecting to the server",
+                    message: "refused".into(),
+                }),
+                ErrorCode::ConnectionFailed,
+            ),
+        ] {
+            let err = Error::sieve(inner);
+            let shown = err.to_string();
+            assert!(shown.starts_with("ManageSieve"), "{shown}");
+            assert!(!shown.contains("IMAP"), "{shown}");
+            assert!(!shown.contains("Lawyer"), "{shown}");
+            for detailed in [false, true] {
+                let client = MailError::from_internal(&err, detailed);
+                assert_eq!(client.code, code, "{client:?}");
+                assert!(client.message.contains("ManageSieve"), "{client:?}");
+                assert!(!client.message.contains("IMAP"), "{client:?}");
+                assert!(!client.message.contains("Lawyer"), "{client:?}");
+                assert!(!client.message.contains("evil"), "{client:?}");
+            }
+        }
+        // Wrapping twice changes nothing.
+        let once = Error::sieve(Error::Timeout("x"));
+        assert_eq!(Error::sieve(Error::sieve(Error::Timeout("x"))), once);
     }
 
     #[test]

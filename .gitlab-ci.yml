@@ -104,9 +104,30 @@ release:plan:
   variables:
     CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
     CARGO_TERM_COLOR: always
+    # A build from nothing (new Cargo.lock, expired cache) once ran past the
+    # job's time limit, and the compiler was once killed for memory (SIGKILL)
+    # while building wemailit-core's tests with full debug info. Debug info and
+    # incremental data only make a CI build larger and slower; a failing test
+    # still names its file and line without them. Two compilers at once keep
+    # the largest crate from sharing the runner's memory with many others.
+    CARGO_INCREMENTAL: "0"
+    CARGO_PROFILE_DEV_DEBUG: "0"
+    CARGO_PROFILE_TEST_DEBUG: "0"
+    CARGO_BUILD_JOBS: "2"
+  # Up to the runner's own maximum; a warm build needs a fraction of this.
+  timeout: 2h
+  # One Rust build at a time: the runner starts the jobs of a stage side by
+  # side, and several compilers sharing its memory got the largest one killed
+  # (SIGKILL), in rust:test and in the release build of wemailit-server.
+  resource_group: rust-build
   cache:
+    # One cache per job: clippy and test build different things, and sharing
+    # one key let each overwrite the other's. Saved on failure and time-out
+    # too, so a job that ran out of time does not start from nothing again.
     key:
       files: [Cargo.lock]
+      prefix: $CI_JOB_NAME_SLUG
+    when: always
     paths: [.cargo-home/registry, target/]
   before_script:
     # rust-toolchain.toml pins the channel and components; this installs them.
@@ -165,9 +186,21 @@ rust:linux-containment:
 # `test-support` feature, which trusts test certificates). The marker string is
 # defined only by test-support code (wemailit_core::TEST_SUPPORT); the server
 # also refuses to start if it is present.
+#
+# This job asks which code is in the release build, not how fast it runs, so
+# it builds the release profile without link-time optimisation and with little
+# optimisation: the fully optimised build of wemailit-server (one codegen
+# unit, thin LTO) needed more memory and time than the runner has; it was
+# killed once and ran past an hour without output once. Less optimisation
+# removes less code, so the check is no weaker. The image build (Dockerfile)
+# still makes the fully optimised binary.
 rust:release-has-no-test-code:
   extends: .rust
   stage: test
+  variables:
+    CARGO_PROFILE_RELEASE_LTO: "off"
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
   script:
     - cargo build --release --locked -p wemailit-server
     - test -f target/release/wemailit-server

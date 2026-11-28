@@ -10,51 +10,75 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } f
 
 import type { SendRequestWire } from "../api/types.ts";
 import { clock, fileBadge } from "../mail/format.ts";
+import { useContactsClient } from "../contacts/contactsClient.ts";
 import { useMailSource } from "../mail/mailSourceContext.ts";
 import { safeFileName } from "../mail/saveFile.ts";
+import { useOnline } from "../shell/useOnline.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
+import { Sheet, SheetItem } from "../ui/Sheet.tsx";
 import type { Recipient } from "./addresses.ts";
 import { useCompose } from "./composeApi.ts";
 import {
   type Banner,
   composerTitle,
   type Draft,
+  draftRemovalOf,
   type Field,
   hasContent,
   NEW_DRAFT,
   type Notice,
   recipientCount,
+  type SavedFile,
+  unsaved,
   withConversation,
   withMode,
 } from "./composeState.ts";
 import { ConfirmDialog, LinkDialog } from "./Dialogs.tsx";
+import {
+  DraftAnnouncer,
+  DraftIndicator,
+  ElsewhereNote,
+  FolderMissingNote,
+  LinkLine,
+  MailboxFullNote,
+  OriginalDialog,
+} from "./DraftParts.tsx";
+import {
+  draftLink,
+  hostOf,
+  messageBlocks,
+  missingFiles,
+  missingFilesText,
+  sentDraft,
+  wireAddress,
+  wireSubject,
+} from "./draftRequest.ts";
 import { runCommand } from "./editingEngine.ts";
 import { Editor, type EditorHandle, FormatToolbar } from "./Editor.tsx";
-import { type Block, normaliseText, toHtml, toText, withoutFormatting } from "./editorModel.ts";
+import { normaliseText, toHtml, toText, withoutFormatting } from "./editorModel.ts";
 import {
   type AttachedFile,
   base64Of,
   checkAttachments,
   contentTypeOf,
   fileNameOf,
+  type ForwardedFile,
   requestFits,
   sizeLabel,
   utf8Bytes,
 } from "./limits.ts";
 import { RecipientField, type RecipientFieldHandle } from "./RecipientField.tsx";
-import {
-  forwardRows,
-  previewText,
-  quoteBlocks,
-  quoteHead,
-  type ReplyMode,
-} from "./replyDefaults.ts";
+import { forwardRows, previewText, quoteHead, type ReplyMode } from "./replyDefaults.ts";
 import { mayHaveBeenSent, newIdempotencyKey, sendWithRetries } from "./sendFlow.ts";
 
-export type ComposerLayout = "docked" | "inline" | "popout";
+/**
+ * Where the composer is: docked in the reading pane, inline under a conversation, in the
+ * pop-out window, or full screen on a phone (design/mockups/phone-layout.html, view 6).
+ */
+export type ComposerLayout = "docked" | "inline" | "popout" | "phone";
 
-type Dialog = "subject" | "attach" | "discard" | "link" | null;
+type Dialog = NonNullable<Draft["question"]> | null;
 
 const MENTION = /\b(attached|attaching|attachments?|enclosed)\b/i;
 
@@ -66,11 +90,14 @@ const MODES: { mode: ReplyMode; label: string }[] = [
   { mode: "forward", label: "Forward" },
 ];
 
-/** The message as sent: the body plus, for replies and forwards, the quoted original. */
-function messageBlocks(draft: Draft, now: Date): Block[] {
-  const ctx = draft.context;
-  if (draft.kind !== "reply" || !ctx?.body) return draft.body;
-  return [...draft.body, ...quoteBlocks(draft.mode, ctx.target, ctx.subject, ctx.body, now)];
+/** The close question's first line: "“Subject” to Name." (drafts.html, view 4). */
+function closeText(draft: Draft): string {
+  const subject = draft.subject.trim() || "(No Subject)";
+  const first = draft.to[0];
+  if (!first) return `“${subject}”.`;
+  const name = first.name?.trim() || first.address;
+  const more = draft.to.length > 1 ? ` and ${String(draft.to.length - 1)} more` : "";
+  return `“${subject}” to ${name}${more}.`;
 }
 
 function rowError(list: Recipient[]): string | null {
@@ -83,16 +110,54 @@ function rowError(list: Recipient[]): string | null {
   return null;
 }
 
+/**
+ * What to say about a refused `forwardAttachments` field. Only `not_found` on one entry
+ * (`forwardAttachments[i]`) names the file: it is the request's i-th forwarded file.
+ */
+function forwardProblem(
+  problem: { field: string; code: string },
+  request: SendRequestWire,
+  current: Draft,
+): string {
+  switch (problem.code) {
+    case "not_found": {
+      const m = /^forwardAttachments\[(\d+)\]$/.exec(problem.field);
+      const index = m ? request.forwardAttachments?.[Number(m[1])] : undefined;
+      const file =
+        index === undefined
+          ? undefined
+          : current.context?.body?.attachments.find((a) => a.id === String(index));
+      const what = file
+        ? `${safeFileName(file.fileName)} is no longer available from the original.`
+        : "An attachment of the original is no longer available.";
+      return `${what} Untick it under Include Attachments From The Original and send again.`;
+    }
+    case "duplicate":
+      return "The same attachment of the original was included twice. Nothing was sent.";
+    case "too_many":
+      return "Too many attachments of the original were included. Untick some and send again.";
+    case "not_allowed":
+      return "Attachments of the original can only be sent with a forward. Nothing was sent.";
+    default:
+      return "The attachments of the original could not be included. Nothing was sent.";
+  }
+}
+
 export function Composer({
   draftKey,
   layout,
   autoFocus = true,
+  onBack,
 }: {
   draftKey: string;
   layout: ComposerLayout;
   autoFocus?: boolean;
+  /** The phone's Back: leaves the composer and keeps the draft in this tab. */
+  onBack?: () => void;
 }) {
   const compose = useCompose();
+  // Contacts and Recently Written To replace the suggestions from loaded mail.
+  const completion = useContactsClient();
   const source = useMailSource();
   const draft = compose.drafts.get(draftKey);
   const { update, mine } = compose;
@@ -105,7 +170,15 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const attachError = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLElement>(null);
-  const [dialog, setDialog] = useState<Dialog>(null);
+  // The question being asked lives in the draft, so it survives the composer being
+  // shown in another layout (a phone turned on its side).
+  const dialog: Dialog = draft?.question ?? null;
+  const setDialog = useCallback(
+    (question: Dialog) => {
+      update(draftKey, (d) => ({ ...d, question }));
+    },
+    [update, draftKey],
+  );
   const [mention, setMention] = useState("attached");
   const [required, setRequired] = useState(false);
   const [tooMany, setTooMany] = useState<Field | null>(null);
@@ -113,6 +186,15 @@ export function Composer({
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [dragging, setDragging] = useState(0);
   const [linkText, setLinkText] = useState("");
+  /** Open Original on the link line of a reopened reply or forward. */
+  const [originalOpen, setOriginalOpen] = useState(false);
+  const phone = layout === "phone";
+  /** The phone's sheets: the reply mode (from the title) and More. */
+  const [sheet, setSheet] = useState<"mode" | "more" | null>(null);
+  /** The phone shows the formatting row only while the message text has the focus. */
+  const [writing, setWriting] = useState(false);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const online = useOnline();
 
   const change = useCallback(
     (fn: (d: Draft) => Draft) => {
@@ -137,7 +219,10 @@ export function Composer({
   // Send is never held for good. Settling twice is harmless (`withConversation` keeps
   // the first).
   const unsettledConversation =
-    layout === "popout" && draft?.kind === "reply" && !draft.context && draft.contextError === null
+    (layout === "popout" || layout === "phone") &&
+    draft?.kind === "reply" &&
+    !draft.context &&
+    draft.contextError === null
       ? (draft.conversation?.id ?? null)
       : null;
   useEffect(() => {
@@ -199,17 +284,37 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  if (!draft) return null;
+  // A draft closed with Save Draft while offline is kept on this device, out of sight.
+  if (!draft || draft.parked) return null;
 
   const now = source.now();
-  const busy = draft.status !== "editing";
+  /** A draft WeMailIt cannot rebuild (encrypted or signed): shown to read only. */
+  const readOnly = draft.opened?.editable === false;
+  const busy = draft.status !== "editing" || readOnly;
+  const saves = compose.savesDrafts;
+  /** Files of a draft opened from Drafts: kept on the server, sent from the saved copy. */
+  const remoteFiles = draft.server.files.filter((f) => f.origin === "remote");
+  /** Of those, the ones no saved copy can give any more: nothing goes without them. */
+  const missing = saves ? missingFiles(draft) : [];
   const account = compose.accounts.find((a) => a.id === draft.accountId) ?? compose.accounts[0];
   const limits = compose.limits.status === "ready" ? compose.limits.limits : null;
   const blocks = messageBlocks(draft, now);
   const text = normaliseText(toText(blocks));
   const html = draft.format === "rich" ? toHtml(blocks) : null;
   const textBytes = utf8Bytes(draft.subject) + utf8Bytes(text) + (html ? utf8Bytes(html) : 0);
-  const check = limits ? checkAttachments(draft.files, textBytes, limits) : null;
+  // A forward sends the original's attachments along (ticked by default); the server
+  // takes them from the original, so they count here but are never uploaded.
+  const forwarding = draft.kind === "reply" && draft.mode === "forward";
+  // Only attachments the server can name by number (its attachment index) are offered.
+  const origAttachments = (draft.context?.body?.attachments ?? []).filter((a) =>
+    /^\d{1,9}$/.test(a.id),
+  );
+  const forwardedFiles: ForwardedFile[] = forwarding
+    ? origAttachments
+        .filter((a) => !draft.forwardLeftOut.includes(a.id))
+        .map((a) => ({ id: a.id, name: safeFileName(a.fileName), size: a.sizeBytes }))
+    : [];
+  const check = limits ? checkAttachments(draft.files, textBytes, limits, forwardedFiles) : null;
   const total = recipientCount(draft);
   const room = (limits?.maxRecipients ?? Number.POSITIVE_INFINITY) - total;
   const present = (address: string) =>
@@ -218,6 +323,7 @@ export function Composer({
     );
   const suggest = (q: string, exclude: (a: string) => boolean) =>
     compose.people?.search(q, (a) => exclude(a) || mine(a)) ?? [];
+  const leaveOut = (address: string) => present(address) || mine(address);
   const tooManyText = `A message can go to at most ${String(limits?.maxRecipients ?? 0)} recipients.`;
   const errorFor = (field: Field): string | null =>
     rowError(draft[field]) ??
@@ -247,6 +353,17 @@ export function Composer({
     change((d) => ({ ...d, files: d.files.filter((f) => f.id !== file.id) }));
   };
 
+  /** Ticks or unticks one of the original's attachments. */
+  const toggleForwarded = (attachmentId: string) => {
+    if (busy) return;
+    change((d) => ({
+      ...d,
+      forwardLeftOut: d.forwardLeftOut.includes(attachmentId)
+        ? d.forwardLeftOut.filter((x) => x !== attachmentId)
+        : [...d.forwardLeftOut, attachmentId],
+    }));
+  };
+
   const close = () => {
     compose.close(draftKey);
   };
@@ -254,7 +371,35 @@ export function Composer({
   const requestClose = () => {
     if (draft.status === "sending") return;
     if (draft.status === "maybe" || !hasContent(draft)) close();
+    // With drafts on the server: ask only when something changed since the last save
+    // (drafts.html, view 4); a draft already in Drafts closes at once.
+    else if (saves) {
+      if (readOnly || !unsaved(draft)) close();
+      else setDialog("close");
+    } else setDialog("discard");
+  };
+
+  /** Discard: to Trash with Undo (never final) when drafts are saved; else asks first. */
+  const discard = () => {
+    if (saves) compose.discardDraft(draftKey);
     else setDialog("discard");
+  };
+
+  /** From changed: the draft moves to that account's Drafts at once. */
+  const setFrom = (accountId: string) => {
+    const moved = accountId !== draft.accountId;
+    change((d) => ({ ...d, accountId }));
+    if (moved && saves) compose.saveDraft(draftKey);
+  };
+
+  const tryAgain = () => {
+    compose.saveDraft(draftKey);
+  };
+
+  /** The phone's Back: the close question when drafts are saved, else back (draft kept). */
+  const back = () => {
+    if (saves) requestClose();
+    else onBack?.();
   };
 
   const togglePop = () => {
@@ -263,7 +408,7 @@ export function Composer({
 
   const setMode = (mode: ReplyMode) => {
     if (busy) return;
-    update(draftKey, (d) => withMode(d, mode, mine));
+    change((d) => withMode(d, mode, mine));
   };
 
   const setFormat = (format: "rich" | "plain") => {
@@ -300,6 +445,7 @@ export function Composer({
           copy: result.sentCopy.status,
           accountId: current.accountId,
           idempotencyKey: request.idempotencyKey,
+          draftRemoval: draftRemovalOf(result.sentCopy),
         };
         if (result.rejected.length === 0)
           finish(draftKey, {
@@ -344,6 +490,34 @@ export function Composer({
             serverErrors[m[1] as Field] = `The server did not accept an address here: ${f.message}`;
           else if (f.field === "link.messageId")
             messages.push("The message you are replying to or forwarding is no longer available.");
+          else if (f.field.startsWith("draft.")) {
+            // The saved draft (or one of its files) is gone: nothing was sent. Files only
+            // it held stay listed, marked, until attached again or removed; the text is
+            // saved as a new draft from now on.
+            const kept = request.draft?.keptAttachments ?? [];
+            const m = /^draft\.keptAttachments\[(\d+)\]/.exec(f.field);
+            const one = m ? kept[Number(m[1])] : undefined;
+            // A draft id that no longer matches is answered like a missing draft.
+            const copyGone = f.field === "draft.messageId" || f.field === "draft.draftId";
+            const gone = (s: SavedFile) =>
+              s.origin === "remote" &&
+              (copyGone || (one !== undefined ? s.index === one : kept.includes(s.index)));
+            const lost = current.server.files.filter(gone);
+            messages.push(
+              lost.length > 0
+                ? `Nothing was sent. ${missingFilesText(lost)}`
+                : "Nothing was sent: the saved draft is no longer in Drafts (it may have been sent or discarded on another device). Send again to send this message.",
+            );
+            update(draftKey, (d) => ({
+              ...d,
+              server: {
+                ...d.server,
+                ...(copyGone ? { savedCopyId: null, draftId: null } : {}),
+                files: d.server.files.map((s) => (gone(s) ? { ...s, lost: true } : s)),
+              },
+            }));
+          } else if (f.field.startsWith("forwardAttachments"))
+            messages.push(forwardProblem(f, request, current));
           else messages.push(f.message);
         }
         set(
@@ -420,6 +594,14 @@ export function Composer({
       attachError.current?.scrollIntoView({ block: "nearest" });
       return;
     }
+    // Files only a saved copy held, which it can no longer give: never sent without them.
+    if (missing.length > 0) {
+      update(draftKey, (d) => ({
+        ...d,
+        banner: { kind: "invalid", messages: [`Nothing was sent. ${missingFilesText(missing)}`] },
+      }));
+      return;
+    }
     if (!opts.skipSubject && draft.subject.trim() === "") {
       setDialog("subject");
       return;
@@ -439,6 +621,25 @@ export function Composer({
       serverErrors: {},
       sendingBytes,
     }));
+    // A save of this draft still running finishes first (no new one starts while it is
+    // sent); the send then names the copy it saved, which the server removes from Drafts
+    // once the copy in Sent is saved.
+    const server = saves ? await compose.whenSaved(draftKey) : null;
+    const savedCopyId = server?.savedCopyId ?? null;
+    const keptRemote = (server?.files ?? []).filter((f) => f.origin === "remote");
+    // The save that ran meanwhile may have found files it can no longer carry.
+    const missingNow = keptRemote.filter((f) => f.lost === true || savedCopyId === null);
+    if (missingNow.length > 0) {
+      update(draftKey, (d) => ({
+        ...d,
+        status: "editing",
+        banner: {
+          kind: "invalid",
+          messages: [`Nothing was sent. ${missingFilesText(missingNow)}`],
+        },
+      }));
+      return;
+    }
     let attachments: SendRequestWire["attachments"];
     try {
       attachments = await Promise.all(
@@ -460,28 +661,32 @@ export function Composer({
       }));
       return;
     }
-    const wire = (r: Recipient) =>
-      r.name ? { name: r.name, address: r.address } : { address: r.address };
     const request: SendRequestWire = {
       // One key per press of Send, reused only for this press's automatic retries.
       idempotencyKey: newIdempotencyKey(),
       from: account ? { name: account.name, address: account.address } : null,
-      to: to.map(wire),
-      cc: cc.map(wire),
-      bcc: bcc.map(wire),
-      subject: normaliseText(current.subject)
-        .replace(/[\n\t]+/g, " ")
-        .trim(),
+      to: to.map(wireAddress),
+      cc: cc.map(wireAddress),
+      bcc: bcc.map(wireAddress),
+      subject: wireSubject(current.subject),
       text,
       html,
       attachments,
-      link:
-        current.kind === "reply" && current.context
-          ? {
-              kind: current.mode === "forward" ? "forward" : "reply",
-              messageId: current.context.target.id,
-            }
-          : null,
+      link: draftLink(current),
+      // By reference: the server takes these from the original.
+      ...(forwarding && current.context && forwardedFiles.length > 0
+        ? { forwardAttachments: forwardedFiles.map((f) => Number(f.id)) }
+        : {}),
+      // The saved draft, and the files only it holds (a draft opened from Drafts).
+      ...(savedCopyId !== null
+        ? {
+            draft: sentDraft(
+              savedCopyId,
+              server?.draftId ?? null,
+              keptRemote.map((f) => f.index),
+            ),
+          }
+        : {}),
     };
     if (!requestFits(JSON.stringify(request), limits)) {
       update(draftKey, (d) => ({ ...d, status: "editing", banner: { kind: "tooLarge" } }));
@@ -495,11 +700,17 @@ export function Composer({
     if (e.key === "Enter" && mod) {
       e.preventDefault();
       void trySend();
+    } else if (mod && !e.shiftKey && !e.altKey && e.code === "KeyS") {
+      // Ctrl+S saves the draft now (and says so), never the browser's Save Page.
+      e.preventDefault();
+      if (saves && !busy) compose.saveDraft(draftKey, true);
     } else if (e.key === "Escape" && !e.defaultPrevented) {
       e.preventDefault();
       if (fromOpen) setFromOpen(false);
+      // On a phone Escape (a hardware keyboard) is Back.
+      else if (phone) back();
       else requestClose();
-    } else if (mod && e.shiftKey && e.key.toLowerCase() === "o") {
+    } else if (mod && e.shiftKey && e.key.toLowerCase() === "o" && !phone) {
       e.preventDefault();
       togglePop();
     }
@@ -507,14 +718,72 @@ export function Composer({
 
   const recipientsText = `${String(total)} ${total === 1 ? "Recipient" : "Recipients"}`;
   const inline = layout === "inline";
-  const classes = ["composer", inline ? "inline" : "", layout === "popout" ? "popped" : ""]
+  const classes = [
+    "composer",
+    inline ? "inline" : "",
+    layout === "popout" ? "popped" : "",
+    phone ? "composer--phone" : "",
+  ]
     .filter(Boolean)
     .join(" ");
   const ctx = draft.context;
   const quoteName = ctx ? `${ctx.target.from.name}, ${clock(ctx.target.date)}` : "";
-  const origAttachments = ctx?.body?.attachments ?? [];
+  /** Over-the-limit problems: shown with the attached files, or with the original's. */
+  const attachErrorBlock = (
+    <div className="att-error" id={`${id}-atterr`} ref={attachError} role="alert">
+      {check && check.problems.length > 0 && (
+        <div className="callout bad">
+          <Icon name="alert" />
+          <div>
+            <strong>Attachments Over The Limit</strong>
+            {check.problems.map((p) => (
+              <p key={p}>{p}</p>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
   /** Why the original is not quoted, when it could not be loaded. */
   const quoteFailed = draft.kind === "reply" ? (ctx ? ctx.bodyError : draft.contextError) : null;
+
+  const sendButton = (
+    <button
+      type="button"
+      className="btn btn-primary send"
+      title={
+        // On a phone a tap on a greyed Send shows why it waits (the title is the reason).
+        phone
+          ? quotePending
+            ? "Send is available once the original message has loaded for the quote."
+            : check && check.problems.length > 0
+              ? "Remove the attachments over the limit first."
+              : "Send"
+          : "Send (Ctrl+Enter)"
+      }
+      aria-disabled={busy || quotePending || (check?.problems.length ?? 0) > 0 || undefined}
+      {...(quotePending
+        ? { "aria-describedby": `${id}-quotewait` }
+        : check && check.problems.length > 0
+          ? { "aria-describedby": `${id}-atterr` }
+          : {})}
+      onClick={() => {
+        void trySend();
+      }}
+    >
+      <Icon
+        name={draft.status === "sending" ? "loader" : "send"}
+        size="sm"
+        className={draft.status === "sending" ? "spin" : ""}
+      />
+      <span>{draft.status === "sending" ? "Sending…" : "Send"}</span>
+    </button>
+  );
+  const quoteWait = quotePending && (
+    <span className="visually-hidden" id={`${id}-quotewait`}>
+      Send is available once the original message has loaded for the quote.
+    </span>
+  );
 
   return (
     <section
@@ -526,6 +795,12 @@ export function Composer({
       data-status={draft.status}
       data-drag={dragging > 0 ? "true" : "false"}
       onKeyDown={onKeyDown}
+      onFocus={(e) => {
+        if (!phone) return;
+        const t = e.target;
+        if (t.closest(".editor")) setWriting(true);
+        else if (!t.closest(".fmt")) setWriting(false);
+      }}
       onDragEnter={(e) => {
         if (!e.dataTransfer.types.includes("Files") || busy) return;
         e.preventDefault();
@@ -544,53 +819,123 @@ export function Composer({
         addFiles(Array.from(e.dataTransfer.files));
       }}
     >
-      <header className="cmp-head">
-        <h2 className={inline ? "cmp-title visually-hidden" : "cmp-title"} id={`${id}-title`}>
-          {composerTitle(draft)}
-        </h2>
-        {draft.kind === "reply" && (
-          <>
-            <div className="segmented" role="group" aria-label="Reply Mode">
-              {MODES.map((m) => (
+      {phone ? (
+        <header className="appbar cmp-appbar">
+          <button
+            type="button"
+            className="icon-btn tap"
+            aria-label="Back"
+            title={saves ? "Back" : "Back (Keeps The Draft)"}
+            onClick={back}
+          >
+            <Icon name="arrowLeft" size="lg" />
+          </button>
+          <div className="cmp-title-stack">
+            <h2 className="appbar-title cmp-title" id={`${id}-title`}>
+              {draft.kind === "reply" ? (
                 <button
-                  key={m.mode}
                   type="button"
-                  aria-pressed={draft.mode === m.mode}
+                  className="cmp-mode-btn"
+                  aria-haspopup="dialog"
+                  aria-expanded={sheet === "mode"}
+                  aria-label={`${composerTitle(draft)}, Change Reply Mode`}
                   disabled={busy}
                   onClick={() => {
-                    setMode(m.mode);
+                    setSheet("mode");
                   }}
                 >
-                  {m.label}
+                  <span className="appbar-name">{composerTitle(draft)}</span>
+                  <Icon name="chevronDown" size="sm" />
                 </button>
-              ))}
-            </div>
-            <span className="ctx-note">In This Conversation</span>
-          </>
-        )}
-        <span className="spacer" />
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label={layout === "popout" ? "Dock In Main Window" : "Open In Separate Window"}
-          title={
-            layout === "popout" ? "Dock In Main Window" : "Open In Separate Window (Shift+Ctrl+O)"
-          }
-          onClick={togglePop}
-        >
-          <Icon name={layout === "popout" ? "dock" : "popout"} />
-        </button>
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="Close"
-          title="Close (Escape)"
-          disabled={draft.status === "sending"}
-          onClick={requestClose}
-        >
-          <Icon name="x" />
-        </button>
-      </header>
+              ) : (
+                <span className="appbar-name">{composerTitle(draft)}</span>
+              )}
+            </h2>
+            {/* The indicator is the app bar's second line (drafts.html, view 8). */}
+            <DraftIndicator
+              draft={draft}
+              account={account}
+              online={online}
+              phone
+              onTryAgain={tryAgain}
+            />
+          </div>
+          <button
+            type="button"
+            className="icon-btn tap"
+            aria-label="Attach Files"
+            title="Attach Files"
+            disabled={busy}
+            onClick={() => fileInput.current?.click()}
+          >
+            <Icon name="clip" size="lg" />
+          </button>
+          <button
+            ref={moreRef}
+            type="button"
+            className="icon-btn tap"
+            aria-label="More"
+            title="More"
+            aria-haspopup="dialog"
+            aria-expanded={sheet === "more"}
+            onClick={() => {
+              setSheet("more");
+            }}
+          >
+            <Icon name="moreV" size="lg" />
+          </button>
+          {draft.status !== "maybe" && sendButton}
+        </header>
+      ) : (
+        <header className="cmp-head">
+          <h2 className={inline ? "cmp-title visually-hidden" : "cmp-title"} id={`${id}-title`}>
+            {composerTitle(draft)}
+          </h2>
+          {draft.kind === "reply" && (
+            <>
+              <div className="segmented" role="group" aria-label="Reply Mode">
+                {MODES.map((m) => (
+                  <button
+                    key={m.mode}
+                    type="button"
+                    aria-pressed={draft.mode === m.mode}
+                    disabled={busy}
+                    onClick={() => {
+                      setMode(m.mode);
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+              <span className="ctx-note">In This Conversation</span>
+            </>
+          )}
+          {draft.opened && <span className="ctx-note">Draft · Opened From Drafts</span>}
+          <span className="spacer" />
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={layout === "popout" ? "Dock In Main Window" : "Open In Separate Window"}
+            title={
+              layout === "popout" ? "Dock In Main Window" : "Open In Separate Window (Shift+Ctrl+O)"
+            }
+            onClick={togglePop}
+          >
+            <Icon name={layout === "popout" ? "dock" : "popout"} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Close"
+            title="Close (Escape)"
+            disabled={draft.status === "sending"}
+            onClick={requestClose}
+          >
+            <Icon name="x" />
+          </button>
+        </header>
+      )}
 
       {draft.status === "sending" ? (
         <div className="cmp-banners">
@@ -626,6 +971,74 @@ export function Composer({
           </div>
         )
       )}
+      {readOnly && (
+        <div className="cmp-readonly">
+          <div className="callout warn" role="note">
+            <Icon name="alert" />
+            <div>
+              <strong>This Draft Opens To Read Only</strong>
+              <p>
+                It is encrypted or signed in a way WeMailIt cannot rebuild, so it cannot be edited
+                or sent here. It stays in Drafts as it is.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+      {saves &&
+        draft.status === "editing" &&
+        (draft.server.folderMissing ||
+          draft.server.state === "full" ||
+          draft.server.note ||
+          missing.length > 0) && (
+          <div className="cmp-banners">
+            {missing.length > 0 && (
+              <div className="callout bad" role="alert">
+                <Icon name="alert" />
+                <div>
+                  <strong>
+                    {missing.length === 1
+                      ? "A File Could Not Be Included"
+                      : "Some Files Could Not Be Included"}
+                  </strong>
+                  <p>{missingFilesText(missing)}</p>
+                </div>
+              </div>
+            )}
+            {draft.server.folderMissing && (
+              <FolderMissingNote draft={draft} host={hostOf(account)} />
+            )}
+            {draft.server.state === "full" && !draft.server.folderMissing && (
+              <MailboxFullNote
+                host={hostOf(account)}
+                bytes={textBytes + (check?.attachmentBytes ?? 0)}
+                onTryAgain={tryAgain}
+              />
+            )}
+            {draft.server.note && (
+              <ElsewhereNote
+                note={draft.server.note}
+                onOpenOther={
+                  draft.server.note === "newer" && draft.server.otherCopyId !== null
+                    ? () => {
+                        compose.openDraftsFolder(
+                          draft.accountId,
+                          draft.server.folderId,
+                          draft.server.otherCopyId,
+                        );
+                      }
+                    : null
+                }
+                onDismiss={() => {
+                  update(draftKey, (d) => ({
+                    ...d,
+                    server: { ...d.server, note: null, otherCopyId: null },
+                  }));
+                }}
+              />
+            )}
+          </div>
+        )}
 
       <fieldset className="cmp-fields" disabled={busy}>
         <legend className="visually-hidden">Sender, Recipients And Subject</legend>
@@ -650,7 +1063,28 @@ export function Composer({
               <span className="server-badge">IMAP</span>
               <Icon name="chevronDown" size="sm" />
             </button>
-            {fromOpen && (
+            {fromOpen && phone && (
+              <Sheet
+                title="Send From"
+                onClose={() => {
+                  setFromOpen(false);
+                }}
+              >
+                {compose.accounts.map((a) => (
+                  <SheetItem
+                    key={a.id}
+                    icon={a.id === draft.accountId ? "check" : "mail"}
+                    label={`${a.name} · ${a.address}`}
+                    hint={a.id === draft.accountId ? "Current" : undefined}
+                    onClick={() => {
+                      setFrom(a.id);
+                      setFromOpen(false);
+                    }}
+                  />
+                ))}
+              </Sheet>
+            )}
+            {fromOpen && !phone && (
               <div className="menu cmp-menu">
                 <div className="menu-cap" aria-hidden="true">
                   Send From
@@ -668,13 +1102,13 @@ export function Composer({
                         if (el && a.id === draft.accountId) el.focus();
                       }}
                       onClick={() => {
-                        change((d) => ({ ...d, accountId: a.id }));
+                        setFrom(a.id);
                         setFromOpen(false);
                       }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
                           e.preventDefault();
-                          change((d) => ({ ...d, accountId: a.id }));
+                          setFrom(a.id);
                           setFromOpen(false);
                         } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
                           e.preventDefault();
@@ -718,7 +1152,9 @@ export function Composer({
           error={errorFor("to")}
           placeholder="Add Recipients"
           suggest={suggest}
-          present={present}
+          present={leaveOut}
+          mine={mine}
+          completion={completion}
           tools={
             <span className="row-tools">
               {!draft.showCc && (
@@ -750,6 +1186,12 @@ export function Composer({
             </span>
           }
         />
+        <LinkLine
+          draft={draft}
+          onOpenOriginal={() => {
+            setOriginalOpen(true);
+          }}
+        />
         {(draft.showCc || draft.cc.length > 0) && (
           <RecipientField
             ref={ccField}
@@ -764,7 +1206,9 @@ export function Composer({
             }}
             error={errorFor("cc")}
             suggest={suggest}
-            present={present}
+            present={leaveOut}
+            mine={mine}
+            completion={completion}
             help={
               draft.kind === "reply" && draft.mode === "replyAll" && account ? (
                 <p className="help">Everyone on the original except you ({account.address}).</p>
@@ -786,7 +1230,9 @@ export function Composer({
             }}
             error={errorFor("bcc")}
             suggest={suggest}
-            present={present}
+            present={leaveOut}
+            mine={mine}
+            completion={completion}
             help={
               <p className="help">
                 Bcc recipients get the message without the other recipients seeing them.
@@ -811,7 +1257,7 @@ export function Composer({
         </div>
       </fieldset>
 
-      {!busy && (
+      {!busy && !phone && (
         <FormatToolbar
           format={draft.format}
           disabled={busy}
@@ -904,7 +1350,7 @@ export function Composer({
           </div>
         )}
 
-        {draft.files.length > 0 && (
+        {(draft.files.length > 0 || remoteFiles.length > 0) && (
           <section className="cmp-attach" aria-labelledby={`${id}-atth`}>
             <div className="att-head">
               <Icon name="clip" size="sm" />
@@ -912,7 +1358,8 @@ export function Composer({
               {limits && check ? (
                 <>
                   <span className={check.overTotal ? "att-total over" : "att-total"}>
-                    {draft.files.length} {draft.files.length === 1 ? "file" : "files"} ·{" "}
+                    {draft.files.length + remoteFiles.length}{" "}
+                    {draft.files.length + remoteFiles.length === 1 ? "file" : "files"} ·{" "}
                     {sizeLabel(check.totalBytes)} of {sizeLabel(limits.maxMessageBytes)}
                   </span>
                   <Meter
@@ -930,6 +1377,46 @@ export function Composer({
               )}
             </div>
             <ul className="attach-strip" aria-label="Attached Files">
+              {remoteFiles.map((f) => {
+                const badge = fileBadge(f.name);
+                const gone = missing.includes(f);
+                return (
+                  <li key={`saved-${String(f.index)}`} className={gone ? "attach bad" : "attach"}>
+                    <span className={`file-badge file-${badge.tone}`} aria-hidden="true">
+                      {badge.label}
+                    </span>
+                    <span className="finfo">
+                      <span className="fname" title={f.name}>
+                        {f.name}
+                      </span>
+                      <span className="fsize">
+                        {sizeLabel(f.size)} · {gone ? "Not In Drafts Any More" : "In Drafts"}
+                      </span>
+                    </span>
+                    {!busy && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label={`Remove ${f.name}`}
+                        title="Remove"
+                        onClick={() => {
+                          change((d) => ({
+                            ...d,
+                            server: {
+                              ...d.server,
+                              files: d.server.files.filter(
+                                (x) => !(x.origin === "remote" && x.index === f.index),
+                              ),
+                            },
+                          }));
+                        }}
+                      >
+                        <Icon name="x" size="sm" />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
               {draft.files.map((f) => {
                 const badge = fileBadge(f.file.name);
                 const over = check?.tooLarge.includes(f) ?? false;
@@ -964,54 +1451,91 @@ export function Composer({
                 );
               })}
             </ul>
-            <div className="att-error" id={`${id}-atterr`} ref={attachError} role="alert">
-              {check && check.problems.length > 0 && (
-                <div className="callout bad">
-                  <Icon name="alert" />
-                  <div>
-                    <strong>Attachments Over The Limit</strong>
-                    {check.problems.map((p) => (
-                      <p key={p}>{p}</p>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+            {attachErrorBlock}
           </section>
         )}
 
-        {draft.kind === "reply" && draft.mode === "forward" && origAttachments.length > 0 && (
-          <fieldset className="fwd-att" disabled>
-            <legend>
-              Include Attachments From The Original{" "}
-              <span className="na-tag">Not Available Yet</span>
-            </legend>
+        {forwarding && origAttachments.length > 0 && (
+          <fieldset className="fwd-att" disabled={busy}>
+            <legend>Include Attachments From The Original</legend>
             <div className="fwd-list">
               {origAttachments.map((a, i) => {
                 const name = safeFileName(a.fileName);
                 const badge = fileBadge(name);
+                const over = check?.forwardedTooLarge.some((f) => f.id === a.id) ?? false;
                 return (
-                  <div key={a.id} className="fwd-check">
+                  <div key={a.id} className={over ? "fwd-check bad" : "fwd-check"}>
                     <input
                       type="checkbox"
                       id={`${id}-of${String(i)}`}
-                      checked={false}
-                      disabled
-                      readOnly
+                      // Named by the file, plus "Too Large" when it blocks Send.
+                      aria-labelledby={
+                        over
+                          ? `${id}-of${String(i)}-name ${id}-of${String(i)}-big`
+                          : `${id}-of${String(i)}-name`
+                      }
+                      checked={!draft.forwardLeftOut.includes(a.id)}
+                      onChange={() => {
+                        toggleForwarded(a.id);
+                      }}
                     />
                     <span className={`file-badge file-${badge.tone}`} aria-hidden="true">
                       {badge.label}
                     </span>
-                    <label htmlFor={`${id}-of${String(i)}`}>{name}</label>
-                    <span className="fsize">{sizeLabel(a.sizeBytes)}</span>
+                    <label htmlFor={`${id}-of${String(i)}`} id={`${id}-of${String(i)}-name`}>
+                      {name}
+                    </label>
+                    <span className="fsize">
+                      {sizeLabel(a.sizeBytes)}
+                      {over && <span id={`${id}-of${String(i)}-big`}> · Too Large</span>}
+                    </span>
                   </div>
                 );
               })}
             </div>
-            <p className="fwd-total">Only the text of the original is forwarded for now.</p>
+            <p className="fwd-total">
+              {forwardedFiles.length} of {origAttachments.length} included
+              {check
+                ? ` · All files ${sizeLabel(check.attachmentBytes)} of ${sizeLabel(limits?.maxMessageBytes ?? 0)}`
+                : ""}
+            </p>
+            {draft.files.length === 0 && attachErrorBlock}
           </fieldset>
         )}
       </div>
+
+      {!busy && phone && writing && (
+        <FormatToolbar
+          phone
+          format={draft.format}
+          disabled={busy}
+          onFormat={setFormat}
+          onCommand={(command) => {
+            editor.current?.focus();
+            if (command === "link") {
+              setLinkText(editor.current?.selectedText() ?? "");
+              setDialog("link");
+              return;
+            }
+            runCommand(command);
+            change((d) => d);
+          }}
+        />
+      )}
+
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        hidden
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          addFiles(Array.from(e.target.files ?? []));
+          e.target.value = "";
+        }}
+      />
+      {phone && quoteWait}
 
       <footer className="cmp-actions">
         {draft.status === "maybe" ? (
@@ -1031,30 +1555,10 @@ export function Composer({
               Close
             </button>
           </>
-        ) : (
+        ) : phone ? null : (
           <>
-            <button
-              type="button"
-              className="btn btn-primary send"
-              title="Send (Ctrl+Enter)"
-              aria-disabled={busy || quotePending || (check?.problems.length ?? 0) > 0 || undefined}
-              {...(quotePending
-                ? { "aria-describedby": `${id}-quotewait` }
-                : check && check.problems.length > 0
-                  ? { "aria-describedby": `${id}-atterr` }
-                  : {})}
-              onClick={() => {
-                void trySend();
-              }}
-            >
-              <Icon name={busy ? "loader" : "send"} size="sm" className={busy ? "spin" : ""} />
-              <span>{busy ? "Sending…" : "Send"}</span>
-            </button>
-            {quotePending && (
-              <span className="visually-hidden" id={`${id}-quotewait`}>
-                Send is available once the original message has loaded for the quote.
-              </span>
-            )}
+            {sendButton}
+            {quoteWait}
             <button
               type="button"
               className="btn btn-secondary"
@@ -1069,45 +1573,38 @@ export function Composer({
               <Icon name="clip" size="sm" />
               Attach
             </button>
-            <input
-              ref={fileInput}
-              type="file"
-              multiple
-              hidden
-              tabIndex={-1}
-              aria-hidden="true"
-              onChange={(e) => {
-                addFiles(Array.from(e.target.files ?? []));
-                e.target.value = "";
-              }}
-            />
           </>
         )}
         <span className="spacer" />
-        {draft.status === "editing" && (
+        {draft.status === "editing" && !phone && (
           <span className="hint" aria-hidden="true">
-            <span className="kbd">Ctrl+Enter</span>Send <span className="kbd">Esc</span>Close
+            <span className="kbd">Ctrl+Enter</span>Send{" "}
+            {saves && (
+              <>
+                <span className="kbd">Ctrl+S</span>Save Draft{" "}
+              </>
+            )}
+            <span className="kbd">Esc</span>Close
           </span>
         )}
-        <span
-          className="draft-ind"
-          tabIndex={0}
-          title="Drafts are kept in this browser tab only, until you send, discard, sign out, reload or close it. Saving drafts to the server: Not Available Yet."
-        >
-          <Icon name="monitor" size="sm" />
-          Kept In This Tab
-          {draft.editedAt && <span className="time">&nbsp;· {clock(draft.editedAt)}</span>}
-        </span>
-        {draft.status !== "maybe" && (
+        {!phone && (
+          <DraftIndicator
+            draft={draft}
+            account={account}
+            online={online}
+            phone={false}
+            onTryAgain={tryAgain}
+          />
+        )}
+        <DraftAnnouncer draft={draft} />
+        {draft.status !== "maybe" && !phone && (
           <button
             type="button"
             className="btn btn-ghost btn-danger"
             aria-label="Discard"
-            title="Discard This Message"
-            disabled={busy}
-            onClick={() => {
-              setDialog("discard");
-            }}
+            title={saves ? "Move This Draft To Trash" : "Discard This Message"}
+            disabled={draft.status !== "editing"}
+            onClick={discard}
           >
             <Icon name="trash" size="sm" />
             <span className="lbl-opt">Discard</span>
@@ -1115,20 +1612,97 @@ export function Composer({
         )}
       </footer>
 
-      <div className="dropzone" aria-hidden="true">
-        <div>
-          <Icon name="upload" />
-          <strong>Drop Files To Attach</strong>
-          <span>
-            {limits
-              ? `Up to ${sizeLabel(limits.maxAttachmentBytes)} per file and ${sizeLabel(limits.maxMessageBytes)} per message.`
-              : "Drop the files anywhere in the message."}
-          </span>
+      {phone && sheet === "mode" && draft.kind === "reply" && (
+        <Sheet
+          title="Reply Mode"
+          onClose={() => {
+            setSheet(null);
+          }}
+        >
+          {MODES.map((m) => (
+            <SheetItem
+              key={m.mode}
+              icon={m.mode}
+              label={m.label}
+              hint={draft.mode === m.mode ? "Current" : undefined}
+              onClick={() => {
+                setMode(m.mode);
+                setSheet(null);
+              }}
+            />
+          ))}
+        </Sheet>
+      )}
+      {phone && sheet === "more" && (
+        <Sheet
+          title="Message Options"
+          returnFocusTo={moreRef}
+          onClose={() => {
+            setSheet(null);
+          }}
+        >
+          <SheetItem
+            icon="bold"
+            label="Formatted"
+            hint={draft.format === "rich" ? "Current" : undefined}
+            disabled={busy}
+            onClick={() => {
+              setFormat("rich");
+              setSheet(null);
+            }}
+          />
+          <SheetItem
+            icon="notes"
+            label="Plain Text"
+            hint={draft.format === "plain" ? "Current" : undefined}
+            disabled={busy}
+            onClick={() => {
+              setFormat("plain");
+              setSheet(null);
+            }}
+          />
+          <div className="sheet-sep" role="separator" />
+          {saves && (
+            <SheetItem
+              icon="draft"
+              label="Save Draft"
+              disabled={busy}
+              onClick={() => {
+                setSheet(null);
+                compose.saveDraft(draftKey, true);
+              }}
+            />
+          )}
+          <SheetItem
+            icon="trash"
+            label={saves ? "Discard Draft" : "Discard"}
+            danger
+            disabled={draft.status !== "editing"}
+            onClick={() => {
+              setSheet(null);
+              discard();
+            }}
+          />
+        </Sheet>
+      )}
+
+      {!phone && (
+        <div className="dropzone" aria-hidden="true">
+          <div>
+            <Icon name="upload" />
+            <strong>Drop Files To Attach</strong>
+            <span>
+              {limits
+                ? `Up to ${sizeLabel(limits.maxAttachmentBytes)} per file and ${sizeLabel(limits.maxMessageBytes)} per message.`
+                : "Drop the files anywhere in the message."}
+            </span>
+          </div>
         </div>
-      </div>
+      )}
 
       {dialog === "subject" && (
         <ConfirmDialog
+          sheet={phone}
           title="Send Without A Subject?"
           text="Recipients will see “(No Subject)”. Messages without a subject are easy to miss."
           onCancel={() => {
@@ -1160,6 +1734,7 @@ export function Composer({
       )}
       {dialog === "attach" && (
         <ConfirmDialog
+          sheet={phone}
           title="Send Without An Attachment?"
           text={`Your message says “${mention}”, but no files are attached.`}
           onCancel={() => {
@@ -1192,6 +1767,7 @@ export function Composer({
       )}
       {dialog === "discard" && (
         <ConfirmDialog
+          sheet={phone}
           title="Discard This Message?"
           text="It is removed from this tab. This cannot be undone."
           onCancel={() => {
@@ -1214,8 +1790,177 @@ export function Composer({
           </button>
         </ConfirmDialog>
       )}
+      {dialog === "close" && (
+        <ConfirmDialog
+          sheet={phone}
+          title="Save This Draft?"
+          text={
+            <>
+              {closeText(draft)}{" "}
+              {online
+                ? "Your latest changes are not in Drafts yet."
+                : "You are offline. Save Draft keeps it on this device and puts it in Drafts when the connection is back."}
+              <span className="close-lines">
+                <span>
+                  {online ? (
+                    <>
+                      <b>Save Draft</b> keeps it in Drafts on {hostOf(account)}, for every device.
+                    </>
+                  ) : (
+                    <>
+                      <b>Save Draft</b> keeps it in Drafts (on this device until you are online).
+                    </>
+                  )}
+                </span>
+                <span>
+                  {online || draft.server.savedCopyId !== null ? (
+                    <>
+                      <b>Discard Draft</b> moves it to Trash. You can get it back from there.
+                    </>
+                  ) : (
+                    <>
+                      <b>Discard Draft</b> throws it away; Undo brings it back for a few seconds.
+                    </>
+                  )}
+                </span>
+              </span>
+            </>
+          }
+          onCancel={() => {
+            setDialog(null);
+          }}
+        >
+          {phone ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-autofocus
+                onClick={() => {
+                  compose.saveAndClose(draftKey);
+                }}
+              >
+                Save Draft
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  setDialog(null);
+                }}
+              >
+                Keep Writing
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger-solid"
+                onClick={() => {
+                  setDialog(null);
+                  compose.discardDraft(draftKey);
+                }}
+              >
+                Discard Draft
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="btn btn-danger-solid"
+                onClick={() => {
+                  setDialog(null);
+                  compose.discardDraft(draftKey);
+                }}
+              >
+                Discard Draft
+              </button>
+              <span className="spacer" />
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setDialog(null);
+                  editor.current?.focus();
+                }}
+              >
+                Keep Writing
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-autofocus
+                onClick={() => {
+                  compose.saveAndClose(draftKey);
+                }}
+              >
+                Save Draft
+              </button>
+            </>
+          )}
+        </ConfirmDialog>
+      )}
+      {dialog === "closeFailed" && (
+        <ConfirmDialog
+          sheet={phone}
+          title="Could Not Save This Draft"
+          text={
+            <>
+              {draft.server.reason ?? `${hostOf(account)} did not answer.`} Your text is still here,
+              on this device.
+            </>
+          }
+          onCancel={() => {
+            setDialog(null);
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-danger-solid"
+            onClick={() => {
+              setDialog(null);
+              compose.discardDraft(draftKey);
+            }}
+          >
+            Discard Draft
+          </button>
+          {!phone && <span className="spacer" />}
+          <button
+            type="button"
+            className="btn btn-ghost"
+            data-autofocus={missing.length > 0 || draft.server.folderMissing || undefined}
+            onClick={() => {
+              setDialog(null);
+              editor.current?.focus();
+            }}
+          >
+            Keep Writing
+          </button>
+          {missing.length === 0 && !draft.server.folderMissing && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-autofocus
+              onClick={() => {
+                compose.saveAndClose(draftKey);
+              }}
+            >
+              Try Again
+            </button>
+          )}
+        </ConfirmDialog>
+      )}
+      {originalOpen && draft.opened?.link?.messageId && (
+        <OriginalDialog
+          messageId={draft.opened.link.messageId}
+          phone={phone}
+          onClose={() => {
+            setOriginalOpen(false);
+          }}
+        />
+      )}
       {dialog === "link" && (
         <LinkDialog
+          sheet={phone}
           initialText={linkText}
           onCancel={() => {
             setDialog(null);

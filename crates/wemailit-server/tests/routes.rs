@@ -93,8 +93,9 @@ async fn public_routes_are_exactly_the_allow_list() {
 }
 
 /// The reviewed list of mail routes. Mail can be read, searched, synced, sent, flagged
-/// and moved (to Archive, Trash, Junk or another folder); nothing deletes mail
-/// permanently, and nothing changes accounts. Adding a route means adding it here, in
+/// and moved (to Archive, Trash, Junk or another folder), and drafts saved; nothing
+/// deletes mail permanently except WeMailIt's own replaced or sent drafts (see the
+/// drafts entries), and nothing changes accounts. Adding a route means adding it here, in
 /// review, and `tests/mail.rs` covers every route in the table automatically.
 const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/accounts"),
@@ -112,9 +113,89 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/conversations/{conversationId}"),
     ("GET", "/mail/messages/{messageId}/body"),
     ("GET", "/mail/messages/{messageId}/html"),
+    // Load Images: names a message, never an address (no open proxy); the
+    // server fetches only that stored message's pictures, never in Junk.
+    ("POST", "/mail/messages/{messageId}/images"),
+    ("GET", "/mail/messages/{messageId}/html/with-images"),
     ("GET", "/mail/messages/{messageId}/attachments/{index}"),
     ("POST", "/mail/folders/{folderId}/flags"),
     ("POST", "/mail/folders/{folderId}/move"),
+    ("GET", "/mail/sync-status"),
+    ("GET", "/mail/accounts/{accountId}/filters"),
+    ("PUT", "/mail/accounts/{accountId}/filters"),
+    ("POST", "/mail/accounts/{accountId}/filters/apply"),
+    ("GET", "/mail/sync-settings"),
+    ("PUT", "/mail/sync-settings"),
+    // Contacts (read-only address books, completion, the sender check):
+    // nothing writes to an address book; forgetting changes only Recently
+    // Written To, kept by WeMailIt.
+    ("GET", "/mail/address-books"),
+    ("POST", "/mail/accounts/{accountId}/contacts/sync"),
+    ("GET", "/mail/accounts/{accountId}/contacts/sync"),
+    ("POST", "/mail/contacts/query"),
+    ("GET", "/mail/contacts/{contactId}"),
+    ("POST", "/mail/contacts/complete"),
+    // Contacts, round three: lists shown and used as recipients (read-only):
+    // contacts and lists turned into addresses, changing nothing.
+    ("POST", "/mail/contacts/recipients"),
+    ("POST", "/mail/contacts/senders"),
+    ("POST", "/mail/contacts/recent/forget"),
+    // Contacts, round two: the first routes that write to an address book on
+    // the mail server, only a writable one, never over a newer version.
+    // Deleting keeps a copy under Recently Deleted (restorable for 30 days);
+    // export only reads what is stored here.
+    ("POST", "/mail/address-books/{bookId}/contacts"),
+    ("PUT", "/mail/contacts/{contactId}"),
+    ("POST", "/mail/contacts/{contactId}/copy"),
+    ("POST", "/mail/contacts/delete"),
+    ("GET", "/mail/contacts/deleted"),
+    ("POST", "/mail/contacts/deleted/restore"),
+    ("POST", "/mail/contacts/export"),
+    // Calendars, round one (read-only calendars from the range index): the
+    // only write is show/hide, kept by WeMailIt and never sent to the server.
+    ("GET", "/mail/calendars"),
+    ("POST", "/mail/accounts/{accountId}/calendars/sync"),
+    ("GET", "/mail/accounts/{accountId}/calendars/sync"),
+    ("POST", "/mail/calendars/{calendarId}/shown"),
+    ("GET", "/mail/calendars/events"),
+    ("GET", "/mail/calendars/events/{eventId}"),
+    // Calendars, round two: the first routes that write to a calendar on the
+    // mail server, only a writable one, never over a newer version, never a
+    // meeting. Deleting a whole event keeps a copy under Recently Deleted
+    // first (restorable for 30 days). Settings and reminder states are kept
+    // by WeMailIt; reading reminders is passive and changes nothing.
+    ("GET", "/mail/calendars/events/{eventId}/editor"),
+    ("POST", "/mail/calendars/{calendarId}/events"),
+    ("PUT", "/mail/calendars/events/{eventId}"),
+    ("POST", "/mail/calendars/events/{eventId}/delete"),
+    ("GET", "/mail/calendars/deleted"),
+    ("POST", "/mail/calendars/deleted/restore"),
+    ("GET", "/mail/calendar-settings"),
+    ("PUT", "/mail/calendar-settings"),
+    ("GET", "/mail/calendars/reminders"),
+    ("POST", "/mail/calendars/reminders/state"),
+    // Calendars, round three: meetings. Reading an invitation in a mail never
+    // changes, adds or sends anything; every answer, update and removal is
+    // the person's own request, only to the organizer, through the normal
+    // send path and its limits, only for the same event in their own
+    // calendar.
+    ("POST", "/mail/calendars/events/{eventId}/answer"),
+    ("GET", "/mail/messages/{messageId}/invitation"),
+    ("POST", "/mail/messages/{messageId}/invitation/answer"),
+    ("POST", "/mail/messages/{messageId}/invitation/update"),
+    ("POST", "/mail/messages/{messageId}/invitation/remove"),
+    // Drafts saved on the server, round one. Saving stores the new copy
+    // first; the only permanent removals in WeMailIt are here and after a
+    // send: the replaced copy, only when it is verified to be WeMailIt's own
+    // copy of this draft (by UID, UIDVALIDITY, draft id and its own
+    // Message-ID, with UID EXPUNGE of that one UID, never a plain EXPUNGE),
+    // and the draft once its message was sent and saved in Sent. A draft of
+    // another program goes to Trash. A Drafts folder is made only when the
+    // person asks.
+    ("GET", "/mail/accounts/{accountId}/drafts-folder"),
+    ("POST", "/mail/accounts/{accountId}/drafts-folder"),
+    ("POST", "/mail/accounts/{accountId}/drafts"),
+    ("GET", "/mail/messages/{messageId}/draft"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second
@@ -219,6 +300,76 @@ async fn mail_routes_are_exactly_the_reviewed_list() {
         .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
         .collect();
     assert_eq!(mail, expected);
+}
+
+/// Passive routes do not refresh the session's idle time or count as the
+/// person being active; only the mail window's status poll and the
+/// calendar's reminder poll are.
+#[tokio::test]
+async fn passive_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let passive: Vec<(String, String, Access)> = table
+        .iter()
+        .filter(|r| r.passive)
+        .map(|r| (r.method.to_string(), r.path.to_owned(), r.access))
+        .collect();
+    assert_eq!(
+        passive,
+        [
+            (
+                "GET".to_owned(),
+                "/mail/sync-status".to_owned(),
+                Access::Mail
+            ),
+            (
+                "GET".to_owned(),
+                "/mail/calendars/reminders".to_owned(),
+                Access::Mail
+            )
+        ]
+    );
+
+    // Passive when asked (`X-Passive-Request: 1` on a GET, or on the one POST
+    // lookup): exactly the mail reads the mail window makes again by itself
+    // after a sync by itself, the Contacts window's reads while a contacts
+    // sync runs (Recently Deleted's count included; none of the routes that
+    // change contacts), the sender check of a list loaded again, and the
+    // Calendar window's reads while a calendar sync runs or after one by
+    // itself, and its round-two reads that change nothing (the editor's
+    // starting values, Recently Deleted, Settings → Calendar; none of the
+    // routes that change events, settings or a reminder).
+    let when_asked: Vec<(String, String, Access)> = table
+        .iter()
+        .filter(|r| r.passive_when_asked)
+        .map(|r| (r.method.to_string(), r.path.to_owned(), r.access))
+        .collect();
+    let expected: Vec<(String, String, Access)> = [
+        ("GET", "/mail/accounts"),
+        ("GET", "/mail/accounts/{accountId}/folders"),
+        ("GET", "/mail/folders/{folderId}/conversations"),
+        ("GET", "/mail/conversations/{conversationId}"),
+        ("GET", "/mail/address-books"),
+        ("GET", "/mail/accounts/{accountId}/contacts/sync"),
+        ("GET", "/mail/contacts/{contactId}"),
+        ("POST", "/mail/contacts/senders"),
+        ("GET", "/mail/contacts/deleted"),
+        ("GET", "/mail/calendars"),
+        ("GET", "/mail/accounts/{accountId}/calendars/sync"),
+        ("GET", "/mail/calendars/events"),
+        ("GET", "/mail/calendars/events/{eventId}"),
+        ("GET", "/mail/calendars/events/{eventId}/editor"),
+        ("GET", "/mail/calendars/deleted"),
+        ("GET", "/mail/calendar-settings"),
+    ]
+    .iter()
+    .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), Access::Mail))
+    .collect();
+    assert_eq!(when_asked, expected);
+    // No route is both, and none of the SSO routes is either.
+    assert!(!table.iter().any(|r| r.passive && r.passive_when_asked));
+    let (_, sso) = sso_routes(&s.state);
+    assert!(!sso.iter().any(|r| r.passive || r.passive_when_asked));
 }
 
 /// Recovery sessions cannot open mail: 403 on every mail route, before any id is

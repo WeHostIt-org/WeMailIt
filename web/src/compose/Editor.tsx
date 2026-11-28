@@ -118,10 +118,31 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
     }
   }, []);
 
+  // On a touch screen a tap on a formatting button can take the selection out of the
+  // editor before the button runs, and no mouseup or keyup says where it was: follow the
+  // selection itself, and put it back when the editor takes the focus again.
+  useEffect(() => {
+    document.addEventListener("selectionchange", remember);
+    return () => {
+      document.removeEventListener("selectionchange", remember);
+    };
+  }, [remember]);
+
   useImperativeHandle(
     ref,
     () => ({
-      focus: () => el.current?.focus(),
+      focus: () => {
+        const root = el.current;
+        if (!root) return;
+        root.focus();
+        const selection = window.getSelection();
+        const range = saved.current;
+        if (!selection || !range || !root.contains(range.commonAncestorContainer)) return;
+        const current = selection.rangeCount > 0 ? selection.getRangeAt(0) : null;
+        if (current && root.contains(current.commonAncestorContainer)) return;
+        selection.removeAllRanges();
+        selection.addRange(range.cloneRange());
+      },
       selectedText: () => saved.current?.toString() ?? "",
       insertLink: (text, href) => {
         const root = el.current;
@@ -283,17 +304,23 @@ const BUTTONS: {
 
 const MORE = BUTTONS.filter((b) => b.extra);
 
-/** The formatting toolbar with the Formatted / Plain Text switch. */
+/**
+ * The formatting toolbar with the Formatted / Plain Text switch. On a phone (`phone`) it
+ * is one row of buttons above the keyboard, all of them shown (the row scrolls sideways),
+ * and the switch is in the composer's More sheet instead.
+ */
 export function FormatToolbar({
   format,
   disabled,
   onFormat,
   onCommand,
+  phone = false,
 }: {
   format: "rich" | "plain";
   disabled: boolean;
   onFormat: (format: "rich" | "plain") => void;
   onCommand: (command: Command | "link") => void;
+  phone?: boolean;
 }) {
   const [pressed, setPressed] = useState({ bold: false, italic: false, underline: false });
   const [moreOpen, setMoreOpen] = useState(false);
@@ -331,7 +358,7 @@ export function FormatToolbar({
   };
 
   return (
-    <div className="fmt" role="toolbar" aria-label="Formatting">
+    <div className={phone ? "fmt fmt--phone" : "fmt"} role="toolbar" aria-label="Formatting">
       {BUTTONS.map((b, i) => (
         <span key={b.command} className={b.extra ? "fmt-item fmt-extra" : "fmt-item"}>
           {(i === 3 || i === 5) && <span className="sep" aria-hidden="true" />}
@@ -347,6 +374,10 @@ export function FormatToolbar({
             onMouseDown={(e) => {
               e.preventDefault();
             }}
+            onPointerDown={(e) => {
+              // A finger on a button keeps the editor's focus and selection.
+              if (e.pointerType !== "mouse") e.preventDefault();
+            }}
             onClick={() => {
               press(b.command);
             }}
@@ -355,79 +386,83 @@ export function FormatToolbar({
           </button>
         </span>
       ))}
-      <div className="fmt-more-wrap" ref={moreRef}>
-        <button
-          type="button"
-          className="icon-btn fmt-more"
-          aria-haspopup="menu"
-          aria-expanded={moreOpen}
-          aria-label="More Formatting"
-          title="More Formatting"
-          disabled={off}
-          onClick={() => {
-            setMoreOpen((o) => !o);
-          }}
-        >
-          <Icon name="more" />
-        </button>
-        {moreOpen && (
-          <div
-            className="menu fmt-menu"
-            role="menu"
+      {!phone && (
+        <div className="fmt-more-wrap" ref={moreRef}>
+          <button
+            type="button"
+            className="icon-btn fmt-more"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
             aria-label="More Formatting"
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.stopPropagation();
-                setMoreOpen(false);
-              }
+            title="More Formatting"
+            disabled={off}
+            onClick={() => {
+              setMoreOpen((o) => !o);
             }}
           >
-            {MORE.map((b) => (
-              <button
-                key={b.command}
-                type="button"
-                className="menu-item"
-                role="menuitem"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                }}
-                onClick={() => {
-                  press(b.command);
-                }}
-              >
-                <Icon name={b.icon} size="sm" />
-                <span className="menu-item__label">{b.label}</span>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+            <Icon name="more" />
+          </button>
+          {moreOpen && (
+            <div
+              className="menu fmt-menu"
+              role="menu"
+              aria-label="More Formatting"
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setMoreOpen(false);
+                }
+              }}
+            >
+              {MORE.map((b) => (
+                <button
+                  key={b.command}
+                  type="button"
+                  className="menu-item"
+                  role="menuitem"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                  }}
+                  onClick={() => {
+                    press(b.command);
+                  }}
+                >
+                  <Icon name={b.icon} size="sm" />
+                  <span className="menu-item__label">{b.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       <span className="spacer" />
       {format === "plain" && <span className="plain-note">Formatting is off for plain text.</span>}
-      <div className="segmented" role="group" aria-label="Message Format">
-        <button
-          type="button"
-          aria-pressed={format === "rich"}
-          title="Send With Formatting (HTML)"
-          disabled={disabled}
-          onClick={() => {
-            onFormat("rich");
-          }}
-        >
-          Formatted
-        </button>
-        <button
-          type="button"
-          aria-pressed={format === "plain"}
-          title="Send As Plain Text"
-          disabled={disabled}
-          onClick={() => {
-            onFormat("plain");
-          }}
-        >
-          Plain Text
-        </button>
-      </div>
+      {!phone && (
+        <div className="segmented" role="group" aria-label="Message Format">
+          <button
+            type="button"
+            aria-pressed={format === "rich"}
+            title="Send With Formatting (HTML)"
+            disabled={disabled}
+            onClick={() => {
+              onFormat("rich");
+            }}
+          >
+            Formatted
+          </button>
+          <button
+            type="button"
+            aria-pressed={format === "plain"}
+            title="Send As Plain Text"
+            disabled={disabled}
+            onClick={() => {
+              onFormat("plain");
+            }}
+          >
+            Plain Text
+          </button>
+        </div>
+      )}
     </div>
   );
 }

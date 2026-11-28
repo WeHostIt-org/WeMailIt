@@ -8,11 +8,22 @@ import {
   useState,
 } from "react";
 
-import { useCompose } from "../compose/composeApi.ts";
-import { replyKey } from "../compose/composeState.ts";
+import { createPortal } from "react-dom";
+
+import { newComposerKey, useCompose } from "../compose/composeApi.ts";
+import { NEW_DRAFT, replyKey } from "../compose/composeState.ts";
+import { Composer } from "../compose/Composer.tsx";
+import type { ReplyMode } from "../compose/replyDefaults.ts";
+import { DraftToastView } from "../compose/DraftParts.tsx";
+import { PartialResult, SentToast } from "../compose/SendResults.tsx";
+import { useBackStep, useMediaQuery } from "../layout/hooks.ts";
+import { FLAG_IN_MORE_QUERY, JUNK_IN_MORE_QUERY, useLayout } from "../layout/layout.ts";
+import { PhoneAppBar, PhoneSearchBar, StatusLine, type PhoneChrome } from "../shell/PhoneBars.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
-import { asyncValue, useAsync } from "../ui/useAsync.ts";
+import { NOT_AVAILABLE } from "../ui/inertProps.ts";
+import { Sheet, SheetItem } from "../ui/Sheet.tsx";
+import { useAsync, useKeptValue } from "../ui/useAsync.ts";
 import {
   addOutcomes,
   flagNotice,
@@ -23,13 +34,16 @@ import {
   tooManyNotice,
   type ActionNotice,
 } from "./actionNotice.ts";
+import { ContactPage } from "./ContactPage.tsx";
 import { ContactSidebar } from "./ContactSidebar.tsx";
 import { ConversationMenu, type MenuAction } from "./ConversationMenu.tsx";
 import { below, type Point } from "./floating.ts";
 import { ROLE_ICON } from "./folderIcons.ts";
 import { FolderPane } from "./FolderPane.tsx";
 import { useMailSource } from "./mailSourceContext.ts";
-import { MessageList, type ListChoice } from "./MessageList.tsx";
+import { CreateRuleDialog, type RuleSource } from "../settings/CreateRuleDialog.tsx";
+import { useFiltersClient } from "../settings/filtersClientContext.ts";
+import { MessageList, type ListChoice, type TouchChoice } from "./MessageList.tsx";
 import {
   NO_OUTCOME,
   type ActionOutcome,
@@ -42,8 +56,16 @@ import {
   type MoveRole,
 } from "./model.ts";
 import { MoveToPicker, type PickerFolder } from "./MoveToPicker.tsx";
-import { ReadingPane, type ReaderActions, type SeveralChosen } from "./ReadingPane.tsx";
+import { MoveToSheet } from "./MoveToSheet.tsx";
+import { PullToRefresh } from "./PullToRefresh.tsx";
+import {
+  NoticeStrip,
+  ReadingPane,
+  type ReaderActions,
+  type SeveralChosen,
+} from "./ReadingPane.tsx";
 import { parseSearch } from "./searchText.ts";
+import { BY_ITSELF } from "./source.ts";
 
 /** Below this window width the contact sidebar starts collapsed, as in the mockup. */
 const SIDEBAR_MIN_WINDOW = 1280;
@@ -57,6 +79,12 @@ const FILTERS: { value: ListFilter; label: string; icon?: "flag" | "clip" }[] = 
 
 interface MailViewProps {
   overview: MailboxOverview;
+  /**
+   * Counted up after a sync by itself changed the mail: the list is loaded again in
+   * place (rows in view keep their place, the open conversation stays open, and a
+   * failed load keeps the list as it is, silently).
+   */
+  listReload?: number;
   /** Reports list size and selection for the status bar. */
   onListInfo: (info: { total: number; selected: number } | null) => void;
   /** Override the starting sidebar state (tests); defaults to open on wide windows. */
@@ -65,6 +93,14 @@ interface MailViewProps {
   search?: string;
   /** Ends the search (choosing another folder does). */
   onClearSearch?: () => void;
+  /**
+   * Below 1100 px: the drawer's place for the folder pane (it is put there instead of
+   * its own column), and what to do once a folder is chosen there (close the drawer).
+   */
+  folderSlot?: HTMLElement | null | undefined;
+  onFolderChosen?: (() => void) | undefined;
+  /** Below 720 px: the phone layout's own bars (app bar, search screen, Sync). */
+  phone?: PhoneChrome | undefined;
 }
 
 /** What the list shows: a folder's conversations or search results. */
@@ -76,6 +112,19 @@ interface Listing {
   reload: number;
   /** Which load it came from: counted up each time the list is asked for (`loads`). */
   loadedAt: number;
+  /**
+   * Which list its rows are (folder, filter, sort, search): while another list loads,
+   * the rows shown are still this one's, so the list keeps its place and counts nothing
+   * until the new rows are there; then it starts at the top.
+   */
+  listId: string;
+  /** The `listReload` it was loaded for: a new one is a load after a sync by itself. */
+  background: number;
+  /**
+   * It was loaded by itself after a sync by itself (marked `ReadOptions.byItself`): the open
+   * conversation, if its row changed, then loads again by itself too.
+   */
+  byItself: boolean;
 }
 
 const plural = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
@@ -205,11 +254,14 @@ function EmptyList({
   filtered,
   sample,
   searching,
+  onSync,
 }: {
   overview: MailboxOverview;
   filtered: boolean;
   sample: boolean;
   searching: boolean;
+  /** The phone's search: "Sync Now" under No Results (decision 34). */
+  onSync?: { run: () => void; busy: boolean } | undefined;
 }) {
   let title = "No Conversations";
   let text = "This folder is empty.";
@@ -235,6 +287,57 @@ function EmptyList({
       <Icon name="inbox" size="lg" />
       <h3 className="pane-empty__title">{title}</h3>
       <p className="pane-empty__text">{text}</p>
+      {onSync && searching && !filtered && (
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={onSync.busy}
+          onClick={onSync.run}
+        >
+          {onSync.busy ? "Syncing…" : "Sync Now"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** The Drafts folder with nothing in it (drafts.html, view 9). */
+function DraftsEmpty({
+  demo,
+  onNew,
+  host,
+}: {
+  /** No server to save to: drafts stay in this tab. */
+  demo: boolean;
+  onNew: (() => void) | undefined;
+  host: string | undefined;
+}) {
+  if (demo)
+    return (
+      <div className="pane-empty">
+        <Icon name="monitor" size="lg" />
+        <h3 className="pane-empty__title">No Drafts Folder In The Demo</h3>
+        <p className="pane-empty__text">
+          The demo has no mail server. A message you start stays in this browser tab, marked Saved
+          On This Device Only, and is gone when you close the tab.
+        </p>
+      </div>
+    );
+  const server = host?.includes("@") ? host.slice(host.lastIndexOf("@") + 1) : "the mail server";
+  return (
+    <div className="pane-empty">
+      <Icon name="draft" size="lg" />
+      <h3 className="pane-empty__title">No Drafts</h3>
+      <p className="pane-empty__text">
+        Messages you start and do not send are kept here, on {server}, so you can finish them on any
+        device.
+      </p>
+      {onNew && (
+        <button type="button" className="btn btn-secondary" onClick={onNew}>
+          <Icon name="pen" size="sm" />
+          New Message
+        </button>
+      )}
     </div>
   );
 }
@@ -249,20 +352,53 @@ interface MenuState {
 interface PickerState {
   ids: string[];
   at: Point;
-  /** Where the focus goes back to: the toolbar's Move To, or the row of the menu. */
-  from: "toolbar" | "menu";
+  /**
+   * Where the focus goes back to: the toolbar's Move To, the row of the menu, or (on a
+   * phone, where it is a sheet) the More it was opened from.
+   */
+  from: "toolbar" | "menu" | "reader-sheet" | "choice-sheet";
   rowId?: string;
 }
 
+/** The phone's sheets of actions: the reading screen's More, the choice bar's More. */
+type ActionSheet = "reader-more" | "choice-more" | null;
+
 export function MailView({
   overview,
+  listReload = 0,
   onListInfo,
   initialSidebarOpen,
   search = "",
   onClearSearch,
+  folderSlot,
+  onFolderChosen,
+  phone,
 }: MailViewProps) {
   const source = useMailSource();
   const compose = useCompose();
+  const layout = useLayout();
+  const isPhone = layout.mode === "phone";
+  const twoPane = layout.mode === "two";
+  /** Choosing by touch (press and hold): on a phone, and in two panes with a finger. */
+  const touchMode = isPhone || (twoPane && layout.coarse);
+  // Choosing by touch has started: taps add or remove rows, one chosen row stays a choice.
+  const [choosing, setChoosing] = useState(false);
+  // The conversation whose Contact Details page is open (below 1100 px).
+  const [contactFor, setContactFor] = useState<string | null>(null);
+  // The phone: the reply shown in the full-screen composer (Back keeps it as a draft).
+  const [phoneDraft, setPhoneDraft] = useState<string | null>(null);
+  const [actionSheet, setActionSheet] = useState<ActionSheet>(null);
+  // Two panes: the reading pane's More menu.
+  const [readerMenu, setReaderMenu] = useState<Point | null>(null);
+  // Create Rule From This Message: the mail's filters (none for sample data), and the
+  // message the open dialog was filled in from.
+  const filtersOfMail = useFiltersClient();
+  const ruleFilters = source.kind === "engine" ? filtersOfMail : null;
+  const [ruleFrom, setRuleFrom] = useState<RuleSource | null>(null);
+  const readerMoreRef = useRef<HTMLButtonElement>(null);
+  const choiceMoreRef = useRef<HTMLButtonElement>(null);
+  const junkInMore = useMediaQuery(JUNK_IN_MORE_QUERY) && twoPane;
+  const flagInMore = useMediaQuery(FLAG_IN_MORE_QUERY) && twoPane;
   const [view, setView] = useState<MailboxView>({ kind: "unified-inbox" });
   const [filter, setFilter] = useState<ListFilter>("all");
   const [sort, setSort] = useState<ListSort>("newest");
@@ -306,6 +442,7 @@ export function MailView({
   if (choiceKey !== listKey) {
     setChoiceKey(listKey);
     setChosenIds([]);
+    setChoosing(false);
     setAnchorId(null);
     setMenu(null);
     setPicker(null);
@@ -314,9 +451,29 @@ export function MailView({
   const [reloads, setReloads] = useState(0);
   // Counted up each time the list is asked for (see `PendingChange.settledAt`).
   const loads = useRef(0);
+  const listId = `${JSON.stringify(view)}\u0000${listKey}`;
+  // What the last load was for: a load of the same list from the same source after only
+  // `listReload` moved is made by itself (after a sync by itself) and marked so
+  // (ReadOptions.byItself). A click, another folder, filter or search, an action's reload
+  // and a pressed Sync (a new source) load as usual.
+  const lastLoad = useRef<{
+    source: unknown;
+    listId: string;
+    reloads: number;
+    listReload: number;
+  } | null>(null);
   const load = useCallback(async (): Promise<Listing> => {
     const loadedAt = ++loads.current;
     const reload = reloads;
+    const background = listReload;
+    const before = lastLoad.current;
+    lastLoad.current = { source, listId, reloads, listReload };
+    const byItself =
+      before !== null &&
+      before.source === source &&
+      before.listId === listId &&
+      before.reloads === reloads &&
+      before.listReload !== listReload;
     if (searching && source.search) {
       const found = await source.search({
         text: search,
@@ -329,16 +486,55 @@ export function MailView({
         found: { total: found.total, returned: found.returned },
         reload,
         loadedAt,
+        listId,
+        background,
+        byItself,
       };
     }
     return {
-      conversations: await source.listConversations({ view, filter, sort }),
+      conversations: await source.listConversations(
+        { view, filter, sort },
+        byItself ? BY_ITSELF : undefined,
+      ),
       reload,
       loadedAt,
+      listId,
+      background,
+      byItself,
     };
-  }, [source, view, filter, sort, searching, search, searchFolderId, reloads]);
+  }, [source, view, filter, sort, searching, search, searchFolderId, reloads, listReload, listId]);
   const listState = useAsync(load);
-  const listing = asyncValue(listState);
+  // A failed load after a sync by itself keeps the rows (the next one tries again); a
+  // failure is shown only for another list, another source (a pressed Sync) or the first.
+  const keptList = useKeptValue(listState, [source, listId]);
+  const listing = keptList.value;
+  const listError = keptList.error;
+
+  // Loaded again after a sync by itself (`listReload`), the open conversation may have
+  // changed elsewhere: a new reply makes it unread, and it stays unread until the person
+  // opens it again; moved or deleted in another mail program, it stays open with a note
+  // until they leave it (design/mockups/background-sync.html, view 2).
+  const [shownListing, setShownListing] = useState(listing);
+  const [gone, setGone] = useState<Conversation | null>(null);
+  if (listing !== shownListing) {
+    setShownListing(listing);
+    const before = shownListing;
+    if (
+      listing &&
+      before &&
+      listing.listId === before.listId &&
+      listing.background !== before.background
+    ) {
+      const openId = selectedId ?? (isPhone ? null : (before.conversations[0]?.id ?? null));
+      const was = openId === null ? undefined : before.conversations.find((c) => c.id === openId);
+      const now = was && listing.conversations.find((c) => c.id === was.id);
+      if (was && !now) {
+        setGone(was);
+        setSelectedId(was.id);
+      } else if (was && now && now.unread && !was.unread) setAutoOpenedId(was.id);
+    }
+  }
+  if (gone !== null && (selectedId !== gone.id || listing?.listId !== listId)) setGone(null);
 
   // Actions show at once and are taken back if the source refuses them.
   const [changes, setChanges] = useState<readonly PendingChange[]>([]);
@@ -398,12 +594,52 @@ export function MailView({
     if (!listHadFocus.current || (active !== null && active !== document.body)) return;
     list?.querySelector<HTMLElement>('[role="option"][tabindex="0"]')?.focus();
   }, [conversations]);
-  // Keep the open conversation while it is listed; otherwise open the first one.
-  const selected = conversations.find((c) => c.id === selectedId) ?? conversations[0] ?? null;
+  // Keep the open conversation while it is listed; otherwise open the first one. On a
+  // phone nothing opens by itself (decision 1): the list is the home screen.
+  const selected =
+    conversations.find((c) => c.id === selectedId) ??
+    (gone !== null && gone.id === selectedId ? gone : null) ??
+    (isPhone ? null : (conversations[0] ?? null));
+
+  /**
+   * The phone's reading screen is open: a conversation the person tapped. Its actions
+   * change that conversation and nothing else, so a choice made before (in two panes, or
+   * on the desktop, then the window narrowed) ends when it shows.
+   */
+  const readingOpen = isPhone && selected !== null;
+  if (readingOpen && (chosenIds.length > 0 || choosing)) {
+    setChosenIds([]);
+    setChoosing(false);
+  }
+  // A change of layout closes the floating menus and sheets: they belong to the layout
+  // they were opened in (a phone turned on its side becomes two panes).
+  const [modeSeen, setModeSeen] = useState(layout.mode);
+  if (modeSeen !== layout.mode) {
+    setModeSeen(layout.mode);
+    setPicker(null);
+    setActionSheet(null);
+    setMenu(null);
+    setReaderMenu(null);
+  }
 
   const chosenSet = useMemo(() => new Set(chosenIds), [chosenIds]);
-  const chosenList = conversations.filter((c) => chosenSet.has(c.id));
-  const multi = chosenList.length >= 2;
+  const chosenList = readingOpen ? [] : conversations.filter((c) => chosenSet.has(c.id));
+  // Choosing by touch ends when nothing chosen is listed any more (the last one unchosen
+  // or moved), or when the window leaves the touch layouts.
+  if (choosing && (chosenList.length === 0 || !touchMode)) {
+    setChoosing(false);
+    if (chosenList.length === 0 && chosenIds.length > 0) setChosenIds([]);
+  }
+  const choosingNow = choosing && touchMode && chosenList.length > 0;
+  // A More sheet whose screen has gone (the conversation left the list, the chosen rows
+  // vanished) does not come back later by itself.
+  if (
+    (actionSheet === "reader-more" && !readingOpen) ||
+    (actionSheet === "choice-more" && !choosingNow)
+  )
+    setActionSheet(null);
+  // Several chosen; while choosing by touch, one chosen is a choice too (decision 20).
+  const multi = choosingNow || chosenList.length >= 2;
   const actionsAllowed = !(view.kind === "quarantine" && !searching);
   const actionsOn = actionsAllowed ? selected : null;
   /** What the toolbar and the keys change: every chosen conversation, or the open one. */
@@ -601,16 +837,20 @@ export function MailView({
           .filter((c) => !ids.has(c.id))
           .pop() ??
         null;
-      const before = { selectedId, autoOpenedId, chosenIds, anchorId };
+      const before = { selectedId, autoOpenedId, chosenIds, anchorId, choosing };
+      // On a phone the next conversation is not opened: back to the list (decision 12).
+      const opened = isPhone ? null : (next?.id ?? null);
       // What the move leaves on screen: the choice comes back only if it still is.
-      const left = { view, filter, sort, search, selectedId: wasOpen ? (next?.id ?? null) : null };
+      const left = { view, filter, sort, search, selectedId: wasOpen ? opened : null };
       const settle = startChange({ removed: ids, patches: new Map() });
       if (wasOpen) {
-        setSelectedId(next?.id ?? null);
-        setAutoOpenedId(next?.id ?? null);
+        setSelectedId(opened);
+        setAutoOpenedId(opened);
         setChosenIds([]);
-        setAnchorId(next?.id ?? null);
-        focusAfter.current = "opened";
+        setChoosing(false);
+        setAnchorId(opened);
+        setContactFor(null);
+        focusAfter.current = isPhone ? "list" : "opened";
       } else focusAfter.current = "list";
       setNotice(null);
 
@@ -657,9 +897,14 @@ export function MailView({
           current.selectedId === left.selectedId &&
           current.chosenIds.length === 0
         ) {
-          setSelectedId(before.selectedId);
-          setAutoOpenedId(before.autoOpenedId);
+          // On a phone the reading screen does not come back by itself (it could open
+          // over the drawer or another screen): the list shows the refusal.
+          if (!isPhone) {
+            setSelectedId(before.selectedId);
+            setAutoOpenedId(before.autoOpenedId);
+          }
           setChosenIds(before.chosenIds);
+          setChoosing(before.choosing);
           setAnchorId(before.anchorId);
         }
         const shownNotice = joinNotices(
@@ -680,6 +925,8 @@ export function MailView({
       chosenSet,
       anchorId,
       multi,
+      choosing,
+      isPhone,
       limit,
       view,
       filter,
@@ -726,7 +973,11 @@ export function MailView({
     const next = listedIds.filter((id) => ids.includes(id));
     setMenu(null);
     setPicker(null);
-    if (next.length <= 1) {
+    if (touchMode) {
+      // Choosing by touch: a choice of one stays a choice; it opens nothing.
+      setChosenIds(next);
+      setChoosing(next.length > 0);
+    } else if (next.length <= 1) {
       const one = next[0];
       if (one) {
         setSelectedId(one);
@@ -741,9 +992,13 @@ export function MailView({
     const back =
       anchorId !== null && listedIds.includes(anchorId) ? anchorId : (chosenList[0]?.id ?? null);
     setChosenIds([]);
+    setChoosing(false);
     setMenu(null);
     setPicker(null);
-    if (back) {
+    setActionSheet(null);
+    // On a phone the list stays: nothing opens.
+    if (back && isPhone) focusRow(back);
+    else if (back) {
       setSelectedId(back);
       setAutoOpenedId(back);
       focusRow(back);
@@ -794,6 +1049,29 @@ export function MailView({
     },
     menuRowId: menu?.rowId ?? null,
   };
+  /** Choosing by touch: press and hold or the avatar starts, taps add or remove. */
+  const touch: TouchChoice | undefined =
+    touchMode && actionsAllowed
+      ? {
+          choosing: choosingNow,
+          phone: isPhone,
+          onStart: (id) => {
+            setMenu(null);
+            setPicker(null);
+            setActionSheet(null);
+            setChosenIds([id]);
+            setChoosing(true);
+            setAnchorId(id);
+          },
+          onTap: (id) => {
+            const base = chosenList.map((c) => c.id);
+            const next = base.includes(id) ? base.filter((x) => x !== id) : [...base, id];
+            setChosenIds(listedIds.filter((x) => next.includes(x)));
+            setChoosing(next.length > 0);
+            setAnchorId(id);
+          },
+        }
+      : undefined;
 
   // ---- Move To picker and the right-click menu ----
 
@@ -860,6 +1138,47 @@ export function MailView({
   // would stay blocked and Move To would still say it is open.
   if (menu && menuList.length === 0) setMenu(null);
   if (picker && pickerList.length === 0) setPicker(null);
+  /** Create Rule From This Message…: one conversation only (its newest message). */
+  const createRuleItem = (count: number): MenuAction => ({
+    key: "createRule",
+    label: "Create Rule From This Message…",
+    icon: "filter",
+    enabled: count === 1,
+    ...(count > 1 ? { hint: "Works On One Message" } : {}),
+  });
+  /**
+   * Opens Create Rule From This Message for one conversation: filled in from its newest
+   * message from someone else (else its newest message).
+   */
+  const openCreateRule = (list: Conversation[]) => {
+    const one = list.length === 1 ? list[0] : undefined;
+    if (!one || !ruleFilters) return;
+    const account = overview.accounts.find((a) => a.id === one.accountId);
+    const own = account?.address.toLowerCase() ?? "";
+    source.getMessages(one.id).then(
+      (messages) => {
+        const newest =
+          [...messages].reverse().find((m) => m.from.address.toLowerCase() !== own) ??
+          messages[messages.length - 1];
+        if (!newest || !newest.from.address) {
+          setNotice({
+            text: "This message has no sender address, so no rule can be made from it.",
+          });
+          return;
+        }
+        setRuleFrom({
+          accountId: one.accountId,
+          accountEmail: account?.address ?? "",
+          fromAddress: newest.from.address,
+          fromName: newest.from.name === newest.from.address ? "" : newest.from.name,
+          subject: one.subject,
+        });
+      },
+      () => {
+        setNotice({ text: "The message could not be read, so no rule was made. Try again." });
+      },
+    );
+  };
   /** The right-click menu: the toolbar's actions, in its order, each with its key. */
   const menuGroups = (list: Conversation[]): MenuAction[][] => {
     const flags = source.setFlags !== undefined;
@@ -925,6 +1244,7 @@ export function MailView({
           enabled: moves && !twoAccounts,
         },
       ],
+      ...(ruleFilters ? [[createRuleItem(list.length)]] : []),
     ];
   };
   /** An item of the right-click menu chosen: the menu closes, then it acts. */
@@ -942,7 +1262,9 @@ export function MailView({
         setSelectedId(one.id);
         setAutoOpenedId(null);
         setChosenIds([]);
+        setChoosing(false);
         compose.openReply(one, key);
+        if (isPhone) setPhoneDraft(replyKey(one.id));
         return;
       case "read":
         setFlags(list, { seen: true }, "marked read");
@@ -963,7 +1285,10 @@ export function MailView({
         junk(list);
         return;
       case "move":
-        openPicker(list, at, "menu", rowId);
+        openPicker(list, at, isPhone ? "choice-sheet" : "menu", rowId);
+        return;
+      case "createRule":
+        openCreateRule(list);
         return;
     }
   };
@@ -1046,7 +1371,10 @@ export function MailView({
   };
 
   const composing =
-    compose.newOpen || (selected !== null && compose.drafts.has(replyKey(selected.id)));
+    compose.newOpen ||
+    (selected !== null &&
+      compose.drafts.has(replyKey(selected.id)) &&
+      compose.drafts.get(replyKey(selected.id))?.parked !== true);
 
   /**
    * The conversations a shortcut changes, from where the key was pressed (a row of the
@@ -1116,7 +1444,9 @@ export function MailView({
     };
   }, []);
 
-  const ready = listState.status === "ready";
+  // Ready also when an automatic reload failed and the last rows stay (`listError` null).
+  const ready =
+    listState.status === "ready" || (listState.status === "error" && listError === null);
   const total = conversations.length;
   const selectedCount = multi ? chosenList.length : selected !== null ? 1 : 0;
   useEffect(() => {
@@ -1145,10 +1475,63 @@ export function MailView({
     }
   }
 
+  // "Open Drafts" (the note after Save Draft, the indicator's details): show that
+  // account's Drafts folder, the same way.
+  const draftsFolder = compose.draftsFolder;
+  const [draftsSeen, setDraftsSeen] = useState(draftsFolder?.n ?? 0);
+  const [wantedDraft, setWantedDraft] = useState<string | null>(null);
+  if (draftsFolder && draftsFolder.n !== draftsSeen) {
+    setDraftsSeen(draftsFolder.n);
+    // The folder the draft was saved in (a chosen one has no Drafts role), else the one
+    // known for the account, else the one marked as Drafts.
+    const known = compose.draftsFolderIds.get(draftsFolder.accountId);
+    const folder =
+      overview.folders.find(
+        (f) => draftsFolder.folderId !== null && f.id === draftsFolder.folderId,
+      ) ??
+      overview.folders.find((f) => known !== undefined && f.id === known) ??
+      overview.folders.find((f) => f.accountId === draftsFolder.accountId && f.role === "drafts");
+    if (folder) {
+      setView({ kind: "folder", folderId: folder.id });
+      setSelectedId(null);
+      setChosenIds([]);
+      setWantedDraft(draftsFolder.messageId);
+    }
+  }
+  // Open The Other Copy: that draft's row is opened once the folder is listed (dropped
+  // when the folder shows without it, or another list is shown).
+  if (wantedDraft !== null && listing?.listId === listId) {
+    const row = conversations.find((c) => c.draft?.messageId === wantedDraft);
+    setWantedDraft(null);
+    if (row) setSelectedId(row.id);
+  }
+  // The Drafts folder is shown: its own empty, loading and failed states (view 9). A
+  // chosen Drafts folder has no Drafts role: it is known from the saves, the folder
+  // question or a lookup, or from its rows.
+  const shownFolder =
+    view.kind === "folder" ? overview.folders.find((f) => f.id === view.folderId) : undefined;
+  const shownFolderAccount = shownFolder?.accountId;
+  const inDrafts =
+    !searching &&
+    shownFolder !== undefined &&
+    (shownFolder.role === "drafts" ||
+      compose.draftsFolderIds.get(shownFolder.accountId) === shownFolder.id ||
+      conversations.some((c) => c.draft !== undefined));
+  const lookUpDraftsFolder = compose.lookUpDraftsFolder;
+  const unknownFolder =
+    shownFolder !== undefined &&
+    shownFolder.role === "custom" &&
+    !compose.draftsFolderIds.has(shownFolder.accountId)
+      ? shownFolder.accountId
+      : null;
+  useEffect(() => {
+    if (unknownFolder !== null && compose.savesDrafts) lookUpDraftsFolder(unknownFolder);
+  }, [unknownFolder, compose.savesDrafts, lookUpDraftsFolder]);
+
   const { title, meta } = searching
     ? searchTitle(
         search,
-        listState.status === "ready" ? listing?.found : undefined,
+        ready ? listing?.found : undefined,
         searchFolderId === undefined
           ? "Except Junk And Trash"
           : `In ${overview.folders.find((f) => f.id === searchFolderId)?.name ?? "This Folder"}`,
@@ -1165,6 +1548,783 @@ export function MailView({
     : null;
   const allChosen = multi && chosenList.length === conversations.length;
 
+  // ---- The phone and two-pane layouts ----
+
+  // Where the focus goes after a phone or two-pane screen change: the reading screen
+  // heading when a conversation opens (the list behind it is inert), its row when it
+  // closes, and More when Contact Details closes.
+  const focusNext = useRef<
+    { kind: "heading" } | { kind: "row"; id: string } | { kind: "more" } | null
+  >(null);
+  useLayoutEffect(() => {
+    const want = focusNext.current;
+    if (!want) return;
+    if (want.kind === "row") {
+      focusNext.current = null;
+      focusRow(want.id);
+      return;
+    }
+    const target =
+      want.kind === "heading" ? document.getElementById("conv-title") : readerMoreRef.current;
+    focusNext.current = null;
+    target?.focus();
+  });
+  const closeContact = () => {
+    setContactFor(null);
+    focusNext.current = { kind: "more" };
+  };
+  const closeReading = () => {
+    if (selectedId !== null) focusNext.current = { kind: "row", id: selectedId };
+    setSelectedId(null);
+    setAutoOpenedId(null);
+    setContactFor(null);
+    setActionSheet(null);
+  };
+  const endTouchChoice = () => {
+    setChosenIds([]);
+    setChoosing(false);
+    setActionSheet(null);
+  };
+  const contactOpen =
+    layout.mode !== "desktop" &&
+    contactFor !== null &&
+    actionsOn !== null &&
+    actionsOn.id === contactFor &&
+    !multi;
+  // The phone's composer, full screen: New Message, or the reply last opened from the
+  // Reply bar. Back keeps the draft (decision 27).
+  // A draft in the pop-out window stays there: it is never shown twice.
+  const phoneComposerKey = !isPhone
+    ? null
+    : compose.newOpen && compose.drafts.has(NEW_DRAFT) && compose.popped !== NEW_DRAFT
+      ? NEW_DRAFT
+      : phoneDraft !== null &&
+          compose.drafts.has(phoneDraft) &&
+          compose.drafts.get(phoneDraft)?.parked !== true &&
+          compose.popped !== phoneDraft
+        ? phoneDraft
+        : null;
+  const backFromComposer = () => {
+    if (phoneComposerKey === NEW_DRAFT) compose.hideNew();
+    else setPhoneDraft(null);
+  };
+  // Go To It for a reply already open (a tapped draft): the phone shows it full screen.
+  const focusDraft = compose.focusDraft;
+  const [focusSeen, setFocusSeen] = useState(focusDraft?.n ?? 0);
+  if (focusDraft && focusDraft.n !== focusSeen) {
+    setFocusSeen(focusDraft.n);
+    if (isPhone && focusDraft.key !== NEW_DRAFT) setPhoneDraft(focusDraft.key);
+  }
+  const partial = isPhone && compose.notice?.kind === "partial" ? compose.notice : null;
+  // Each phone screen is one step of the phone's Back button (decision 17).
+  useBackStep(isPhone && ((phone?.searchOpen ?? false) || searching), () => {
+    phone?.onCloseSearch();
+  });
+  useBackStep(readingOpen, closeReading);
+  useBackStep(isPhone && choosingNow, endTouchChoice);
+  useBackStep(contactOpen, closeContact);
+  useBackStep(phoneComposerKey !== null, backFromComposer);
+  useBackStep(partial !== null, compose.dismissNotice);
+
+  const replyOnPhone = (mode: ReplyMode) => {
+    if (!selected) return;
+    compose.openReply(selected, mode);
+    setPhoneDraft(replyKey(selected.id));
+  };
+  const contactName = actionsOn?.participants[0]?.name;
+  const moves = source.moveConversations !== undefined;
+  const flags = source.setFlags !== undefined;
+
+  /** The phone's More sheets: the reading screen's, and the choice bar's (views 3, 4). */
+  const sheetItems = (which: Exclude<ActionSheet, null>) => {
+    const list = which === "reader-more" ? targets : chosenList;
+    const flaggedAll = list.length > 0 && list.every((c) => c.flagged);
+    const twoAccountsHere = new Set(list.map((c) => c.accountId)).size > 1;
+    const after = () => {
+      setActionSheet(null);
+      if (which === "choice-more") endTouchChoice();
+    };
+    return (
+      <>
+        <SheetItem
+          icon="flag"
+          label={flaggedAll ? "Remove Flag" : "Flag"}
+          disabled={!flags || list.length === 0}
+          onClick={() => {
+            toggleFlag(list);
+            after();
+          }}
+        />
+        <SheetItem
+          icon="folderMove"
+          label="Move To…"
+          disabled={!moves || list.length === 0}
+          blocked={twoAccountsHere ? MOVE_TWO_ACCOUNTS : null}
+          onClick={() => {
+            setActionSheet(null);
+            openPicker(
+              list,
+              { x: 0, y: 0 },
+              which === "reader-more" ? "reader-sheet" : "choice-sheet",
+            );
+          }}
+        />
+        <SheetItem
+          icon={inJunk ? "notJunk" : "spam"}
+          label={inJunk ? "Not Junk" : "Junk"}
+          disabled={!moves || list.length === 0}
+          onClick={() => {
+            setActionSheet(null);
+            junk(list);
+          }}
+        />
+        {which === "reader-more" ? (
+          <>
+            <div className="sheet-sep" role="separator" />
+            <SheetItem
+              icon="contacts"
+              label={contactName ? `Contact Details: ${contactName}` : "Contact Details"}
+              disabled={actionsOn === null}
+              onClick={() => {
+                setActionSheet(null);
+                if (actionsOn) setContactFor(actionsOn.id);
+              }}
+            />
+            <SheetItem icon="tag" label="Tag" hint={NOT_AVAILABLE} data-inert="Tag" />
+            {ruleFilters && (
+              <SheetItem
+                icon="filter"
+                label="Create Rule From This Message…"
+                disabled={list.length !== 1}
+                onClick={() => {
+                  setActionSheet(null);
+                  openCreateRule(list);
+                }}
+              />
+            )}
+          </>
+        ) : (
+          !allChosen && (
+            <SheetItem
+              icon="check"
+              label={`Select All ${String(conversations.length)}`}
+              onClick={() => {
+                setActionSheet(null);
+                chooseAll();
+              }}
+            />
+          )
+        )}
+      </>
+    );
+  };
+
+  /** Two panes: the reading pane's More menu (decision 38). */
+  const overflowed: MenuAction[] = [];
+  if (junkInMore)
+    overflowed.push({
+      key: "junk",
+      label: inJunk ? "Not Junk" : "Junk",
+      icon: inJunk ? "notJunk" : "spam",
+      shortcut: "Ctrl+Alt+J",
+      enabled: moves && can,
+    });
+  if (flagInMore)
+    overflowed.push({
+      key: "flag",
+      label: allFlagged ? "Remove Flag" : "Flag",
+      icon: "flag",
+      enabled: flags && can,
+    });
+  const readerMoreAll: MenuAction[][] = [
+    overflowed,
+    [
+      { key: "tag", label: "Tag", icon: "tag", enabled: false, hint: NOT_AVAILABLE },
+      {
+        key: "window",
+        label: "Open In New Window",
+        icon: "expand",
+        enabled: false,
+        hint: NOT_AVAILABLE,
+      },
+    ],
+    [
+      {
+        key: "contact",
+        label: contactName ? `Contact Details: ${contactName}` : "Contact Details",
+        icon: "contacts",
+        enabled: actionsOn !== null && !multi,
+      },
+    ],
+  ];
+  if (ruleFilters) readerMoreAll.push([createRuleItem(multi ? targets.length : actionsOn ? 1 : 0)]);
+  // The wide layout's More: only what is not in its toolbar or the contact sidebar.
+  const wideMore = layout.mode === "desktop" && ruleFilters !== null;
+  const readerMoreGroups = wideMore
+    ? [[createRuleItem(multi ? targets.length : actionsOn ? 1 : 0)]]
+    : readerMoreAll.filter((g) => g.length > 0);
+  const onReaderMenuAction = (key: string) => {
+    setReaderMenu(null);
+    if (key === "createRule") {
+      openCreateRule(multi ? targets : actionsOn ? [actionsOn] : []);
+      return;
+    }
+    if (key === "junk" && moves && can) junk(targets);
+    else if (key === "flag" && flags && can) toggleFlag(targets);
+    else if (key === "contact" && actionsOn) setContactFor(actionsOn.id);
+  };
+
+  const folderPane = (
+    <FolderPane
+      overview={shown}
+      view={view}
+      onSelect={(v) => {
+        setView(v);
+        setSelectedId(null);
+        setAutoOpenedId(null);
+        setChosenIds([]);
+        setChoosing(false);
+        setAnchorId(null);
+        setMenu(null);
+        setPicker(null);
+        setNotice(null);
+        setContactFor(null);
+        onClearSearch?.();
+        onFolderChosen?.();
+      }}
+    />
+  );
+  const folderTitle = viewTitle(view, shown);
+  const syncBusy = phone?.sync?.state.kind === "syncing";
+  const phoneSync =
+    phone?.sync && overview.status.state === "server" ? phone.sync.onSync : undefined;
+  const unread = conversations.reduce((n, c) => n + (c.unread ? 1 : 0), 0);
+  // A search on a phone is always its own screen, also one carried over from a wider
+  // window (one list heading, never two).
+  const searchScreen = isPhone && ((phone?.searchOpen ?? false) || searching);
+  // Two panes: the status bar's words go to the list header (it is hidden there).
+  const narrowMeta =
+    twoPane && ready
+      ? [
+          `${String(total)} ${total === 1 ? "Conversation" : "Conversations"}`,
+          overview.status.state === "sample" ? "Sample Data" : "",
+          overview.status.state === "offline" ? "Offline" : "",
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : "";
+  const listMeta = narrowMeta ? `${meta} · ${narrowMeta}` : meta;
+
+  const listBody =
+    listError !== null && inDrafts ? (
+      <div className="pane-empty" role="alert">
+        <Icon name="alert" size="lg" />
+        <h3 className="pane-empty__title">Could Not Open Drafts</h3>
+        <p className="pane-empty__text">
+          {listError} Messages you have open keep saving on this device and are saved to Drafts when
+          the server answers again.
+        </p>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={() => {
+            setReloads((n) => n + 1);
+          }}
+        >
+          <Icon name="refresh" size="sm" />
+          Try Again
+        </button>
+      </div>
+    ) : listError !== null ? (
+      <div className="pane-empty" role="alert">
+        <h3 className="pane-empty__title">
+          {searching ? "Cannot Search" : "Cannot Load Conversations"}
+        </h3>
+        <p className="pane-empty__text">{listError}</p>
+      </div>
+    ) : !ready && conversations.length === 0 ? (
+      inDrafts ? (
+        <div className="msg-scroll" aria-busy="true">
+          <span className="visually-hidden" role="status">
+            Loading Drafts
+          </span>
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="skel-row" aria-hidden="true">
+              <span className="avatar" />
+              <span className="skel">
+                <span className="a" />
+                <span className="b" />
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="msg-scroll" aria-busy="true" />
+      )
+    ) : conversations.length === 0 && inDrafts && filter === "all" ? (
+      <DraftsEmpty
+        demo={!compose.savesDrafts}
+        onNew={compose.available ? compose.openNew : undefined}
+        host={overview.accounts.find((a) => a.id === shownFolderAccount)?.address}
+      />
+    ) : conversations.length === 0 ? (
+      <EmptyList
+        overview={overview}
+        filtered={filter !== "all"}
+        sample={source.kind === "sample"}
+        searching={searching}
+        onSync={isPhone && phoneSync ? { run: phoneSync, busy: syncBusy } : undefined}
+      />
+    ) : (
+      <MessageList
+        conversations={conversations}
+        selectedId={selected?.id ?? null}
+        onOpen={(id) => {
+          // A phone has no reading pane beside the list: a tap on a draft opens it in the
+          // composer at once (drafts.html, view 8).
+          const tapped = isPhone ? conversations.find((c) => c.id === id) : undefined;
+          if (tapped?.draft && compose.savesDrafts && !choosingNow) {
+            setAnchorId(id);
+            // A draft that cannot open says so in a note (no preview on a phone).
+            void compose.openDraft(tapped.draft.messageId, tapped.folderId, { toast: true });
+            return;
+          }
+          if (isPhone) focusNext.current = { kind: "heading" };
+          setSelectedId(id);
+          setAutoOpenedId(null);
+          setChosenIds([]);
+          setChoosing(false);
+          setAnchorId(id);
+          setMenu(null);
+          setContactFor(null);
+          setActionSheet(null);
+          compose.hideNew();
+        }}
+        accounts={overview.accounts}
+        tags={overview.tags}
+        now={now}
+        choice={choice}
+        touch={touch}
+        listId={listing?.listId}
+        {...(terms ? { highlight: terms } : {})}
+        onEditDraft={
+          compose.savesDrafts && !isPhone
+            ? (id) => {
+                const c = conversations.find((x) => x.id === id);
+                if (c?.draft) void compose.openDraft(c.draft.messageId, c.folderId);
+              }
+            : undefined
+        }
+      />
+    );
+
+  const filterBar = (
+    <div className="list-toolbar" role="toolbar" aria-label="Message List Tools">
+      {FILTERS.map((f) => (
+        <button
+          key={f.value}
+          type="button"
+          className="chip-filter"
+          aria-pressed={filter === f.value}
+          onClick={() => {
+            setFilter(f.value);
+          }}
+        >
+          {f.icon && <Icon name={f.icon} size="sm" />}
+          {f.label}
+        </button>
+      ))}
+      <span className="spacer" />
+      <button
+        type="button"
+        className="btn btn-ghost sort-btn"
+        aria-label={sort === "newest" ? "Sort: Newest First" : "Sort: Oldest First"}
+        title={sort === "newest" ? "Sort: Newest First" : "Sort: Oldest First"}
+        onClick={() => {
+          setSort((s) => (s === "newest" ? "oldest" : "newest"));
+        }}
+      >
+        <Icon name="sort" size="sm" />
+        <span className="sort-lbl">{sort === "newest" ? "Newest" : "Oldest"}</span>
+      </button>
+      <InertButton label="More Filters" className="icon-btn">
+        <Icon name="filter" />
+      </InertButton>
+    </div>
+  );
+
+  const anyUnreadChosen = chosenList.some((c) => c.unread);
+  /** The phone's choice bar, in the app bar's place while choosing (view 4). */
+  const choiceBar = (
+    <div className="appbar appbar--choice" role="toolbar" aria-label="Chosen Conversations">
+      <button
+        type="button"
+        className="icon-btn tap"
+        aria-label="Clear Choice"
+        title="Clear Choice"
+        onClick={endChoice}
+      >
+        <Icon name="x" size="lg" />
+      </button>
+      <span className="choice-count" role="status">
+        {chosenList.length} Selected
+      </span>
+      <span className="spacer" />
+      <button
+        type="button"
+        className="icon-btn tap"
+        aria-label="Archive"
+        disabled={!moves}
+        onClick={() => {
+          move(chosenList, "archive");
+        }}
+      >
+        <Icon name="archive" size="lg" />
+      </button>
+      <button
+        type="button"
+        className="icon-btn tap btn-danger"
+        aria-label="Delete"
+        disabled={!moves}
+        onClick={() => {
+          move(chosenList, "trash");
+        }}
+      >
+        <Icon name="trash" size="lg" />
+      </button>
+      <button
+        type="button"
+        className="icon-btn tap"
+        aria-label={anyUnreadChosen ? "Mark Read" : "Mark Unread"}
+        disabled={!flags}
+        onClick={() => {
+          toggleRead(chosenList);
+          endTouchChoice();
+        }}
+      >
+        <Icon name={anyUnreadChosen ? "mailOpen" : "mailDot"} size="lg" />
+      </button>
+      <button
+        ref={choiceMoreRef}
+        type="button"
+        className="icon-btn tap"
+        aria-label="More"
+        aria-haspopup="dialog"
+        aria-expanded={actionSheet === "choice-more"}
+        onClick={() => {
+          setActionSheet("choice-more");
+        }}
+      >
+        <Icon name="moreV" size="lg" />
+      </button>
+    </div>
+  );
+
+  const quarantinePane = (
+    <div className="pane-empty">
+      <Icon name="shield" size="lg" />
+      <h3 className="pane-empty__title">Not Available Yet</h3>
+      <p className="pane-empty__text">
+        The Mailcow server is holding{" "}
+        {overview.quarantine.find(
+          (q) => view.kind === "quarantine" && q.accountId === view.accountId,
+        )?.heldCount ?? 0}{" "}
+        messages in quarantine. Reviewing and releasing them from WeMailIt is planned.
+      </p>
+    </div>
+  );
+
+  const menuHeading = menuList.length > 1 ? `${String(menuList.length)} Conversations` : undefined;
+  const conversationMenu =
+    menu && menuList.length > 0 ? (
+      isPhone ? (
+        // A hardware keyboard's Shift+F10 on a phone: the menu as a sheet.
+        <Sheet
+          title={menuHeading ?? "Conversation Actions"}
+          onClose={() => {
+            const rowId = menu.rowId;
+            closeMenu();
+            focusRow(rowId);
+          }}
+          returnFocus={false}
+        >
+          {menuGroups(menuList).map((group, g) => (
+            <div key={g} role="group">
+              {g > 0 && <div className="sheet-sep" role="separator" />}
+              {group.map((item) => (
+                <SheetItem
+                  key={item.key}
+                  icon={item.icon}
+                  label={item.label}
+                  danger={item.danger ?? false}
+                  disabled={!item.enabled}
+                  onClick={() => {
+                    onMenuAction(item.key);
+                  }}
+                />
+              ))}
+            </div>
+          ))}
+        </Sheet>
+      ) : (
+        <ConversationMenu
+          groups={menuGroups(menuList)}
+          onAction={onMenuAction}
+          heading={menuHeading}
+          at={menu.at}
+          onClose={closeMenu}
+        />
+      )
+    ) : null;
+
+  const createRuleDialog =
+    ruleFrom && ruleFilters ? (
+      <CreateRuleDialog
+        client={ruleFilters}
+        from={ruleFrom}
+        onClose={() => {
+          setRuleFrom(null);
+        }}
+        onCreated={(rule, host, changed) => {
+          setRuleFrom(null);
+          setNotice({
+            text: `The rule “${rule.name}” was saved on ${host}, switched on, as your last rule.${changed > 0 ? ` ${String(changed)} ${changed === 1 ? "message" : "messages"} already in Inbox changed.` : ""}`,
+          });
+          if (changed > 0) {
+            setReloads((n) => n + 1);
+            recount();
+          }
+        }}
+      />
+    ) : null;
+
+  const pickerAccountAddress = overview.accounts.find((a) => a.id === pickerAccount)?.address ?? "";
+  const movePicker =
+    picker && pickerList.length > 0 ? (
+      isPhone ? (
+        <MoveToSheet
+          folders={pickerFolders}
+          count={pickerList.length}
+          account={pickerAccountAddress}
+          onChoose={chooseFolder}
+          onClose={() => {
+            closePicker(false);
+          }}
+          returnFocusTo={
+            picker.from === "reader-sheet"
+              ? readerMoreRef
+              : picker.from === "choice-sheet"
+                ? choiceMoreRef
+                : undefined
+          }
+        />
+      ) : (
+        <MoveToPicker
+          folders={pickerFolders}
+          count={pickerList.length}
+          account={pickerAccountAddress}
+          at={picker.at}
+          {...(picker.from === "toolbar" ? { keep: moveToRef } : {})}
+          onChoose={chooseFolder}
+          onClose={closePicker}
+        />
+      )
+    ) : null;
+
+  // ---- The phone: one screen at a time (views 1 to 7) ----
+  if (isPhone && phone) {
+    const sub = folderTitle.meta.split(" · ")[0] ?? "";
+    return (
+      <main
+        className="workspace workspace--phone"
+        id="main"
+        data-composing={composing ? "true" : undefined}
+      >
+        {folderSlot ? createPortal(folderPane, folderSlot) : null}
+
+        <section
+          className="list-pane"
+          aria-labelledby="list-title"
+          aria-busy={listState.status === "loading" ? true : undefined}
+          ref={listRef}
+          inert={readingOpen || phoneComposerKey !== null || partial !== null ? true : undefined}
+          onFocus={() => {
+            listHadFocus.current = true;
+          }}
+          onBlur={(e) => {
+            if (e.relatedTarget !== null) listHadFocus.current = false;
+          }}
+        >
+          {choosingNow ? (
+            choiceBar
+          ) : searchScreen ? (
+            <PhoneSearchBar chrome={phone} />
+          ) : (
+            <PhoneAppBar
+              chrome={phone}
+              title={folderTitle.title}
+              sub={sub}
+              status={overview.status}
+            />
+          )}
+          {!choosingNow && (
+            <StatusLine
+              status={overview.status}
+              sync={phone.sync}
+              password={phone.password}
+              listed={ready ? total : null}
+              unread={unread}
+            />
+          )}
+          {notice && !readingOpen && (
+            <NoticeStrip
+              notice={notice}
+              onDismiss={() => {
+                setNotice(null);
+              }}
+            />
+          )}
+          {searching ? (
+            <div className="list-header res-h">
+              <h2 id="list-title">{title}</h2>
+              <span className="meta">{meta}</span>
+            </div>
+          ) : (
+            searchScreen && (
+              <h2 id="list-title" className="visually-hidden">
+                {folderTitle.title}
+              </h2>
+            )
+          )}
+          {view.kind === "quarantine" && !searching ? (
+            quarantinePane
+          ) : (
+            <>
+              {!choosingNow && filterBar}
+              <PullToRefresh onRefresh={searchScreen ? undefined : phoneSync} busy={syncBusy}>
+                {listBody}
+              </PullToRefresh>
+              {conversationMenu}
+            </>
+          )}
+          {!readingOpen && compose.notice?.kind === "sent" && <SentToast notice={compose.notice} />}
+          {!readingOpen && phoneComposerKey === null && <DraftToastView />}
+        </section>
+
+        {!choosingNow &&
+          !searchScreen &&
+          !readingOpen &&
+          (compose.available ? (
+            <button
+              type="button"
+              className="fab"
+              aria-label="New Message"
+              title="New Message"
+              onClick={compose.openNew}
+            >
+              <Icon name="pen" size="lg" />
+            </button>
+          ) : (
+            <InertButton label="New Message" className="fab">
+              <Icon name="pen" size="lg" />
+            </InertButton>
+          ))}
+
+        {readingOpen && (
+          <div
+            className="phone-screen"
+            inert={contactOpen || phoneComposerKey !== null || partial !== null ? true : undefined}
+          >
+            <ReadingPane
+              conversation={selected}
+              owner={overview.owner}
+              tags={overview.tags}
+              movedAway={gone !== null && selected.id === gone.id}
+              listedByItself={listing?.byItself === true}
+              actions={readerActions}
+              phone={{
+                onBack: closeReading,
+                onMore: () => {
+                  setActionSheet("reader-more");
+                },
+                moreOpen: actionSheet === "reader-more",
+                onReply: replyOnPhone,
+              }}
+              moreRef={readerMoreRef}
+            />
+          </div>
+        )}
+        {contactOpen && (
+          <div className="phone-screen">
+            <ContactPage
+              conversation={actionsOn}
+              accounts={overview.accounts}
+              onBack={() => {
+                closeContact();
+              }}
+            />
+          </div>
+        )}
+        {phoneComposerKey && (
+          <div className="phone-screen phone-composer" inert={partial !== null ? true : undefined}>
+            <Composer
+              key={phoneComposerKey === NEW_DRAFT ? newComposerKey(compose) : phoneComposerKey}
+              draftKey={phoneComposerKey}
+              layout="phone"
+              onBack={backFromComposer}
+            />
+          </div>
+        )}
+        {partial && (
+          <div className="phone-screen">
+            <header className="appbar">
+              <button
+                type="button"
+                className="icon-btn tap"
+                aria-label="Back"
+                title="Back"
+                onClick={compose.dismissNotice}
+              >
+                <Icon name="arrowLeft" size="lg" />
+              </button>
+              <div className="appbar-title">
+                <span className="appbar-name">Send Result</span>
+              </div>
+            </header>
+            <div className="reader-scroll">
+              <PartialResult notice={partial} />
+            </div>
+          </div>
+        )}
+
+        {actionSheet === "reader-more" && readingOpen && (
+          <Sheet
+            title={selected.subject}
+            subtitle={whereOf([selected], shown)}
+            onClose={() => {
+              setActionSheet(null);
+            }}
+          >
+            {sheetItems("reader-more")}
+          </Sheet>
+        )}
+        {actionSheet === "choice-more" && choosingNow && (
+          <Sheet
+            title={plural(chosenList.length, "Conversation", "Conversations")}
+            subtitle={`${plural(messagesIn(chosenList), "Message", "Messages")} · ${whereOf(chosenList, shown)}`}
+            onClose={() => {
+              setActionSheet(null);
+            }}
+          >
+            {sheetItems("choice-more")}
+          </Sheet>
+        )}
+        {movePicker}
+        {createRuleDialog}
+      </main>
+    );
+  }
+
   return (
     <main
       className="workspace"
@@ -1172,21 +2332,11 @@ export function MailView({
       data-sidebar={sidebarOpen ? "open" : "closed"}
       data-composing={composing ? "true" : undefined}
     >
-      <FolderPane
-        overview={shown}
-        view={view}
-        onSelect={(v) => {
-          setView(v);
-          setSelectedId(null);
-          setAutoOpenedId(null);
-          setChosenIds([]);
-          setAnchorId(null);
-          setMenu(null);
-          setPicker(null);
-          setNotice(null);
-          onClearSearch?.();
-        }}
-      />
+      {layout.mode === "desktop"
+        ? folderPane
+        : folderSlot
+          ? createPortal(folderPane, folderSlot)
+          : null}
 
       <section
         className="list-pane"
@@ -1202,20 +2352,12 @@ export function MailView({
       >
         <div className="list-header">
           <h2 id="list-title">{title}</h2>
-          <span className="meta" title={meta}>
-            {meta}
+          <span className="meta" title={listMeta}>
+            {listMeta}
           </span>
         </div>
         {view.kind === "quarantine" && !searching ? (
-          <div className="pane-empty">
-            <Icon name="shield" size="lg" />
-            <h3 className="pane-empty__title">Not Available Yet</h3>
-            <p className="pane-empty__text">
-              The Mailcow server is holding{" "}
-              {overview.quarantine.find((q) => q.accountId === view.accountId)?.heldCount ?? 0}{" "}
-              messages in quarantine. Reviewing and releasing them from WeMailIt is planned.
-            </p>
-          </div>
+          quarantinePane
         ) : (
           <>
             {multi ? (
@@ -1254,118 +2396,84 @@ export function MailView({
                 </button>
               </div>
             ) : (
-              <div className="list-toolbar" role="toolbar" aria-label="Message List Tools">
-                {FILTERS.map((f) => (
-                  <button
-                    key={f.value}
-                    type="button"
-                    className="chip-filter"
-                    aria-pressed={filter === f.value}
-                    onClick={() => {
-                      setFilter(f.value);
-                    }}
-                  >
-                    {f.icon && <Icon name={f.icon} size="sm" />}
-                    {f.label}
-                  </button>
-                ))}
-                <span className="spacer" />
-                <button
-                  type="button"
-                  className="btn btn-ghost sort-btn"
-                  aria-label={sort === "newest" ? "Sort: Newest First" : "Sort: Oldest First"}
-                  title={sort === "newest" ? "Sort: Newest First" : "Sort: Oldest First"}
-                  onClick={() => {
-                    setSort((s) => (s === "newest" ? "oldest" : "newest"));
-                  }}
-                >
-                  <Icon name="sort" size="sm" />
-                  <span className="sort-lbl">{sort === "newest" ? "Newest" : "Oldest"}</span>
-                </button>
-                <InertButton label="More Filters" className="icon-btn">
-                  <Icon name="filter" />
-                </InertButton>
-              </div>
+              filterBar
             )}
 
-            {listState.status === "error" ? (
-              <div className="pane-empty" role="alert">
-                <h3 className="pane-empty__title">
-                  {searching ? "Cannot Search" : "Cannot Load Conversations"}
-                </h3>
-                <p className="pane-empty__text">{listState.error}</p>
-              </div>
-            ) : !ready && conversations.length === 0 ? (
-              <div className="msg-scroll" aria-busy="true" />
-            ) : conversations.length === 0 ? (
-              <EmptyList
-                overview={overview}
-                filtered={filter !== "all"}
-                sample={source.kind === "sample"}
-                searching={searching}
-              />
-            ) : (
-              <MessageList
-                conversations={conversations}
-                selectedId={selected?.id ?? null}
-                onOpen={(id) => {
-                  setSelectedId(id);
-                  setAutoOpenedId(null);
-                  setChosenIds([]);
-                  setAnchorId(id);
-                  setMenu(null);
-                  compose.hideNew();
-                }}
-                accounts={overview.accounts}
-                tags={overview.tags}
-                now={now}
-                choice={choice}
-                {...(terms ? { highlight: terms } : {})}
-              />
-            )}
-            {menu && menuList.length > 0 && (
-              <ConversationMenu
-                groups={menuGroups(menuList)}
-                onAction={onMenuAction}
-                heading={
-                  menuList.length > 1 ? `${String(menuList.length)} Conversations` : undefined
-                }
-                at={menu.at}
-                onClose={closeMenu}
-              />
-            )}
+            {listBody}
+            {conversationMenu}
           </>
         )}
       </section>
 
-      <ReadingPane
-        conversation={actionsOn}
-        owner={overview.owner}
-        tags={overview.tags}
-        actions={readerActions}
-        several={several}
-      />
-
-      {picker && pickerList.length > 0 && (
-        <MoveToPicker
-          folders={pickerFolders}
-          count={pickerList.length}
-          account={overview.accounts.find((a) => a.id === pickerAccount)?.address ?? ""}
-          at={picker.at}
-          {...(picker.from === "toolbar" ? { keep: moveToRef } : {})}
-          onChoose={chooseFolder}
-          onClose={closePicker}
+      {contactOpen ? (
+        <ContactPage
+          conversation={actionsOn}
+          accounts={overview.accounts}
+          onBack={() => {
+            closeContact();
+          }}
+        />
+      ) : (
+        <ReadingPane
+          conversation={actionsOn}
+          owner={overview.owner}
+          tags={overview.tags}
+          movedAway={gone !== null && actionsOn?.id === gone.id}
+          listedByItself={listing?.byItself === true}
+          actions={readerActions}
+          several={several}
+          narrow={
+            twoPane
+              ? {
+                  onMore: () => {
+                    setReaderMenu((m) => (m ? null : below(readerMoreRef.current)));
+                  },
+                  moreOpen: readerMenu !== null,
+                  junkInMore,
+                  flagInMore,
+                }
+              : undefined
+          }
+          wideMore={
+            wideMore
+              ? {
+                  onMore: () => {
+                    setReaderMenu((m) => (m ? null : below(readerMoreRef.current)));
+                  },
+                  moreOpen: readerMenu !== null,
+                }
+              : undefined
+          }
+          moreRef={readerMoreRef}
         />
       )}
 
-      <ContactSidebar
-        conversation={!actionsAllowed || multi ? null : selected}
-        accounts={overview.accounts}
-        open={sidebarOpen}
-        onToggle={() => {
-          setSidebarOpen((o) => !o);
-        }}
-      />
+      {(twoPane || wideMore) && readerMenu && (
+        <ConversationMenu
+          groups={readerMoreGroups}
+          onAction={onReaderMenuAction}
+          at={readerMenu}
+          label="More Actions"
+          keep={readerMoreRef}
+          onClose={() => {
+            setReaderMenu(null);
+          }}
+        />
+      )}
+
+      {movePicker}
+      {createRuleDialog}
+
+      {layout.mode === "desktop" && (
+        <ContactSidebar
+          conversation={!actionsAllowed || multi ? null : selected}
+          accounts={overview.accounts}
+          open={sidebarOpen}
+          onToggle={() => {
+            setSidebarOpen((o) => !o);
+          }}
+        />
+      )}
     </main>
   );
 }

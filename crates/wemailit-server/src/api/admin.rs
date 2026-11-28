@@ -394,6 +394,9 @@ fn mail_server_view(conn: &Connection) -> anyhow::Result<Option<MailServerView>>
 struct MailTrust {
     verifier: Option<String>,
     mail_imap: Option<String>,
+    /// The Mail Server's separate filter host (lower case), which also gets
+    /// the stored mail passwords.
+    mail_filters: Option<String>,
 }
 
 fn mail_trust(conn: &Connection) -> anyhow::Result<MailTrust> {
@@ -407,15 +410,28 @@ fn mail_trust(conn: &Connection) -> anyhow::Result<MailTrust> {
         mail_imap: server
             .as_ref()
             .map(|s| crate::mail::mail_server_endpoints(s).0.fingerprint()),
+        mail_filters: server
+            .as_ref()
+            .and_then(crate::mail::mail_filter_server)
+            .map(|f| filter_host_key(&f.host)),
     })
+}
+
+/// A filter host as compared: lower case, without a trailing dot.
+fn filter_host_key(host: &str) -> String {
+    host.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// Inside the caller's transaction, withdraws what servers that no longer vouch
 /// vouched for: when the server that checks Mailbox Login passwords changed,
 /// every Mailbox Login session ends and the stored mail passwords checked against
 /// the old one are deleted; when the Mail Server changed, the stored passwords
-/// checked against the old one are deleted. Recorded in the audit log with the
-/// counts. Returns the counts (`None` if nothing changed).
+/// checked against the old one are deleted; when only the Mail Server's
+/// separate filter host changed (Sieve Host, which the stored passwords are also
+/// sent to), the stored passwords checked against the Mail Server are deleted
+/// too, so they are never sent to the new host before the person signs in
+/// again. Recorded in the audit log with the counts. Returns the counts (`None`
+/// if nothing changed).
 fn withdraw_old_trust(
     conn: &Connection,
     before: &MailTrust,
@@ -426,7 +442,8 @@ fn withdraw_old_trust(
 ) -> anyhow::Result<Option<serde_json::Value>> {
     let verifier_changed = before.verifier != after.verifier;
     let mail_server_changed = before.mail_imap != after.mail_imap;
-    if !verifier_changed && !mail_server_changed {
+    let filter_server_changed = before.mail_filters != after.mail_filters;
+    if !verifier_changed && !mail_server_changed && !filter_server_changed {
         return Ok(None);
     }
     let mut sessions = 0;
@@ -437,12 +454,16 @@ fn withdraw_old_trust(
             passwords += store::delete_mail_secrets_verified_at(conn, old)?;
         }
     }
-    if let (true, Some(old)) = (mail_server_changed, &before.mail_imap) {
+    if let (true, Some(old)) = (
+        mail_server_changed || filter_server_changed,
+        &before.mail_imap,
+    ) {
         passwords += store::delete_mail_secrets_verified_at(conn, old)?;
     }
     let details = serde_json::json!({
         "verifierChanged": verifier_changed,
         "mailServerChanged": mail_server_changed,
+        "filterServerChanged": filter_server_changed,
         "mailboxSessionsEnded": sessions,
         "mailPasswordsDeleted": passwords,
     });
@@ -1070,7 +1091,7 @@ pub async fn get_mail_server(State(state): State<AppState>) -> ApiResult<Json<Ma
         (status = 200, description = "Saved", body = MailServerResponse),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (Mailbox Login is on and checks passwords against this server, and the change gives it another IMAP server)", body = ApiError),
+        (status = 403, description = "`forbidden`, `csrf_rejected`, or `confirm_required` (Mailbox Login is on and checks passwords against this server, and the change gives it another IMAP server or another separate filter host)", body = ApiError),
         (status = 422, description = "`validation_failed`", body = ApiError),
     )
 )]
@@ -1107,13 +1128,24 @@ pub async fn put_mail_server(
             // While Mailbox Login checks passwords against the mail server, a
             // change of that server decides whose mail a sign-in opens: a fresh
             // "Confirm It Is You", as on the sign-in settings.
+            // The same for the Mail Server's separate filter host (Sieve
+            // Host): the passwords Mailbox Login stores are sent there too.
             if let Some(mailbox) = store::sign_in(&tx)?.map(|s| s.mailbox) {
-                if mailbox_verifier_changed(
-                    old_server.as_ref(),
-                    &mailbox,
-                    Some(&mail.0),
-                    &mailbox,
-                ) && current.session.confirmed_until <= now
+                let filters_of = |m: Option<&MailServer>| {
+                    m.and_then(crate::mail::mail_filter_server)
+                        .map(|f| filter_host_key(&f.host))
+                };
+                let filter_host_changed = mailbox.enabled
+                    && mailbox.server == MailboxServerChoice::MailServer
+                    && filters_of(old_server.as_ref()) != filters_of(Some(&mail.0));
+                if (filter_host_changed
+                    || mailbox_verifier_changed(
+                        old_server.as_ref(),
+                        &mailbox,
+                        Some(&mail.0),
+                        &mailbox,
+                    ))
+                    && current.session.confirmed_until <= now
                 {
                     return Ok(Err(AppError::confirm_required()));
                 }

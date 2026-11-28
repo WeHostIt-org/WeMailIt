@@ -1,0 +1,330 @@
+/* Calendar round three: the invitation card above a message (design/mockups/calendar.html,
+   the mail view). Tokens only. */
+
+.invite {
+  position: relative;
+  margin: var(--space-4) var(--space-0) var(--space-6);
+  overflow: hidden;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+}
+
+.invite.is-cancel {
+  box-shadow: inset var(--stripe-width) 0 0 var(--color-danger);
+}
+
+.invite.is-update {
+  box-shadow: inset var(--stripe-width) 0 0 var(--color-warning-text);
+}
+
+.invite.is-flagged {
+  border-color: var(--color-danger);
+}
+
+.inv-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-7);
+  padding: var(--space-7);
+}
+
+.inv-tile {
+  flex: none;
+  width: var(--invite-tile-w);
+  overflow: hidden;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  text-align: center;
+}
+
+.inv-tile .mo {
+  display: block;
+  padding: var(--space-1) var(--space-0);
+  background: var(--color-accent);
+  color: var(--color-surface);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: var(--letter-spacing-caps);
+  text-transform: uppercase;
+}
+
+.invite.is-cancel .inv-tile .mo {
+  background: var(--color-danger);
+}
+
+.inv-tile .dn {
+  display: block;
+  padding-top: var(--space-2);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.inv-tile .wd {
+  display: block;
+  padding-bottom: var(--space-3);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-2xs);
+}
+
+.inv-main {
+  flex: 1;
+  min-width: var(--space-0);
+}
+
+.inv-kind {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-accent-text);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-caps);
+  text-transform: uppercase;
+}
+
+.invite.is-cancel .inv-kind {
+  color: var(--color-danger);
+}
+
+.invite.is-update .inv-kind {
+  color: var(--color-warning-text);
+}
+
+.inv-main h2 {
+  margin: var(--space-2) var(--space-0) var(--space-0);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.inv-main h2.struck {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+}
+
+.inv-lines {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-6);
+  margin: var(--space-5) var(--space-0) var(--space-0);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.inv-lines dt {
+  color: var(--color-text-muted);
+}
+
+.inv-lines dd {
+  min-width: var(--space-0);
+  margin: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+.inv-lines .sub {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.inv-lines .old {
+  display: block;
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+}
+
+.inv-lines .new {
+  color: var(--color-warning-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+.inv-lines .conf {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--color-warning-text);
+  font-weight: var(--font-weight-medium);
+}
+
+.inv-lines .conf .icon {
+  flex: none;
+  margin-top: var(--space-1);
+}
+
+.tally {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.inv-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.inv-note .icon {
+  flex: none;
+  margin-top: var(--space-1);
+}
+
+.inv-note.ok .icon {
+  color: var(--color-success);
+}
+
+.inv-note.warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+}
+
+.inv-note.bad {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.inv-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+  background: var(--color-surface-sunken);
+}
+
+.inv-acts .spacer {
+  flex: 1;
+}
+
+.inv-acts .answer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.inv-acts .answer .btn[aria-pressed="true"] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+
+.inv-addto {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.inv-addto .select {
+  width: auto;
+}
+
+.inv-acts .check {
+  align-items: center;
+}
+
+.inv-acts .check input {
+  margin-top: var(--space-0);
+}
+
+.inv-acts .help {
+  margin: var(--space-0);
+}
+
+.inv-comment {
+  flex-basis: 100%;
+}
+
+.inv-comment textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.inv-confirm {
+  display: grid;
+  flex-basis: 100%;
+  gap: var(--space-4);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.inv-confirm p {
+  margin: var(--space-0);
+}
+
+.inv-confirm .acts-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.answered {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.answered.acc .icon {
+  color: var(--color-success);
+}
+
+.answered.tent .icon {
+  color: var(--color-warning-text);
+}
+
+.answered.dec .icon {
+  color: var(--color-danger);
+}
+
+.inv-as {
+  margin: var(--space-0);
+  padding: var(--space-0) var(--space-7) var(--space-5);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.inv-failed {
+  margin: var(--space-4) var(--space-0);
+}
+
+/* The phone: the tile goes, the controls stack and are touch size. */
+.app[data-layout="phone"] .inv-head {
+  padding: var(--space-6) var(--gutter-touch);
+}
+
+.app[data-layout="phone"] .inv-tile {
+  display: none;
+}
+
+.app[data-layout="phone"] .inv-note,
+.app[data-layout="phone"] .inv-acts,
+.app[data-layout="phone"] .inv-as {
+  padding-right: var(--gutter-touch);
+  padding-left: var(--gutter-touch);
+}
+
+.app[data-layout="phone"] .inv-acts .answer {
+  display: grid;
+  flex-basis: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.app[data-layout="phone"] .inv-acts .btn {
+  justify-content: center;
+  min-height: var(--touch-min);
+}
+
+.app[data-layout="phone"] .inv-acts .spacer {
+  display: none;
+}

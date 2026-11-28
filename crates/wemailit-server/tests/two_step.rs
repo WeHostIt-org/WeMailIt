@@ -2088,3 +2088,71 @@ async fn waiting_mailbox_passwords_are_swept_with_their_sign_ins() {
         .unwrap();
     assert!(s.state.deferred_mailboxes().is_empty());
 }
+
+/// A Mailbox Login sign-in still waiting for its second step when the
+/// administrator sets a new Sieve Host stores the account with the Mail
+/// Server as it is when the mailbox is added (the new filter host), not the
+/// copy taken when the password was checked.
+#[tokio::test]
+async fn a_mailbox_added_after_a_new_sieve_host_uses_the_new_host() {
+    let (fake, s) = mailfake::start().await;
+    let mut a = s.client();
+    a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    put_two_step(&mut a, &settings("everyone")).await;
+
+    let mut c = s.client();
+    let r = c.login_mailbox(mailfake::ADA, mailfake::ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    keep_csrf(&mut c, &r);
+    assert_eq!(s.state.deferred_mailboxes().len(), 1);
+
+    // Meanwhile: a separate filter host for the same Mail Server.
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a
+        .put(
+            "/api/v1/admin/settings/mail-server",
+            &json!({ "kind": "other", "privateNetwork": true, "sieveHost": "localhost",
+                "imap": { "host": "127.0.0.1", "port": fake.port(), "security": "tls" },
+                "smtp": { "host": "127.0.0.1", "port": fake.port(), "security": "tls" } }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(s.state.deferred_mailboxes().len(), 1, "still waiting");
+
+    // The second step is done: the mailbox is added, pointing at the new
+    // filter host.
+    let key = c
+        .post("/api/v1/auth/two-step/setup", &json!({}))
+        .await
+        .json()["setupKey"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = c
+        .post(
+            "/api/v1/auth/two-step/setup/confirm",
+            &json!({ "code": totp(&key, s.clock.now(), 0) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = c
+        .post(
+            "/api/v1/auth/two-step/finish",
+            &json!({ "savedCodes": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    keep_csrf(&mut c, &r);
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let r = c.get(&format!("/api/v1/mail/accounts/{id}/filters")).await;
+    if r.status == StatusCode::OK {
+        let view = r.json();
+        assert_eq!(view["host"], "localhost", "{view}");
+        assert_eq!(view["port"], 4190, "{view}");
+        assert_eq!(view["customServer"], true, "{view}");
+    } else {
+        // Something else listens on this machine's 4190: still the new host.
+        assert_eq!(r.code(), "filter_service_failed", "{}", r.body);
+    }
+}

@@ -42,25 +42,42 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch, OwnedMutexGuard, OwnedRwLockReadGuard, RwLock, Semaphore};
 use tokio::time::Instant;
 
-use crate::compose::{compose, ComposeEnv, Composed, Draft, DraftLink, Threading};
+use crate::compose::{
+    compose_with, CalendarPart, ComposeEnv, Composed, Draft, DraftLink, OutgoingAttachment,
+    Threading,
+};
 use crate::config::{AccountConfig, ServerEndpoint};
 use crate::error::{Error, ErrorCode, MailError, Result};
 use crate::html::{HtmlLimits, HtmlProblem};
 use crate::html_cache::{HtmlCache, Remembered};
 use crate::html_worker::HtmlWorker;
 use crate::imap::conn::MAX_RESPONSE;
-use crate::imap::session::{too_many_folders, Connector, Session};
+use crate::imap::session::{too_many_folders, Changed, Connector, Session, StoreFlag};
 use crate::mime::{
     extract_attachment, parse_message, prepare_html, sanitized_html, HtmlPrepared, ParsedMessage,
 };
 mod actions;
+use actions::{check, timed_out};
+mod calendar;
+mod calendar_meeting;
+mod calendar_write;
+mod contacts;
+mod contacts_write;
+mod dav;
+mod drafts;
+mod inbox_watch;
+pub use drafts::{
+    DraftNote, DraftRemoval, DraftSaved, DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft,
+    OpenedLink, OpenedLinkKind, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
+};
 
 use crate::model::{
     Account, AccountId, AccountSyncReport, ActionReport, ActionSelection, AttachmentContent,
-    Conversation, ConversationId, ConversationPage, EmailAddress, FlagChange, Folder,
-    FolderFailure, FolderId, FolderRole, FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody,
-    MessageHtml, MessageId, MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, SearchPage,
-    SearchQuery, SendReport, SentCopy, SyncOutcome,
+    CalendarEventId, Conversation, ConversationId, ConversationPage, DavCollectionId, DavItemId,
+    DraftSentState, EmailAddress, FlagChange, Folder, FolderFailure, FolderId, FolderRole,
+    FolderSyncReport, HtmlOutcome, HtmlStatus, MessageBody, MessageFlags, MessageHtml, MessageId,
+    MessageSummary, MoveTarget, Paging, RecordedSyncOutcome, SearchPage, SearchQuery, SendReport,
+    SentCopy, SyncOutcome, FORWARDED_KEYWORD,
 };
 use crate::net::{ConnectPolicy, ConnectionLimiter, Dialer};
 use crate::owner::OwnerId;
@@ -251,6 +268,15 @@ pub struct EngineLimits {
     /// counted apart from `max_connections`: checks never take connections from
     /// syncs, and syncs never from checks. Default: 8.
     pub max_verify_connections: usize,
+    /// Connections open at once for watching Inboxes with IMAP IDLE
+    /// ([`OwnerHandle::watch_inbox`]), counted apart from `max_connections`:
+    /// a watcher, which holds its connection for as long as it watches, never
+    /// takes one from syncs, sending or reading. Default:
+    /// [`crate::watch::MAX_WATCHERS`] (64).
+    pub max_watchers: usize,
+    /// Such connections per owner; at most `max_watchers`. Default:
+    /// [`crate::watch::MAX_WATCHERS_PER_OWNER`] (8).
+    pub max_watchers_per_owner: usize,
     /// How long an operation waits for a free connection slot before failing as
     /// busy. Default: 10 seconds.
     pub connection_wait: Duration,
@@ -365,6 +391,27 @@ pub struct EngineLimits {
     /// included; at most `action_timeout`. Flag changes are small, so a slow
     /// mail server holds an action slot for much less time. Default: 20 s.
     pub flag_action_timeout: Duration,
+    /// Time limit for checking a filter rule on the stored messages (Apply To
+    /// Mail Already Here, counting or applying); past it nothing is changed
+    /// and the call fails as busy. At most 1 hour. Default:
+    /// [`crate::filter_apply::SCAN_TIME`] (10 s).
+    pub apply_scan_time: Duration,
+    /// Most bytes of calendar and contacts items (DAV, [`crate::dav`]) stored
+    /// per account, all its calendars and address books together (each is
+    /// also capped at [`crate::dav::MAX_COLLECTION_BYTES`]). A sync that
+    /// reaches it stops with [`crate::dav::DavSync::TooLargeToKeep`] and
+    /// keeps what it has. Default: 1 GiB.
+    pub max_dav_bytes_per_account: u64,
+    /// Most calendar and contacts items stored per account (each collection
+    /// is also capped at [`crate::dav::MAX_ITEMS_PER_COLLECTION`]).
+    /// Default: 200 000.
+    pub max_dav_items_per_account: u64,
+    /// Most bytes of calendar and contacts items stored per owner, all
+    /// accounts together. Default: 4 GiB.
+    pub max_dav_bytes_per_owner: u64,
+    /// Most calendar and contacts items stored per owner, all accounts
+    /// together. Default: 800 000.
+    pub max_dav_items_per_owner: u64,
 }
 
 impl Default for EngineLimits {
@@ -386,6 +433,8 @@ impl Default for EngineLimits {
             max_connections: 64,
             max_connections_per_owner: 4,
             max_verify_connections: 8,
+            max_watchers: crate::watch::MAX_WATCHERS,
+            max_watchers_per_owner: crate::watch::MAX_WATCHERS_PER_OWNER,
             connection_wait: Duration::from_secs(10),
             account_checks_per_owner: 5,
             account_check_interval: Duration::from_mins(1),
@@ -415,6 +464,11 @@ impl Default for EngineLimits {
             action_lock_wait: Duration::from_secs(10),
             action_timeout: Duration::from_mins(2),
             flag_action_timeout: Duration::from_secs(20),
+            apply_scan_time: crate::filter_apply::SCAN_TIME,
+            max_dav_bytes_per_account: 1024 * 1024 * 1024,
+            max_dav_items_per_account: 200_000,
+            max_dav_bytes_per_owner: 4 * 1024 * 1024 * 1024,
+            max_dav_items_per_owner: 800_000,
         }
     }
 }
@@ -437,6 +491,7 @@ impl EngineLimits {
             ("limits.action_lock_wait", self.action_lock_wait),
             ("limits.action_timeout", self.action_timeout),
             ("limits.flag_action_timeout", self.flag_action_timeout),
+            ("limits.apply_scan_time", self.apply_scan_time),
         ] {
             if value.is_zero() || value > Duration::from_hours(1) {
                 return Err(Error::invalid_config(
@@ -470,32 +525,7 @@ impl EngineLimits {
                 format!("must be between 1 and {MAX_RESPONSE} bytes"),
             ));
         }
-        for (field, value) in [
-            ("limits.max_body_fetches", self.max_body_fetches),
-            (
-                "limits.max_body_fetches_per_account",
-                self.max_body_fetches_per_account,
-            ),
-            ("limits.max_connections", self.max_connections),
-            (
-                "limits.max_connections_per_owner",
-                self.max_connections_per_owner,
-            ),
-            ("limits.max_verify_connections", self.max_verify_connections),
-        ] {
-            if value == 0 || value > Self::MAX_CONCURRENCY {
-                return Err(Error::invalid_config(
-                    field,
-                    format!("must be between 1 and {}", Self::MAX_CONCURRENCY),
-                ));
-            }
-        }
-        if self.max_connections_per_owner > self.max_connections {
-            return Err(Error::invalid_config(
-                "limits.max_connections_per_owner",
-                "must not exceed limits.max_connections",
-            ));
-        }
+        self.validate_concurrency()?;
         if self.sync_timeout.is_zero() || self.sync_timeout < self.sync_budget {
             return Err(Error::invalid_config(
                 "limits.sync_timeout",
@@ -531,6 +561,7 @@ impl EngineLimits {
                 "must not be 0",
             ));
         }
+        self.validate_dav()?;
         for (field, value) in [
             ("limits.connection_wait", self.connection_wait),
             ("limits.account_check_interval", self.account_check_interval),
@@ -546,6 +577,72 @@ impl EngineLimits {
                 "limits.send_key_retention",
                 "must be at least one second",
             ));
+        }
+        Ok(())
+    }
+
+    /// The body-fetch, connection and watcher slots.
+    fn validate_concurrency(&self) -> Result<()> {
+        for (field, value) in [
+            ("limits.max_body_fetches", self.max_body_fetches),
+            (
+                "limits.max_body_fetches_per_account",
+                self.max_body_fetches_per_account,
+            ),
+            ("limits.max_connections", self.max_connections),
+            (
+                "limits.max_connections_per_owner",
+                self.max_connections_per_owner,
+            ),
+            ("limits.max_verify_connections", self.max_verify_connections),
+            ("limits.max_watchers", self.max_watchers),
+            ("limits.max_watchers_per_owner", self.max_watchers_per_owner),
+        ] {
+            if value == 0 || value > Self::MAX_CONCURRENCY {
+                return Err(Error::invalid_config(
+                    field,
+                    format!("must be between 1 and {}", Self::MAX_CONCURRENCY),
+                ));
+            }
+        }
+        if self.max_connections_per_owner > self.max_connections {
+            return Err(Error::invalid_config(
+                "limits.max_connections_per_owner",
+                "must not exceed limits.max_connections",
+            ));
+        }
+        if self.max_watchers_per_owner > self.max_watchers {
+            return Err(Error::invalid_config(
+                "limits.max_watchers_per_owner",
+                "must not exceed limits.max_watchers",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The calendar and contacts storage caps.
+    fn validate_dav(&self) -> Result<()> {
+        for (field, value) in [
+            (
+                "limits.max_dav_bytes_per_account",
+                self.max_dav_bytes_per_account,
+            ),
+            (
+                "limits.max_dav_items_per_account",
+                self.max_dav_items_per_account,
+            ),
+            (
+                "limits.max_dav_bytes_per_owner",
+                self.max_dav_bytes_per_owner,
+            ),
+            (
+                "limits.max_dav_items_per_owner",
+                self.max_dav_items_per_owner,
+            ),
+        ] {
+            if value == 0 {
+                return Err(Error::invalid_config(field, "must not be 0"));
+            }
         }
         Ok(())
     }
@@ -761,6 +858,10 @@ pub struct EngineOptions {
     /// [`HtmlWorker::InProcess`]; the server passes [`HtmlWorker::Process`]
     /// (see `html_worker.rs`).
     pub html_worker: HtmlWorker,
+    /// Addresses Load Images never fetches pictures from, on top of the
+    /// built-in refusals ([`crate::remote_images`]). Default: none; the server
+    /// passes `WEMAILIT_IMAGES_DENY`.
+    pub picture_deny: crate::net::PictureDenyList,
     /// Test hooks. Without the `test-support` feature (every production build)
     /// this is an empty value with nothing to set, so it changes nothing.
     pub test_hooks: TestHooks,
@@ -776,6 +877,7 @@ impl EngineOptions {
             limits: EngineLimits::default(),
             policy: ConnectPolicy::server(),
             html_worker: HtmlWorker::InProcess,
+            picture_deny: crate::net::PictureDenyList::default(),
             test_hooks: TestHooks::default(),
         }
     }
@@ -794,6 +896,19 @@ impl EngineOptions {
 pub struct TestHooks {
     #[cfg(feature = "test-support")]
     tls: Option<Arc<rustls::ClientConfig>>,
+    /// Load Images may fetch pictures from loopback addresses on this one
+    /// port (a test's local listener); every other address and port stays
+    /// refused.
+    #[cfg(feature = "test-support")]
+    picture_loopback_port: Option<u16>,
+    /// The filter service (ManageSieve) is asked on this port of the
+    /// account's mail host instead of 4190 (a test's local listener).
+    #[cfg(feature = "test-support")]
+    sieve_port: Option<u16>,
+    /// The calendar and contacts service (DAV) is asked on this port of the
+    /// account's mail host instead of 443 (a test's local listener).
+    #[cfg(feature = "test-support")]
+    dav_port: Option<u16>,
 }
 
 impl fmt::Debug for TestHooks {
@@ -838,7 +953,37 @@ impl TestHooks {
             .collect();
         Ok(Self {
             tls: Some(crate::tls::config_with_roots(roots)?),
+            picture_loopback_port: None,
+            sieve_port: None,
+            dav_port: None,
         })
+    }
+
+    /// Lets Load Images fetch pictures from loopback addresses on exactly
+    /// `port` (a test's local listener; in production only public addresses
+    /// on ports 80 and 443 are fetched from). Every other check still applies.
+    #[must_use]
+    pub fn allow_picture_loopback_port(mut self, port: u16) -> Self {
+        self.picture_loopback_port = Some(port);
+        self
+    }
+
+    /// Asks the filter service (ManageSieve) of an account's mail host on
+    /// `port` instead of 4190 (a test's local listener). The host is still the
+    /// account's own and every other check still applies.
+    #[must_use]
+    pub fn with_sieve_port(mut self, port: u16) -> Self {
+        self.sieve_port = Some(port);
+        self
+    }
+
+    /// Asks the calendar and contacts service (DAV) of an account's mail host
+    /// on `port` instead of 443 (a test's local listener). The host is still
+    /// the account's own and every other check still applies.
+    #[must_use]
+    pub fn with_dav_port(mut self, port: u16) -> Self {
+        self.dav_port = Some(port);
+        self
     }
 }
 
@@ -911,13 +1056,28 @@ pub struct SendOutcome {
 #[derive(Debug)]
 pub struct SentCopyHandle {
     rx: oneshot::Receiver<SentCopy>,
+    /// With a send that continued a saved draft: what became of the draft.
+    draft: Option<oneshot::Receiver<DraftRemoval>>,
 }
 
 impl SentCopyHandle {
     fn ready(copy: SentCopy) -> Self {
         let (tx, rx) = oneshot::channel();
         let _ = tx.send(copy);
-        Self { rx }
+        Self { rx, draft: None }
+    }
+
+    /// Splits off what becomes of the draft the message was written in
+    /// ([`Draft::saved_copy`]): `None` when it continued none (or the send
+    /// was replayed). It is decided after the Sent copy.
+    pub fn into_parts(self) -> (Self, Option<DraftRemovalHandle>) {
+        (
+            Self {
+                rx: self.rx,
+                draft: None,
+            },
+            self.draft.map(|rx| DraftRemovalHandle { rx }),
+        )
     }
 
     /// Waits for the save to finish. Never an error: a failure is
@@ -929,6 +1089,21 @@ impl SentCopyHandle {
                 "WeMailIt stopped before the Sent copy was saved.",
             ),
         })
+    }
+}
+
+/// What becomes of the draft a sent message was written in
+/// ([`SentCopyHandle::into_parts`]).
+#[derive(Debug)]
+pub struct DraftRemovalHandle {
+    rx: oneshot::Receiver<DraftRemoval>,
+}
+
+impl DraftRemovalHandle {
+    /// Waits for it. A draft whose fate is not known (WeMailIt stopped)
+    /// reads as [`DraftRemoval::Removing`]: the next sync goes on with it.
+    pub async fn outcome(self) -> DraftRemoval {
+        self.rx.await.unwrap_or(DraftRemoval::Removing)
     }
 }
 
@@ -1071,8 +1246,31 @@ impl fmt::Debug for Db {
     }
 }
 
-fn poisoned<T>(_: T) -> Error {
-    Error::Internal("store lock poisoned".into())
+/// The store's writer after a panic poisoned its lock: what the store
+/// relies on still holds, so it is used again instead of failing every
+/// later operation. Every write runs in a transaction that is rolled back
+/// when its guard is dropped during the unwind (one left open is rolled
+/// back here); statements are atomic; the deadline and interrupt guards
+/// reset on drop; nothing else lives in [`Store`] between calls.
+fn recover_writer(lock: &Mutex<Option<Store>>) -> std::sync::MutexGuard<'_, Option<Store>> {
+    lock.lock().unwrap_or_else(|poisoned| {
+        tracing::warn!("the store was in use when an operation panicked; it is used again");
+        lock.clear_poison();
+        let mut guard = poisoned.into_inner();
+        if let Some(store) = guard.as_mut() {
+            store.roll_back_open_transaction();
+        }
+        guard
+    })
+}
+
+/// A random start for an engine's change markers (`Inner::changes_base`),
+/// from the system's random source. Kept below 2^62, so the counts added to it
+/// do not wrap within an engine's life. Without a random source it starts at
+/// zero, which tells nothing either.
+fn random_changes_base() -> u64 {
+    use ring::rand::{generate, SystemRandom};
+    generate::<[u8; 8]>(&SystemRandom::new()).map_or(0, |r| u64::from_le_bytes(r.expose()) >> 2)
 }
 
 impl Db {
@@ -1094,7 +1292,7 @@ impl Db {
     }
 
     fn open_now(&self) -> Result<()> {
-        let mut guard = self.store.lock().map_err(poisoned)?;
+        let mut guard = recover_writer(&self.store);
         if guard.is_none() {
             *guard = Some(self.open_store()?);
         }
@@ -1130,7 +1328,7 @@ impl Db {
     {
         let db = self.clone();
         blocking(move || {
-            let mut guard = db.store.lock().map_err(poisoned)?;
+            let mut guard = recover_writer(&db.store);
             if guard.is_none() {
                 *guard = Some(db.open_store()?);
             }
@@ -1161,14 +1359,24 @@ impl Db {
             .await
             .map_err(|_| Error::Internal("reader pool closed".into()))?;
         blocking(move || {
-            let reused = readers.idle.lock().map_err(poisoned)?.pop();
+            // The idle list only holds connections between reads: a panic
+            // while it was locked leaves it whole.
+            let reused = readers
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pop();
             let store = match reused {
                 Some(store) => store,
                 None => Store::open_reader(&readers.path)?,
             };
             let result = store.read(f);
             // At most MAX_READERS exist (the permits), so the idle list is bounded.
-            readers.idle.lock().map_err(poisoned)?.push(store);
+            readers
+                .idle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(store);
             drop(permit);
             result
         })
@@ -1202,6 +1410,18 @@ struct Gate {
     bodies: Arc<Semaphore>,
     /// Set when the account is being removed.
     removing: watch::Sender<bool>,
+    /// How many mail actions and Sent-folder saves wait for the sync lock now:
+    /// a background sync holding it gives way while any does
+    /// ([`OwnerHandle::sync_account_in_background`]). A count, not a bump, so a
+    /// wait that ended before a background sync took the lock never ends it.
+    lock_waiters: watch::Sender<usize>,
+    /// Bumped when the account's IMAP password or servers change: a watcher
+    /// signed in with the old ones ends and starts again
+    /// ([`OwnerHandle::watch_inbox`]).
+    settings: watch::Sender<u64>,
+    /// When the engine's own connections last changed the account's mail
+    /// on the server: its watcher's change reports say so.
+    activity: Arc<crate::watch::Activity>,
 }
 
 /// Longest wait for an engine-wide display slot ([`EngineLimits::max_html_renders`]).
@@ -1395,6 +1615,40 @@ struct Inner {
     secrets: Arc<dyn SecretStore>,
     connector: Connector,
     smtp: SmtpConnector,
+    /// The filter service (ManageSieve) of the accounts' mail hosts, over the
+    /// same dialer as IMAP and SMTP ([`crate::filters`]).
+    sieve: crate::managesieve::ManageSieveConnector,
+    /// The calendar and contacts service (DAV) of the accounts' mail hosts,
+    /// over the same dialer ([`crate::dav`]).
+    dav: crate::dav::client::DavConnector,
+    /// Accounts with a DAV discovery or sync running (one each), or whose
+    /// mail host is being changed; how to cancel it and see it end.
+    dav_busy: Mutex<HashMap<AccountId, dav::DavRun>>,
+    /// Contacts syncs, running or ended, per owner and account
+    /// ([`crate::contacts`]).
+    contacts_runs: Mutex<HashMap<(OwnerId, AccountId), contacts::ContactsRun>>,
+    /// One contacts sync per owner at a time: several accounts sync one
+    /// after another, never at once ([`crate::contacts`]).
+    contacts_turns: Mutex<HashMap<OwnerId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Calendar syncs, running or ended, per owner and account
+    /// ([`crate::calendar`]). They take the owner's contacts turn.
+    calendar_runs: Mutex<HashMap<(OwnerId, AccountId), calendar::CalendarRun>>,
+    /// Events queries running, per owner
+    /// ([`crate::calendar::RANGES_PER_OWNER`] each) and in all
+    /// ([`crate::calendar::RANGES_ENGINE_WIDE`]).
+    range_turns: Mutex<HashMap<OwnerId, Arc<Semaphore>>>,
+    range_slots: Arc<Semaphore>,
+    /// Accounts whose filters are being saved (one save per account at once).
+    filter_saves: Mutex<HashSet<AccountId>>,
+    /// Owners with an Apply To Mail Already Here (count or apply) running:
+    /// one each ([`FilterApplyClaim`]).
+    filter_applies: Mutex<HashSet<OwnerId>>,
+    /// Such runs of the whole engine
+    /// ([`crate::filter_apply::SCANS_ENGINE_WIDE`]).
+    apply_slots: Arc<Semaphore>,
+    /// The longest a filters read or save may take ([`FILTERS_TIME`];
+    /// shorter in tests).
+    filters_time: Duration,
     limits: EngineLimits,
     /// Whether client errors may say why a connection failed (desktop policy).
     detailed_connect_errors: bool,
@@ -1418,10 +1672,124 @@ struct Inner {
     /// Connections of password checks ([`Engine::verify_login`]), apart from
     /// `connections`.
     verify_connections: Arc<ConnectionLimiter>,
+    /// Connections of Inbox watchers ([`OwnerHandle::watch_inbox`]), apart
+    /// from `connections`; never waited for.
+    watch_connections: Arc<ConnectionLimiter>,
+    /// Whether each account's last sync found the `IDLE` capability (absent:
+    /// no sync since the engine started, or its servers changed).
+    idle_offered: Mutex<HashMap<AccountId, bool>>,
     /// Credential checks per owner.
     checks: Mutex<RateLimiter>,
     /// Idempotency keys whose send runs in this process.
     sends_in_flight: Mutex<HashSet<(AccountId, String)>>,
+    /// Drafts being saved, and when large ones were last saved
+    /// ([`drafts`]).
+    drafts: drafts::DraftState,
+    /// Syncs that changed stored mail, per account ([`OwnerHandle::change_marker`]).
+    changes: Mutex<HashMap<AccountId, u64>>,
+    /// Load Images: the picture fetcher, the loads kept per owner and
+    /// message, the owners with a load running, the engine-wide load slots
+    /// and each owner's picture requests per minute (see
+    /// [`crate::remote_images`]).
+    pictures: Arc<crate::remote_images::Fetcher>,
+    kept_loads: crate::remote_images::KeptLoads,
+    load_claims: crate::remote_images::LoadClaims,
+    load_slots: Arc<Semaphore>,
+    picture_budget: crate::remote_images::OwnerBudget,
+    /// Where this engine's change markers start: random, so a marker of a
+    /// restarted host differs from the one a window saw before, and a marker
+    /// tells nothing (not when the host started). Fixed for the engine's life.
+    changes_base: u64,
+}
+
+/// The longest a filters read or save may take, from the first connection
+/// attempt to the end.
+const FILTERS_TIME: Duration = Duration::from_secs(120);
+
+/// A session with an account's filter service, or why there is none.
+enum SieveOpen {
+    /// No usable filter service ([`crate::filters::FiltersState::Unavailable`]).
+    Unavailable,
+    /// The sign-in was refused ([`crate::filters::FiltersState::SignInRefused`]).
+    SignInRefused,
+    /// Signed in; the permit counts the connection until both are dropped.
+    Ready(
+        Box<crate::managesieve::ManageSieveSession>,
+        crate::net::ConnectionPermit,
+    ),
+}
+
+/// One save of an account's filters at a time; released when dropped.
+struct FilterSaveClaim {
+    inner: Arc<Inner>,
+    id: AccountId,
+}
+
+impl FilterSaveClaim {
+    fn take(inner: &Arc<Inner>, id: AccountId) -> Result<Self> {
+        let mut saves = inner
+            .filter_saves
+            .lock()
+            .map_err(|_| Error::Internal("filter save lock poisoned".into()))?;
+        if !saves.insert(id) {
+            return Err(Error::Busy(
+                "The filters of this account are being saved; try again in a moment".into(),
+            ));
+        }
+        Ok(Self {
+            inner: inner.clone(),
+            id,
+        })
+    }
+}
+
+impl Drop for FilterSaveClaim {
+    fn drop(&mut self) {
+        if let Ok(mut saves) = self.inner.filter_saves.lock() {
+            saves.remove(&self.id);
+        }
+    }
+}
+
+/// One Apply To Mail Already Here (count or apply) per owner at a time, and
+/// one of the engine's few slots for them; released when dropped.
+struct FilterApplyClaim {
+    inner: Arc<Inner>,
+    owner: OwnerId,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl FilterApplyClaim {
+    fn take(inner: &Arc<Inner>, owner: &OwnerId) -> Result<Self> {
+        let mut running = inner
+            .filter_applies
+            .lock()
+            .map_err(|_| Error::Internal("filter apply lock poisoned".into()))?;
+        if running.contains(owner) {
+            return Err(Error::Busy(
+                "Another check of the mail already here is running; try again in a moment".into(),
+            ));
+        }
+        let slot = inner.apply_slots.clone().try_acquire_owned().map_err(|_| {
+            Error::Busy(
+                "Many checks of mail already here are running; try again in a moment".into(),
+            )
+        })?;
+        running.insert(owner.clone());
+        Ok(Self {
+            inner: inner.clone(),
+            owner: owner.clone(),
+            _slot: slot,
+        })
+    }
+}
+
+impl Drop for FilterApplyClaim {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.inner.filter_applies.lock() {
+            running.remove(&self.owner);
+        }
+    }
 }
 
 /// A counted reference to an account's gate. The gate is dropped from the map when
@@ -1430,6 +1798,25 @@ struct GateRef {
     inner: Arc<Inner>,
     id: AccountId,
     gate: Arc<Gate>,
+}
+
+/// Counts one waiter for an account's sync lock ([`Gate::lock_waiters`]) while
+/// it lives.
+struct LockWaiter(Arc<Gate>);
+
+impl LockWaiter {
+    fn new(gate: Arc<Gate>) -> Self {
+        gate.lock_waiters.send_modify(|n| *n += 1);
+        Self(gate)
+    }
+}
+
+impl Drop for LockWaiter {
+    fn drop(&mut self) {
+        self.0
+            .lock_waiters
+            .send_modify(|n| *n = n.saturating_sub(1));
+    }
 }
 
 impl Drop for GateRef {
@@ -1454,6 +1841,9 @@ enum Access {
     /// Like `Shared`, and exclusive among syncs and Sent-folder saves; refused as
     /// busy if one is running.
     Sync,
+    /// Like `Sync`, and gives way: it ends as busy as soon as work that waits
+    /// for the sync lock (`SyncWait`, `SyncWaitFor`) arrives (background sync).
+    Background,
     /// Like `Sync`, but waits for the running one (the Sent-folder save).
     SyncWait,
     /// Like `SyncWait`, but waits at most this long, then fails as busy (mail
@@ -1469,6 +1859,8 @@ enum Access {
 struct AccountAccess {
     account: Account,
     removing: watch::Receiver<bool>,
+    /// For `Access::Background`: the number of waiters for the sync lock.
+    yielding: Option<watch::Receiver<usize>>,
     _sync: Option<OwnedMutexGuard<()>>,
     _life: OwnedRwLockReadGuard<()>,
     gate: GateRef,
@@ -1586,6 +1978,18 @@ fn check_folder_list(remote: &[RemoteFolder]) -> Result<()> {
     Ok(())
 }
 
+/// The size a draft counts against [`EngineLimits::max_draft_size`]: subject,
+/// text, HTML and the attachments' content.
+fn draft_size(draft: &Draft) -> usize {
+    draft
+        .attachments
+        .iter()
+        .fold(draft.text.len() + draft.subject.len(), |n, a| {
+            n.saturating_add(a.data.len())
+        })
+        .saturating_add(draft.html.as_ref().map_or(0, String::len))
+}
+
 /// Checks a draft against the per-message limits before anything is contacted.
 fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
     let recipients = draft.to.len() + draft.cc.len() + draft.bcc.len();
@@ -1598,15 +2002,46 @@ fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
             ),
         });
     }
-    if draft.attachments.len() > limits.max_attachments {
+    if !draft.forward_attachments.is_empty() && !matches!(draft.link, Some(DraftLink::Forward(_))) {
+        return Err(Error::InvalidDraft {
+            field: "forward_attachments",
+            reason: "the original's attachments can only be sent along with a forward".into(),
+        });
+    }
+    if !draft.kept_attachments.is_empty() && draft.saved_copy.is_none() {
+        return Err(Error::InvalidDraft {
+            field: "kept_attachments",
+            reason: "files can only be kept from a saved copy of the draft".into(),
+        });
+    }
+    if !crate::compose::duplicate_places(&draft.kept_attachments).is_empty() {
+        return Err(Error::InvalidDraft {
+            field: "kept_attachments",
+            reason: "a file of the saved draft is listed twice".into(),
+        });
+    }
+    let count = draft
+        .attachments
+        .len()
+        .saturating_add(draft.forward_attachments.len())
+        .saturating_add(draft.kept_attachments.len());
+    if count > limits.max_attachments {
         return Err(Error::InvalidDraft {
             field: "attachments",
             reason: format!(
-                "{} attachments; at most {} are allowed",
-                draft.attachments.len(),
+                "{count} attachments; at most {} are allowed",
                 limits.max_attachments
             ),
         });
+    }
+    let twice = crate::compose::duplicate_places(&draft.forward_attachments);
+    if !twice.is_empty() {
+        return Err(Error::ForwardRefused(
+            twice
+                .into_iter()
+                .map(|place| (place, crate::compose::ForwardProblem::Duplicate))
+                .collect(),
+        ));
     }
     if let Some(a) = draft
         .attachments
@@ -1622,13 +2057,7 @@ fn check_draft(draft: &Draft, limits: &EngineLimits) -> Result<()> {
             ),
         });
     }
-    let size = draft
-        .attachments
-        .iter()
-        .fold(draft.text.len() + draft.subject.len(), |n, a| {
-            n.saturating_add(a.data.len())
-        })
-        .saturating_add(draft.html.as_ref().map_or(0, String::len));
+    let size = draft_size(draft);
     if size > limits.max_draft_size {
         return Err(Error::InvalidDraft {
             field: "draft",
@@ -1669,8 +2098,10 @@ impl Engine {
             Arc::new(MemorySecretStore::new()),
             Connector::default(),
             SmtpConnector::default(),
+            None,
             EngineLimits::default(),
             HtmlWorker::InProcess,
+            crate::remote_images::Fetcher::default(),
         )
     }
 
@@ -1688,34 +2119,71 @@ impl Engine {
         // One dialer shared by IMAP and SMTP, so `set_policy` changes both.
         let dialer = Dialer::new(options.policy);
         let connector = Connector::default().with_dialer(dialer.clone());
+        let sieve = crate::managesieve::ManageSieveConnector::with_dialer(dialer.clone());
         let smtp = SmtpConnector::default().with_dialer(dialer);
         #[cfg(feature = "test-support")]
-        let (connector, smtp) = match options.test_hooks.tls {
+        let pictures = crate::remote_images::Fetcher::for_tests(
+            options.test_hooks.tls.clone(),
+            crate::net::Resolver::default(),
+            options.test_hooks.picture_loopback_port,
+        );
+        #[cfg(feature = "test-support")]
+        let sieve = match options.test_hooks.sieve_port {
+            Some(port) => sieve.with_sieve_port(port),
+            None => sieve,
+        };
+        #[cfg(feature = "test-support")]
+        let dav_hooks = (options.test_hooks.tls.clone(), options.test_hooks.dav_port);
+        #[cfg(feature = "test-support")]
+        let (connector, smtp, sieve) = match options.test_hooks.tls {
             Some(tls) => (
                 connector.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
-                smtp.with_tls(crate::tls::TlsSource::Fixed(tls)),
+                smtp.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
+                sieve.with_tls(crate::tls::TlsSource::Fixed(tls)),
             ),
-            None => (connector, smtp),
+            None => (connector, smtp, sieve),
         };
         #[cfg(not(feature = "test-support"))]
         let TestHooks {} = options.test_hooks;
-        Ok(Self::build(
+        #[cfg(not(feature = "test-support"))]
+        let pictures = crate::remote_images::Fetcher::default();
+        let pictures = pictures.with_deny(options.picture_deny);
+        #[allow(unused_mut)] // changed only with `test-support`
+        let mut engine = Self::build(
             db,
             options.secrets,
             connector,
             smtp,
+            Some(sieve),
             options.limits,
             options.html_worker,
-        ))
+            pictures,
+        );
+        #[cfg(feature = "test-support")]
+        if let Some(inner) = Arc::get_mut(&mut engine.inner) {
+            let (tls, port) = dav_hooks;
+            let mut dav = inner.dav.clone();
+            if let Some(port) = port {
+                dav = dav.with_port(port);
+            }
+            if let Some(tls) = tls {
+                dav = dav.with_tls(crate::tls::TlsSource::Fixed(tls));
+            }
+            inner.dav = dav;
+        }
+        Ok(engine)
     }
 
+    #[allow(clippy::too_many_arguments)] // the parts of an engine, each named
     fn build(
         db: Db,
         secrets: Arc<dyn SecretStore>,
         connector: Connector,
         smtp: SmtpConnector,
+        sieve: Option<crate::managesieve::ManageSieveConnector>,
         limits: EngineLimits,
         html_worker: HtmlWorker,
+        pictures: crate::remote_images::Fetcher,
     ) -> Self {
         let body_fetches = Arc::new(Semaphore::new(
             limits
@@ -1744,6 +2212,12 @@ impl Engine {
             verify_slots,
             limits.connection_wait,
         ));
+        let watch_slots = limits.max_watchers.clamp(1, EngineLimits::MAX_CONCURRENCY);
+        let watch_connections = Arc::new(ConnectionLimiter::new(
+            watch_slots,
+            limits.max_watchers_per_owner.clamp(1, watch_slots),
+            Duration::ZERO,
+        ));
         let (limits_html_burst, limits_html_interval) =
             (limits.html_render_burst.max(1), limits.html_render_interval);
         let checks = Mutex::new(RateLimiter::new(
@@ -1751,12 +2225,28 @@ impl Engine {
             limits.account_check_interval,
         ));
         let detailed_connect_errors = !connector.policy().is_server();
+        let sieve = sieve.unwrap_or_else(|| {
+            crate::managesieve::ManageSieveConnector::with_dialer(connector.dialer().clone())
+        });
+        let dav = crate::dav::client::DavConnector::new(connector.dialer().clone());
         Self {
             inner: Arc::new(Inner {
                 db,
                 secrets,
+                dav,
+                dav_busy: Mutex::new(HashMap::new()),
+                contacts_runs: Mutex::new(HashMap::new()),
+                contacts_turns: Mutex::new(HashMap::new()),
+                calendar_runs: Mutex::new(HashMap::new()),
+                range_turns: Mutex::new(HashMap::new()),
+                range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),
                 connector,
                 smtp,
+                sieve,
+                filter_saves: Mutex::new(HashSet::new()),
+                filter_applies: Mutex::new(HashSet::new()),
+                apply_slots: Arc::new(Semaphore::new(crate::filter_apply::SCANS_ENGINE_WIDE)),
+                filters_time: FILTERS_TIME,
                 limits,
                 detailed_connect_errors,
                 gates: Mutex::new(HashMap::new()),
@@ -1771,8 +2261,18 @@ impl Engine {
                 html_worker,
                 connections,
                 verify_connections,
+                watch_connections,
+                idle_offered: Mutex::new(HashMap::new()),
                 checks,
                 sends_in_flight: Mutex::new(HashSet::new()),
+                drafts: drafts::DraftState::default(),
+                changes: Mutex::new(HashMap::new()),
+                pictures: Arc::new(pictures),
+                kept_loads: crate::remote_images::KeptLoads::default(),
+                load_claims: crate::remote_images::LoadClaims::default(),
+                load_slots: Arc::new(Semaphore::new(crate::remote_images::LOADS_AT_ONCE)),
+                picture_budget: crate::remote_images::OwnerBudget::default(),
+                changes_base: random_changes_base(),
             }),
         }
     }
@@ -1785,6 +2285,13 @@ impl Engine {
         OwnerHandle {
             scope: self.scope(owner),
         }
+    }
+
+    /// Drops the pictures Load Images keeps for `owner` (and the documents
+    /// made with them), at once: for example when the person signs out. A
+    /// load of theirs running now keeps nothing.
+    pub fn forget_loaded_images(&self, owner: &OwnerId) {
+        self.inner.kept_loads.forget_owner(owner);
     }
 
     pub(crate) fn scope(&self, owner: OwnerId) -> Scope {
@@ -2086,6 +2593,9 @@ impl Engine {
                     sync: Arc::new(tokio::sync::Mutex::new(())),
                     bodies: Arc::new(Semaphore::new(per_account)),
                     removing: watch::Sender::new(false),
+                    lock_waiters: watch::Sender::new(0),
+                    settings: watch::Sender::new(0),
+                    activity: Arc::default(),
                 })
             })
             .clone();
@@ -2157,10 +2667,91 @@ impl Engine {
             Arc::new(MemorySecretStore::new()),
             connector,
             smtp,
+            None,
             limits,
             HtmlWorker::InProcess,
+            crate::remote_images::Fetcher::default(),
         )
         .scope(OwnerId::local())
+    }
+
+    /// An ephemeral engine with a custom IMAP connector and filter service
+    /// connector, and `filters_time` as the time limit of a filters read or
+    /// save (normally [`FILTERS_TIME`]), for the local owner.
+    pub(crate) fn with_sieve_time(
+        connector: Connector,
+        sieve: crate::managesieve::ManageSieveConnector,
+        filters_time: Duration,
+    ) -> Scope {
+        let mut engine = Self::build(
+            Db::new(StoreLocation::InMemory),
+            Arc::new(MemorySecretStore::new()),
+            connector,
+            SmtpConnector::for_tests(crate::tls::TlsSource::Platform, true),
+            Some(sieve),
+            EngineLimits::default(),
+            HtmlWorker::InProcess,
+            crate::remote_images::Fetcher::default(),
+        );
+        if let Some(inner) = Arc::get_mut(&mut engine.inner) {
+            inner.filters_time = filters_time;
+        }
+        engine.scope(OwnerId::local())
+    }
+
+    /// An ephemeral engine with custom connectors and picture fetcher (Load
+    /// Images tests), for the local owner.
+    pub(crate) fn with_fetcher(
+        connector: Connector,
+        smtp: SmtpConnector,
+        pictures: crate::remote_images::Fetcher,
+    ) -> Scope {
+        Self::build(
+            Db::new(StoreLocation::InMemory),
+            Arc::new(MemorySecretStore::new()),
+            connector,
+            smtp,
+            None,
+            EngineLimits::default(),
+            HtmlWorker::InProcess,
+            pictures,
+        )
+        .scope(OwnerId::local())
+    }
+
+    /// An ephemeral engine with a custom IMAP connector and DAV connector,
+    /// for the local owner.
+    pub(crate) fn with_dav(connector: Connector, dav: crate::dav::client::DavConnector) -> Scope {
+        Self::with_dav_parts(
+            connector,
+            SmtpConnector::for_tests(crate::tls::TlsSource::Platform, true),
+            dav,
+            EngineLimits::default(),
+        )
+    }
+
+    /// [`Engine::with_dav`] with an SMTP connector and limits of its own.
+    pub(crate) fn with_dav_parts(
+        connector: Connector,
+        smtp: SmtpConnector,
+        dav: crate::dav::client::DavConnector,
+        limits: EngineLimits,
+    ) -> Scope {
+        assert!(limits.validate().is_ok(), "invalid test limits");
+        let mut engine = Self::build(
+            Db::new(StoreLocation::InMemory),
+            Arc::new(MemorySecretStore::new()),
+            connector,
+            smtp,
+            None,
+            limits,
+            HtmlWorker::InProcess,
+            crate::remote_images::Fetcher::default(),
+        );
+        if let Some(inner) = Arc::get_mut(&mut engine.inner) {
+            inner.dav = dav;
+        }
+        engine.scope(OwnerId::local())
     }
 
     pub(crate) fn db_for_tests(&self) -> &Db {
@@ -2212,6 +2803,12 @@ impl std::ops::Deref for Scope {
 impl Scope {
     fn inner(&self) -> &Inner {
         &self.engine.inner
+    }
+
+    /// Load Images loads kept, of every owner (tests).
+    #[cfg(test)]
+    pub(crate) fn kept_loads_for_tests(&self) -> usize {
+        self.inner().kept_loads.len()
     }
 
     fn db(&self) -> &Db {
@@ -2278,12 +2875,17 @@ impl Scope {
         self.account(id).await?;
         let gate = self.engine.gate(id)?;
         let removing = gate.gate.removing.subscribe();
+        let yielding = (kind == Access::Background).then(|| gate.gate.lock_waiters.subscribe());
+        // Counted while it waits for the lock (also when the wait is cancelled):
+        // a background sync holding the lock gives way meanwhile.
+        let _waiting = matches!(kind, Access::SyncWait | Access::SyncWaitFor(_))
+            .then(|| LockWaiter::new(gate.gate.clone()));
         let life = gate.gate.life.clone();
         let sync = gate.gate.sync.clone();
         let acquire = async move {
             let life = life.read_owned().await;
             let sync = match kind {
-                Access::Sync => Some(sync.try_lock_owned().map_err(|_| {
+                Access::Sync | Access::Background => Some(sync.try_lock_owned().map_err(|_| {
                     Error::Busy("a sync of this account is already running".into())
                 })?),
                 Access::SyncWait => Some(sync.lock_owned().await),
@@ -2302,15 +2904,18 @@ impl Scope {
         };
         let (life, sync) = match kind {
             Access::Uninterruptible => acquire.await?,
-            Access::Shared | Access::Sync | Access::SyncWait | Access::SyncWaitFor(_) => {
-                cancel_on_removal(removing.clone(), id, acquire).await?
-            }
+            Access::Shared
+            | Access::Sync
+            | Access::Background
+            | Access::SyncWait
+            | Access::SyncWaitFor(_) => cancel_on_removal(removing.clone(), id, acquire).await?,
         };
         // Under the lock: the account may have been removed while this waited.
         let account = self.account(id).await?;
         Ok(AccountAccess {
             account,
             removing,
+            yielding,
             _sync: sync,
             _life: life,
             gate,
@@ -2341,7 +2946,460 @@ impl Scope {
             .await
             .map_err(Error::connect("IMAP"))?;
         session.hold(permit);
+        if let Some(activity) = self.activity_of(account.id) {
+            session.mark_changes_in(activity);
+        }
         Ok(session)
+    }
+
+    /// Where the account's own changes are marked ([`Gate::activity`]),
+    /// when its gate exists (it does under [`Self::access`]).
+    fn activity_of(&self, id: AccountId) -> Option<Arc<crate::watch::Activity>> {
+        self.inner()
+            .gates
+            .lock()
+            .ok()?
+            .get(&id)
+            .map(|gate| gate.activity.clone())
+    }
+
+    /// Opens a signed-in session with the filter service of `account`'s mail
+    /// host, holding one of the owner's connection permits. A missing service
+    /// and a refused sign-in are states, not errors ([`crate::filters`]).
+    async fn open_sieve(&self, account: &Account) -> Result<SieveOpen> {
+        let password = self
+            .secret_get(account.id, SecretKind::ImapPassword)
+            .await?
+            .ok_or(Error::MissingSecret(account.id.0))?;
+        let permit = self.inner().connections.acquire(&self.owner).await?;
+        let mut session = match self
+            .inner()
+            .sieve
+            .connect_for_account(&account.config)
+            .await
+        {
+            Ok(session) => session,
+            Err(e) if crate::filters::is_unavailable(&e) => {
+                tracing::debug!(error = %Error::sieve(e), "no usable filter service");
+                return Ok(SieveOpen::Unavailable);
+            }
+            Err(e) => return Err(Error::sieve(e)),
+        };
+        match session
+            .authenticate_plain(account.config.login_name(), &password)
+            .await
+        {
+            Ok(()) => Ok(SieveOpen::Ready(Box::new(session), permit)),
+            // A user name or password with a NUL cannot be sent in a PLAIN
+            // sign-in (nothing was sent): to the filter service it is a
+            // sign-in that cannot work, not a request to load again.
+            Err(
+                Error::AuthenticationFailed(_)
+                | Error::CredentialsRefused(_)
+                | Error::InvalidConfig { .. },
+            ) => Ok(SieveOpen::SignInRefused),
+            Err(e) => Err(Error::sieve(e)),
+        }
+    }
+
+    /// [`OwnerHandle::filters`].
+    pub(crate) async fn filters(&self, id: AccountId) -> Result<crate::filters::Filters> {
+        use crate::filters::{Filters, FiltersState};
+        let access = self.access(id, Access::Shared).await?;
+        let account = &access.account;
+        let (server, custom_server) = account.config.filter_server();
+        let work = async {
+            Ok::<_, Error>(match self.open_sieve(account).await? {
+                SieveOpen::Unavailable => FiltersState::Unavailable,
+                SieveOpen::SignInRefused => FiltersState::SignInRefused,
+                SieveOpen::Ready(mut session, _permit) => {
+                    let set = crate::filters::read(&mut session)
+                        .await
+                        .map_err(Error::sieve)?;
+                    session.logout().await;
+                    FiltersState::Ready(set)
+                }
+            })
+        };
+        let state = tokio::time::timeout(self.inner().filters_time, work)
+            .await
+            .map_err(|_| Error::sieve(Error::Timeout("reading the filters")))??;
+        Ok(Filters {
+            host: server.host,
+            port: server.port,
+            custom_server,
+            state,
+        })
+    }
+
+    /// [`OwnerHandle::save_filters`].
+    pub(crate) async fn save_filters(
+        &self,
+        id: AccountId,
+        request: crate::filters::FiltersSave,
+    ) -> Result<crate::filters::SaveOutcome> {
+        use crate::filters::SaveOutcome;
+        let access = self.access(id, Access::Shared).await?;
+        if request.version.is_empty()
+            || request.version.chars().count() > crate::filters::MAX_VERSION_CHARS
+        {
+            return Err(Error::invalid_config(
+                "filters.version",
+                "not a version WeMailIt gave",
+            ));
+        }
+        if request.rules.len() > crate::sieve::MAX_RULES {
+            return Err(Error::TooMany(format!(
+                "More than {} filter rules",
+                crate::sieve::MAX_RULES
+            )));
+        }
+        if let Some(invalid) = crate::filters::check(&request)? {
+            return Ok(invalid);
+        }
+        let _claim = FilterSaveClaim::take(&self.engine.inner, id)?;
+        let account = &access.account;
+        let work = async {
+            Ok::<_, Error>(match self.open_sieve(account).await? {
+                SieveOpen::Unavailable => SaveOutcome::Unavailable,
+                SieveOpen::SignInRefused => SaveOutcome::SignInRefused,
+                SieveOpen::Ready(mut session, _permit) => {
+                    let outcome = crate::filters::save(&mut session, &request)
+                        .await
+                        .map_err(Error::sieve)?;
+                    session.logout().await;
+                    outcome
+                }
+            })
+        };
+        tokio::time::timeout(self.inner().filters_time, work)
+            .await
+            .map_err(|_| Error::sieve(Error::Timeout("saving the filters")))?
+    }
+
+    /// [`OwnerHandle::apply_filter_rule`].
+    #[allow(clippy::too_many_lines)] // the steps of one application, in order
+    pub(crate) async fn apply_filter_rule(
+        &self,
+        account: AccountId,
+        rule: crate::sieve::Rule,
+        mode: crate::filter_apply::ApplyMode,
+    ) -> Result<crate::filter_apply::RuleApplication> {
+        use crate::filter_apply::{
+            plan, scan, unchecked_header, ApplyMode, ApplyOutcome, Matcher, MoveWhere,
+            RuleApplication, Scan, SCAN_LIMIT,
+        };
+        use crate::model::ActionOutcome;
+        // Ownership first: another owner's account is not found.
+        let folders = self.list_folders(account).await?;
+        crate::sieve::validate_rules(std::slice::from_ref(&rule))
+            .map_err(|_| Error::invalid_config("filters.rule", "not a rule WeMailIt can save"))?;
+        let inbox = folders
+            .iter()
+            .find(|f| f.role == Some(FolderRole::Inbox))
+            .ok_or_else(|| Error::invalid_config("folder", "the account has no Inbox yet"))?;
+        let max = self.inner().limits.max_action_messages;
+        let cap = u32::try_from(max).unwrap_or(u32::MAX);
+        let plan = plan(&rule);
+        let mut result = RuleApplication {
+            folder: inbox.id,
+            folder_name: inbox.name.clone(),
+            outcome: ApplyOutcome::Counted,
+            total: 0,
+            scanned: 0,
+            matched: 0,
+            changed: 0,
+            failed: 0,
+            remaining: 0,
+            partly_changed: 0,
+            cap,
+            not_applied: plan.not_applied.clone(),
+        };
+        if let Some(header) = unchecked_header(&rule) {
+            result.outcome = ApplyOutcome::CannotCheck {
+                header: header.to_owned(),
+            };
+            return Ok(result);
+        }
+        if plan.is_empty() {
+            result.outcome = ApplyOutcome::NothingToApply;
+            return Ok(result);
+        }
+        // The target is resolved before anything is looked at or changed: a
+        // folder the account lacks, Trash included, is Folder Missing.
+        // Folder names in rules are decoded names (`Folder::name`).
+        let found = match &plan.target {
+            None => Ok(None),
+            Some(MoveWhere::Trash) => folders
+                .iter()
+                .find(|f| f.role == Some(FolderRole::Trash) && f.selectable)
+                .map(Some)
+                .ok_or_else(|| {
+                    rule.actions
+                        .iter()
+                        .rev()
+                        .find_map(|a| match a {
+                            crate::sieve::Action::MoveToTrash { folder } => Some(folder.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_else(|| "Trash".to_owned())
+                }),
+            Some(MoveWhere::Folder(name)) => folders
+                .iter()
+                .find(|f| f.name == *name && f.selectable)
+                .map(Some)
+                .ok_or_else(|| name.clone()),
+        };
+        let target = match found {
+            // Moving Inbox's mail to Inbox: nothing to move.
+            Ok(Some(f)) if f.id == inbox.id => None,
+            Ok(f) => f.map(|f| f.id),
+            Err(folder) => {
+                result.outcome = ApplyOutcome::FolderMissing { folder };
+                return Ok(result);
+            }
+        };
+        // One run per owner and a few in the engine, counting too.
+        let _claim = FilterApplyClaim::take(&self.engine.inner, &self.owner)?;
+        let deadline = std::time::Instant::now() + self.inner().limits.apply_scan_time;
+        let owner = self.owner.clone();
+        let folder = inbox.id;
+        let (total, candidates) = self
+            .db()
+            .read(move |s| s.apply_candidates(&owner, folder, SCAN_LIMIT))
+            .await?;
+        // The check itself is CPU work: off the async workers, under the
+        // deadline.
+        let matcher = Matcher::new(&rule);
+        let (candidates, found) = blocking(move || {
+            let found = scan(&matcher, &candidates, deadline);
+            Ok((candidates, found))
+        })
+        .await?;
+        let matching: Vec<&crate::filter_apply::Candidate> = match found {
+            Scan::Done(indexes) => indexes.into_iter().map(|i| &candidates[i]).collect(),
+            Scan::TimedOut(checked) => {
+                tracing::warn!(
+                    owner = %self.owner,
+                    account = %account,
+                    checked,
+                    "checking mail already here took too long; nothing changed"
+                );
+                return Err(Error::Busy(
+                    "Checking the mail already here took too long; nothing was changed".into(),
+                ));
+            }
+        };
+        result.total = total;
+        result.scanned = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
+        result.matched = u32::try_from(matching.len()).unwrap_or(u32::MAX);
+        if mode == ApplyMode::Count {
+            return Ok(result);
+        }
+        // Only messages the flags would change, when nothing is moved.
+        let mut chosen: Vec<MessageId> = matching
+            .iter()
+            .filter(|m| {
+                target.is_some()
+                    || (plan.flags.seen == Some(true) && !m.seen)
+                    || (plan.flags.flagged == Some(true) && !m.flagged)
+            })
+            .map(|m| m.id)
+            .collect();
+        drop(matching);
+        drop(candidates);
+        let over = chosen.len().saturating_sub(max);
+        chosen.truncate(max);
+        result.remaining = u32::try_from(over).unwrap_or(u32::MAX);
+        result.outcome = ApplyOutcome::Applied;
+        if chosen.is_empty() {
+            return Ok(result);
+        }
+        let flags_wanted = plan.flags.seen.is_some() || plan.flags.flagged.is_some();
+        // The move first: it fails only when nothing changed on the server, so
+        // an error here is a plain error with nothing changed. Then the flags,
+        // on the moved copies (or in Inbox when nothing moves); a failure there
+        // is reported in the counts (`partly_changed`), never as an error
+        // after something changed.
+        let mut moved: HashMap<MessageId, (ActionOutcome, Option<MessageId>)> = HashMap::new();
+        if let Some(to) = target {
+            let selection = ActionSelection {
+                folder,
+                messages: chosen.clone(),
+                conversations: Vec::new(),
+            };
+            let report = Box::pin(self.move_messages(selection, MoveTarget::Folder(to))).await?;
+            for r in report.results {
+                moved.insert(r.message, (r.outcome, r.moved_to));
+            }
+        }
+        // The messages the flags go on, as (the chosen message, where it is now).
+        let flag_on: Vec<(MessageId, MessageId)> = match target {
+            None => chosen.iter().map(|id| (*id, *id)).collect(),
+            Some(_) => chosen
+                .iter()
+                .filter_map(|id| match moved.get(id) {
+                    Some((ActionOutcome::Done, Some(copy))) => Some((*id, *copy)),
+                    _ => None,
+                })
+                .collect(),
+        };
+        let mut marked: HashSet<MessageId> = HashSet::new();
+        let mut gone: HashSet<MessageId> = HashSet::new();
+        if flags_wanted && !flag_on.is_empty() {
+            let selection = ActionSelection {
+                folder: target.unwrap_or(folder),
+                messages: flag_on.iter().map(|(_, now)| *now).collect(),
+                conversations: Vec::new(),
+            };
+            match Box::pin(self.set_flags(selection, plan.flags)).await {
+                Ok(report) => {
+                    for r in report.results {
+                        match r.outcome {
+                            ActionOutcome::Done => {
+                                marked.insert(r.message);
+                            }
+                            ActionOutcome::Gone => {
+                                gone.insert(r.message);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(err) => {
+                    // Refused or cut off part-way: what the store now says
+                    // (the flags the server reported are kept there).
+                    tracing::warn!(
+                        owner = %self.owner,
+                        account = %account,
+                        code = self.client_error(&err).code.as_str(),
+                        "setting flags while applying a filter rule failed"
+                    );
+                    let owner = self.owner.clone();
+                    let ids: Vec<MessageId> = flag_on.iter().map(|(_, now)| *now).collect();
+                    let wanted = plan.flags;
+                    marked = self
+                        .db()
+                        .read(move |s| {
+                            let mut done = HashSet::new();
+                            for id in ids {
+                                if let Some(m) = s.message(&owner, id)? {
+                                    let seen = wanted.seen.is_none_or(|v| m.flags.seen == v);
+                                    let flagged =
+                                        wanted.flagged.is_none_or(|v| m.flags.flagged == v);
+                                    if seen && flagged {
+                                        done.insert(id);
+                                    }
+                                }
+                            }
+                            Ok(done)
+                        })
+                        .await?;
+                }
+            }
+        }
+        for id in &chosen {
+            let now = match target {
+                None => Some(*id),
+                Some(_) => match moved.get(id) {
+                    // Moved or deleted elsewhere meanwhile: nothing to do.
+                    Some((ActionOutcome::Gone, _)) => continue,
+                    Some((ActionOutcome::Done, copy)) => *copy,
+                    _ => {
+                        result.failed += 1;
+                        continue;
+                    }
+                },
+            };
+            if !flags_wanted {
+                result.changed += 1;
+                continue;
+            }
+            match now {
+                Some(now) if marked.contains(&now) => result.changed += 1,
+                Some(now) if gone.contains(&now) && target.is_none() => {}
+                _ if target.is_some() => {
+                    // Moved, but its flags are not (known to be) set.
+                    result.partly_changed += 1;
+                    result.failed += 1;
+                }
+                _ => result.failed += 1,
+            }
+        }
+        tracing::info!(
+            owner = %self.owner,
+            account = %account,
+            matched = result.matched,
+            changed = result.changed,
+            failed = result.failed,
+            partly = result.partly_changed,
+            "filter rule applied to mail already here"
+        );
+        Ok(result)
+    }
+
+    /// [`OwnerHandle::set_filter_server`].
+    pub(crate) async fn set_filter_server(
+        &self,
+        account: AccountId,
+        server: Option<crate::config::FilterServer>,
+    ) -> Result<Account> {
+        let access = self.access(account, Access::Shared).await?;
+        let mut config = access.account.config.clone();
+        config.filters = server
+            .map(|s| crate::config::FilterServer::new(s.host.trim(), s.port))
+            .filter(|s| !s.is_default_for(&config.imap.host));
+        config.validate()?;
+        // Checked now, before anything is stored: the port rule of the
+        // connect policy, as for a mail server the person enters. The
+        // addresses are vetted on every connection.
+        self.inner()
+            .sieve
+            .check_account(&config)
+            .map_err(|err| match err {
+                Error::PolicyDenied(_) => Error::invalid_config(
+                    "filters.port",
+                    "the connection rules here do not allow this mail server port",
+                ),
+                other => other,
+            })?;
+        let owner = self.owner.clone();
+        let checked_host = config.imap.host.clone();
+        let filters = config.filters.clone();
+        // Only the filter server changes, on the account as stored now (read
+        // under the store's writer in the same call): a server change saved
+        // meanwhile is not undone. If the IMAP host changed meanwhile, the
+        // setting was checked against the old one: refused, nothing stored.
+        let saved = access
+            .interruptible(self.db().call(move |s| {
+                let Some(current) = s.account(&owner, account)? else {
+                    return Ok(None);
+                };
+                if !same_host(&current.config.imap.host, &checked_host) {
+                    return Err(Error::Busy(
+                        "The account's mail server was changed meanwhile; try again".into(),
+                    ));
+                }
+                let mut stored = current.config;
+                stored.filters = filters;
+                Ok(s.update_account_servers(&owner, account, &stored, None)?
+                    .then_some(stored))
+            }))
+            .await?;
+        drop(access);
+        let Some(config) = saved else {
+            return Err(account_not_found(account));
+        };
+        tracing::info!(
+            owner = %self.owner,
+            account = %account,
+            custom = config.filters.is_some(),
+            "filter server setting changed"
+        );
+        Ok(Account {
+            id: account,
+            config,
+        })
     }
 
     /// Takes one credential check of this owner, or fails as busy.
@@ -2475,9 +3533,16 @@ impl Scope {
             return Err(Error::invalid_config("password", "must not be empty"));
         }
         let access = self.access(account, Access::Shared).await?;
-        access
+        let result = access
             .interruptible(self.secret_set(account, SecretKind::ImapPassword, password))
-            .await
+            .await;
+        // A watcher signed in with the old password starts again.
+        access
+            .gate
+            .gate
+            .settings
+            .send_modify(|n| *n = n.wrapping_add(1));
+        result
     }
 
     pub(crate) async fn set_smtp_password(
@@ -2501,7 +3566,7 @@ impl Scope {
 
     pub(crate) async fn remove_password(&self, account: AccountId, kind: SecretKind) -> Result<()> {
         let access = self.access(account, Access::Shared).await?;
-        access
+        let result = access
             .interruptible(async {
                 self.secret_delete(account, kind).await?;
                 // The store checks its own deletes; read back once more so a store
@@ -2519,7 +3584,17 @@ impl Scope {
                 );
                 Ok(())
             })
-            .await
+            .await;
+        if kind == SecretKind::ImapPassword {
+            // A watcher signed in with it ends; after the delete, so one that
+            // starts again finds no password.
+            access
+                .gate
+                .gate
+                .settings
+                .send_modify(|n| *n = n.wrapping_add(1));
+        }
+        result
     }
 
     pub(crate) async fn record_sync_outcome(
@@ -2680,27 +3755,64 @@ impl Scope {
             Err(failure) => return Ok(ServerUpdate::CheckFailed(failure)),
         };
 
+        // A new mail host ends the account's calendar and contacts (DAV)
+        // discovery or sync, and none starts until the change is saved: it
+        // talks to the old host, and its data is dropped with the change.
+        // Waited for at most `limit`, like the sync below.
+        let _dav = if same_host(&current.config.imap.host, &config.imap.host) {
+            None
+        } else {
+            Some(dav::DavClaim::take_over(&self.engine.inner, account, limit).await?)
+        };
         // Saved with no sync running: a sync of the old server must not store
         // its mail under the new one. A running sync is waited for at most
         // `limit` (the check's time limit, not the sync timeout): the host may
         // hold its own locks for this call, and a sync can run for minutes.
         let access = self.access(account, Access::SyncWaitFor(limit)).await?;
-        let before = &access.account.config;
-        let mail_removed = !same_host(&before.imap.host, &config.imap.host);
         let owner = self.owner.clone();
-        let stored = config.clone();
-        let fresh = mail_removed.then_some(folders);
+        let (imap, smtp) = (config.imap, config.smtp);
+        // Written from the account as stored now, read under the store's
+        // writer in the same call: a change made meanwhile (a filter server
+        // set while the servers were checked) is kept, never undone by this
+        // older copy. Only the IMAP and SMTP servers change, and with a new
+        // IMAP host the filter server goes back to the default (the new IMAP
+        // host): the saved password must not keep going to a custom filter
+        // host chosen for the old one.
         let saved = access
             .interruptible(self.db().call(move |s| {
-                s.update_account_servers(&owner, account, &stored, fresh.as_deref())
+                let Some(current) = s.account(&owner, account)? else {
+                    return Ok(None);
+                };
+                let mut stored = current.config;
+                let mail_removed = !same_host(&stored.imap.host, &imap.host);
+                stored.imap = imap;
+                stored.smtp = smtp;
+                if mail_removed {
+                    stored.filters = None;
+                }
+                stored.validate()?;
+                let fresh = mail_removed.then_some(folders);
+                Ok(
+                    s.update_account_servers(&owner, account, &stored, fresh.as_deref())?
+                        .then_some((stored, mail_removed)),
+                )
             }))
             .await?;
+        // A watcher of the old servers ends and waits for a sync of the new
+        // ones to tell whether they offer IDLE.
+        self.forget_idle(account);
+        access
+            .gate
+            .gate
+            .settings
+            .send_modify(|n| *n = n.wrapping_add(1));
         drop(access);
-        if !saved {
+        let Some((config, mail_removed)) = saved else {
             return Err(account_not_found(account));
-        }
+        };
         if mail_removed {
             self.inner().html_cache.forget_owner(&self.owner);
+            self.inner().kept_loads.forget_owner(&self.owner);
         }
         tracing::info!(
             owner = %self.owner,
@@ -2755,6 +3867,10 @@ impl Scope {
             return Err(account_not_found(id));
         }
         self.inner().html_cache.forget_owner(&self.owner);
+        self.inner().kept_loads.forget_owner(&self.owner);
+        self.forget_contacts_run(id);
+        self.forget_calendar_run(id);
+        self.forget_idle(id);
         tracing::info!(owner = %self.owner, account = %id, "account removed");
         Ok(())
     }
@@ -2796,7 +3912,88 @@ impl Scope {
                     .time_limited(Box::pin(self.sync_account_locked(&access.account))),
             )
             .await;
-        // Messages may have gone: drop the remembered display outcomes.
+        self.after_account_sync(account_id, &result);
+        result
+    }
+
+    /// [`Self::sync_account`] for a background sync: the same work under the
+    /// same locks and limits, ended as busy as soon as a mail action or a
+    /// Sent-folder save of the account waits for it. What was synced until
+    /// then is kept, as when a sync reaches its time limit.
+    pub(crate) async fn sync_account_in_background(
+        &self,
+        account_id: AccountId,
+    ) -> Result<AccountSyncReport> {
+        let access = self.access(account_id, Access::Background).await?;
+        let mut yielding = access
+            .yielding
+            .clone()
+            .ok_or_else(|| Error::Internal("a background sync without its signal".into()))?;
+        let work = access.interruptible(
+            self.engine
+                .time_limited(Box::pin(self.sync_account_locked(&access.account))),
+        );
+        // Read with the lock held: work already waiting for it ends this at
+        // once; work that came and went before does not.
+        tokio::select! {
+            result = work => {
+                self.after_account_sync(account_id, &result);
+                result
+            }
+            // The gate (and so the sender) lives as long as `access`. Giving way
+            // is not a failure of the sync: the display outcomes are kept.
+            _ = yielding.wait_for(|waiting| *waiting > 0) => {
+                // What it synced until then is kept.
+                self.note_change(account_id);
+                Err(Error::Busy(
+                    "the background sync gave way to other work on the account".into(),
+                ))
+            }
+        }
+    }
+
+    /// How often the remembered display outcomes were dropped (tests).
+    #[cfg(test)]
+    pub(crate) fn html_flushes(&self) -> u64 {
+        self.inner().html_cache.epoch()
+    }
+
+    /// Notes that a sync of `account` may have changed stored mail
+    /// ([`OwnerHandle::change_marker`]).
+    fn note_change(&self, account: AccountId) {
+        let mut map = self
+            .inner()
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let n = map.entry(account).or_insert(0);
+        *n = n.wrapping_add(1);
+    }
+
+    /// The sum of the change counts of `accounts`, from the engine's base.
+    pub(crate) fn change_marker_of(&self, accounts: &[AccountId]) -> u64 {
+        let map = self
+            .inner()
+            .changes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        accounts.iter().fold(self.inner().changes_base, |sum, a| {
+            sum.wrapping_add(map.get(a).copied().unwrap_or(0))
+        })
+    }
+
+    /// After an account sync: messages may have gone, so the remembered display
+    /// outcomes are dropped; one that changed stored mail (or failed part-way,
+    /// keeping what it synced) moves the account's change marker on.
+    fn after_account_sync(&self, account: AccountId, result: &Result<AccountSyncReport>) {
+        if result.as_ref().map_or(true, |r| {
+            r.removed_folders > 0
+                || r.folders.iter().any(|f| {
+                    f.new_messages > 0 || f.flag_updates > 0 || f.removed > 0 || f.uidvalidity_reset
+                })
+        }) {
+            self.note_change(account);
+        }
         if result.as_ref().map_or(true, |r| {
             r.removed_folders > 0
                 || !r.failed.is_empty()
@@ -2805,8 +4002,8 @@ impl Scope {
                     .any(|f| f.removed > 0 || f.uidvalidity_reset)
         }) {
             self.inner().html_cache.forget_owner(&self.owner);
+            self.inner().kept_loads.forget_owner(&self.owner);
         }
-        result
     }
 
     async fn folder_path(&self, folder: FolderId) -> Result<String> {
@@ -2822,6 +4019,7 @@ impl Scope {
         let limits = &self.inner().limits;
         let budget = SyncBudget::new(limits.sync_budget);
         let mut session = self.login(account).await?;
+        self.note_idle(account_id, session.has("IDLE"));
         session.enable_qresync().await?;
         let remote = session.list().await?;
         check_folder_list(&remote)?;
@@ -2835,6 +4033,10 @@ impl Scope {
             .read(move |s| s.folders(&owner, account_id))
             .await?;
 
+        // Draft removals still to be done (after a send or a save whose
+        // removal failed), each checked again, before the folders are read:
+        // the sync then shows the result.
+        self.retire_pending(&mut session, account_id).await;
         let mut report = AccountSyncReport {
             account_id,
             folders: Vec::new(),
@@ -2926,12 +4128,18 @@ impl Scope {
         let result = access
             .interruptible(self.engine.time_limited(Box::pin(work)))
             .await;
+        if result.as_ref().map_or(true, |r| {
+            r.new_messages > 0 || r.flag_updates > 0 || r.removed > 0 || r.uidvalidity_reset
+        }) {
+            self.note_change(info.account_id);
+        }
         // Messages may have gone: drop the remembered display outcomes.
         if result
             .as_ref()
             .map_or(true, |r| r.removed > 0 || r.uidvalidity_reset)
         {
             self.inner().html_cache.forget_owner(&self.owner);
+            self.inner().kept_loads.forget_owner(&self.owner);
         }
         result
     }
@@ -2943,19 +4151,23 @@ impl Scope {
         folder: FolderId,
         paging: Paging,
     ) -> Result<ConversationPage> {
+        let owner = self.owner.clone();
+        let info = self
+            .db()
+            .read(move |s| s.folder(&owner, folder))
+            .await?
+            .ok_or_else(|| folder_not_found(folder))?;
         if self.imap_only.is_some() {
-            let owner = self.owner.clone();
-            let info = self
-                .db()
-                .read(move |s| s.folder(&owner, folder))
-                .await?
-                .ok_or_else(|| folder_not_found(folder))?;
             self.check_visible(info.account_id, folder_not_found(folder))
                 .await?;
         }
+        let drafts = self
+            .find_drafts_folder(info.account_id)
+            .await?
+            .is_some_and(|d| d.folder.id == folder);
         let owner = self.owner.clone();
         self.db()
-            .read(move |s| s.conversations_in_folder(&owner, folder, paging))
+            .read(move |s| s.conversations_listing(&owner, folder, paging, drafts))
             .await?
             .ok_or_else(|| folder_not_found(folder))
     }
@@ -3099,6 +4311,185 @@ impl Scope {
         })
     }
 
+    /// Whether `folder` (of this owner) is the account's Junk folder.
+    async fn is_junk(&self, folder: FolderId) -> Result<bool> {
+        let owner = self.owner.clone();
+        let folder = self.db().read(move |s| s.folder(&owner, folder)).await?;
+        Ok(folder.is_some_and(|f| f.role == Some(FolderRole::Junk)))
+    }
+
+    pub(crate) async fn load_remote_images(
+        &self,
+        id: MessageId,
+    ) -> Result<crate::remote_images::RemoteImagesReport> {
+        use crate::remote_images::{report, Kept, LOAD_SLOT_WAIT};
+        // The single owner-scoped lookup (also within a restricted scope).
+        let summary = self.message(id).await?;
+        if self.is_junk(summary.folder_id).await? {
+            return Err(Error::Refused("Images are never loaded in Junk.".into()));
+        }
+        let inner = self.inner();
+        let _claim = inner.load_claims.claim(&self.owner).ok_or_else(|| {
+            Error::Busy("the images of another message of yours are being loaded".into())
+        })?;
+        // An account removed meanwhile: this load keeps nothing.
+        let epoch = inner.kept_loads.epoch();
+        // No HTML, or HTML that is not shown: nothing to load. The message is
+        // downloaded and sanitised before one of the engine's load slots is
+        // taken, so a slow mail server never holds one.
+        let Remembered::Outcome(HtmlOutcome::Shown(blocked)) = self.html_outcome(id, true).await?
+        else {
+            return Ok(crate::remote_images::RemoteImagesReport::default());
+        };
+        if blocked.remote_images_blocked == 0 {
+            return Ok(report(&blocked, &HashMap::new(), None, false));
+        }
+        let _slot = tokio::time::timeout(LOAD_SLOT_WAIT, inner.load_slots.clone().acquire_owned())
+            .await
+            .map_err(|_| Error::Busy("many messages' images are being loaded".into()))?
+            .map_err(|_| Error::Internal("image limiter closed".into()))?;
+        let kept = inner.kept_loads.take(&self.owner, id);
+        let (mut pictures, mut asked, at, earlier) = kept.map_or_else(
+            || (HashMap::new(), false, None, None),
+            |k| (k.pictures, k.asked, Some(k.at), k.document),
+        );
+        let (mut failures, fetched_asked) = self.fetch_missing(&blocked, &mut pictures).await;
+        asked |= fetched_asked;
+        // Not fetched at all (a task that ended without a result).
+        for source in &blocked.remote_sources {
+            if !pictures.contains_key(&source.address) {
+                failures
+                    .entry(source.address.clone())
+                    .or_insert(crate::remote_images::PictureFailure::Unreachable);
+            }
+        }
+        let remote: Vec<(String, Vec<u8>)> = blocked
+            .remote_sources
+            .iter()
+            .filter_map(|s| {
+                pictures
+                    .get(&s.address)
+                    .map(|p| (s.address.clone(), p.as_ref().clone()))
+            })
+            .collect();
+        let document = match self.document_with_pictures(id, remote).await {
+            Ok(document) => document,
+            Err(e) => {
+                // The pictures fetched (now and before) and whether a site was
+                // asked are kept, with the document shown so far: Try Again
+                // then fetches only what is still missing.
+                inner.kept_loads.put(
+                    Kept {
+                        owner: self.owner.clone(),
+                        message: id,
+                        at: at.unwrap_or_else(std::time::Instant::now),
+                        pictures,
+                        asked,
+                        document: earlier,
+                    },
+                    epoch,
+                );
+                return Err(e);
+            }
+        };
+        let outcome = report(&blocked, &failures, document.as_deref(), asked);
+        inner.kept_loads.put(
+            Kept {
+                owner: self.owner.clone(),
+                message: id,
+                at: std::time::Instant::now(),
+                pictures,
+                asked,
+                document,
+            },
+            epoch,
+        );
+        Ok(outcome)
+    }
+
+    /// Fetches the pictures `blocked` lists that are not in `pictures` yet
+    /// (Try Again: only those), within the owner's requests left this minute,
+    /// and adds them to `pictures`. Returns why the others failed, by address,
+    /// and whether any site was asked.
+    async fn fetch_missing(
+        &self,
+        blocked: &crate::html::SafeHtml,
+        pictures: &mut HashMap<String, Arc<Vec<u8>>>,
+    ) -> (HashMap<String, crate::remote_images::PictureFailure>, bool) {
+        let inner = self.inner();
+        // Only the addresses the sanitiser listed from the stored message.
+        let missing: Vec<String> = blocked
+            .remote_sources
+            .iter()
+            .filter(|s| !pictures.contains_key(&s.address))
+            .map(|s| s.address.clone())
+            .collect();
+        let limits = &inner.limits;
+        let kept_bytes: usize = pictures.values().map(|p| p.len()).sum();
+        // One load per owner runs at a time, so nothing else spends the
+        // owner's requests meanwhile.
+        let allowed = inner.picture_budget.left(&self.owner);
+        let fetched = inner
+            .pictures
+            .fetch_all(
+                missing,
+                limits.max_html_image_size,
+                limits.max_html_images_total.saturating_sub(kept_bytes),
+                allowed,
+            )
+            .await;
+        // Spent at once, whatever happens next.
+        inner.picture_budget.spend(&self.owner, fetched.requests);
+        let mut failures = HashMap::new();
+        for (address, result) in fetched.results {
+            match result {
+                Ok(bytes) => {
+                    pictures.insert(address, Arc::new(bytes));
+                }
+                Err(failure) => {
+                    failures.insert(address, failure);
+                }
+            }
+        }
+        (failures, fetched.asked)
+    }
+
+    /// Message `id` sanitised again with the fetched pictures `remote`
+    /// (`None` when there are none, or it is not shown).
+    async fn document_with_pictures(
+        &self,
+        id: MessageId,
+        remote: Vec<(String, Vec<u8>)>,
+    ) -> Result<Option<Arc<crate::html::SafeHtml>>> {
+        if remote.is_empty() {
+            return Ok(None);
+        }
+        let raw = match self.load_message(id).await? {
+            Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
+        };
+        Ok(
+            match self.sanitise_now(raw, remote, Box::new(|_| {})).await? {
+                HtmlOutcome::Shown(safe) => Some(Arc::new(safe)),
+                HtmlOutcome::NoHtml | HtmlOutcome::NotShown(_) => None,
+            },
+        )
+    }
+
+    pub(crate) async fn render_html_with_images(&self, id: MessageId) -> Result<MessageHtml> {
+        // The single owner-scoped lookup (also within a restricted scope).
+        let summary = self.message(id).await?;
+        // Never in Junk, also for pictures loaded before it was moved there.
+        if !self.is_junk(summary.folder_id).await? {
+            if let Some(safe) = self.inner().kept_loads.document(&self.owner, id) {
+                return Ok(MessageHtml {
+                    message_id: id,
+                    outcome: HtmlOutcome::Shown(safe.as_ref().clone()),
+                });
+            }
+        }
+        self.render_html(id).await
+    }
+
     pub(crate) async fn html_status(&self, id: MessageId) -> Result<HtmlStatus> {
         Ok(match self.html_outcome(id, false).await? {
             Remembered::Outcome(HtmlOutcome::NoHtml) => HtmlStatus::NoHtml,
@@ -3139,6 +4530,32 @@ impl Scope {
                 return Ok(found);
             }
         }
+        let remember = remember_html_outcome(
+            inner.html_cache.clone(),
+            inner.html_starts.clone(),
+            self.owner.clone(),
+            id,
+            version,
+            epoch,
+        );
+        let outcome = self
+            .sanitise_now(raw, Vec::new(), Box::new(remember))
+            .await?;
+        Ok(Remembered::Outcome(outcome))
+    }
+
+    /// Sanitises the complete message `raw` now, with the pictures fetched
+    /// for its remote images (`remote`, see [`crate::html::sanitize_with`];
+    /// empty: blocked), within the owner's and the engine's display limits.
+    /// `done` sees the outcome when the work has really ended, also when this
+    /// call stopped waiting for it.
+    pub(crate) async fn sanitise_now(
+        &self,
+        raw: Vec<u8>,
+        remote: Vec<(String, Vec<u8>)>,
+        done: Box<dyn FnOnce(&HtmlOutcome) + Send + 'static>,
+    ) -> Result<HtmlOutcome> {
+        let inner = self.inner();
         let busy = |what: &str| Error::Busy(what.into());
         let running = HtmlRunning::claim(
             &inner.html_running,
@@ -3166,14 +4583,7 @@ impl Scope {
         .map_err(|_| Error::Internal("display limiter closed".into()))?;
         let limits = inner.limits.html_limits();
         let budget = inner.limits.html_time_budget;
-        let remember = remember_html_outcome(
-            inner.html_cache.clone(),
-            inner.html_starts.clone(),
-            self.owner.clone(),
-            id,
-            version,
-            epoch,
-        );
+        let remember = done;
         // The work keeps its slots until it has really ended (with a worker
         // process: until the worker has been reaped), and remembers its
         // outcome itself, also when this call stops waiting for it.
@@ -3182,7 +4592,8 @@ impl Scope {
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     let _running = running;
-                    let outcome = sanitized_html(&raw, limits, std::time::Instant::now() + budget)?;
+                    let outcome =
+                        sanitized_html(&raw, remote, limits, std::time::Instant::now() + budget)?;
                     remember(&outcome);
                     Ok::<_, Error>(outcome)
                 }),
@@ -3199,7 +4610,8 @@ impl Scope {
                             blocking(move || prepare_html(&raw, limits, deadline)).await?;
                         let outcome = match prepared {
                             HtmlPrepared::Done(outcome) => outcome,
-                            HtmlPrepared::Sanitise(input) => {
+                            HtmlPrepared::Sanitise(mut input) => {
+                                input.remote = remote;
                                 // Not started: not remembered, so the next
                                 // display tries again.
                                 match crate::html_worker::run(
@@ -3227,7 +4639,7 @@ impl Scope {
             Ok(Err(e)) => return Err(Error::Internal(format!("background task failed: {e}"))),
             Err(_) => HtmlOutcome::NotShown(HtmlProblem::TimedOut),
         };
-        Ok(Remembered::Outcome(outcome))
+        Ok(outcome)
     }
 
     /// The complete message: from the body cache, or downloaded (and cached)
@@ -3338,7 +4750,35 @@ impl Scope {
         let (tx, rx) = oneshot::channel();
         let scope = self.clone();
         tokio::spawn(async move {
-            let _ = tx.send(scope.send_detached(access, draft, key).await);
+            let _ = tx.send(scope.send_detached(access, draft, key, None).await);
+        });
+        rx.await
+            .map_err(|_| Error::Internal("the send task stopped".into()))?
+    }
+
+    /// Sends an answer to an invitation (iMIP, RFC 6047) that the engine
+    /// made itself ([`crate::calendar::itip`]): the same checks, limits and
+    /// path as [`Self::send_message`], with the calendar part beside the
+    /// text. Never with a client's draft.
+    pub(crate) async fn send_with_calendar(
+        &self,
+        account: AccountId,
+        draft: Draft,
+        calendar: CalendarPart,
+    ) -> Result<SendOutcome> {
+        check_draft(&draft, &self.inner().limits)?;
+        let access = self.access(account, Access::Uninterruptible).await?;
+        self.inner()
+            .smtp
+            .check_transport(&access.account.config.smtp)?;
+        let (tx, rx) = oneshot::channel();
+        let scope = self.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(
+                scope
+                    .send_detached(access, draft, None, Some(calendar))
+                    .await,
+            );
         });
         rx.await
             .map_err(|_| Error::Internal("the send task stopped".into()))?
@@ -3349,6 +4789,7 @@ impl Scope {
         access: AccountAccess,
         draft: Draft,
         key: Option<IdempotencyKey>,
+        calendar: Option<CalendarPart>,
     ) -> Result<SendOutcome> {
         let account_id = access.account.id;
         let claim = match &key {
@@ -3358,41 +4799,91 @@ impl Scope {
             },
             None => None,
         };
-        let result = Box::pin(self.submit(access, draft)).await;
+        // Recently Written To ([`crate::contacts`]): the recipients the
+        // server accepts, with the names they were written with.
+        let recipients: Vec<(String, Option<String>)> = draft
+            .to
+            .iter()
+            .chain(&draft.cc)
+            .chain(&draft.bcc)
+            .map(|a| {
+                let name = a
+                    .name
+                    .as_deref()
+                    .map(|n| crate::contacts::vcard::clean_line(n, 256))
+                    .filter(|n| !n.is_empty());
+                (a.address.clone(), name)
+            })
+            .collect();
+        let link = draft.link;
+        let saved_copy = draft.saved_copy;
+        let result = Box::pin(self.submit(access, draft, calendar)).await;
         if let Some(key) = &key {
             self.record_send(account_id, key, &result).await;
         }
         // A retry with the key now finds the recorded outcome.
         drop(claim);
         let (report, composed) = result?;
+        let accepted: Vec<(String, Option<String>)> = recipients
+            .into_iter()
+            .filter(|(address, _)| {
+                report
+                    .accepted
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(address))
+            })
+            .collect();
+        // Recorded in a task of its own (it waits for the store), so the
+        // send answers at once, like the Sent copy below.
+        if !accepted.is_empty() {
+            let scope = self.clone();
+            tokio::spawn(async move { scope.record_recent(account_id, accepted).await });
+        }
 
-        // The Sent copy waits for the sync lock: do it in the background, so the
-        // caller learns at once that the message went out.
+        // The Sent copy (and the mark on the original of a reply or forward)
+        // waits for the sync lock: do it in the background, so the caller learns
+        // at once that the message went out. The copy's outcome is recorded and
+        // handed on as soon as it is decided, while the mark goes on.
         let (tx, rx) = oneshot::channel();
+        let (draft_tx, draft_rx) = match saved_copy {
+            Some(_) => {
+                let (t, r) = oneshot::channel::<DraftRemoval>();
+                (Some(t), Some(r))
+            }
+            None => (None, None),
+        };
         let scope = self.clone();
         tokio::spawn(async move {
-            let copy = match Box::pin(scope.save_to_sent(account_id, &composed)).await {
-                Ok(copy) => copy,
-                Err(err) => {
-                    tracing::warn!(
-                        owner = %scope.owner,
-                        account = %account_id,
-                        error = %err,
-                        "saving to Sent failed"
-                    );
-                    SentCopy::Failed {
-                        error: scope.client_error(&err),
-                    }
+            let (copy_tx, copy_rx) = oneshot::channel::<SentCopy>();
+            let report = async {
+                let Ok(copy) = copy_rx.await else { return };
+                if let (Some(key), Some(stored)) = (key, StoredSentCopy::from_copy(&copy)) {
+                    scope.record_sent_copy(account_id, key, &stored).await;
                 }
+                let _ = tx.send(copy);
             };
-            if let (Some(key), Some(stored)) = (key, StoredSentCopy::from_copy(&copy)) {
-                scope.record_sent_copy(account_id, key, &stored).await;
-            }
-            let _ = tx.send(copy);
+            let save = Box::pin(scope.save_to_sent(
+                account_id,
+                &composed,
+                link,
+                saved_copy,
+                |copy| {
+                    let _ = copy_tx.send(copy);
+                },
+                |removal| {
+                    if let Some(t) = draft_tx {
+                        let _ = t.send(removal);
+                    }
+                },
+            ));
+            tokio::join!(save, report);
         });
         Ok(SendOutcome {
             report,
-            sent_copy: SentCopyHandle { rx },
+            sent_copy: SentCopyHandle {
+                rx,
+                draft: draft_rx,
+            },
             replayed: false,
         })
     }
@@ -3451,6 +4942,34 @@ impl Scope {
                 "an earlier send with this idempotency key may or may not have gone out".into(),
             )),
         }
+    }
+
+    /// Whether a send with `key` from `account` would answer from an earlier
+    /// send (its recorded report, `Busy` while it runs, or an unknown outcome)
+    /// rather than send: see [`OwnerHandle::send_key_recorded`].
+    pub(crate) async fn send_key_recorded(
+        &self,
+        account: AccountId,
+        key: IdempotencyKey,
+    ) -> Result<bool> {
+        let access = self.access(account, Access::Shared).await?;
+        let running = self
+            .inner()
+            .sends_in_flight
+            .lock()
+            .map_err(|_| Error::Internal("send key set poisoned".into()))?
+            .contains(&(account, key.as_str().to_owned()));
+        if running {
+            return Ok(true);
+        }
+        let retention =
+            i64::try_from(self.inner().limits.send_key_retention.as_secs()).unwrap_or(i64::MAX);
+        access
+            .interruptible(
+                self.db()
+                    .read(move |s| s.send_key_known(account, key.as_str(), retention)),
+            )
+            .await
     }
 
     /// Records a send's outcome under its key: sent (with the report), unknown, or
@@ -3523,16 +5042,63 @@ impl Scope {
 
     /// Composes and submits the message. Consumes the account access, which keeps
     /// the account from being removed until the SMTP session ends.
-    async fn submit(&self, access: AccountAccess, draft: Draft) -> Result<(SendReport, Composed)> {
+    async fn submit(
+        &self,
+        access: AccountAccess,
+        draft: Draft,
+        calendar: Option<CalendarPart>,
+    ) -> Result<(SendReport, Composed)> {
         let account = &access.account;
         let account_id = account.id;
         let threading = self.threading_for(account_id, draft.link).await?;
+        let mut draft = draft;
+        if let Some(copy) = draft.saved_copy {
+            // The saved draft must be this owner's, in a Drafts folder: any
+            // other id reads like a missing one, and nothing is sent.
+            let kept = std::mem::take(&mut draft.kept_attachments);
+            let room = self
+                .inner()
+                .limits
+                .max_draft_size
+                .saturating_sub(draft_size(&draft));
+            let draft_id = draft.saved_draft_id.take();
+            let files = self
+                .sent_draft_files(copy, draft_id.as_deref(), kept, room)
+                .await?;
+            let mut all = files;
+            all.append(&mut draft.attachments);
+            draft.attachments = all;
+            check_draft(&draft, &self.inner().limits)?;
+        }
+        if !draft.forward_attachments.is_empty() {
+            // `threading_for` found the original in this account; `check_draft`
+            // allowed forwarded attachments only with a forward.
+            let Some(DraftLink::Forward(original)) = draft.link else {
+                return Err(Error::Internal(
+                    "forwarded attachments without a forward".into(),
+                ));
+            };
+            let indices = std::mem::take(&mut draft.forward_attachments);
+            // What the draft leaves of the size limit, so the extraction stops
+            // as soon as the files do not fit.
+            let room = self
+                .inner()
+                .limits
+                .max_draft_size
+                .saturating_sub(draft_size(&draft));
+            let forwarded = self.forwarded_attachments(original, indices, room).await?;
+            draft.attachments.extend(forwarded);
+            // The real sizes, now that the content is here.
+            check_draft(&draft, &self.inner().limits)?;
+        }
         let identity = EmailAddress {
             name: Some(account.config.display_name.clone()),
             address: account.config.email.clone(),
         };
         let env = ComposeEnv::now()?;
-        let composed = blocking(move || compose(&draft, &identity, &threading, &env)).await?;
+        let composed =
+            blocking(move || compose_with(&draft, &identity, &threading, &env, calendar.as_ref()))
+                .await?;
         let password = match self
             .secret_get(account_id, SecretKind::SmtpPassword)
             .await?
@@ -3604,15 +5170,284 @@ impl Scope {
         })
     }
 
-    /// Appends the sent message to the Sent folder and refreshes that folder, under
-    /// the account's sync lock.
-    async fn save_to_sent(&self, account_id: AccountId, composed: &Composed) -> Result<SentCopy> {
-        let access = self.access(account_id, Access::SyncWait).await?;
-        access
-            .interruptible(self.engine.time_limited(Box::pin(
-                self.save_to_sent_locked(&access.account, composed),
-            )))
-            .await
+    /// The attachments of `original` at `indices`, from its stored (or freshly
+    /// downloaded, once) content, ready to send: each must be a forwardable
+    /// attachment within the attachment size limit, and together they must fit
+    /// into `room` bytes. The original is parsed once; decoding stops at the
+    /// first file that does not fit ([`crate::mime::forwarded_parts`]).
+    async fn forwarded_attachments(
+        &self,
+        original: MessageId,
+        indices: Vec<u32>,
+        room: usize,
+    ) -> Result<Vec<OutgoingAttachment>> {
+        let raw = match self.load_message(original).await {
+            Ok(Loaded::Cached(raw) | Loaded::Downloaded(raw, _)) => raw,
+            // Larger than the engine downloads: so are its files, together.
+            Err(Error::BodyTooLarge { limit, .. }) => {
+                return Err(Error::InvalidDraft {
+                    field: "draft",
+                    reason: format!(
+                        "the original is larger than WeMailIt downloads ({limit} bytes)"
+                    ),
+                })
+            }
+            Err(e) => return Err(e),
+        };
+        let each = self.inner().limits.max_attachment_size;
+        blocking(move || crate::mime::forwarded_parts(&raw, &indices, each, room)).await
+    }
+
+    /// Appends the sent message to the Sent folder and refreshes that folder,
+    /// under the account's sync lock and the sync time limit; hands the
+    /// outcome to `done` as soon as it is decided; then, still under the lock
+    /// but under a time limit of its own ([`EngineLimits::flag_action_timeout`]),
+    /// marks the original of a reply or forward (see [`Self::mark_original`]).
+    /// A mark that stalls, fails or is cut off by the account's removal is only
+    /// logged: it never changes the Sent copy's outcome.
+    async fn save_to_sent(
+        &self,
+        account_id: AccountId,
+        composed: &Composed,
+        link: Option<DraftLink>,
+        saved_copy: Option<MessageId>,
+        done: impl FnOnce(SentCopy),
+        draft_done: impl FnOnce(DraftRemoval) + Send,
+    ) {
+        let failed = |err: &Error| {
+            tracing::warn!(
+                owner = %self.owner,
+                account = %account_id,
+                error = %err,
+                "saving to Sent failed"
+            );
+            SentCopy::Failed {
+                error: self.client_error(err),
+            }
+        };
+        let access = match self.access(account_id, Access::SyncWait).await {
+            Ok(access) => access,
+            Err(err) => {
+                done(failed(&err));
+                return self.keep_sent_draft(saved_copy, draft_done).await;
+            }
+        };
+        let account = &access.account;
+        let saved = access
+            .interruptible(self.engine.time_limited(Box::pin(async {
+                let mut session = self.login(account).await?;
+                let copy = self.save_copy(&mut session, account.id, composed).await;
+                Ok((copy, session))
+            })))
+            .await;
+        let (copy, mut session) = match saved {
+            Ok((copy, session)) => (copy.unwrap_or_else(|err| failed(&err)), session),
+            Err(err) => {
+                drop(access);
+                done(failed(&err));
+                return self.keep_sent_draft(saved_copy, draft_done).await;
+            }
+        };
+        // The draft the message came from goes only now that the Sent copy
+        // is saved; without a Sent copy it stays.
+        let sent_saved = matches!(copy, SentCopy::Saved { .. });
+        let retire = saved_copy.filter(|_| sent_saved);
+        if link.is_none() && retire.is_none() {
+            // Nothing to mark: the lock is free again before the outcome is
+            // known, so a sync asked for right after it is not refused.
+            session.logout().await;
+            drop(access);
+            done(copy);
+            return self.keep_sent_draft(saved_copy, draft_done).await;
+        }
+        done(copy);
+        if let Some(draft) = retire {
+            let limit = self.inner().limits.flag_action_timeout;
+            let retired = access
+                .interruptible(async {
+                    tokio::time::timeout(
+                        limit,
+                        self.retire_after_send(&mut session, account.id, draft),
+                    )
+                    .await
+                    .map_err(|_| timed_out())
+                })
+                .await;
+            let removal = if let Ok(removal) = retired {
+                removal
+            } else if self.removal_marked(draft).await {
+                tracing::warn!(
+                    owner = %self.owner,
+                    account = %account_id,
+                    "retiring the sent message's draft was cut off; tried again at the next sync"
+                );
+                self.mark_sent_draft(draft, DraftSentState::Removing).await;
+                DraftRemoval::Removing
+            } else {
+                // Cut off before it was marked: nothing removes it later.
+                DraftRemoval::NotRemoved
+            };
+            draft_done(removal);
+        } else {
+            self.keep_sent_draft(saved_copy, draft_done).await;
+        }
+        let Some(link) = link else {
+            session.logout().await;
+            return;
+        };
+        let limit = self.inner().limits.flag_action_timeout;
+        let marked = access
+            .interruptible(async {
+                tokio::time::timeout(limit, async {
+                    let mut session = session;
+                    let marked = Box::pin(self.mark_original(&mut session, account.id, link)).await;
+                    session.logout().await;
+                    marked
+                })
+                .await
+                .map_err(|_| timed_out())?
+            })
+            .await;
+        if let Err(err) = marked {
+            tracing::warn!(
+                owner = %self.owner,
+                account = %account_id,
+                error = %err,
+                "marking the original as answered or forwarded failed"
+            );
+        }
+    }
+
+    /// Without a Sent copy the draft a message was written in stays, as the
+    /// person's copy of what was sent ("Sent · Kept Here").
+    async fn keep_sent_draft(
+        &self,
+        saved_copy: Option<MessageId>,
+        draft_done: impl FnOnce(DraftRemoval) + Send,
+    ) {
+        if let Some(copy) = saved_copy {
+            self.mark_sent_draft(copy, DraftSentState::KeptHere).await;
+            draft_done(DraftRemoval::KeptHere);
+        }
+    }
+
+    /// [`Self::mark_original`] in a session of `account`, as if the send had
+    /// gone out from `as_account`.
+    #[cfg(test)]
+    pub(crate) async fn mark_original_for_tests(
+        &self,
+        account: &Account,
+        as_account: AccountId,
+        link: DraftLink,
+    ) -> Result<()> {
+        let mut session = self.login(account).await?;
+        let marked = self.mark_original(&mut session, as_account, link).await;
+        session.logout().await;
+        marked
+    }
+
+    /// Marks the original of a sent reply `\Answered`, or of a sent forward
+    /// `$Forwarded`, on the server and then in the store, in the logged-in
+    /// `session` of `account`. Only where the folder's `PERMANENTFLAGS` allow
+    /// the flag (see [`Selected`](crate::imap::session::Selected)), never in a
+    /// read-only folder, never in a folder whose `UIDVALIDITY` changed, and
+    /// only for a message of `account` itself. Never fails the send: the
+    /// caller only logs a failure. Nothing to do when the store already has the
+    /// mark. Moves the change marker ([`OwnerHandle::change_marker`]), so other
+    /// windows and devices show the mark.
+    async fn mark_original(
+        &self,
+        session: &mut Session,
+        account: AccountId,
+        link: DraftLink,
+    ) -> Result<()> {
+        let (id, flag) = match link {
+            DraftLink::Reply(id) => (id, StoreFlag::Answered),
+            DraftLink::Forward(id) => (id, StoreFlag::Forwarded),
+        };
+        // The owner- and scope-checked lookup, as for the threading headers;
+        // and the session is the sending account's: never a folder of the same
+        // name in another account.
+        let summary = self.message(id).await?;
+        if summary.account_id != account {
+            return Ok(());
+        }
+        let marked = |flags: &MessageFlags| match flag {
+            StoreFlag::Answered => flags.answered,
+            _ => flags.forwarded(),
+        };
+        if marked(&summary.flags) {
+            return Ok(());
+        }
+        let owner = self.owner.clone();
+        let Some(location) = self
+            .db()
+            .read(move |s| s.message_location(&owner, id))
+            .await?
+        else {
+            return Ok(());
+        };
+        if location.account_id != account {
+            return Ok(());
+        }
+        let selected = session.select(&location.folder_path).await?;
+        if selected.uidvalidity.is_none() || selected.uidvalidity != location.uidvalidity {
+            return Err(Error::CommandFailed {
+                command: "SELECT",
+                code: None,
+                reason: "the folder changed on the server; sync it first".into(),
+            });
+        }
+        let allowed = match flag {
+            StoreFlag::Answered => selected.answered_flag,
+            _ => selected.forwarded_keyword,
+        };
+        if selected.read_only || !allowed {
+            // Not allowed here: skipped quietly.
+            return Ok(());
+        }
+        let Changed { done, fetched, .. } = session
+            .uid_store(&[location.uid], true, &[flag], false)
+            .await?;
+        check("UID STORE", &done)?;
+        let reported = fetched
+            .into_iter()
+            .find(|f| f.uid == location.uid)
+            .and_then(|f| f.flags.map(|l| (l, f.modseq)));
+        // The server's flags when it sent them; otherwise, if the message is
+        // still there, the stored ones as they are now with the mark (`+FLAGS`
+        // keeps every other flag). A message gone meanwhile is left to the
+        // next sync, which removes it.
+        let (flags, modseq) = if let Some((list, modseq)) = reported {
+            (
+                MessageFlags::from_imap(list.iter().map(String::as_str)),
+                modseq,
+            )
+        } else {
+            if !session
+                .present(&[location.uid])
+                .await?
+                .contains(&location.uid)
+            {
+                return Ok(());
+            }
+            let mut flags = self.message(id).await?.flags;
+            if marked(&flags) {
+                return Ok(());
+            }
+            if flag == StoreFlag::Answered {
+                flags.answered = true;
+            } else {
+                flags.keywords.push(FORWARDED_KEYWORD.to_owned());
+            }
+            (flags, None)
+        };
+        let (folder, uid) = (location.folder_id, location.uid);
+        self.db()
+            .call(move |s| s.update_flags(folder, &[(uid, flags, modseq)]))
+            .await?;
+        self.note_change(account);
+        Ok(())
     }
 
     async fn sent_folder(&self, account: AccountId) -> Result<Option<Folder>> {
@@ -3625,14 +5460,12 @@ impl Scope {
             .find(|f| f.role == Some(FolderRole::Sent) && f.selectable))
     }
 
-    async fn save_to_sent_locked(
+    async fn save_copy(
         &self,
-        account: &Account,
+        session: &mut Session,
+        account_id: AccountId,
         composed: &Composed,
     ) -> Result<SentCopy> {
-        let account_id = account.id;
-        let mut session = self.login(account).await?;
-
         let mut sent = self.sent_folder(account_id).await?;
         if sent.is_none() {
             // The folder list may be stale: refresh it once.
@@ -3644,7 +5477,6 @@ impl Scope {
             sent = self.sent_folder(account_id).await?;
         }
         let Some(folder) = sent else {
-            session.logout().await;
             return Ok(SentCopy::NoSentFolder);
         };
         let folder_id = folder.id;
@@ -3653,10 +5485,7 @@ impl Scope {
 
         // The copy is on the server now. Problems updating the local store are
         // logged, not reported as a failed save: the next sync picks it up.
-        let message_id = match self
-            .refresh_sent(&mut session, folder_id, &path, composed)
-            .await
-        {
+        let message_id = match self.refresh_sent(session, folder_id, &path, composed).await {
             Ok(id) => id,
             Err(err) => {
                 tracing::warn!(
@@ -3668,7 +5497,6 @@ impl Scope {
                 None
             }
         };
-        session.logout().await;
         Ok(SentCopy::Saved {
             folder_id,
             message_id,
@@ -3774,6 +5602,23 @@ impl OwnerHandle {
     pub fn restricted_to_imap(mut self, imap: &str) -> Self {
         self.scope.imap_only = Some(Arc::from(imap));
         self
+    }
+
+    /// A number that changes when a sync (pressed, of a folder, or in the
+    /// background) changed this handle's stored mail: new, changed or removed
+    /// messages or folders, or a sync that failed part-way. Equal numbers mean
+    /// nothing synced changed in between, so a window need not load its lists
+    /// again. Only the accounts this handle can open count; it says nothing
+    /// about changes made through the handle's own actions, and starts afresh
+    /// (from a different number) when the engine does.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::accounts`].
+    pub async fn change_marker(&self) -> Result<u64, MailError> {
+        let accounts = self.accounts().await?;
+        let ids: Vec<AccountId> = accounts.iter().map(|a| a.id).collect();
+        Ok(self.scope.change_marker_of(&ids))
     }
 
     /// The mail store's identifier ([`Engine::store_id`]); the same for every
@@ -3946,17 +5791,21 @@ owner_operations! {
     /// of the account running: a running sync is waited for at most `limit`
     /// too, then the call fails as busy without changing anything. When the IMAP host name changes (ignoring case),
     /// the mail stored for the account is removed and the new server's folder
-    /// list stored; the next sync downloads the mail again. A changed port or
-    /// security, or a changed SMTP server, keeps the stored mail. Nothing is
-    /// changed on any mail server.
+    /// list stored; the next sync downloads the mail again. The calendars and
+    /// address books stored for it ([`crate::dav`]) are removed too, and a
+    /// running calendar and contacts discovery or sync of the account is
+    /// ended (it fails as busy) and waited for, at most `limit`, before the
+    /// change is saved. A changed port or security, or a changed SMTP server,
+    /// keeps the stored mail. Nothing is changed on any mail server.
     ///
     /// # Errors
     ///
     /// [`ServerUpdate::CheckFailed`] (not an error) when a check failed;
     /// [`ErrorCode::NotFound`] for an unknown account, [`ErrorCode::InvalidInput`]
     /// for invalid settings or an unencrypted transport, [`ErrorCode::Busy`] at
-    /// the credential-check rate or while a sync of the account still runs
-    /// `limit` after the checks, [`ErrorCode::Internal`] if the store fails.
+    /// the credential-check rate or while a sync (or, for a new host, a
+    /// calendar and contacts operation) of the account still runs `limit`
+    /// after the checks, [`ErrorCode::Internal`] if the store fails.
     UpdateServers => fn update_servers(account: AccountId, imap: ServerEndpoint, smtp: ServerEndpoint, limit: Duration) -> ServerUpdate;
 
     /// Records what the host found on the last sync or check of an account, with
@@ -4005,6 +5854,53 @@ owner_operations! {
     /// [`EngineLimits::sync_timeout`], [`ErrorCode::NotFound`] for an unknown
     /// account or one removed meanwhile.
     SyncAccount => fn sync_account(account: AccountId) -> AccountSyncReport;
+
+    /// [`OwnerHandle::sync_account`] for background sync ([`crate::background`]):
+    /// the same work under the same locks and limits (one sync per account, the
+    /// connection limits, [`EngineLimits::sync_timeout`]), except that it gives
+    /// way: as soon as a mail action or a Sent-folder save of the account waits
+    /// for the sync lock, this sync stops (what it synced is kept, as at a time
+    /// limit) and fails as [`ErrorCode::Busy`], so background work never holds
+    /// up a person's own changes.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::sync_account`]; [`ErrorCode::Busy`] also when it gave
+    /// way.
+    SyncAccountInBackground => fn sync_account_in_background(account: AccountId) -> AccountSyncReport;
+
+    /// Watches the account's Inbox with IMAP IDLE (RFC 2177) until `control`
+    /// says stop, calling its change report for every change the server
+    /// announces (new mail, expunges, flag changes), with when the engine
+    /// itself last changed the account's mail on the server; see
+    /// [`crate::watch`]. It syncs nothing itself: the background loop makes
+    /// the account's background sync due. One connection of its own (counted
+    /// against [`EngineLimits::max_watchers`] and
+    /// [`EngineLimits::max_watchers_per_owner`], never waited for) that signs
+    /// in, opens the Inbox read-only (`EXAMINE`; one change is reported when
+    /// it differs from what the store knows) and sends nothing but `IDLE`,
+    /// `DONE` and `LOGOUT` after that; the IDLE is renewed every
+    /// [`crate::watch::IDLE_REARM`] and after [`crate::watch::IDLE_SILENCE`]
+    /// without a line. Without connecting at all it returns
+    /// [`crate::watch::WatchEnd::Stopped`] when stopped already and
+    /// [`crate::watch::WatchEnd::NotOffered`] unless the account's last sync
+    /// found the `IDLE` capability. Ends with `DONE` and `LOGOUT` when asked
+    /// to stop ([`crate::watch::WatchEnd::Stopped`]) and when the account's
+    /// IMAP password or servers change
+    /// ([`crate::watch::WatchEnd::Restart`]);
+    /// [`crate::watch::WatchEnd::AwaitSync`] when it failed after sending the
+    /// password and before it reached IDLE.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, also when it is
+    /// removed meanwhile (its connection is dropped at once, and its removal
+    /// waits for that); [`ErrorCode::Busy`] when no watcher connection is
+    /// free; [`ErrorCode::AuthenticationFailed`] when the password is missing
+    /// or refused (never retried here); connection, time-out and server
+    /// errors otherwise (before the password was sent, or once it idled),
+    /// also when the server says `BYE` or keeps ending the IDLE at once.
+    WatchInbox => fn watch_inbox(account: AccountId, control: crate::watch::WatchControl) -> crate::watch::WatchEnd;
 
     /// Synchronises one folder.
     ///
@@ -4131,6 +6027,602 @@ owner_operations! {
     /// As [`OwnerHandle::render_html`].
     HtmlStatus => fn html_status(id: MessageId) -> HtmlStatus;
 
+    /// Load Images, for message `id` only: fetches the pictures of its remote
+    /// images (only the addresses the sanitiser listed from the stored
+    /// message, at most [`crate::remote_images::MAX_PICTURES`], under the
+    /// rules of [`crate::remote_images`]) and prepares the message again with
+    /// them, embedded like inline pictures. The result is kept for
+    /// [`crate::remote_images::KEEP_FOR`] for this owner and message only
+    /// ([`OwnerHandle::render_html_with_images`] shows it); a second call
+    /// fetches only the pictures that failed (Try Again). Nothing is
+    /// remembered beyond that: the message opens blocked again later.
+    ///
+    /// A message without remote images (or whose HTML is not shown) gives an
+    /// empty report and fetches nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::message`];
+    /// [`ErrorCode::Refused`] for a message in the Junk folder (images are
+    /// never loaded there); [`ErrorCode::Busy`] while another load of the
+    /// owner runs, when the engine's load slots stay taken, or as
+    /// [`OwnerHandle::render_html`]. Picture failures are never errors: the
+    /// report says which failed and why.
+    LoadRemoteImages => fn load_remote_images(id: MessageId) -> crate::remote_images::RemoteImagesReport;
+
+    /// [`OwnerHandle::render_html`] with the pictures of the owner's last
+    /// [`OwnerHandle::load_remote_images`] of message `id`, while it is kept
+    /// (and never for a message in Junk); otherwise exactly
+    /// [`OwnerHandle::render_html`] (remote images blocked). Fetches nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::render_html`].
+    RenderHtmlWithImages => fn render_html_with_images(id: MessageId) -> MessageHtml;
+
+    /// The filter rules of account `account`, read from its mail server's
+    /// filter service (ManageSieve on the IMAP host, port 4190, STARTTLS) with
+    /// the account's saved user name and password ([`crate::filters`]). A
+    /// server without the service, and one that refuses the sign-in for
+    /// filters, are states of the result, not errors. A script made elsewhere
+    /// comes back read-only.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing account;
+    /// [`ErrorCode::AuthenticationFailed`] when no password is saved;
+    /// [`ErrorCode::Busy`] at the connection limits; ManageSieve's own
+    /// connection, time-out and server errors (worded for the filter
+    /// service, never with the server's text).
+    ReadFilters => fn filters(account: AccountId) -> crate::filters::Filters;
+
+    /// Saves the filter rules of account `account` (read, compare, write: see
+    /// [`crate::filters`]). Nothing is saved when the active script is not
+    /// the version read, was made elsewhere, or the server refuses; the
+    /// [`crate::filters::SaveOutcome`] says which. Never deletes a script.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::filters`]; [`ErrorCode::InvalidInput`] for a version
+    /// WeMailIt never gave; [`ErrorCode::TooLarge`] for more than
+    /// [`crate::sieve::MAX_RULES`] rules (no field) or rules whose script
+    /// would be too large (field [`crate::sieve::SCRIPT_FIELD`]);
+    /// [`ErrorCode::Busy`] while another save of the account runs, or at the
+    /// connection limits. An error once the new script was stored (a failed
+    /// `SETACTIVE`, a lost connection, the time limit) may leave the save
+    /// half done: load the filters again.
+    SaveFilters => fn save_filters(account: AccountId, request: crate::filters::FiltersSave) -> crate::filters::SaveOutcome;
+
+    /// Apply To Mail Already Here: checks `rule`'s conditions on the messages
+    /// stored for the account's Inbox (at most
+    /// [`crate::filter_apply::SCAN_LIMIT`], the newest) and, with
+    /// [`crate::filter_apply::ApplyMode::Apply`], carries out its Mark Read,
+    /// Flag, Move To Folder and Delete (Move To Trash) with
+    /// [`OwnerHandle::set_flags`] and [`OwnerHandle::move_messages`], on at most
+    /// [`EngineLimits::max_action_messages`] of them. Forward To and Copy To
+    /// Folder are never applied to mail already here, nothing is deleted
+    /// permanently, and nothing is asked of the filter service. A rule with A
+    /// Header, one that only forwards or copies, and one that moves to a folder
+    /// the account lacks are outcomes, with nothing changed
+    /// ([`crate::filter_apply`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing account;
+    /// [`ErrorCode::InvalidInput`] for a rule that is not valid
+    /// ([`crate::sieve::validate_rules`]) or an account without an Inbox; as
+    /// [`OwnerHandle::set_flags`] and [`OwnerHandle::move_messages`] once
+    /// applying.
+    ApplyFilterRule => fn apply_filter_rule(account: AccountId, rule: crate::sieve::Rule, mode: crate::filter_apply::ApplyMode) -> crate::filter_apply::RuleApplication;
+
+    /// Sets where the account's filter service is (Server Settings, "Filters
+    /// (ManageSieve)"): `None`, or the IMAP host on 4190, for the default.
+    /// The saved mail password is sent there when the filters are read or
+    /// saved, so a custom host or port is checked against the connect policy
+    /// like a mail server the person enters (on a server engine, only what
+    /// the administrator allows; the port before anything is stored, every
+    /// address on each connection). Contacts no server and changes no mail.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account; [`ErrorCode::InvalidInput`]
+    /// for an invalid host or port (fields `filters.host`, `filters.port`);
+    /// a policy refusal; [`ErrorCode::Internal`] if the store fails.
+    SetFilterServer => fn set_filter_server(account: AccountId, server: Option<crate::config::FilterServer>) -> Account;
+
+    /// Finds the calendars or address books of account `account` on its own
+    /// mail host (HTTPS, port 443; the well-known address, then SOGo's DAV
+    /// root) with the saved mail user name and password, and stores them
+    /// ([`crate::dav`]). Known collections keep their shown/hidden choice
+    /// and stored items; ones the server no longer lists are dropped. None
+    /// found, a refused sign-in and an unreachable service are outcomes, not
+    /// errors, and leave what was stored; a refused sign-in never marks the
+    /// account as needing its password. Reads only; changes nothing on the
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing account;
+    /// [`ErrorCode::AuthenticationFailed`] when no password is saved;
+    /// [`ErrorCode::Busy`] while another discovery or sync of the account
+    /// runs, or at the connection limits; the service's own time-out and
+    /// server errors (worded for the calendar and contacts service, never
+    /// with the server's text).
+    DiscoverDav => fn discover_dav(account: AccountId, kind: crate::dav::DavKind) -> crate::dav::DavDiscovery;
+
+    /// The stored calendars or address books of account `account`, as the
+    /// last discovery found them. Contacts no server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing account;
+    /// [`ErrorCode::Internal`] if the store fails.
+    DavCollections => fn dav_collections(account: AccountId, kind: crate::dav::DavKind) -> Vec<crate::dav::DavCollection>;
+
+    /// Shows or hides a stored calendar or address book in WeMailIt. Never
+    /// sent to the server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing collection;
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetDavCollectionShown => fn set_dav_collection_shown(collection: DavCollectionId, shown: bool) -> crate::dav::DavCollection;
+
+    /// Brings the stored copy of a calendar or address book up to date from
+    /// the account's mail host (`sync-collection`, or the ctag and `ETags`;
+    /// changed items fetched in batches). Items are kept exactly as the
+    /// server sent them. Reads only; changes nothing on the server. A
+    /// refused sign-in and an unreachable service are outcomes, not errors.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::discover_dav`]; [`ErrorCode::NotFound`] also for a
+    /// collection of an account that now points at another mail host.
+    SyncDavCollection => fn sync_dav_collection(collection: DavCollectionId) -> crate::dav::DavSync;
+
+    /// A page of the stored items of a calendar or address book (at most
+    /// 100, and fewer once the page holds 16 MiB: ask on from `offset` plus
+    /// the number returned until a page comes back empty). Contacts no
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing collection;
+    /// [`ErrorCode::Internal`] if the store fails.
+    DavItems => fn dav_items(collection: DavCollectionId, paging: Paging) -> Vec<crate::dav::DavItem>;
+
+    /// The address books of every account the handle sees (on each
+    /// account's current mail host), with each account's contacts sync and
+    /// how many contacts are stored ([`crate::contacts`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    AddressBooks => fn address_books() -> Vec<crate::contacts::AccountBooks>;
+
+    /// Starts a contacts sync of `account` (finding its address books on
+    /// its mail host, then syncing each; read-only), or joins the one
+    /// running, and waits for it at most `wait`. The sync goes on in a task
+    /// of its own; [`OwnerHandle::contacts_sync`] tells how it stands.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails. How the sync ended is in
+    /// the state, not an error.
+    SyncContacts => fn sync_contacts(account: AccountId, wait: Duration) -> crate::contacts::ContactsSync;
+
+    /// The contacts sync of `account`: running, ended (how), or none since
+    /// the engine started, and the contacts stored.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails.
+    ContactsSyncOf => fn contacts_sync(account: AccountId) -> crate::contacts::ContactsSync;
+
+    /// A page of contacts (people, lists or both) of every account the
+    /// handle sees, of one account, or of one address book, matching the
+    /// search words, in the order asked for. Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account or address book,
+    /// [`ErrorCode::InvalidInput`] for text over
+    /// [`crate::contacts::MAX_QUERY_CHARS`] characters or
+    /// [`crate::contacts::MAX_QUERY_WORDS`] words, or a page size outside 1
+    /// to [`crate::contacts::MAX_CONTACTS_PAGE`], [`ErrorCode::Internal`] if
+    /// the store fails.
+    Contacts => fn contacts(query: crate::contacts::ContactQuery) -> crate::contacts::ContactPage;
+
+    /// One contact with its card read (photo checked), or why the card
+    /// cannot be read; a list with its members looked up in its own
+    /// address book.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact,
+    /// [`ErrorCode::Internal`] if the store fails.
+    Contact => fn contact(contact: DavItemId) -> crate::contacts::ContactCard;
+
+    /// Contacts and lists as recipients of a new message: each person's
+    /// first address, every member of each list (looked up in the list's
+    /// own address book), each address once, at most
+    /// [`crate::contacts::MAX_RECIPIENTS`]. Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for no ids or more than
+    /// [`crate::contacts::MAX_RECIPIENT_IDS`], [`ErrorCode::NotFound`] when
+    /// any id is not a contact of the handle's (nothing is answered then),
+    /// [`ErrorCode::Internal`] if the store fails.
+    ContactRecipients => fn contact_recipients(contacts: Vec<DavItemId>) -> crate::contacts::Recipients;
+
+    /// Address completion: contacts, lists and Recently Written To whose
+    /// words start with the words typed, at most `limit` of each.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for text over the search limits,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CompleteAddresses => fn complete_addresses(text: String, limit: u32) -> crate::contacts::Completion;
+
+    /// What the contacts say about each sender: the contact saved with the
+    /// address, or a contact whose name the sender gives from another
+    /// address.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for more than
+    /// [`crate::contacts::MAX_SENDERS`] senders or over-long ones,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CheckSenders => fn check_senders(senders: Vec<crate::contacts::SenderQuery>) -> Vec<crate::contacts::SenderMatch>;
+
+    /// Forgets one address (or, with `None`, every address) from Recently
+    /// Written To of the accounts the handle sees. Contacts are not changed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for an empty or over-long address,
+    /// [`ErrorCode::Internal`] if the store fails.
+    ForgetRecent => fn forget_recent(address: Option<String>) -> u32;
+
+    /// Checks that `book` is an address book of the owner that the handle
+    /// sees (before the body of a change to it is read). Nothing is asked
+    /// of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign address book.
+    CheckAddressBook => fn check_address_book(book: DavCollectionId) -> ();
+
+    /// Checks that `contact` is a contact of the owner that the handle sees
+    /// (before the body of a change to it is read). Nothing is asked of a
+    /// server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign contact.
+    CheckContact => fn check_contact(contact: DavItemId) -> ();
+
+    /// Saves a new contact (vCard 3.0) in address book `book` on its mail
+    /// server (`If-None-Match: *`), then fetches and stores it. Field
+    /// problems are an outcome ([`crate::contacts::ContactWrite::Invalid`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown address book,
+    /// [`ErrorCode::Refused`] for a read-only one, [`ErrorCode::Busy`] while
+    /// a sync of the account runs, the DAV service's errors.
+    CreateContact => fn create_contact(book: DavCollectionId, fields: crate::contacts::edit::ContactFields) -> crate::contacts::ContactWrite;
+
+    /// Saves the change from `base` to `fields` onto version `revision` of
+    /// `contact`, line by line (`If-Match`): everything not edited stays as
+    /// written. A newer version on the server is an outcome
+    /// ([`crate::contacts::ContactWrite::Changed`]); nothing is written then.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact,
+    /// [`ErrorCode::Refused`] for one in a read-only book or a card WeMailIt
+    /// does not change, [`ErrorCode::Busy`] while a sync runs, the DAV
+    /// service's errors.
+    UpdateContact => fn update_contact(contact: DavItemId, revision: String, base: crate::contacts::edit::ContactFields, fields: crate::contacts::edit::ContactFields) -> crate::contacts::ContactWrite;
+
+    /// Deletes contacts (1 to [`crate::contacts::MAX_DELETE`]) on their mail
+    /// servers, each only if it is still the version stored (`If-Match`),
+    /// keeping a copy of each under Recently Deleted for 30 days.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for no or too many contacts,
+    /// [`ErrorCode::NotFound`] when any is unknown (nothing is deleted),
+    /// [`ErrorCode::Refused`] when any is in a read-only book (nothing is
+    /// deleted), [`ErrorCode::Busy`] while a sync runs.
+    DeleteContacts => fn delete_contacts(contacts: Vec<DavItemId>) -> Vec<crate::contacts::DeleteResult>;
+
+    /// Saves a copy of `contact` (any book, read-only ones too) in address
+    /// book `book` with a new `UID`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact or book,
+    /// [`ErrorCode::Refused`] for a read-only book or an unreadable card.
+    CopyContact => fn copy_contact(contact: DavItemId, book: DavCollectionId) -> crate::contacts::ContactWrite;
+
+    /// Recently Deleted: the copies of contacts deleted in the last 30 days
+    /// in the accounts the handle sees, newest first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    DeletedContacts => fn deleted_contacts() -> Vec<crate::contacts::DeletedContact>;
+
+    /// Puts deleted contacts back (1 to [`crate::contacts::MAX_DELETE`]) at
+    /// their address in their address book (`If-None-Match: *`).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for no or too many, [`ErrorCode::NotFound`]
+    /// when any copy is unknown (nothing is restored).
+    RestoreContacts => fn restore_contacts(copies: Vec<i64>) -> Vec<crate::contacts::RestoreResult>;
+
+    /// The stored cards of some contacts (at most
+    /// [`crate::contacts::MAX_EXPORT`]) or of a whole address book, one after
+    /// another, as one vCard file. Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact or book,
+    /// [`ErrorCode::TooLarge`] over [`crate::contacts::MAX_EXPORT_BYTES`].
+    ExportContacts => fn export_contacts(target: crate::contacts::ExportTarget) -> crate::contacts::ContactsExport;
+
+    /// The contacts sync of `account` for background sync
+    /// ([`crate::background`]): the hosts run it after a background mail
+    /// sync of the account, in the same sync slot, so it never runs beside
+    /// that sync, and drop it (it gives way) when the person presses Sync.
+    /// It runs only when due: [`crate::contacts::CONTACTS_BACKGROUND_INTERVAL`]
+    /// after the account's last contacts sync that synced,
+    /// [`crate::contacts::CONTACTS_BACKGROUND_RETRY`] after one that did
+    /// not (no contacts service found, sign-in refused, unavailable, a
+    /// storage limit, another error), so a mail host without CardDAV is
+    /// asked at most hourly. Never while another contacts sync of the
+    /// account or of the owner runs. A [`OwnerHandle::sync_contacts`] asked
+    /// meanwhile joins it; if it then gives way, the sync goes on by itself.
+    /// A refused sign-in never marks or deletes the saved password.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails. How the sync ended is in
+    /// the answer, not an error.
+    SyncContactsInBackground => fn sync_contacts_in_background(account: AccountId) -> crate::contacts::ContactsBackground;
+
+    /// The calendars (event calendars only, hidden ones too) of every
+    /// account the handle sees, on each account's current mail host, with
+    /// each account's calendar sync, and whether the person has asked for
+    /// calendars once ([`crate::calendar`]). Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    Calendars => fn calendars() -> crate::calendar::CalendarList;
+
+    /// Starts a calendar sync of `account` (finding its calendars on its
+    /// mail host, then syncing each; read-only), or joins the one running,
+    /// and waits for it at most `wait`. Remembers that the person asked
+    /// for calendars, so background sync looks for them from then on.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails. How the sync ended is in
+    /// the state, not an error.
+    SyncCalendars => fn sync_calendars(account: AccountId, wait: Duration) -> crate::calendar::CalendarSync;
+
+    /// The calendar sync of `account` and its events stored.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CalendarSyncOf => fn calendar_sync(account: AccountId) -> crate::calendar::CalendarSync;
+
+    /// Shows or hides a calendar in WeMailIt (never sent to the server).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's, a task-only or a
+    /// missing calendar, [`ErrorCode::Internal`] if the store fails.
+    SetCalendarShown => fn set_calendar_shown(calendar: DavCollectionId, shown: bool) -> crate::calendar::Calendar;
+
+    /// The occurrences of events of the shown calendars in a range, from
+    /// the index (no stored item is read, no server asked), within the
+    /// caps of [`crate::calendar`].
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a range that is empty or longer
+    /// than [`crate::calendar::MAX_RANGE_SECONDS`] or an unknown zone,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CalendarEvents => fn calendar_events(query: crate::calendar::EventQuery) -> crate::calendar::EventRange;
+
+    /// One event (a series or a changed occurrence) with its details, from
+    /// the index.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing event,
+    /// [`ErrorCode::Internal`] if the store fails.
+    CalendarEvent => fn calendar_event(event: CalendarEventId) -> crate::calendar::EventDetails;
+
+    /// Checks that `calendar` is one of the owner's shown event calendars
+    /// in the accounts this handle sees (before a request's body is read),
+    /// and its account.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar.
+    CheckCalendar => fn check_calendar(calendar: DavCollectionId) -> crate::calendar::write::EventTarget;
+
+    /// Checks that `event` is one of the owner's events in the accounts this
+    /// handle sees (before a request's body is read), and its account and
+    /// calendar.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign event.
+    CheckCalendarEvent => fn check_calendar_event(event: CalendarEventId) -> crate::calendar::write::EventTarget;
+
+    /// The editor of `event` (or of one `occurrence` of its series, frame
+    /// seconds): the fields read from the stored item, which are locked,
+    /// and why it cannot be changed, if it cannot.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing event.
+    CalendarEventEditor => fn calendar_event_editor(event: CalendarEventId, occurrence: Option<i64>) -> crate::calendar::write::EventEditor;
+
+    /// Saves a new event in `calendar` on its mail server
+    /// (`If-None-Match: *`), then fetches and stores it. The people the
+    /// calendar server then tells are checked against `gate` first and
+    /// counted in it (so are update, delete with `tell`, restore, and every
+    /// answer WeMailIt sends); too many is [`ErrorCode::TooLarge`] and
+    /// nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign calendar,
+    /// [`ErrorCode::Refused`] for a read-only one, [`ErrorCode::Busy`],
+    /// DAV errors. Field problems are [`crate::calendar::write::EventWrite::Invalid`].
+    CreateCalendarEvent => fn create_calendar_event(calendar: DavCollectionId, fields: crate::calendar::edit::EventFields, gate: crate::calendar::meeting::SendGate) -> crate::calendar::write::EventWrite;
+
+    /// Changes `event` (or one `occurrence` of its series) from `base` (what
+    /// the editor read) to `fields`, against `revision`: only the edited
+    /// lines of the stored item change; `If-Match` the stored version.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::create_calendar_event`]; meetings and other events
+    /// WeMailIt does not change are [`ErrorCode::Refused`].
+    UpdateCalendarEvent => fn update_calendar_event(event: CalendarEventId, occurrence: Option<i64>, revision: String, base: crate::calendar::edit::EventFields, fields: crate::calendar::edit::EventFields, gate: crate::calendar::meeting::SendGate) -> crate::calendar::write::EventWrite;
+
+    /// Deletes `event` (`series`: the whole event, kept under Recently
+    /// Deleted first) or one occurrence of its series (an `EXDATE`).
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::update_calendar_event`].
+    DeleteCalendarEvent => fn delete_calendar_event(event: CalendarEventId, occurrence: Option<i64>, series: bool, revision: String, tell: bool, gate: crate::calendar::meeting::SendGate) -> crate::calendar::write::EventDelete;
+
+    /// Answers `event`, someone else's meeting in the account's calendar
+    /// (accepted, tentative or declined): written into the event, and told
+    /// to the organizer when `send_reply` (by the calendar server, or by
+    /// WeMailIt for an event it answers for).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an event not the owner's;
+    /// [`ErrorCode::Refused`] for an event that is not an invitation, a
+    /// cancelled one or a read-only calendar.
+    AnswerCalendarEvent => fn answer_calendar_event(event: CalendarEventId, answer: crate::calendar::PartStat, revision: String, send_reply: bool, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::EventAnswer;
+
+    /// The invitation in `message` (its first calendar part WeMailIt
+    /// reads), with what the account has of it; `None` without one;
+    /// conflicts placed in `time_zone` (the viewer's; else the calendar
+    /// settings' zone, else UTC). Reads only: nothing is changed or sent (the
+    /// account's own copy may be fetched from its calendar server and
+    /// stored).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a message not the owner's.
+    MessageInvitation => fn message_invitation(message: MessageId, time_zone: Option<String>) -> Option<crate::calendar::meeting::InvitationCard>;
+
+    /// Answers the invitation in `message`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a message or calendar not the owner's;
+    /// [`ErrorCode::Refused`] when it cannot be answered (Junk, not sent by
+    /// its organizer, …).
+    AnswerInvitation => fn answer_invitation(message: MessageId, answer: crate::calendar::meeting::InvitationAnswer, gate: crate::calendar::meeting::SendGate) -> crate::calendar::meeting::InvitationAction;
+
+    /// Updates the account's event from the newer invitation in `message`
+    /// (nothing is sent). An unverified sender needs `confirm_unverified`.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::answer_invitation`].
+    UpdateFromInvitation => fn update_from_invitation(message: MessageId, revision: String, confirm_unverified: bool) -> crate::calendar::meeting::InvitationAction;
+
+    /// Removes the event cancelled by `message` from the account's
+    /// calendar (kept under Recently Deleted; nobody is told). An unverified
+    /// sender needs `confirm_unverified`.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::answer_invitation`].
+    RemoveFromInvitation => fn remove_from_invitation(message: MessageId, revision: String, confirm_unverified: bool) -> crate::calendar::meeting::InvitationAction;
+
+    /// Events under Recently Deleted (30 days), newest first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    DeletedCalendarEvents => fn deleted_calendar_events() -> Vec<crate::calendar::write::DeletedEvent>;
+
+    /// Puts deleted events back on their calendars (`If-None-Match: *`).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for no or too many, [`ErrorCode::NotFound`]
+    /// when any copy is unknown (nothing is restored).
+    RestoreCalendarEvents => fn restore_calendar_events(copies: Vec<i64>, gate: crate::calendar::meeting::SendGate) -> Vec<crate::calendar::write::EventRestoreResult>;
+
+    /// Settings → Calendar of the person (defaults until saved).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    CalendarSettings => fn calendar_settings() -> crate::calendar::write::CalendarSettings;
+
+    /// Saves Settings → Calendar (or answers what is wrong with them).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    SetCalendarSettings => fn set_calendar_settings(settings: crate::calendar::write::CalendarSettings) -> std::result::Result<crate::calendar::write::CalendarSettings, Vec<crate::contacts::edit::FieldProblem>>;
+
+    /// The reminders due in `[from, to)` (at most eight days), not
+    /// dismissed, with snoozed ones at their snooze's end.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for a wrong window or zone.
+    CalendarReminders => fn calendar_reminders(from: i64, to: i64, time_zone: String) -> Vec<crate::calendar::write::Reminder>;
+
+    /// Dismisses or snoozes the reminder of one occurrence of `event`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for another owner's or a missing event,
+    /// [`ErrorCode::InvalidInput`] for an occurrence that is not the
+    /// event's or a snooze out of range.
+    SetReminderState => fn set_reminder_state(event: CalendarEventId, occurrence: i64, action: crate::calendar::write::ReminderAction) -> ();
+
+    /// The calendar sync of `account` for background sync, after its mail
+    /// and contacts syncs in the same slot: only once the person asked for
+    /// calendars, and when due (the contacts waits: 15 minutes after a
+    /// sync, an hour after anything else). Never while another calendar or
+    /// contacts sync of the owner runs.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails.
+    SyncCalendarsInBackground => fn sync_calendars_in_background(account: AccountId) -> crate::calendar::CalendarBackground;
+
     /// Composes `draft` and sends it over the account's SMTP submission server.
     ///
     /// Returns as soon as the SMTP server has accepted the message: the
@@ -4165,6 +6657,79 @@ owner_operations! {
     /// was transmitted (or an earlier send with the key was interrupted); it may
     /// have been sent. Do not resend automatically.
     SendMessage => fn send_message(account: AccountId, draft: Draft, key: Option<IdempotencyKey>) -> SendOutcome;
+
+    /// The account's Drafts folder (see [`drafts`](self::drafts)): the one
+    /// chosen, else the one the server marks `\Drafts`, else one named
+    /// "Drafts". From the stored folder list; contacts no server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account (also another owner's),
+    /// [`ErrorCode::Internal`] if the store fails.
+    DraftsFolderOf => fn drafts_folder(account: AccountId) -> DraftsFolder;
+
+    /// What to do when the account has no Drafts folder: make one on the
+    /// server ([`DraftsFolderChoice::Create`]; nothing is made when there
+    /// already is one) or use a folder of the account
+    /// ([`DraftsFolderChoice::Choose`], remembered).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account or folder (also another
+    /// owner's, or another account's folder), [`ErrorCode::InvalidInput`] for
+    /// a folder that cannot hold drafts (Trash, Junk, virtual folders),
+    /// [`ErrorCode::Refused`] when the server does not make the folder,
+    /// [`ErrorCode::Busy`] while the account syncs, connection errors.
+    SetDraftsFolder => fn set_drafts_folder(account: AccountId, choice: DraftsFolderChoice) -> DraftsFolder;
+
+    /// Saves `draft` in the Drafts folder of `account` (see
+    /// [`drafts`](self::drafts)): the new copy first (IMAP `APPEND` with
+    /// `\Draft \Seen`), then the copy named by [`Draft::saved_copy`] is
+    /// replaced (`REPLACE`) or removed, only when it is this engine's own copy
+    /// of this draft. A copy of the draft changed elsewhere is kept, and this
+    /// one is saved as a new draft ([`DraftNote::NewerCopyElsewhere`]).
+    ///
+    /// `draft_id` is the id the last save returned (`None` for a new draft).
+    /// No recipient is needed; the sending limits apply, and a draft over
+    /// [`LARGE_DRAFT`] is saved automatically at most every
+    /// [`LARGE_DRAFT_INTERVAL`] (`manual`: the person asked, at most every
+    /// [`MANUAL_LARGE_DRAFT_INTERVAL`]). The original's files of a forward ([`Draft::forward_attachments`]) are
+    /// copied into the draft at its first save; files of the saved copy are
+    /// kept with [`Draft::kept_attachments`]. One save per draft at a time.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account, saved copy or linked
+    /// message (also another owner's, or a saved copy outside a Drafts
+    /// folder), [`ErrorCode::InvalidInput`], [`ErrorCode::TooLarge`],
+    /// [`ErrorCode::Refused`] with field [`crate::DRAFTS_FOLDER_FIELD`] when
+    /// the account has no Drafts folder (or for a read-only one),
+    /// [`ErrorCode::ServerRejected`] with field [`crate::MAILBOX_FULL_FIELD`]
+    /// when the mailbox is full, [`ErrorCode::Busy`] (being saved, saved too
+    /// recently, the account syncs), connection errors.
+    SaveDraft => fn save_draft(account: AccountId, draft_id: Option<String>, draft: Draft, manual: bool) -> DraftSaved;
+
+    /// A saved draft, read back for the composer: only a message in its
+    /// account's Drafts folder. Downloads it once if it is not stored.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown message, another owner's, or one
+    /// that is not in a Drafts folder; [`ErrorCode::TooLarge`] for a draft
+    /// larger than WeMailIt downloads; connection errors.
+    OpenDraft => fn open_draft(message: MessageId) -> OpenedDraft;
+
+    /// Whether [`OwnerHandle::send_message`] with `key` from `account` would
+    /// answer from an earlier send with that key (its report, `Busy` while it
+    /// is still sending, or an unknown outcome) instead of sending: such a
+    /// repeat never sends, so a front-end answers it without checking the
+    /// draft's link or the original's attachments again. Contacts no server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account (also another owner's),
+    /// [`ErrorCode::Internal`] if the store fails.
+    SendKeyRecorded => fn send_key_recorded(account: AccountId, key: IdempotencyKey) -> bool;
 
     /// Sets or clears `\Seen` (read) and `\Flagged` on the server for the
     /// selected messages, then stores exactly the flags the server reports. Uses
@@ -4257,12 +6822,80 @@ owner_operations! {
 mod tests {
     use super::*;
 
+    /// An operation that panics while it holds the writer (here with a
+    /// transaction left open) does not stop every later one: the lock is
+    /// taken back and the half-done work rolled back.
+    #[tokio::test]
+    async fn the_store_is_used_again_after_a_panic_holding_it() {
+        let db = Db::new(StoreLocation::InMemory);
+        db.call(|_| Ok(())).await.unwrap();
+        let failed = db
+            .call(|s| -> Result<()> {
+                s.begin_and_leave_open_for_tests()?;
+                panic!("a fault while writing");
+            })
+            .await;
+        assert!(failed.is_err());
+        assert!(db.store.is_poisoned());
+        let (idle, half_done) = db.call(|s| s.idle_and_half_done_for_tests()).await.unwrap();
+        assert!(idle, "the open transaction was rolled back");
+        assert!(!half_done, "its work is undone");
+        assert!(!db.store.is_poisoned());
+        db.call(|s| s.store_id()).await.unwrap();
+    }
+
+    /// Apply To Mail Already Here: one run per owner, and at most
+    /// `SCANS_ENGINE_WIDE` in the engine; each refusal is busy, and a claim
+    /// dropped frees its place.
+    #[test]
+    fn filter_apply_claims_are_one_per_owner_and_few_in_all() {
+        let engine = Engine::new();
+        let owner = |n: usize| OwnerId::new(format!("owner-{n}")).unwrap();
+        let first = FilterApplyClaim::take(&engine.inner, &owner(0)).unwrap();
+        assert!(matches!(
+            FilterApplyClaim::take(&engine.inner, &owner(0)),
+            Err(Error::Busy(_))
+        ));
+        let mut held = vec![first];
+        for n in 1..crate::filter_apply::SCANS_ENGINE_WIDE {
+            held.push(FilterApplyClaim::take(&engine.inner, &owner(n)).unwrap());
+        }
+        let n = crate::filter_apply::SCANS_ENGINE_WIDE;
+        assert!(matches!(
+            FilterApplyClaim::take(&engine.inner, &owner(n)),
+            Err(Error::Busy(_))
+        ));
+        held.remove(0);
+        FilterApplyClaim::take(&engine.inner, &owner(n)).unwrap();
+        FilterApplyClaim::take(&engine.inner, &owner(0)).unwrap();
+    }
+
     #[test]
     fn version_matches_crate_version() {
         let engine = Engine::new();
         assert_eq!(engine.version(), env!("CARGO_PKG_VERSION"));
         assert_eq!(engine.info().name, "WeMailIt");
         assert!(engine.policy().is_server(), "secure by default");
+    }
+
+    /// The change marker starts at a random base (not the start time), the
+    /// same for the engine's whole life; another engine starts elsewhere.
+    #[tokio::test]
+    async fn the_change_marker_starts_at_a_random_base_and_stays() {
+        let engine = Engine::new();
+        let handle = engine.for_owner(OwnerId::local());
+        let first = handle.change_marker().await.unwrap();
+        assert_eq!(first, engine.inner.changes_base);
+        assert!(first < 1 << 62);
+        assert_eq!(handle.change_marker().await.unwrap(), first);
+        let other = Engine::new().for_owner(OwnerId::local());
+        assert_ne!(other.change_marker().await.unwrap(), first);
+        // Not a time: far from now in microseconds since 1970 (about 2^50).
+        let micros = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros();
+        assert!(u128::from(first).abs_diff(micros) > 1_000_000_000 || first == 0);
     }
 
     #[tokio::test]
@@ -4452,7 +7085,9 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 49] = [
+        let bad: [fn(&mut EngineLimits); 55] = [
+            |l| l.apply_scan_time = Duration::ZERO,
+            |l| l.apply_scan_time = Duration::from_hours(2),
             |l| l.html_worker_memory = l.min_html_worker_memory() - 1,
             |l| l.html_worker_memory = 64 * 1024 * 1024,
             |l| l.html_worker_memory = EngineLimits::MAX_HTML_WORKER_MEMORY + 1,
@@ -4490,6 +7125,10 @@ mod tests {
             |l| l.sync_timeout = l.sync_budget / 2,
             |l| l.max_accounts_per_owner = 0,
             |l| l.max_messages_per_account = 0,
+            |l| l.max_dav_bytes_per_account = 0,
+            |l| l.max_dav_items_per_account = 0,
+            |l| l.max_dav_bytes_per_owner = 0,
+            |l| l.max_dav_items_per_owner = 0,
             |l| l.max_connections = 0,
             |l| l.max_connections_per_owner = 0,
             |l| l.max_connections_per_owner = l.max_connections + 1,

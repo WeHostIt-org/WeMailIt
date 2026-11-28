@@ -87,6 +87,16 @@ export interface Message {
   /** Plain-text signature, shown muted under the body. */
   signature?: string;
   attachments: Attachment[];
+  /**
+   * Calendar round three: the message carries an invitation (a calendar part), as the
+   * server says. Undefined: not known (sample data, older servers): the reader asks anyway
+   * and shows nothing when that fails.
+   */
+  hasInvitation?: boolean;
+  /** Replied to (`\Answered`), by WeMailIt after a reply or by another mail program. */
+  answered?: boolean;
+  /** Forwarded (the `$Forwarded` keyword). */
+  forwarded?: boolean;
 }
 
 /**
@@ -101,10 +111,35 @@ export interface MessageHtml {
   status: "ready" | "too_large" | "too_complex" | "timed_out" | "unsafe" | "busy";
   /** The frame document's address; null when the source cannot serve one (the fake API). */
   src: string | null;
-  /** Remote images not loaded (always blocked). */
+  /** Remote images not loaded (blocked until Load Images). */
   remoteImagesBlocked: number;
   /** Other images left out (missing, unsupported or too large). */
   imagesRemoved: number;
+}
+
+/** Why remote images could not be loaded (Load Images). */
+export type PictureFailure =
+  "not_found" | "not_picture" | "too_large" | "timed_out" | "unreachable" | "limited";
+
+/**
+ * What Load Images did for one message: counts of images (one address used twice counts
+ * twice), why some failed, and the frame document with the loaded ones.
+ */
+/** Who fetches remote images, so whose address the sender sees. */
+export type ImagesFetchedBy = "server" | "app";
+
+export interface RemoteImages {
+  total: number;
+  loaded: number;
+  failed: number;
+  /** Past the first 50 picture addresses: never fetched, still blocked. */
+  leftOut: number;
+  /** Why images failed, each reason once. */
+  reasons: PictureFailure[];
+  /** Whether any remote site was asked (the sender may know the message was opened). */
+  asked: boolean;
+  /** The frame document with the loaded images; null when the source cannot serve one. */
+  src: string | null;
 }
 
 /**
@@ -136,7 +171,28 @@ export interface Conversation {
   unread: boolean;
   flagged: boolean;
   hasAttachments: boolean;
+  /** A message in it was replied to (by WeMailIt or another mail program). */
+  answered?: boolean;
+  /** A message in it was forwarded. */
+  forwarded?: boolean;
   tagIds: string[];
+  /**
+   * A row of the Drafts folder: the newest draft, to open in the composer. Its row shows
+   * the recipients (`to`) with a Draft tag instead of the sender.
+   */
+  draft?: DraftEntry;
+}
+
+/** A saved draft as the Drafts folder lists it. */
+export interface DraftEntry {
+  messageId: string;
+  /** Its first recipients (at most five). */
+  to: Person[];
+  /**
+   * It was sent already (drafts.html, view 7): `kept_here` the copy in Sent failed, so the
+   * draft stays as the person's copy; `removing` it leaves Drafts at the next sync.
+   */
+  sent?: "kept_here" | "removing";
 }
 
 export interface Contact {

@@ -1,0 +1,106 @@
+/*
+ * The page the service worker (sw.js) shows when a page of WeMailIt cannot be loaded.
+ * A static file outside the Vite build: the values are copies of web/src/styles/tokens.css
+ * (keep them in step). No inline styles anywhere (the Content-Security-Policy forbids them).
+ */
+
+:root {
+  --color-bg-app: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-border: #cbd2d9;
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-focus: #00788c;
+  --font-sans:
+    "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue",
+    Arial, sans-serif;
+  --font-size-md: 13.5px;
+  --font-size-xl: 19px;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --space-4: 8px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-9: 24px;
+  --space-10: 32px;
+  --radius-sm: 7px;
+  --radius-lg: 12px;
+  --border-width: 1px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --control-h: 30px;
+  --empty-max-w: 400px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg-app: #0f1215;
+    --color-surface: #171b1f;
+    --color-border: #30373f;
+    --color-text: #f3f5f7;
+    --color-text-muted: #c3ccd5;
+    --color-focus: #00cbea;
+    color-scheme: dark;
+  }
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-7);
+  box-sizing: border-box;
+  background: var(--color-bg-app);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-body);
+}
+
+.offline {
+  max-width: var(--empty-max-w);
+  padding: var(--space-9) var(--space-10);
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.offline h1 {
+  margin: 0 0 var(--space-4);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-tight);
+}
+
+.offline p {
+  margin: 0 0 var(--space-7);
+  color: var(--color-text-muted);
+}
+
+.offline-retry {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+  padding: 0 var(--space-6);
+  border-radius: var(--radius-sm);
+  background: var(--color-action);
+  color: var(--color-text-on-accent);
+  font-weight: var(--font-weight-bold);
+  text-decoration: none;
+}
+
+.offline-retry:hover {
+  background: var(--color-action-hover);
+}
+
+.offline-retry:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}

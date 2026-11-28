@@ -44,17 +44,11 @@ pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedM
         .find(|p| matches!(p.kind(), PartKind::Html))
         .and_then(|p| p.text().map(std::borrow::Cow::into_owned));
 
-    let mut attachments = Vec::new();
-    for (index, part) in message.attachments().enumerate() {
-        attachments.push(Attachment {
-            index: u32::try_from(index).unwrap_or(u32::MAX),
-            filename: part.attachment_name().map(str::to_owned),
-            content_type: content_type_of(&part),
-            size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
-            inline: part.is_inline(),
-            content_id: part.content_id().and_then(clean_message_id),
-        });
-    }
+    let attachments: Vec<Attachment> = message
+        .attachments()
+        .enumerate()
+        .map(|(index, part)| attachment_of(index, &part))
+        .collect();
     let has_attachments = attachments.iter().any(|a| !a.inline);
     let snippet = message
         .body_preview(SNIPPET_LEN)
@@ -71,6 +65,125 @@ pub(crate) fn parse_message(message_id: MessageId, raw: &[u8]) -> Result<ParsedM
         has_attachments,
         snippet,
     })
+}
+
+/// The listing entry of attachment `index` (as numbered by `attachments()`).
+fn attachment_of(index: usize, part: &MessagePart<'_>) -> Attachment {
+    Attachment {
+        index: u32::try_from(index).unwrap_or(u32::MAX),
+        filename: part.attachment_name().map(str::to_owned),
+        content_type: content_type_of(part),
+        size: u64::try_from(part.decoded_len()).unwrap_or(u64::MAX),
+        inline: part.is_inline(),
+        content_id: part.content_id().and_then(clean_message_id),
+    }
+}
+
+/// The attachments of the complete message `raw` at `requested` (indices as
+/// numbered by [`parse_message`]), ready to forward, from **one** parse.
+///
+/// Every entry is checked against the listing first, before anything is
+/// decoded ([`crate::compose::check_forward_attachments`]: a forwardable file
+/// within `each_limit`). Then each part is decoded in turn and the decoded
+/// sizes are added up as they come: the work stops at the first part over
+/// `each_limit` (a size estimate can be low for malformed input) or as soon as
+/// the total is over `room`, the bytes the draft has left.
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a message that cannot be parsed,
+/// [`Error::ForwardRefused`] for entries that are not forwardable files, are
+/// named twice or are over `each_limit`, [`Error::InvalidDraft`] (`draft`)
+/// when the files do not fit into `room`.
+pub(crate) fn forwarded_parts(
+    raw: &[u8],
+    requested: &[u32],
+    each_limit: usize,
+    room: usize,
+) -> Result<Vec<crate::compose::OutgoingAttachment>> {
+    take_parts(
+        raw,
+        requested,
+        each_limit,
+        room,
+        crate::compose::forwardable,
+    )
+}
+
+/// [`forwarded_parts`] for a saved draft's own files
+/// ([`crate::Draft::kept_attachments`]): every attachment of the copy can be
+/// kept, inline ones too (a draft of another program may show them by `cid:`;
+/// kept, they become ordinary attachments). Problems are reported by place in
+/// `requested` as [`Error::ForwardRefused`] too; the engine relabels them.
+pub(crate) fn kept_parts(
+    raw: &[u8],
+    requested: &[u32],
+    each_limit: usize,
+    room: usize,
+) -> Result<Vec<crate::compose::OutgoingAttachment>> {
+    take_parts(raw, requested, each_limit, room, |_| true)
+}
+
+fn take_parts(
+    raw: &[u8],
+    requested: &[u32],
+    each_limit: usize,
+    room: usize,
+    accept: fn(&Attachment) -> bool,
+) -> Result<Vec<crate::compose::OutgoingAttachment>> {
+    use crate::compose::{check_parts, forwarded_content_type, forwarded_filename, ForwardProblem};
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+    let parts: Vec<MessagePart<'_>> = message.attachments().collect();
+    let listing: Vec<Attachment> = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| attachment_of(index, part))
+        .collect();
+    let (problems, total) = check_parts(&listing, requested, each_limit, accept);
+    if !problems.is_empty() {
+        return Err(Error::ForwardRefused(problems));
+    }
+    let over_room = |size: usize| Error::InvalidDraft {
+        field: "draft",
+        reason: format!(
+            "with the original's attachments ({size} bytes or more) the message is over the \
+             size limit"
+        ),
+    };
+    if u64::try_from(room).is_ok_and(|room| total > room) {
+        return Err(over_room(usize::try_from(total).unwrap_or(usize::MAX)));
+    }
+    let mut used = 0usize;
+    let mut out = Vec::with_capacity(requested.len());
+    for (place, index) in requested.iter().enumerate() {
+        // Checked above: every entry names a part of `parts`.
+        let Some(part) = usize::try_from(*index).ok().and_then(|i| parts.get(i)) else {
+            return Err(Error::ForwardRefused(vec![(
+                place,
+                ForwardProblem::NotFound,
+            )]));
+        };
+        let data = part.decoded().into_owned();
+        if data.len() > each_limit {
+            return Err(Error::ForwardRefused(vec![(
+                place,
+                ForwardProblem::TooLarge,
+            )]));
+        }
+        used = used.saturating_add(data.len());
+        if used > room {
+            return Err(over_room(used));
+        }
+        let content_type = content_type_of(part);
+        out.push(crate::compose::OutgoingAttachment {
+            filename: forwarded_filename(part.attachment_name(), &content_type),
+            content_type: forwarded_content_type(&content_type),
+            data,
+        });
+    }
+    Ok(out)
 }
 
 /// The lower-case `type/subtype` of a part (`application/octet-stream` without one).
@@ -141,13 +254,21 @@ pub(crate) fn extract_attachment(
 /// [`Error::Mime`] for a message that cannot be parsed.
 pub(crate) fn sanitized_html(
     raw: &[u8],
+    remote: Vec<(String, Vec<u8>)>,
     limits: HtmlLimits,
     deadline: std::time::Instant,
 ) -> Result<HtmlOutcome> {
     Ok(match prepare_html(raw, limits, deadline)? {
         HtmlPrepared::Done(outcome) => outcome,
-        HtmlPrepared::Sanitise(input) => {
-            match crate::html::sanitize(&input.html, input.inline, limits, deadline) {
+        HtmlPrepared::Sanitise(mut input) => {
+            input.remote = remote;
+            match crate::html::sanitize_with(
+                &input.html,
+                input.inline,
+                input.remote,
+                limits,
+                deadline,
+            ) {
                 Ok(safe) => HtmlOutcome::Shown(safe),
                 Err(problem) => HtmlOutcome::NotShown(problem),
             }
@@ -231,6 +352,7 @@ pub(crate) fn prepare_html(
     Ok(HtmlPrepared::Sanitise(HtmlInput {
         html: html.into_owned(),
         inline,
+        remote: Vec::new(),
     }))
 }
 
@@ -265,6 +387,145 @@ pub(crate) fn parse_partial(header_fields: &[u8], text_prefix: &[u8]) -> Partial
         references,
         snippet,
     }
+}
+
+/// A stored draft read back for the composer ([`crate::OwnerHandle::open_draft`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DraftContent {
+    pub from: Option<crate::model::EmailAddress>,
+    pub to: Vec<crate::model::EmailAddress>,
+    pub cc: Vec<crate::model::EmailAddress>,
+    pub bcc: Vec<crate::model::EmailAddress>,
+    pub subject: String,
+    pub text: String,
+    /// The HTML part, as stored (the caller decides what may leave the engine).
+    pub html: Option<String>,
+    pub attachments: Vec<Attachment>,
+    /// The WeMailIt draft headers ([`crate::imap::session::DraftMarks`]).
+    pub marks: crate::imap::session::DraftMarks,
+    /// `In-Reply-To` (the first id), without angle brackets: a reply.
+    pub in_reply_to: Option<String>,
+    /// `X-Forwarded-Message-Id`, without angle brackets: a forward.
+    pub forwarded: Option<String>,
+    /// The message is encrypted or signed in a form WeMailIt cannot rebuild
+    /// (`multipart/encrypted`, `multipart/signed`, S/MIME): it opens read-only.
+    pub sealed: bool,
+}
+
+/// At most this many addresses are read from each address field of a draft.
+const MAX_DRAFT_ADDRESSES: usize = 500;
+
+/// The header block of a complete message (up to the first empty line).
+fn header_block(raw: &[u8]) -> &[u8] {
+    let end = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|p| p + 4)
+        .or_else(|| raw.windows(2).position(|w| w == b"\n\n").map(|p| p + 2))
+        .unwrap_or(raw.len());
+    &raw[..end]
+}
+
+/// Reads a stored draft: its addresses, subject, text, HTML, attachment list,
+/// the WeMailIt draft headers and the link to its original.
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a message that cannot be parsed.
+pub(crate) fn parse_draft(raw: &[u8]) -> Result<DraftContent> {
+    use mail_parser::HeaderName;
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+    let header = header_block(raw);
+    let marks = crate::imap::session::DraftMarks::parse(header);
+    let list = |a: Option<mail_parser::AddressList<'_>>| -> Vec<crate::model::EmailAddress> {
+        a.map_or_else(Vec::new, |a| {
+            a.mailboxes()
+                .take(MAX_DRAFT_ADDRESSES)
+                .filter_map(|m| {
+                    let address = m.address()?.trim().to_owned();
+                    (!address.is_empty()).then(|| crate::model::EmailAddress {
+                        name: m
+                            .name()
+                            .map(|n| n.trim().to_owned())
+                            .filter(|n| !n.is_empty()),
+                        address,
+                    })
+                })
+                .collect()
+        })
+    };
+    let raw_value = |name: HeaderName<'static>| {
+        message
+            .headers()
+            .get(name)
+            .map(|v| String::from_utf8_lossy(v.raw_value()).to_string())
+    };
+    let forwarded = header_values(header, "x-forwarded-message-id")
+        .into_iter()
+        .next()
+        .and_then(|v| crate::thread::parse_message_ids(&v, 1).into_iter().next());
+    let in_reply_to = raw_value(HeaderName::InReplyTo)
+        .and_then(|v| crate::thread::parse_message_ids(&v, 1).into_iter().next());
+    let top_type = message.content_type().map_or_default(|ct| {
+        format!(
+            "{}/{}",
+            ct.ctype().to_ascii_lowercase(),
+            ct.subtype().unwrap_or_default().to_ascii_lowercase()
+        )
+    });
+    let sealed = matches!(
+        top_type.as_str(),
+        "multipart/encrypted"
+            | "multipart/signed"
+            | "application/pkcs7-mime"
+            | "application/x-pkcs7-mime"
+    );
+    let parsed = parse_message(MessageId(0), raw)?;
+    Ok(DraftContent {
+        from: list(message.from()).into_iter().next(),
+        to: list(message.to()),
+        cc: list(message.cc()),
+        bcc: list(message.bcc()),
+        subject: message.subject().unwrap_or_default().trim().to_owned(),
+        text: parsed.body.text.unwrap_or_default(),
+        html: parsed.body.html,
+        attachments: parsed.body.attachments,
+        marks,
+        in_reply_to,
+        forwarded,
+        sealed,
+    })
+}
+
+/// The unfolded values of every `name:` field (lower case) in a header block.
+fn header_values(header: &[u8], name: &str) -> Vec<String> {
+    let text = String::from_utf8_lossy(header);
+    let mut out: Vec<String> = Vec::new();
+    let mut current: Option<String> = None;
+    for line in text.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.starts_with(' ') || line.starts_with('\t') {
+            if let Some(v) = current.as_mut() {
+                v.push(' ');
+                v.push_str(line.trim());
+            }
+            continue;
+        }
+        if let Some(v) = current.take() {
+            out.push(v);
+        }
+        if let Some((n, v)) = line.split_once(':') {
+            if n.trim().eq_ignore_ascii_case(name) {
+                current = Some(v.trim().to_owned());
+            }
+        }
+    }
+    if let Some(v) = current {
+        out.push(v);
+    }
+    out
 }
 
 fn tidy_snippet(s: &str) -> String {
@@ -374,7 +635,7 @@ PHA+YQAAAGI8L3A+\r\n";
         assert_eq!(part.text().as_deref(), Some("<p>a\0\0\0b</p>"));
         let limits = crate::engine::EngineLimits::default().html_limits();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        match sanitized_html(raw, limits, deadline).unwrap() {
+        match sanitized_html(raw, Vec::new(), limits, deadline).unwrap() {
             HtmlOutcome::Shown(safe) => assert_eq!(safe.html, "<p>ab</p>"),
             other => panic!("{other:?}"),
         }

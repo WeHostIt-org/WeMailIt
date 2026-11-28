@@ -15,6 +15,8 @@ export interface MenuAction {
   enabled: boolean;
   /** After it, the focus goes back to the row (the row stays in the list). */
   returnFocus?: boolean;
+  /** Shown at the right instead of a shortcut ("Not Available Yet"). */
+  hint?: string;
 }
 
 interface ConversationMenuProps {
@@ -27,6 +29,10 @@ interface ConversationMenuProps {
   at: Point;
   /** Closes the menu (Escape, Tab, a press outside). */
   onClose: () => void;
+  /** Its name, when it is not a conversation's menu. */
+  label?: string;
+  /** The button that toggles it: pressing it again closes, it does not close-and-reopen. */
+  keep?: { current: HTMLElement | null };
 }
 
 /**
@@ -41,12 +47,14 @@ export function ConversationMenu({
   heading,
   at,
   onClose,
+  label = "Conversation Actions",
+  keep,
 }: ConversationMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   // Where the focus was when the menu opened: the row.
   const opener = useRef<HTMLElement | null>(null);
   useFloatingPosition(ref, at);
-  useCloseOutside(ref, onClose);
+  useCloseOutside(ref, onClose, keep);
 
   useEffect(() => {
     const active = document.activeElement;
@@ -102,7 +110,7 @@ export function ConversationMenu({
       className="menu ctx-menu"
       role="menu"
       // The heading is not read out (it is not an item): its count is in the name.
-      aria-label={heading ? `Conversation Actions, ${heading}` : "Conversation Actions"}
+      aria-label={heading ? `${label}, ${heading}` : label}
       tabIndex={-1}
       onKeyDown={onKeyDown}
     >
@@ -134,6 +142,7 @@ export function ConversationMenu({
                   {item.shortcut}
                 </span>
               )}
+              {item.hint && <span className="menu-hint">{item.hint}</span>}
             </button>
           ))}
         </div>

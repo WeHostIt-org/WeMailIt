@@ -1,9 +1,12 @@
 //! An authenticated IMAP session: connect (implicit TLS or STARTTLS), capabilities,
-//! login, `LIST`, `SELECT`, `UID SEARCH` and `UID FETCH`.
+//! login, `LIST`, `SELECT`, `UID SEARCH` and `UID FETCH`, and `IDLE` (RFC 2177)
+//! for inbox watching ([`Session::idle`]).
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::future::Future;
 use std::ops::RangeInclusive;
+use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -16,8 +19,9 @@ use tokio::net::TcpStream;
 use zeroize::Zeroizing;
 
 use super::conn::{
-    capability_strings, duplicate_uid, exceeds_nesting, parse_response, top_level_uid, Command,
-    Connection, CopyUid, Limits, Tagged, TaggedStatus, Untagged, MAX_NESTING,
+    append_uid_of, capability_strings, duplicate_uid, exceeds_nesting, parse_response,
+    parse_tagged, top_level_uid, Command, Connection, CopyUid, Limits, Tagged, TaggedStatus,
+    Untagged, MAX_NESTING,
 };
 use super::utf7;
 use crate::config::{ServerEndpoint, TransportSecurity};
@@ -29,6 +33,7 @@ use crate::secret::Secret;
 use crate::store::RemoteFolder;
 pub(crate) use crate::tls::Io;
 use crate::tls::TlsConfigCache;
+use crate::watch::Activity;
 
 /// Opens IMAP sessions. Holds the TLS configuration and the dialer that applies
 /// the [`ConnectPolicy`](crate::ConnectPolicy).
@@ -158,6 +163,9 @@ impl Connector {
             selected: false,
             unsolicited: Unsolicited::default(),
             permit: None,
+            activity: None,
+            idled: false,
+            idling: None,
         };
         match caps {
             Some(caps) => session.set_caps(caps),
@@ -219,6 +227,8 @@ async fn query_capabilities<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// Mailbox state reported by `SELECT`.
+// Independent facts the server reports about the mailbox, not states.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Selected {
     pub exists: u32,
@@ -232,6 +242,16 @@ pub(crate) struct Selected {
     /// `PERMANENTFLAGS` allows storing the `$Junk` and `$NotJunk` keywords (it lists
     /// both, or `\*`).
     pub junk_keywords: bool,
+    /// `PERMANENTFLAGS` allows storing the `$Forwarded` keyword (it lists it,
+    /// or `\*`).
+    pub forwarded_keyword: bool,
+    /// `PERMANENTFLAGS` allows storing `\Answered` (it lists it).
+    ///
+    /// A server that sends no `PERMANENTFLAGS` at all allows every flag here and
+    /// in the two fields above: RFC 3501 section 7.1 says that "if this is
+    /// missing, the client should assume that all flags can be changed
+    /// permanently". A store the server still refuses is only logged.
+    pub answered_flag: bool,
 }
 
 /// A flag the engine stores. Flags never come from callers as text: commands are
@@ -239,8 +259,10 @@ pub(crate) struct Selected {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoreFlag {
     Seen,
+    Answered,
     Flagged,
     Deleted,
+    Forwarded,
     Junk,
     NotJunk,
 }
@@ -249,12 +271,93 @@ impl StoreFlag {
     pub(crate) const fn atom(self) -> &'static str {
         match self {
             Self::Seen => "\\Seen",
+            Self::Answered => "\\Answered",
             Self::Flagged => "\\Flagged",
             Self::Deleted => "\\Deleted",
+            Self::Forwarded => "$Forwarded",
             Self::Junk => "$Junk",
             Self::NotJunk => "$NotJunk",
         }
     }
+}
+
+/// The WeMailIt draft headers of a stored message, as [`Session::draft_marks`]
+/// reads them. Only an exact, single, well-formed header counts: anything else
+/// leaves the field `None`, so a message is treated as WeMailIt's own draft only
+/// when there is no doubt.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct DraftMarks {
+    /// `X-WeMailIt-Draft-Id`: set when the message has exactly one such header
+    /// and its value is 32 lowercase hex digits.
+    pub draft_id: Option<String>,
+    /// Whether the message has any `X-WeMailIt-Draft-Id` header at all (also
+    /// an unusable or repeated one).
+    pub any_id: bool,
+    /// `X-WeMailIt-Draft-Rev`: set when there is exactly one, a number.
+    pub revision: Option<u32>,
+    /// `Message-ID` without angle brackets, when there is exactly one.
+    pub message_id: Option<String>,
+    /// `RFC822.SIZE`, when the server sent it (filled in by
+    /// [`Session::draft_marks`], not by [`Self::parse`]).
+    pub size: Option<u64>,
+    /// Whether it carries `\Deleted` (filled in by [`Session::draft_marks`]).
+    pub deleted: bool,
+}
+
+impl DraftMarks {
+    /// Reads the fields from a header block (`BODY[HEADER.FIELDS ...]`).
+    pub(crate) fn parse(header: &[u8]) -> Self {
+        let text = String::from_utf8_lossy(header);
+        let mut fields: Vec<(String, String)> = Vec::new();
+        for line in text.split('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            if line.starts_with(' ') || line.starts_with('\t') {
+                if let Some((_, value)) = fields.last_mut() {
+                    value.push(' ');
+                    value.push_str(line.trim());
+                }
+                continue;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                fields.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+            }
+        }
+        let single = |name: &str| {
+            let mut values = fields.iter().filter(|(n, _)| n == name).map(|(_, v)| v);
+            match (values.next(), values.next()) {
+                (Some(v), None) => Some(v.clone()),
+                _ => None,
+            }
+        };
+        let any_id = fields.iter().any(|(n, _)| n == "x-wemailit-draft-id");
+        let draft_id = single("x-wemailit-draft-id").filter(|v| is_draft_id(v));
+        let revision = single("x-wemailit-draft-rev").and_then(|v| {
+            (!v.is_empty() && v.len() <= 9 && v.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| v.parse().ok())
+                .flatten()
+        });
+        let message_id = single("message-id").and_then(|v| {
+            let v = v.trim();
+            let inner = v.strip_prefix('<').and_then(|v| v.strip_suffix('>'))?;
+            (!inner.is_empty() && !inner.contains(['<', '>', ' '])).then(|| inner.to_owned())
+        });
+        Self {
+            draft_id,
+            any_id,
+            revision,
+            message_id,
+            size: None,
+            deleted: false,
+        }
+    }
+}
+
+/// Whether `value` is a draft id: exactly 32 lowercase hex digits.
+pub(crate) fn is_draft_id(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// The result of a command that changes messages: the tagged completion (not yet
@@ -290,6 +393,8 @@ pub(crate) struct Fetched {
     pub envelope: Option<EnvelopeData>,
     /// Derived from `BODYSTRUCTURE`.
     pub has_attachments: Option<bool>,
+    /// Derived from `BODYSTRUCTURE`: a calendar part is in it.
+    pub has_calendar: Option<bool>,
     /// `BODY[HEADER.FIELDS (...)]` or `BODY[HEADER]`.
     pub header: Option<Vec<u8>>,
     /// `BODY[TEXT]` (possibly partial).
@@ -333,6 +438,13 @@ pub(crate) struct Session {
     /// The connection's share of the engine's connection limits.
     #[allow(dead_code)] // held for its Drop
     permit: Option<ConnectionPermit>,
+    /// Where changing commands mark WeMailIt's own changes of the account's
+    /// mail ([`crate::watch::Activity`]).
+    activity: Option<Arc<Activity>>,
+    /// Whether an `IDLE` was accepted (`+`) on this connection.
+    idled: bool,
+    /// The tag of the `IDLE` that is on (no `DONE` sent yet).
+    idling: Option<String>,
 }
 
 impl std::fmt::Debug for Session {
@@ -484,6 +596,12 @@ impl Session {
     /// Keeps `permit` (a share of the connection limits) until the session ends.
     pub fn hold(&mut self, permit: ConnectionPermit) {
         self.permit = Some(permit);
+    }
+
+    /// Marks this connection's changing commands (`UID STORE`, `UID MOVE`,
+    /// `UID COPY`, `UID EXPUNGE`) in `activity`, before and after each.
+    pub fn mark_changes_in(&mut self, activity: Arc<Activity>) {
+        self.activity = Some(activity);
     }
 
     fn set_caps(&mut self, caps: Vec<String>) {
@@ -807,6 +925,7 @@ impl Session {
         self.selected = false;
         self.unsolicited = Unsolicited::default();
         let mut selected = Selected::default();
+        let mut permanent_flags = false;
         let done = self
             .run(&cmd, |u| match u {
                 Untagged::Parsed(Response::MailboxData(MailboxDatum::Exists(n))) => {
@@ -822,6 +941,9 @@ impl Session {
                     Some(ResponseCode::PermanentFlags(flags)) => {
                         let has = |name: &str| flags.iter().any(|f| f.eq_ignore_ascii_case(name));
                         selected.junk_keywords = has("\\*") || (has("$Junk") && has("$NotJunk"));
+                        selected.forwarded_keyword = has("\\*") || has("$Forwarded");
+                        selected.answered_flag = has("\\Answered");
+                        permanent_flags = true;
                     }
                     _ => {
                         if outcome
@@ -838,6 +960,13 @@ impl Session {
             .await?;
         selected.read_only = verb == "EXAMINE" || done.code.as_deref() == Some("READ-ONLY");
         done.ok_or_fail(verb)?;
+        if !permanent_flags {
+            // RFC 3501 section 7.1: without PERMANENTFLAGS, all flags can be
+            // changed permanently.
+            selected.junk_keywords = true;
+            selected.forwarded_keyword = true;
+            selected.answered_flag = true;
+        }
         // Changes reported during SELECT are already reflected in the new state.
         self.unsolicited = Unsolicited::default();
         self.selected = true;
@@ -999,6 +1128,105 @@ impl Session {
         Ok(())
     }
 
+    /// `APPEND <path> (\Draft \Seen) <message>` for a saved draft. Returns the
+    /// completion (not yet checked: a full mailbox is told apart by its code)
+    /// and the new copy's `(uidvalidity, uid)` when the server reports it
+    /// (`APPENDUID`, UIDPLUS).
+    pub async fn append_draft(&mut self, path: &str, message: &[u8]) -> Result<Tagged> {
+        let cmd = Command::new("APPEND ")
+            .astring(path)
+            .text(" (\\Draft \\Seen) ")
+            .literal(message);
+        self.run(&cmd, |_| {}).await
+    }
+
+    /// `UID REPLACE <uid> <path> (\Draft \Seen) <message>` (RFC 8508) in the
+    /// selected mailbox: stores the new copy and removes exactly the message
+    /// `uid` in one step. Returns the completion (not yet checked) and, in
+    /// `append_uid`, the new copy's `(uidvalidity, uid)` from an `APPENDUID`
+    /// code on the completion or an untagged `OK`.
+    pub async fn uid_replace(&mut self, uid: u32, path: &str, message: &[u8]) -> Result<Tagged> {
+        let set = checked_set(&[uid])?;
+        let cmd = Command::new("UID REPLACE ")
+            .text(&set)
+            .text(" ")
+            .astring(path)
+            .text(" (\\Draft \\Seen) ")
+            .literal(message);
+        let mut untagged = None;
+        let mut done = self
+            .run(&cmd, |u| {
+                if let Untagged::Parsed(Response::Data {
+                    status: Status::Ok,
+                    outcome,
+                }) = u
+                {
+                    if let Some(code) = outcome.code.as_ref().and_then(append_uid_of) {
+                        untagged = Some(code);
+                    }
+                }
+            })
+            .await?;
+        done.append_uid = done.append_uid.or(untagged);
+        Ok(done)
+    }
+
+    /// `CREATE <path>`, with `(USE (\Drafts))` when the server offers
+    /// CREATE-SPECIAL-USE (RFC 6154) and `drafts` is set.
+    pub async fn create_mailbox(&mut self, path: &str, drafts: bool) -> Result<Tagged> {
+        let mut cmd = Command::new("CREATE ").astring(path);
+        if drafts && self.has("CREATE-SPECIAL-USE") {
+            cmd = cmd.text(" (USE (\\Drafts))");
+        }
+        self.run(&cmd, |_| {}).await
+    }
+
+    /// The UIDs in the selected mailbox whose `X-WeMailIt-Draft-Id` header holds
+    /// `draft_id` (`UID SEARCH HEADER`, which matches a substring: the caller
+    /// checks each found message's header exactly with [`Self::draft_marks`]).
+    /// `draft_id` is checked to be 32 lowercase hex digits, so it goes out as a
+    /// plain quoted string.
+    pub async fn search_draft_id(&mut self, draft_id: &str) -> Result<Vec<u32>> {
+        if !is_draft_id(draft_id) {
+            return Err(Error::Internal(
+                "a draft id that is not 32 hex digits".into(),
+            ));
+        }
+        self.uid_search(&format!("HEADER X-WeMailIt-Draft-Id \"{draft_id}\""))
+            .await
+    }
+
+    /// The WeMailIt draft headers of `uids` (ascending, no duplicates) in the
+    /// selected mailbox, read with `BODY.PEEK` (nothing is marked read): one
+    /// entry per UID the server still has. See [`DraftMarks`].
+    pub async fn draft_marks(&mut self, uids: &[u32]) -> Result<Vec<(u32, DraftMarks)>> {
+        let mut out = Vec::new();
+        for batch in uid_batches(uids, MAX_UID_SET_LEN) {
+            let set = checked_set(batch)?;
+            let fetched = self
+                .uid_fetch(
+                    &set,
+                    "UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (X-WeMailIt-Draft-Id \
+                     X-WeMailIt-Draft-Rev Message-ID)]",
+                    None,
+                )
+                .await?;
+            for f in fetched {
+                let mut marks = DraftMarks::parse(f.header.as_deref().unwrap_or_default());
+                marks.size = f.size.map(u64::from);
+                marks.deleted = f
+                    .flags
+                    .as_ref()
+                    .is_some_and(|flags| flags.iter().any(|g| g.eq_ignore_ascii_case("\\Deleted")));
+                if !out.iter().any(|(uid, _)| *uid == f.uid) {
+                    out.push((f.uid, marks));
+                }
+            }
+        }
+        out.sort_by_key(|(uid, _)| *uid);
+        Ok(out)
+    }
+
     /// `UID STORE <uids> +FLAGS/-FLAGS[.SILENT] (<flags>)` on the selected mailbox.
     /// The set is built from the numbers in `uids` (sorted, without 0) and the flags
     /// from [`StoreFlag`] atoms only. `+FLAGS`/`-FLAGS` change only the named flags,
@@ -1061,6 +1289,11 @@ impl Session {
         let selected = self.selected;
         let unsolicited = &mut self.unsolicited;
         self.conn.set_limits(Limits::DEFAULT);
+        // Marked before (a watcher may hear of it before this connection
+        // has the completion) and after.
+        if let Some(activity) = &self.activity {
+            activity.note();
+        }
         let done = self
             .conn
             .run(cmd, literal_plus, &[], |u| match &u {
@@ -1082,7 +1315,11 @@ impl Session {
                 Untagged::Parsed(r) => Self::record_unsolicited(selected, unsolicited, r),
                 Untagged::Raw(_) => {}
             })
-            .await?;
+            .await;
+        if let Some(activity) = &self.activity {
+            activity.note();
+        }
+        let done = done?;
         if ambiguous {
             return Err(duplicate_uid());
         }
@@ -1095,9 +1332,225 @@ impl Session {
     }
 
     /// Ends the session politely. Errors are ignored: the connection is closed anyway.
+    /// A session still in `IDLE` (or whose connection is unusable) is only
+    /// dropped: `LOGOUT` is no answer to an `IDLE`.
     pub async fn logout(mut self) {
+        if self.idling.is_some() {
+            return;
+        }
         let _ = self.run(&Command::new("LOGOUT"), |_| {}).await;
     }
+
+    /// Bounds the server's responses for a session that only watches
+    /// ([`Limits::WATCH`]); for every following command.
+    pub fn limit_for_watching(&mut self) {
+        self.conn.set_limits(Limits::WATCH);
+    }
+
+    /// Whether the server accepted an `IDLE` on this connection (its `+`)
+    /// at least once.
+    pub fn has_idled(&self) -> bool {
+        self.idled
+    }
+
+    /// `IDLE` (RFC 2177) on the selected mailbox: until `times.until` or
+    /// `times.silence` without a line from the server (then `DONE`, waiting
+    /// at most `times.done_wait` for its completion, and
+    /// [`IdleEnd::Rearm`]), until the server ends it by itself with `OK`
+    /// ([`IdleEnd::ServerEnded`]), or until `stop` completes
+    /// ([`IdleEnd::Stopped`] with its output; the IDLE is then still on:
+    /// end it with [`Self::end_idle`], or drop the session). `changed` is
+    /// called for every change the server reports meanwhile (`EXISTS`,
+    /// `EXPUNGE`, `VANISHED`, `FETCH`), also before its `+` and before the
+    /// completion of `DONE`. `stop` is watched at every step: when it
+    /// completes while the server has not yet accepted `IDLE` (at most
+    /// `times.start_wait`), or in the middle of a response, the connection
+    /// is marked unusable instead (the stream position is unknown) and
+    /// [`IdleEnd::Stopped`] returned with no IDLE on. Sends nothing else: no
+    /// command that could change the mailbox.
+    ///
+    /// # Errors
+    ///
+    /// The server refused `IDLE` or failed it, said `BYE`, closed the
+    /// connection, sent too much, or did not accept `IDLE` or complete `DONE`
+    /// in time: the session is not usable for more IDLE then.
+    pub async fn idle<T>(
+        &mut self,
+        times: IdleTimes,
+        stop: impl Future<Output = T>,
+        changed: &mut (dyn FnMut() + Send),
+    ) -> Result<IdleEnd<T>> {
+        tokio::pin!(stop);
+        let mut saw = false;
+        let started = tokio::select! {
+            biased;
+            out = &mut stop => Err(out),
+            result = self.conn.idle_start(times.start_wait, |u| saw |= Self::is_change(&u)) => Ok(result),
+        };
+        let tag = match started {
+            Ok(result) => result?,
+            Err(out) => {
+                // Whether `IDLE` went out or its `+` was half read is not
+                // known: nothing more on this connection.
+                self.conn.mark_broken();
+                return Ok(IdleEnd::Stopped(out));
+            }
+        };
+        self.idled = true;
+        self.idling = Some(tag.clone());
+        if std::mem::take(&mut saw) {
+            changed();
+        }
+        let mut heard = tokio::time::Instant::now();
+        loop {
+            let wake = times.until.min(heard + times.silence);
+            let waited = tokio::select! {
+                biased;
+                out = &mut stop => Err(out),
+                ready = self.conn.idle_wait(wake) => Ok(ready),
+            };
+            match waited {
+                Err(out) => return Ok(IdleEnd::Stopped(out)),
+                Ok(ready) => {
+                    if !ready? {
+                        self.end_idle(times.done_wait, changed).await?;
+                        return Ok(IdleEnd::Rearm);
+                    }
+                }
+            }
+            // Something came: read it whole, unless the stop comes first.
+            let read = tokio::select! {
+                biased;
+                raw = self.conn.read_response() => Ok(raw),
+                out = &mut stop => Err(out),
+            };
+            let raw = match read {
+                Ok(raw) => raw?,
+                Err(out) => {
+                    self.idling = None;
+                    self.conn.mark_broken();
+                    return Ok(IdleEnd::Stopped(out));
+                }
+            };
+            heard = tokio::time::Instant::now();
+            if let Some(done) = parse_tagged(&raw, &tag)? {
+                // The server ended the IDLE by itself.
+                self.idling = None;
+                done.ok_or_fail("IDLE")?;
+                return Ok(IdleEnd::ServerEnded);
+            }
+            match parse_response(&raw) {
+                Some(Response::Data {
+                    status: Status::Bye,
+                    ..
+                }) => {
+                    self.idling = None;
+                    self.conn.mark_broken();
+                    return Err(Error::Io {
+                        context: "watching the mailbox",
+                        message: "the server closed the session".into(),
+                    });
+                }
+                Some(response) => {
+                    if Self::is_change(&Untagged::Parsed(response)) {
+                        changed();
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Ends the `IDLE` that [`Self::idle`] left on ([`IdleEnd::Stopped`])
+    /// with `DONE`, waiting at most `done_wait` for its completion; changes
+    /// reported before it go to `changed`. Does nothing without one.
+    ///
+    /// # Errors
+    ///
+    /// The completion did not come in time, was not `OK`, or the connection
+    /// failed: it is unusable then.
+    pub async fn end_idle(
+        &mut self,
+        done_wait: Duration,
+        changed: &mut (dyn FnMut() + Send),
+    ) -> Result<()> {
+        let Some(tag) = self.idling.take() else {
+            return Ok(());
+        };
+        let mut saw = false;
+        let done = tokio::time::timeout(
+            done_wait,
+            self.conn.idle_done(&tag, |u| saw |= Self::is_change(&u)),
+        )
+        .await;
+        if saw {
+            changed();
+        }
+        let Ok(done) = done else {
+            self.conn.mark_broken();
+            return Err(Error::Timeout("ending IDLE"));
+        };
+        done?.ok_or_fail("IDLE")?;
+        Ok(())
+    }
+
+    /// Whether an untagged response reports a change of the selected mailbox.
+    fn is_change(response: &Untagged<'_>) -> bool {
+        matches!(
+            response,
+            Untagged::Parsed(
+                Response::MailboxData(MailboxDatum::Exists(_))
+                    | Response::Expunge(_)
+                    | Response::Vanished { .. }
+                    | Response::Fetch(..)
+            )
+        )
+    }
+
+    /// A session over `io` that is past the greeting, with capabilities
+    /// `caps` (tests drive the other end).
+    #[cfg(test)]
+    pub(crate) fn over(io: Box<dyn Io>, caps: &[&str]) -> Self {
+        let mut session = Self {
+            conn: Connection::new(io, Duration::from_secs(60)),
+            caps: HashSet::new(),
+            qresync_enabled: false,
+            selected: false,
+            unsolicited: Unsolicited::default(),
+            permit: None,
+            activity: None,
+            idled: false,
+            idling: None,
+        };
+        session.set_caps(caps.iter().map(|c| (*c).to_owned()).collect());
+        session
+    }
+}
+
+/// The times of one [`Session::idle`].
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IdleTimes {
+    /// When it is ended and started again at the latest.
+    pub until: tokio::time::Instant,
+    /// How long without a line from the server ends it and starts it again.
+    pub silence: Duration,
+    /// The longest wait for the server to accept `IDLE`.
+    pub start_wait: Duration,
+    /// The longest wait for the completion of `DONE`.
+    pub done_wait: Duration,
+}
+
+/// How one [`Session::idle`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IdleEnd<T> {
+    /// Its time was up, or the server was silent too long: ended with
+    /// `DONE`, IDLE again (servers may drop an IDLE after 30 minutes, RFC
+    /// 2177).
+    Rearm,
+    /// The server ended it by itself with `OK`: IDLE again.
+    ServerEnded,
+    /// The stop signal came, with what it said.
+    Stopped(T),
 }
 
 /// Whether a raw untagged response is `* <number> FETCH ...`.
@@ -1288,6 +1741,31 @@ pub(crate) fn has_attachments(body: &BodyStructure<'_>) -> bool {
     }
 }
 
+/// Whether a `BODYSTRUCTURE` holds a calendar part (`text/calendar`,
+/// `application/ics` or `application/calendar`, as
+/// [`crate::calendar::itip::calendar_parts`] reads), outside attached
+/// messages, at most 500 parts deep or wide.
+pub(crate) fn has_calendar(body: &BodyStructure<'_>) -> bool {
+    fn walk(body: &BodyStructure<'_>, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        match body {
+            BodyStructure::Multipart { bodies, .. } => bodies.iter().any(|b| walk(b, budget)),
+            BodyStructure::Text { common, .. } | BodyStructure::Basic { common, .. } => {
+                let (ty, sub) = (common.ty.ty.as_ref(), common.ty.subtype.as_ref());
+                (ty.eq_ignore_ascii_case("text") && sub.eq_ignore_ascii_case("calendar"))
+                    || (ty.eq_ignore_ascii_case("application")
+                        && (sub.eq_ignore_ascii_case("ics")
+                            || sub.eq_ignore_ascii_case("calendar")))
+            }
+            BodyStructure::Message { .. } => false,
+        }
+    }
+    walk(body, &mut 500)
+}
+
 /// The one `UID` of a parsed `FETCH` response: `None` if absent (or 0), `Err` if the
 /// response carries more than one. Every use of a response's UID goes through
 /// this, so the UID that passes a filter is the UID that is stored.
@@ -1377,7 +1855,10 @@ fn fetched_from_attrs(attrs: &[AttributeValue<'_>], uid: u32) -> Fetched {
             AttributeValue::Rfc822Size(s) => f.size = Some(*s),
             AttributeValue::InternalDate(d) => f.internal_date = Some(d.to_string()),
             AttributeValue::Envelope(env) => f.envelope = Some(envelope_data(env)),
-            AttributeValue::BodyStructure(b) => f.has_attachments = Some(has_attachments(b)),
+            AttributeValue::BodyStructure(b) => {
+                f.has_attachments = Some(has_attachments(b));
+                f.has_calendar = Some(has_calendar(b));
+            }
             AttributeValue::BodySection { section, data, .. } => {
                 let data = data.as_deref().map(<[u8]>::to_vec);
                 match section {
@@ -1865,5 +2346,42 @@ BODY[TEXT]<0> {5}\r\nHello)\r\n";
         assert_eq!(env.to.len(), 2, "group markers are skipped: {:?}", env.to);
         assert_eq!(env.in_reply_to.as_deref(), Some("<parent@example.org>"));
         assert_eq!(env.message_id.as_deref(), Some("<child@example.org>"));
+        assert_eq!(f.has_calendar, Some(false));
+    }
+
+    /// A calendar part anywhere (but inside an attached message) marks the
+    /// message as holding an invitation; nothing else does.
+    #[test]
+    fn a_calendar_part_is_seen_in_the_structure() {
+        let structure = |body: &str| {
+            let raw = format!("* 1 FETCH (UID 7 BODYSTRUCTURE {body})\r\n").into_bytes();
+            let (_, resp) = Response::parse(&raw).unwrap();
+            let Response::Fetch(_, attrs) = resp else {
+                panic!("not a fetch")
+            };
+            fetched_from_attrs(&attrs, 7).has_calendar
+        };
+        let text =
+            "(\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)";
+        let cal = "(\"TEXT\" \"CALENDAR\" (\"METHOD\" \"REQUEST\") NIL NIL \"7BIT\" 10 1 NIL NIL NIL NIL)";
+        let ics = "(\"APPLICATION\" \"ICS\" NIL NIL NIL \"BASE64\" 10 NIL NIL NIL NIL)";
+        assert_eq!(structure(text), Some(false));
+        assert_eq!(
+            structure(&format!("({text}{cal} \"ALTERNATIVE\" NIL NIL NIL NIL)")),
+            Some(true)
+        );
+        assert_eq!(
+            structure(&format!("({text}{ics} \"MIXED\" NIL NIL NIL NIL)")),
+            Some(true)
+        );
+        // An invitation inside a forwarded message is that message's.
+        let forwarded = format!(
+            "(\"MESSAGE\" \"RFC822\" NIL NIL NIL \"7BIT\" 100 \
+             (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) {cal} 5 NIL NIL NIL NIL)"
+        );
+        assert_eq!(
+            structure(&format!("({text}{forwarded} \"MIXED\" NIL NIL NIL NIL)")),
+            Some(false)
+        );
     }
 }

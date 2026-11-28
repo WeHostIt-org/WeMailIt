@@ -691,3 +691,386 @@ async fn a_temporary_smtp_sign_in_failure_is_not_a_rejection() {
         );
     }
 }
+
+/// The conversation of `message`'s Inbox listing entry and the message's flags.
+async fn marks(c: &mut Client<'_>, account: &str) -> (Value, Value) {
+    let folders = c
+        .get(&format!("/api/v1/mail/accounts/{account}/folders"))
+        .await
+        .json();
+    let inbox = folders
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["role"] == "inbox")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let page = c
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    let item = page["items"][0].clone();
+    let conv = c
+        .get(&format!(
+            "/api/v1/mail/conversations/{}",
+            item["id"].as_str().unwrap()
+        ))
+        .await
+        .json();
+    (item, conv["messages"][0]["flags"].clone())
+}
+
+/// [`marks`] once `done` holds for them: the mark lands after the Sent copy's
+/// outcome, in the background.
+async fn marks_when(
+    c: &mut Client<'_>,
+    account: &str,
+    done: impl Fn(&Value, &Value) -> bool,
+) -> (Value, Value) {
+    for _ in 0..500 {
+        let (item, flags) = marks(c, account).await;
+        if done(&item, &flags) {
+            return (item, flags);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the mark did not arrive");
+}
+
+#[tokio::test]
+async fn a_reply_and_a_forward_mark_the_original() {
+    let (fakes, s) = mailfake::start_sending().await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let account = account_of(&mut a).await;
+    let own = inbox_message(&mut a, &account).await;
+    let (item, flags) = marks(&mut a, &account).await;
+    assert_eq!(
+        (&item["answered"], &item["forwarded"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(
+        (&flags["answered"], &flags["forwarded"]),
+        (&json!(false), &json!(false))
+    );
+
+    let mut body = draft("mark-1", &[BEA]);
+    body["link"] = json!({ "kind": "reply", "messageId": own });
+    let r = send(&mut a, &account, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["sentCopy"]["status"], "saved", "{}", r.body);
+    // The list row and the flags come from two requests, so the mark can land
+    // between them: wait until both show it.
+    let (item, flags) = marks_when(&mut a, &account, |i, f| {
+        i["answered"] == true && f["answered"] == true
+    })
+    .await;
+    let uid = fakes.imap.uids("INBOX")[0];
+    let server = fakes.imap.flags("INBOX", uid).unwrap();
+    assert!(server.iter().any(|f| f == "\\Answered"), "{server:?}");
+    assert_eq!(item["answered"], true);
+    assert_eq!(flags["answered"], true);
+    assert_eq!(flags["forwarded"], false);
+
+    let mut body = draft("mark-2", &[BEA]);
+    body["link"] = json!({ "kind": "forward", "messageId": own });
+    let r = send(&mut a, &account, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let (item, flags) = marks_when(&mut a, &account, |i, f| {
+        i["forwarded"] == true && f["forwarded"] == true
+    })
+    .await;
+    let server = fakes.imap.flags("INBOX", uid).unwrap();
+    assert!(server.iter().any(|f| f == "$Forwarded"), "{server:?}");
+    assert_eq!(
+        (&item["answered"], &item["forwarded"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(flags["forwarded"], true);
+}
+
+/// A refused mark never fails the send.
+#[tokio::test]
+async fn a_mark_the_mail_server_refuses_does_not_fail_the_send() {
+    let (fakes, s) = mailfake::start_sending().await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let account = account_of(&mut a).await;
+    let own = inbox_message(&mut a, &account).await;
+    fakes.imap.fail_next("UID STORE", "NO [NOPERM] Denied");
+    let mut body = draft("mark-refused", &[BEA]);
+    body["link"] = json!({ "kind": "reply", "messageId": own });
+    let r = send(&mut a, &account, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["sentCopy"]["status"], "saved", "{}", r.body);
+    assert_eq!(fakes.smtp.messages().len(), 1);
+    for _ in 0..500 {
+        if fakes.imap.received("STORE") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(fakes.imap.received("STORE"), "the mark was tried");
+    let (_, flags) = marks(&mut a, &account).await;
+    assert_eq!(flags["answered"], false);
+}
+
+/// Finding M1: a retry of a forward with files, after the answer was lost and
+/// the original was deleted meanwhile, learns that the message went out; it is
+/// neither refused nor sent again.
+#[tokio::test]
+async fn a_retried_forward_learns_its_outcome_after_the_original_is_gone() {
+    let (fakes, s) = mailfake::start_sending().await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let account = account_of(&mut a).await;
+    let own = inbox_message(&mut a, &account).await;
+    let mut body = draft("fwd-retry", &[BEA]);
+    body["link"] = json!({ "kind": "forward", "messageId": own });
+    body["forwardAttachments"] = json!([0]);
+    let first = send(&mut a, &account, &body).await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+
+    // The original goes, on the server and (after a sync) here.
+    marks_when(&mut a, &account, |_, f| f["forwarded"] == true).await;
+    let uid = fakes.imap.uids("INBOX")[0];
+    fakes.imap.expunge("INBOX", uid);
+    let r = a
+        .send(
+            Method::POST,
+            &format!("/api/v1/mail/accounts/{account}/sync"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let gone = a.get(&format!("/api/v1/mail/messages/{own}/body")).await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND, "{}", gone.body);
+
+    let fetches = fakes.imap.count("UID FETCH");
+    let again = send(&mut a, &account, &body).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.json()["replayed"], true);
+    assert_eq!(again.json()["messageId"], first.json()["messageId"]);
+    assert_eq!(fakes.smtp.messages().len(), 1, "sent once");
+    assert_eq!(fakes.imap.count("UID FETCH"), fetches, "nothing refetched");
+}
+
+/// Findings L2 and L11: the send budget is checked before the original of a
+/// forward is read, so refused forwards cannot make the server download it
+/// over and over.
+#[tokio::test]
+async fn the_send_budget_is_checked_before_the_original_is_read() {
+    let mut policies = Policies::default();
+    policies.mail_send.max = 1;
+    let (fakes, s) =
+        mailfake::start_with(FakeSmtpOptions::default(), |o| o, |b| b.throttle(&policies)).await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let account = account_of(&mut a).await;
+    let own = inbox_message(&mut a, &account).await;
+    let r = send(&mut a, &account, &draft("budget-1", &[BEA])).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let fetches = fakes.imap.count("UID FETCH");
+    let mut body = draft("budget-2", &[BEA]);
+    body["link"] = json!({ "kind": "forward", "messageId": own });
+    body["forwardAttachments"] = json!([7]);
+    for _ in 0..3 {
+        let r = send(&mut a, &account, &body).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            "{}",
+            r.body
+        );
+    }
+    assert_eq!(
+        fakes.imap.count("UID FETCH"),
+        fetches,
+        "the original was not read"
+    );
+    assert_eq!(fakes.smtp.messages().len(), 1);
+}
+
+#[tokio::test]
+async fn a_forward_sends_the_originals_files_by_reference() {
+    let (fakes, s) = mailfake::start_sending().await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let account = account_of(&mut a).await;
+    let own = inbox_message(&mut a, &account).await;
+    let attachments = a
+        .get(&format!("/api/v1/mail/messages/{own}/body"))
+        .await
+        .json()["attachments"]
+        .clone();
+    assert_eq!(attachments[0]["filename"], "a.pdf", "{attachments}");
+
+    let mut body = draft("fwd-files", &[BEA]);
+    body["link"] = json!({ "kind": "forward", "messageId": own });
+    body["forwardAttachments"] = json!([0]);
+    body["attachments"] = json!([{ "filename": "mine.txt", "contentType": "text/plain",
+        "contentBase64": b64(b"mine") }]);
+    let r = send(&mut a, &account, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let sent = fakes.smtp.messages();
+    assert_eq!(sent.len(), 1);
+    let data = String::from_utf8_lossy(&sent[0].data).to_string();
+    assert!(
+        data.contains("a.pdf") && data.contains("mine.txt"),
+        "{data}"
+    );
+    assert!(data.contains(&b64(b"%PDF-1.4\n")), "{data}");
+    // The send's answer names no file.
+    assert!(
+        !r.body.contains("a.pdf") && !r.body.contains("mine.txt"),
+        "{}",
+        r.body
+    );
+}
+
+/// Forwarded files must be the named original's own files, of this account:
+/// another person's message answers like a missing one, and bad indices,
+/// duplicates, files with a reply, too many files and files over the limits
+/// are refused, all before anything is sent.
+#[tokio::test]
+async fn forwarded_files_are_checked() {
+    let (fakes, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
+        o.limits.max_attachments = 3;
+        o
+    })
+    .await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let mut b = signed_in(&s, BEA, BEA_PASSWORD).await;
+    let account = account_of(&mut a).await;
+    let own = inbox_message(&mut a, &account).await;
+    let b_account = account_of(&mut b).await;
+    let foreign = inbox_message(&mut b, &b_account).await;
+    let forward = |key: &str, id: &str, files: Value| {
+        let mut body = draft(key, &[BEA]);
+        body["link"] = json!({ "kind": "forward", "messageId": id });
+        body["forwardAttachments"] = files;
+        body
+    };
+
+    let r_foreign = send(&mut a, &account, &forward("f-1", &foreign, json!([0]))).await;
+    let r_missing = send(&mut a, &account, &forward("f-2", "987654321", json!([0]))).await;
+    assert_eq!(r_foreign.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        field_codes(&r_foreign),
+        [("link.messageId".to_owned(), "not_found".to_owned())]
+    );
+    assert_eq!(r_foreign.body, r_missing.body);
+
+    let r = send(&mut a, &account, &forward("f-3", &own, json!([7]))).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(
+        field_codes(&r),
+        [("forwardAttachments[0]".to_owned(), "not_found".to_owned())]
+    );
+    let r = send(&mut a, &account, &forward("f-4", &own, json!([0, 0]))).await;
+    assert_eq!(
+        field_codes(&r),
+        [("forwardAttachments[1]".to_owned(), "duplicate".to_owned())]
+    );
+    let mut reply = forward("f-5", &own, json!([0]));
+    reply["link"]["kind"] = json!("reply");
+    let r = send(&mut a, &account, &reply).await;
+    assert_eq!(
+        field_codes(&r),
+        [("forwardAttachments".to_owned(), "not_allowed".to_owned())]
+    );
+    let mut plain = draft("f-6", &[BEA]);
+    plain["forwardAttachments"] = json!([0]);
+    let r = send(&mut a, &account, &plain).await;
+    assert_eq!(
+        field_codes(&r),
+        [("forwardAttachments".to_owned(), "not_allowed".to_owned())]
+    );
+    let many: Vec<u32> = (0..100_000).collect();
+    let r = send(&mut a, &account, &forward("f-7", &own, json!(many))).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(
+        field_codes(&r),
+        [("attachments".to_owned(), "too_many".to_owned())]
+    );
+    let mut mixed = forward("f-8", &own, json!([0]));
+    mixed["attachments"] = json!([
+        { "filename": "1.txt", "contentType": "text/plain", "contentBase64": b64(b"1") },
+        { "filename": "2.txt", "contentType": "text/plain", "contentBase64": b64(b"2") },
+        { "filename": "3.txt", "contentType": "text/plain", "contentBase64": b64(b"3") },
+    ]);
+    let r = send(&mut a, &account, &mixed).await;
+    assert_eq!(
+        field_codes(&r),
+        [("attachments".to_owned(), "too_many".to_owned())]
+    );
+    for bad in [
+        json!([-1]),
+        json!(["0"]),
+        json!([4_294_967_296_u64]),
+        json!(0),
+    ] {
+        let r = send(&mut a, &account, &forward("f-9", &own, bad)).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::BAD_REQUEST, "invalid_body"),
+            "{}",
+            r.body
+        );
+    }
+    assert_eq!(fakes.smtp.messages().len(), 0, "nothing was sent");
+    assert!(
+        !fakes
+            .imap
+            .flags("INBOX", fakes.imap.uids("INBOX")[0])
+            .unwrap()
+            .iter()
+            .any(|f| f == "$Forwarded"),
+        "nothing was marked"
+    );
+}
+
+#[tokio::test]
+async fn forwarded_files_count_towards_the_size_limits() {
+    // a.pdf is 9 bytes.
+    let (fakes, s) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
+        o.limits.max_attachment_size = 8;
+        o
+    })
+    .await;
+    let mut a = signed_in(&s, ADA, ADA_PASSWORD).await;
+    let account = account_of(&mut a).await;
+    let own = inbox_message(&mut a, &account).await;
+    let mut body = draft("size-1", &[BEA]);
+    body["link"] = json!({ "kind": "forward", "messageId": own });
+    body["forwardAttachments"] = json!([0]);
+    let r = send(&mut a, &account, &body).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.body);
+    assert_eq!(r.code(), "message_too_large");
+    assert_eq!(
+        field_codes(&r),
+        [("forwardAttachments[0]".to_owned(), "too_large".to_owned())]
+    );
+
+    let (fakes2, s2) = mailfake::start_with_smtp(FakeSmtpOptions::default(), |mut o| {
+        o.limits.max_draft_size = 55;
+        o
+    })
+    .await;
+    let mut a2 = signed_in(&s2, ADA, ADA_PASSWORD).await;
+    let account2 = account_of(&mut a2).await;
+    let own2 = inbox_message(&mut a2, &account2).await;
+    // Subject and text are 51 bytes: within the limit alone, over it with the file.
+    let mut body = draft("size-2", &[BEA]);
+    assert!(body["subject"].as_str().unwrap().len() + body["text"].as_str().unwrap().len() <= 55);
+    body["link"] = json!({ "kind": "forward", "messageId": own2 });
+    body["forwardAttachments"] = json!([0]);
+    let r = send(&mut a2, &account2, &body).await;
+    assert_eq!(r.status, StatusCode::PAYLOAD_TOO_LARGE, "{}", r.body);
+    assert_eq!(
+        field_codes(&r),
+        [("message".to_owned(), "too_large".to_owned())]
+    );
+    assert_eq!(
+        fakes.smtp.messages().len() + fakes2.smtp.messages().len(),
+        0
+    );
+}

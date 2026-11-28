@@ -70,6 +70,63 @@ pub struct Policy {
     pub download_send_time: Duration,
     /// See `download_send_time`, in bytes per second.
     pub download_min_rate: u64,
+    /// Load Images requests (`mail_load_images`), counted before anything is
+    /// looked at. Server: 30 per minute (`mail_images`).
+    pub image_loads: WindowLimit,
+    /// Filter requests (`mail_filters`, `mail_save_filters`), counted before
+    /// anything is looked at; each connects to the account's filter service.
+    /// Server: 30 per minute (`mail_filters`).
+    pub filters: WindowLimit,
+    /// Apply To Mail Already Here requests (`mail_apply_filter`, counting and
+    /// applying), counted before anything is looked at. Server: 20 per minute
+    /// (`mail_filter_apply`).
+    pub filter_apply: WindowLimit,
+    /// Contacts reads (`mail_address_books`, `mail_contacts_query`,
+    /// `mail_contact`, `mail_contacts_sync_status`, `mail_contacts_senders`,
+    /// `mail_contacts_forget_recent`), counted before anything is looked at.
+    /// Server: 300 per minute (`mail_contacts`).
+    pub contacts: WindowLimit,
+    /// Contacts and lists turned into recipients
+    /// (`mail_contacts_recipients`; each may look at up to 5,000 list
+    /// members), counted before anything is looked at. Server: 60 per
+    /// minute (`mail_contacts_recipients`).
+    pub contacts_recipients: WindowLimit,
+    /// Address completions (`mail_contacts_complete`). Server: 300 per
+    /// minute (`mail_contacts_complete`).
+    pub contacts_complete: WindowLimit,
+    /// Contacts syncs started (`mail_contacts_sync`). Server: 20 in 5
+    /// minutes (`mail_contacts_sync`).
+    pub contacts_sync: WindowLimit,
+    /// Contacts changes and exports (`mail_contact_create`,
+    /// `mail_contact_update`, `mail_contact_copy`, `mail_contacts_delete`,
+    /// `mail_contacts_restore`, `mail_contacts_export`), counted before
+    /// anything is looked at. Server: 60 per minute (`mail_contacts_write`).
+    pub contacts_write: WindowLimit,
+    /// Calendar reads and show/hide (`mail_calendars`,
+    /// `mail_calendar_sync_status`, `mail_calendar_set_shown`,
+    /// `mail_calendar_events`, `mail_calendar_event`,
+    /// `mail_message_invitation`), counted before anything is looked at. Server: 300 per minute (`mail_calendar`).
+    pub calendar: WindowLimit,
+    /// Calendar syncs started (`mail_calendar_sync`). Server: 20 in 5
+    /// minutes (`mail_calendar_sync`).
+    pub calendar_sync: WindowLimit,
+    /// Calendar changes (`mail_calendar_event_create`, `_update`, `_delete`,
+    /// `mail_calendar_restore`, `mail_calendar_set_settings`,
+    /// `mail_calendar_reminder_state`, `mail_calendar_event_answer`,
+    /// `mail_message_invitation_answer`, `_update`, `_remove`), counted
+    /// before anything is looked at. Server: 60 per minute
+    /// (`mail_calendar_write`). The answers (and a delete that sends a
+    /// decline) also check `sends` and `send_recipients` first and count one
+    /// send when an answer went out.
+    pub calendar_write: WindowLimit,
+    /// Draft saves and Drafts folder changes (`mail_save_draft`,
+    /// `mail_set_drafts_folder`), counted before anything is looked at.
+    /// Server: 120 in 10 minutes (`mail_drafts`).
+    pub drafts: WindowLimit,
+    /// Drafts folder reads and drafts opened (`mail_drafts_folder`,
+    /// `mail_open_draft`), counted before anything is looked at, apart from
+    /// the saves. Server: 600 in 10 minutes (`mail_drafts_read`).
+    pub drafts_read: WindowLimit,
 }
 
 impl Policy {
@@ -114,6 +171,58 @@ impl Policy {
             download_fetch_time: Duration::from_secs(30),
             download_send_time: Duration::from_secs(60),
             download_min_rate: 64 * 1024,
+            image_loads: WindowLimit {
+                max: 30,
+                window: Duration::from_secs(60),
+            },
+            filters: WindowLimit {
+                max: 30,
+                window: Duration::from_secs(60),
+            },
+            filter_apply: WindowLimit {
+                max: 20,
+                window: Duration::from_secs(60),
+            },
+            contacts: WindowLimit {
+                max: 300,
+                window: Duration::from_secs(60),
+            },
+            contacts_recipients: WindowLimit {
+                max: 60,
+                window: Duration::from_secs(60),
+            },
+            contacts_complete: WindowLimit {
+                max: 300,
+                window: Duration::from_secs(60),
+            },
+            contacts_sync: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(5),
+            },
+            contacts_write: WindowLimit {
+                max: 60,
+                window: Duration::from_secs(60),
+            },
+            calendar: WindowLimit {
+                max: 300,
+                window: Duration::from_secs(60),
+            },
+            calendar_sync: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(5),
+            },
+            calendar_write: WindowLimit {
+                max: 60,
+                window: Duration::from_secs(60),
+            },
+            drafts: WindowLimit {
+                max: 120,
+                window: Duration::from_mins(10),
+            },
+            drafts_read: WindowLimit {
+                max: 600,
+                window: Duration::from_mins(10),
+            },
         }
     }
 }

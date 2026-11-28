@@ -1,7 +1,7 @@
 /**
  * Settings in the desktop app (design/mockups/desktop-accounts.html), opened with the
  * Settings button at the bottom of the rail: a top bar with Back To Mail, and the
- * Settings navigation with Accounts and Appearance. Rendered inside the mail window's
+ * Settings navigation with Accounts, Mail and Filters (when the engine runs) and Appearance. Rendered inside the mail window's
  * grid, in place of the top bar and the workspace.
  */
 
@@ -14,13 +14,35 @@ import { AppearanceFields } from "../setup/desktop/AppearanceFields.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
+import {
+  CalendarSettingsPage,
+  type CalendarSettingsPageProps,
+} from "../settings/CalendarSettingsPage.tsx";
+import { MailSettingsPage } from "../settings/MailSettingsPage.tsx";
+import { FiltersPage } from "../settings/FiltersPage.tsx";
+import type { FiltersClient } from "../settings/filtersModel.ts";
+import { useLeaveGuard } from "../settings/leaveGuard.tsx";
+import type { SyncSettingsClient } from "../settings/syncSettings.ts";
 import { AccountsPage } from "./AccountsPage.tsx";
+import { ChangePasswordDialog } from "./ChangePasswordDialog.tsx";
 import { AddAccountPage } from "./AddAccountPage.tsx";
+import { ServerSettingsDialog } from "./ServerSettingsDialog.tsx";
+import { VacationLaterPage } from "../settings/VacationLaterPage.tsx";
 
-type Page = "accounts" | "add" | "appearance";
+type Page = "accounts" | "add" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
 
-const NAV: { page: "accounts" | "appearance"; icon: IconName; label: string }[] = [
+const NAV: {
+  page: "accounts" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
+  icon: IconName;
+  label: string;
+  /** Shown as "Later" (not part of this round). */
+  later?: boolean;
+}[] = [
   { page: "accounts", icon: "mail", label: "Accounts" },
+  { page: "mail", icon: "refresh", label: "Mail" },
+  { page: "filters", icon: "filter", label: "Filters" },
+  { page: "calendar", icon: "calendar", label: "Calendar" },
+  { page: "vacation", icon: "away", label: "Vacation Reply", later: true },
   { page: "appearance", icon: "palette", label: "Appearance" },
 ];
 
@@ -34,6 +56,16 @@ export interface DesktopSettingsProps {
   onAccountsChanged: (count: number) => void;
   /** The person shown on the account button (not available yet). */
   owner?: Person | undefined;
+  /** How often mail syncs by itself (Settings → Mail); without it there is no Mail page. */
+  sync?: SyncSettingsClient | null | undefined;
+  /** After the sync choice was saved. */
+  onSyncSaved?: (() => void) | undefined;
+  /** The rules kept on the mail server (Settings → Filters); without it there is no Filters page. */
+  filters?: FiltersClient | null | undefined;
+  /** Settings → Calendar; without it there is no Calendar page. */
+  calendar?: CalendarSettingsPageProps["client"] | null | undefined;
+  /** After Settings → Calendar was saved. */
+  onCalendarSaved?: (() => void) | undefined;
 }
 
 export function DesktopSettings({
@@ -43,6 +75,11 @@ export function DesktopSettings({
   onBack,
   onAccountsChanged,
   owner,
+  sync,
+  onSyncSaved,
+  filters,
+  calendar,
+  onCalendarSaved,
 }: DesktopSettingsProps) {
   const [page, setPage] = useState<Page>("accounts");
   const [accounts, setAccounts] = useState<DesktopAccount[] | null>(null);
@@ -77,6 +114,27 @@ export function DesktopSettings({
     };
   }, [client, reload]);
 
+  // Unsaved changes in the rule editor: the navigation and Back To Mail ask first.
+  const leave = useLeaveGuard();
+  // Change Password from Settings → Filters (the filter service refused the sign-in).
+  const [password, setPassword] = useState<{
+    account: DesktopAccount;
+    after: () => void;
+  } | null>(null);
+  const changePassword = (email: string, after: () => void) => {
+    const account = accounts?.find((a) => a.email.toLowerCase() === email.toLowerCase());
+    if (account) setPassword({ account, after });
+  };
+  // Server Settings from Settings → Filters (its filter host and port).
+  const [servers, setServers] = useState<{
+    account: DesktopAccount;
+    after: () => void;
+  } | null>(null);
+  const serverSettings = (email: string, after: () => void) => {
+    const account = accounts?.find((a) => a.email.toLowerCase() === email.toLowerCase());
+    if (account) setServers({ account, after });
+  };
+
   const refresh = useCallback(() => {
     changed.current = true;
     setReload((n) => n + 1);
@@ -98,6 +156,21 @@ export function DesktopSettings({
         }}
       />
     );
+  } else if (page === "mail" && sync) {
+    content = <MailSettingsPage client={sync} app="desktop" onSaved={onSyncSaved} />;
+  } else if (page === "filters" && filters) {
+    content = (
+      <FiltersPage
+        client={filters}
+        onDirtyChange={leave.onDirtyChange}
+        onChangePassword={accounts ? changePassword : undefined}
+        onServerSettings={accounts && client.setFilterServer ? serverSettings : undefined}
+      />
+    );
+  } else if (page === "calendar" && calendar) {
+    content = <CalendarSettingsPage client={calendar} app="desktop" onSaved={onCalendarSaved} />;
+  } else if (page === "vacation") {
+    content = <VacationLaterPage />;
   } else if (page === "appearance") {
     content = (
       <>
@@ -137,7 +210,13 @@ export function DesktopSettings({
   return (
     <>
       <header className="topbar settings-topbar">
-        <button type="button" className="btn btn-ghost" onClick={onBack}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => {
+            leave.guard(onBack);
+          }}
+        >
           <Icon name="chevronLeft" size="sm" />
           Back To Mail
         </button>
@@ -155,18 +234,27 @@ export function DesktopSettings({
           <nav className="desktop-settings__nav admin-nav" aria-label="Settings">
             <p className="sub-head">Settings</p>
             <ul>
-              {NAV.map((n) => (
+              {NAV.filter(
+                (n) =>
+                  (n.page !== "mail" || sync) &&
+                  (n.page !== "filters" || filters) &&
+                  (n.page !== "calendar" || calendar),
+              ).map((n) => (
                 <li key={n.page}>
                   <button
                     type="button"
                     className="menu-item"
                     aria-current={n.page === navPage ? "page" : undefined}
                     onClick={() => {
-                      setPage(n.page);
+                      if (n.page === page) return;
+                      leave.guard(() => {
+                        setPage(n.page);
+                      });
                     }}
                   >
                     <Icon name={n.icon} size="sm" />
                     {n.label}
+                    {n.later && <span className="tag tag-neutral nav-later">Later</span>}
                   </button>
                 </li>
               ))}
@@ -177,6 +265,46 @@ export function DesktopSettings({
           </div>
         </div>
       </main>
+      {leave.dialog}
+      {servers && (
+        <ServerSettingsDialog
+          client={client}
+          account={servers.account}
+          onClose={() => {
+            setServers(null);
+          }}
+          onSaved={(saved, mailRemoved) => {
+            setServers(null);
+            toast(
+              mailRemoved
+                ? `Server settings saved for ${saved.email}. Its downloaded mail was removed; press Sync to download it again.`
+                : `Server settings saved for ${saved.email}. WeMailIt reads the filters again.`,
+            );
+            servers.after();
+            refresh();
+          }}
+          onChangePassword={(account) => {
+            const after = servers.after;
+            setServers(null);
+            setPassword({ account, after });
+          }}
+        />
+      )}
+      {password && (
+        <ChangePasswordDialog
+          client={client}
+          account={password.account}
+          onClose={() => {
+            setPassword(null);
+          }}
+          onSaved={(saved) => {
+            setPassword(null);
+            toast(`Password saved for ${saved.email}. WeMailIt reads the filters again.`);
+            password.after();
+            refresh();
+          }}
+        />
+      )}
     </>
   );
 }

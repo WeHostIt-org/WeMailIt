@@ -19,6 +19,26 @@ pub const MAX_BODY_BYTES: usize = 64 * 1024;
 /// Name of the CSRF header.
 pub const CSRF_HEADER: &str = "x-csrf-token";
 
+/// Name of the header the mail window sends on a read it makes by itself (it
+/// loads the lists again after a sync by itself), not because the person did
+/// something. Only the routes marked [`RouteInfo::passive_when_asked`] honour it,
+/// and only on `GET`: the session is then checked without refreshing its idle
+/// time (see [`RouteInfo::passive`]). It never weakens a check.
+///
+/// [`RouteInfo::passive_when_asked`]: super::RouteInfo::passive_when_asked
+/// [`RouteInfo::passive`]: super::RouteInfo::passive
+pub const PASSIVE_HEADER: &str = "x-passive-request";
+
+/// The only value of [`PASSIVE_HEADER`] that asks for a passive check.
+pub const PASSIVE_HEADER_VALUE: &str = "1";
+
+/// Whether the request carries [`PASSIVE_HEADER`] with [`PASSIVE_HEADER_VALUE`].
+pub fn asks_passive(headers: &HeaderMap) -> bool {
+    headers
+        .get(PASSIVE_HEADER)
+        .is_some_and(|v| v.as_bytes() == PASSIVE_HEADER_VALUE.as_bytes())
+}
+
 /// A JSON body. Unlike `axum::Json`, rejections use the API error body and never
 /// echo submitted values (serde messages can contain them, e.g. a password sent in
 /// the wrong field); only the path of the offending field is reported.
@@ -152,6 +172,14 @@ pub async fn client_ip(parts: &mut Parts, state: &AppState) -> IpAddr {
         state.note_untrusted_proxy(peer.to_canonical());
     }
     state.trusted_proxies().client_ip(peer, &parts.headers)
+}
+
+/// [`client_ip`] of a whole request (the mail guard, which has no `Parts`).
+pub async fn request_client_ip(req: &mut axum::extract::Request, state: &AppState) -> IpAddr {
+    let (mut parts, body) = std::mem::take(req).into_parts();
+    let ip = client_ip(&mut parts, state).await;
+    *req = axum::extract::Request::from_parts(parts, body);
+    ip
 }
 
 /// The value of cookie `name`, if it appears exactly once. Duplicates are treated as

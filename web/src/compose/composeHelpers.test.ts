@@ -77,6 +77,24 @@ describe("attachment limits from the server", () => {
     ]);
   });
 
+  it("counts a forward's files of the original like attached ones", () => {
+    const fwd = (id: string, size: number) => ({ id, name: `f${id}.pdf`, size });
+    // Counted in the total and the number of files, though never uploaded.
+    const both = checkAttachments([file("a", MIB)], 0, LIMITS, [fwd("0", 2 * MIB)]);
+    expect(both.problems).toEqual([]);
+    expect(both.totalBytes).toBe(3 * MIB);
+    expect(
+      checkAttachments([file("a", 1), file("b", 1)], 0, LIMITS, [fwd("0", 1), fwd("1", 1)])
+        .problems,
+    ).toEqual(["A message can carry up to 3 files."]);
+    const large = checkAttachments([], 0, LIMITS, [fwd("2", 5 * MIB)]);
+    expect(large.forwardedTooLarge.map((f) => f.id)).toEqual(["2"]);
+    expect(large.tooLarge).toEqual([]);
+    expect(large.problems[0]).toBe("f2.pdf is 5 MB. Each file can be up to 4 MB.");
+    const total = checkAttachments([], 3 * MIB, LIMITS, [fwd("0", 4 * MIB), fwd("1", 4 * MIB)]);
+    expect(total.overTotal).toBe(true);
+  });
+
   it("checks the request size with encoding overhead", () => {
     expect(requestFits("x".repeat(21 * MIB), LIMITS)).toBe(true);
     expect(requestFits("x".repeat(21 * MIB + 1), LIMITS)).toBe(false);

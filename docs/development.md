@@ -92,6 +92,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `api/mail.rs` | `/mail/*`: the `Mail` guard and `MailAccess`, the mail views, sync (one at a time, rate limited), search (`POST /mail/search`, see below), the `MailError` → status table, deleting a stored password the mail server refused (by version), `MailScope` (which accounts a session sees) |
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `api/mail_actions.rs` | Mail actions (`POST /mail/folders/{folderId}/flags` and `/move`): request types, the folder checked before the body, limits (`ACTIONS_PER_PERSON`, `ACTIONS_SERVER_WIDE`, `Policies::mail_action`), the error mapping (module docs) |
+| `background.rs` | Background sync on the server: who takes part (recently active sessions), `ServerHost`, `BackgroundOptions` (module docs; **Background sync** below) |
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
 | `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
@@ -192,6 +193,48 @@ Security rules for this code, which reviews should check:
   looks every id up within that owner and scope, so another person's id, an account
   of the person the session does not see, a missing id and a malformed id are the same
   `404`. The engine itself is private to `AppState` (`pub(crate)` accessor).
+  `MailAccess` gives handlers no state and no user id: the sync choice and status are
+  reached through its narrow methods (`sync_choice`, `set_sync_choice`,
+  `background_accounts`, `server_sync_interval`, `now`), which use the session's own
+  person. `set_sync_choice` answers `403 partial_mail_access` for a Mailbox Login
+  session that does not open every account of the person, or opens none (a person
+  without accounts); other sessions may always set it. Routes registered with
+  `Routes::mail_passive` (only `GET /mail/sync-status`; `tests/routes.rs` holds the
+  reviewed list) are passive: the guard checks the session with
+  `store::live_session_passive`, which checks exactly what `live_session` does but does
+  not refresh `last_seen_at`, so polling neither keeps the session from idling out nor
+  keeps the person in background sync (`recent_mail_sessions`). Routes registered with
+  `Routes::mail_read` (`RouteInfo::passive_when_asked`: `GET /mail/accounts`,
+  `/mail/accounts/{accountId}/folders`, `/mail/folders/{folderId}/conversations`,
+  `/mail/conversations/{conversationId}`, for contacts `/mail/address-books`,
+  `/mail/accounts/{accountId}/contacts/sync` and `/mail/contacts/{contactId}`, and for
+  calendars `/mail/calendars`, `/mail/accounts/{accountId}/calendars/sync`,
+  `/mail/calendars/events`, `/mail/calendars/events/{eventId}`,
+  `/mail/calendars/events/{eventId}/editor`, `/mail/calendars/deleted` and
+  `/mail/calendar-settings`; `GET /mail/calendars/reminders` is always passive
+  (`Routes::mail_passive`, the reminder poll);
+  `tests/routes.rs` holds that reviewed list too) are passive only for a `GET` carrying
+  `X-Passive-Request: 1`; the one `POST` that may be passive is
+  `/mail/contacts/senders`, registered with `Routes::mail_lookup` (`Idle::LookupWhenAsked`:
+  it changes nothing; CSRF is still checked)
+  (`extract::PASSIVE_HEADER`), which the web client sends on the loads it makes by
+  itself after a sync by itself (`ReadOptions.byItself`: AppShell's overview,
+  MailView's list and the reader's `Thread`, each only when nothing but the
+  background reload changed). Every other route and method ignores the header
+  (`tests/background_sync.rs` checks both, and that a marked read is still refused
+  cross-site or without a session). The status.s `changeMarker` sums per-account
+  change counters in the engine (`OwnerHandle::change_marker`, moved by a sync that
+  changed stored mail or failed part-way, and when a background sync gave way) on a
+  random base drawn once per engine from `ring`'s system random source, so it never
+  reveals the start time; a Mailbox Login session.s marker covers only the accounts it
+  opens. `nextSyncAt` and `nextTryAt` are answered only when in the future
+  (`background::unix_if_future`, rounded up; also in the desktop app): a due time that
+  passed while the account waits for another sync of the person is `null`, never
+  "now", which would show when other syncs run. The desktop app keeps its choice in
+  `sync-settings.json`: read through the opened file, at most 1024 bytes plus one (a
+  larger file is not used), and written to a temporary file that is flushed, renamed
+  over it and removed again when any step fails; on Unix the folder is flushed after
+  the rename.
 - **Mail errors** map to fixed client messages, never the engine's or the mail
   server's text:
 
@@ -206,8 +249,92 @@ Security rules for this code, which reviews should check:
   | `connection_failed`, `server_rejected`, `outcome_unknown` | `502 mail_server_unavailable` |
   | anything else | `500 internal` (logged) |
 
-  A second sync of the same person is `409 sync_in_progress`; a sync not finished in
-  20 seconds answers `202` with `status: running` and continues.
+  A second Sync of the same account while the person's first runs is `409
+  sync_in_progress`; a Sync of another account or of a folder waits for it (presses
+  take turns), so `202` if that takes long. At most `MAX_WAITING_PRESSES` (3) presses
+  wait per person, each at most `QUEUE_WAIT` (25 minutes) behind other presses; past
+  either it is `409`. The only other `409`s: a background sync
+  that did not give way within `GIVE_WAY_WAIT`, or `MAX_JOINS` joined background syncs
+  in a row that ended without a result (neither happens in practice).
+  Background sync never otherwise makes a Sync answer `409`: a Sync of an account that is syncing
+  in the background joins it, and one of another account or of a folder makes it give
+  way (see below). A sync not finished in 20 seconds answers `202` with
+  `status: running` and continues.
+
+  **Background sync** (`background.rs`, `WEMAILIT_BACKGROUND_SYNC_MINUTES`, default 5,
+  `0` off, at most 1440) runs the engine's scheduler (see
+  [Background Sync Scheduler](#background-sync-scheduler)) with `ServerHost`.
+  `main.rs` starts it with `AppState::start_background_sync` and stops it after `serve`
+  returns, so no sync outlives the server. Candidates are the accounts of people with
+  a live standard session (`local_accounts` or `mailbox_login`; recovery and SSO
+  sessions never) whose `last_seen_at` is within `ACTIVE_WINDOW_SECONDS` (30 minutes;
+  `store::recent_mail_sessions`), limited to what those sessions' `MailScope` opens,
+  with the stored password's version as the credential token (no stored password: not
+  ready); a database error while listing the active people is `CandidatesUnavailable`
+  (the schedule is kept as it was), while one person whose stored passwords or
+  accounts cannot be read is skipped with an error log carrying a code, keeping the
+  candidates listed for them last time (`merge_candidates`), so their schedule entries
+  stay as they were. `main.rs` goes through `AppState::start_configured_background_sync`
+  (`0` minutes: no loop). A sync checks the person is still active and the
+  password still stored, builds a `MailAccess` as the `Mail` guard does
+  (`MailAccess::new`), takes the person's slot in `AppState::sync_slots` (a
+  `wemailit_core::background::SyncSlots<String>`, the group is the owner) without the
+  Sync rate limit (`begin_background_sync`; taken: `Busy`), and runs
+  `sync_account_in_background` inside `BackgroundSlot::until_give_way`, raced against
+  `ServerHost::until_not_allowed` (every `AUTH_RECHECK`, 15 s: the person still has an
+  active session that reaches the account and the stored password is still the
+  version it started with). Ended either way, it counts as `Busy` and is checked from
+  the start at the next try. A refused sign-in (except no stored password) deletes
+  nothing and ends no session: `MailAccess::background_password_refused` writes
+  `mail.background_password_refused` (actor `background-sync`, no actor id or client
+  address, the person's address as `details.target`, merged per target and account by
+  `audit_coalesced_for_account`), and the scheduler parks the account. Sign-out, and
+  Mailbox Login storing a new password (`add_mailbox`), call
+  `AppState::stop_background_sync_of` (`SyncSlots::stop_background`) for an immediate
+  stop; a session revoked otherwise,
+  a person disabled (a database trigger) or the Mail Server's trust withdrawn is seen
+  by the 15-second check, so that is how long a background sync can run on an
+  authorization that has ended (there is no single place all of those pass through).
+  A Sync the person presses goes through `MailAccess::sync_pressed` (rate limit, then
+  `SyncSlots::sync_pressed`): an account Sync first checks its own session sees the
+  account (`list_folders`), then joins a background sync of that account or runs; a
+  background sync of anything else is asked to give way and the slot waited for (at
+  most `GIVE_WAY_WAIT`, 10 s); another pressed Sync is waited for (per-group `Notify`,
+  at most `MAX_WAITING_PRESSES` waiting, `QUEUE_WAIT` each). Once it has the slot, or
+  a joined result, `sync_in_slot` checks the session again (`still_authorized`,
+  `store::session_opens_mail`: standard, unexpired, not idle, person enabled, still
+  the same sign-in method and checking Mail Server); if not, `401` and nothing runs.
+  Whether it ran or joined, its result is handled by the Sync route's own code: an
+  `authentication_failed` goes through `password_rejected` (in one transaction:
+  deleting the version this request read; if that deleted nothing while a password is
+  still stored, the refusal is stale: nothing else happens, `mail.password_refusal_stale`
+  with `details.background`, answer `502 mail_server_unavailable` to try again;
+  otherwise ending Mailbox Login sessions created up to the request's start second,
+  `mail.password_rejected`; never for `NoSavedPassword`), and a success is reported to the schedule
+  (`AppState::report_manual_sync`). A joined result is a `SharedSyncResult` carrying
+  the password version the background sync started with: its refusal goes through
+  `joined_password_rejected` for that version (audited with `"background": true`), or,
+  when a newer password is stored now (`JoinedRefusal::Stale`), deletes nothing and
+  the Sync runs once more itself (`sync_in_slot`, not taken from the rate limit); a
+  second stale joined refusal goes to `stale_refusal` (audited as stale, `502`). A
+  joined background sync that gave way or was stopped lets the Sync press again (at
+  most `MAX_JOINS` joins, then `409`). `start_background_sync` refuses a second start while one runs.
+  At most `max_connections / 4` background syncs in all. Results stay visible through
+  `lastSyncedAt` and the account state; nothing was added to the API. Tests:
+  `tests/background_sync.rs`: new mail without Sync on a one-second interval; with a
+  one-hour interval and the first sync at once, an account Sync joining a held
+  background sync (released only once `AppState::joined_background_syncs` shows the
+  join; `200`, no login of its own) and a folder Sync making it give way (`200`); a
+  plain `NO` and then a changed password parking it (nothing deleted, no session
+  ended, the audit row, not offered again), a pressed Sync bringing it back, a
+  pressed Sync deleting the refused password as always, a new Mailbox Login resuming
+  it; sign-out and a deleted session ending a held background sync; the 30-minute
+  rule on the manual clock, an account without a stored password (not ready, skipped
+  without a login); `0` off, a second start refused, stopping and starting again; a
+  pressed Sync's refusal of the old password answered after a Mailbox Login (the clock
+  advanced while it was checked) stored a new one (`502`, new session and password
+  kept, `mail.password_refusal_stale`); a waiting Sync whose session was deleted
+  answering `401` without a login.
 
   **Search** (`POST /mail/search`, JSON body `SearchRequest { q, accountId?,
   folderId?, offset?, limit? }`, unknown fields refused, CSRF token required like
@@ -640,6 +767,20 @@ reply stay inert.
   `maxMessageBytes` + 1 MiB, base64 adds a third and JSON at most doubles text whose
   control characters are removed (`normaliseText`); the real request body is still
   checked against `maxRequestBytes` before it is sent.
+- **Forwarded attachments** (sending round two). A forward lists the original's
+  attachments (the body's `forwardable` ones, whose ids are the server's indexes) under
+  Include Attachments From The Original, all ticked; `Draft.forwardLeftOut` keeps the
+  unticked ids. The ticked ones go in the request as `forwardAttachments` (indexes) and
+  count in `checkAttachments(files, textBytes, limits, forwarded)` like attached files
+  (`forwardedTooLarge` marks one over the per-file limit **Too Large**; Send is held
+  while there are problems). Their bytes are never downloaded or uploaded by the
+  browser. A `forwardAttachments…` field error (the original lost a file meanwhile)
+  asks the person to untick it.
+- **Replied and Forwarded marks.** `Conversation.answered`/`forwarded` and
+  `Message.answered`/`forwarded` (from `answered`/`forwarded` on the summaries and
+  `flags.answered`/`flags.forwarded` on messages) show as faint reply and forward icons
+  in the message list's indicator column and in the reading pane's message header, and
+  are named in the row's and header's accessible names ("Replied", "Forwarded").
 - **The editor** is our own small `contenteditable`, no rich-text library: the browser's
   editing commands (`editingEngine.ts`, `document.execCommand`, deprecated but still
   the only API with native undo) change the DOM, and `editorModel.ts` reads it back
@@ -667,7 +808,7 @@ reply stay inert.
   after a Mailbox Login: validation, every result, no resend after an unknown outcome,
   a lost answer retried with the same key, limits from the server, drafts not stored,
   shortcuts, Reply / Reply All / Forward). `FakeServer` has knobs for this:
-  `nextSends`, `sentCopyMode`, `limits`, `transmitted`, and the recipient addresses
+  `nextSends`, `sentCopyMode`, `refuseMarks`, `limits`, `transmitted` (with the file names sent, forwarded ones included), `markElsewhere`, `dropAttachments`, `addAttachment` (a file of a message, inline with or without a Content-ID), and the recipient addresses
   `refuse…` and `unknown@example.test` (`web/src/api/fake.ts`).
 
 **Unbuilt features.** Controls for features that do not exist yet use `InertButton` or
@@ -1280,9 +1421,147 @@ in the dark theme the frame is a light panel with a border. The frame's `title` 
 "Message From <sender>" (the name cut to 80 characters); it sits in the tab order after
 the message header.
 
-**Not built** (the approved mockup has no control for them): loading remote images
-(they are always blocked; the count is shown), and a switch between the formatted and
-the plain-text version.
+**Not built**: a switch between the formatted and the plain-text version, and "Always
+Load From This Sender" (see [Load Images](#load-images)).
+
+### Load Images
+
+Remote pictures are blocked when a message opens; Load Images (design:
+`design/mockups/load-images.html`) loads them for one message, on request. The engine
+fetches them (the server, or the desktop app's own engine), never the browser or the
+webview, so the page never contacts the sender's sites or sees their addresses.
+
+**Flow.** The sanitiser lists the fetchable picture addresses of the stored message
+(`SafeHtml::remote_sources`: `http`/`https`, a plain host, no user name or password,
+the fragment dropped, at most 50 distinct addresses, `html::MAX_REMOTE_PICTURES`; the
+rest are counted in `remote_images_over_limit`). `POST
+/mail/messages/{messageId}/images` (`api/mail_images.rs`; desktop command
+`mail_load_images`) runs `OwnerHandle::load_remote_images`: the owner-scoped lookup,
+then **Junk** (the message's folder role) refuses with `Error::Refused` (`409
+conflict`), then one load per owner, then the blocked document is prepared (the
+message downloaded from the mail server if needed and sanitised), and only then one of
+the engine's 8 load slots is taken (waited for 2 s, else `429 mail_busy`), so a slow
+mail server never holds one; then `remote_images::Fetcher` fetches the listed addresses
+not fetched already, and the message is sanitised again with them (`html::sanitize_with`, in the
+helper process like every sanitisation; protocol version 2 carries the pictures). Each
+picture is judged exactly like an inline part (PNG, JPEG, GIF or WebP by its bytes,
+never SVG; the pixel, byte and total limits) and embedded as a `data:` URL, so the frame
+document's policy stays `img-src data:` and neither the web CSP nor the Tauri config
+changes. The answer, `RemoteImagesView`, has counts of images (`total`, `loaded`,
+`failed`, `leftOut`), the failure reasons (`not_found`, `not_picture`, `too_large`,
+`timed_out`, `unreachable`, `limited`, each once) and `asked` (whether any site was asked). The
+frame then loads `GET /mail/messages/{messageId}/html/with-images` (desktop:
+`wemailit-mail` scheme, `/{messageId}-images`), which serves the kept document (never
+fetches) or, without one or in Junk, exactly the plain document.
+
+**Not an open proxy.** No route or command takes an address: the client names a
+message, and only the addresses the sanitiser listed from that stored message are
+fetched, within the session's own accounts (`MailAccess`; a Mailbox Login session only
+its account). Both routes are in the reviewed list in `tests/routes.rs`, so the
+route-table tests in `tests/mail.rs` and `tests/mail_security.rs` cover them for another
+person's ids, recovery and single sign-on sessions, and other accounts.
+
+**Every request** (`wemailit-core/src/remote_images.rs`):
+
+- `http` or `https` on port 80 or 443 only; the host resolved **once**, and refused when
+  any answer is not a public unicast address (`net::classify`: loopback, private,
+  link-local, shared/CGNAT, multicast, broadcast, unspecified, documentation and other
+  reserved ranges, cloud metadata addresses and platform service networks (Azure's
+  `168.63.129.16`, IBM Cloud's `161.26.0.0/16` and `166.8.0.0/14`, in `net.rs`
+  `METADATA_V4`/`METADATA_V4_NETS`, so the mail connect policy refuses them too), and
+  IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms of those; on the server also the
+  operator's `WEMAILIT_IMAGES_DENY` (`net::PictureDenyList`, `EngineOptions::picture_deny`:
+  addresses and CIDRs, v4 and v6, also matched in their IPv6 forms; bad syntax stops the
+  server at start; it only adds refusals; the desktop has none). The lookup has its own
+  5 s limit (`DNS_TIMEOUT`, `timed_out`); then connects to the checked address and checks the peer is
+  exactly it (no second lookup, so DNS rebinding cannot move it). `https` verifies the
+  certificate like the mail connections.
+- `GET` with only `Host`, `User-Agent: WeMailIt`, `Accept` of the four picture types,
+  `Accept-Encoding: identity` and `Connection: close`: no cookie, `Referer`,
+  `Authorization`, client address or anything naming the person or the message.
+- At most 3 redirects per picture (301, 302, 303, 307, 308), each checked again from the
+  start, never from `https` to `http`, and at most 20 for the whole message
+  (`MESSAGE_REDIRECTS`): a message sends at most 70 requests (`MESSAGE_REQUESTS`, 50
+  pictures and 20 redirects).
+- The body is counted while it streams in: at most `max_html_image_size` (2 MiB) per
+  picture and `max_html_images_total` (5 MiB) for the message; a `Content-Length` over
+  the cap stops it early but is never trusted. Kept only when PNG, JPEG, GIF or WebP by
+  its signature (the declared type is ignored); SVG and anything else is `not_picture`.
+- Connect within 5 s; the answer's head within 5 s of the request (`HEAD_TIMEOUT`); then at
+  most 5 s between two parts of the body (`BODY_IDLE_TIMEOUT`) and on average at least
+  16 KiB/s once 3 s have passed (`MIN_BODY_RATE`, `BODY_RATE_GRACE`), so a site that
+  accepts and stalls frees its slot early (`timed_out`); the whole message within 15 s
+  (`MESSAGE_TIME_LIMIT`).
+- **Fairness and floods.** 6 requests per message at once, and 48 in the engine
+  (`PARALLEL_ENGINE` = 8 loads × 6, so a load never waits for an engine slot because of
+  another owner's stalled load; a wait is anyway at most 2 s, `SLOT_WAIT`). Per host
+  (the lower-case name or address), engine-wide: 6 requests at once and 600 a minute
+  (`HOST_PARALLEL`, `HOST_REQUESTS_PER_MINUTE`; at most 4096 hosts tracked, entries go
+  when their minute has passed and nothing runs). Per owner (on the server: per person)
+  300 requests a minute, pictures and redirects together (`OWNER_REQUESTS_PER_MINUTE`,
+  `remote_images::OwnerBudget`, spent as soon as the fetch ends, also when the load then
+  fails), on top of the server's 30 loads a minute. A picture over one of these, or
+  waiting longer than 2 s for a slot, is not requested: reason `limited` ("held back by
+  WeMailIt's limits on fetching pictures. Try Again in a minute."). So one person sends
+  at most 300 requests a minute to any site (was 30 loads × 50 pictures × 4 hops), and
+  the whole server at most 600 a minute to one site.
+- Failures are logged at debug level with the host only (never the path, query or the
+  site's answer). The server's own logs and errors carry no address.
+
+The server adds a per-person rate limit, `mail_images` (30 a minute, `Scope::MailImages`,
+`429 rate_limited`), counted before the message is looked at; the desktop command has the
+same window (`Policy::image_loads`, 30 a minute). Its answer has the API's
+headers (`nosniff`, `Cache-Control: no-store`, the API's CSP).
+
+**Kept for a while.** The fetched pictures and the document made with them are kept in
+memory per owner and message for 10 minutes (at most 4 per owner, 64 and 128 MiB in
+the engine, counting the pictures, their addresses and the document with its listed
+addresses; never shared between owners, nothing on disk), dropped at once with the HTML
+cache's entries of the owner (`KeptLoads::forget_owner`: an account removed or pointed
+at another server, messages gone in a sync) and, on the server, when a session of the
+person signs out (`Engine::forget_loaded_images`, from `POST /auth/logout`: the cheap
+hook there is; a session that only expires keeps them until the 10 minutes end). A load
+that was running when they were dropped keeps nothing (an epoch). When preparing the
+document with the pictures fails (for example `429 mail_busy`), the pictures fetched and
+`asked` are kept for Try Again. The listed addresses of one message are capped at 32 KiB
+in total (`html::MAX_REMOTE_SOURCE_BYTES`; past it they are left out like those past
+50), and the HTML cache counts them in an entry's cost. so the frame can show them
+and Try Again fetches only the pictures that failed. The web client does not remember a
+load: collapsing the message or opening it again shows it blocked.
+
+**In the window** (`ReadingPane.tsx` `WithRemoteImages`, texts in `htmlFrame.ts`
+`imagesStrip`): the strip above the frame (`.img-note`, `role="status"`) shows the
+blocked count and **Load Images**, "Loading N images…" with the frame still shown,
+then "Images loaded." (accent icon), or the partial, all-failed, too-many and busy
+states with **Try Again** (amber flag colour, never red), or the Junk note with no
+button. The frame is shown again once (a new `key`) when pictures arrived. The sender's
+view is worded by who fetched: the WeMailIt server's address on the web, the person's
+own on the desktop (`MailSource.imagesFetchedBy`).
+
+**Tests.** Unit tests in `wemailit-core/src/remote_images_tests.rs` (a local listener
+on 127.0.0.1, names resolved by a fixed test resolver; nothing reaches the internet):
+the refused-address table, a redirect to a private address, another port, `ftp:` or
+`file:`, the redirect limit, DNS answers checked whole and used once, the byte caps
+with and without `Content-Length`, the message's total, sniffing (SVG labelled PNG
+refused, PNG labelled HTML kept), 404, 500, the time limit, the 50-picture limit, the
+sanitiser's list and embedding (no remote address left), the report, the kept loads'
+owner isolation and limits, and engine tests for Try Again and Junk; also a site that
+accepts and says nothing, a body that stalls and one that trickles, a slow lookup, one
+owner's stalling load not starving another and a bounded slot wait, the per-message
+redirect and request budget, the per-site minute, the https-to-http redirect, the
+operator deny list, the per-owner minute, forgetting an owner (also a load running
+meanwhile, and removing the account) and the 32 KiB address cap. The loopback
+listener is reachable only through `Fetcher::for_tests` and the server's
+`TestHooks::allow_picture_loopback_port` (feature `test-support`, absent from release
+builds; not settable from configuration or a client). Server tests in
+`tests/load_images.rs`: the headers and policy of both routes, that nothing about the
+person reaches the site, Try Again, Junk, another person's message, the rate limit,
+CSRF, `WEMAILIT_IMAGES_DENY` and signing out dropping the kept pictures. Web tests in `mail/htmlMail.test.tsx`, the contract in `api/contract.test.ts`,
+the desktop command in `api/tauri.test.ts` and `commands/contract_tests.rs`, and the
+frame address in `mail_frame.rs`.
+
+**Not built**: "Always Load From This Sender" and the list in Settings → Mail (the
+mockup's decision: ship Load Images first).
 
 ### Trying Setup And Sign-In Without A Server
 
@@ -1342,6 +1621,65 @@ test fails until `types.ts`, `http.ts` and `fake.ts` are updated.
 
 To try the real thing, build the UI and run `wemailit-server` (see
 [Web UI And Server](#web-ui-and-server)): the server prints the Setup Code to its log.
+
+### Installable Web App
+
+`web/public/` holds the manifest (`manifest.webmanifest`), the icons (`icons/`, made by
+`node scripts/gen-placeholder-icons.mjs`), the service worker (`sw.js`) and its offline
+page (`offline.html`, `offline.css`); Vite copies them to `web/dist` unchanged.
+`src/pwa/serviceWorker.ts` registers `/sw.js` only in a production build, in a secure
+context, outside the desktop app (where it removes any older registration instead);
+`pnpm dev` never registers it. The server sends `/sw.js` with `Cache-Control: no-cache`
+and never a `Service-Worker-Allowed` header, and the web UI's CSP has `manifest-src
+'self'; worker-src 'self'` (`headers.rs`). The desktop app has no service worker.
+
+Rules for `sw.js` (tested in `src/pwa/sw.test.ts` and `crates/wemailit-server/tests/web_app.rs`):
+
+- Never answer, read or store anything under `/api/` or `/auth/`, any request that is
+  not a same-origin GET, or anything that could hold mail or session data.
+- Store only `offline.html` and `offline.css`, at install, and only a same-origin
+  `200` of type `basic` that was not redirected. Pages always come from the network
+  (no cached `index.html`) and the hashed assets are not cached, so an old app shell can
+  never run against a newer server.
+- Change `CACHE_VERSION` when the offline page or its CSS change. To remove the worker
+  from every browser, ship a `sw.js` that unregisters itself; do not just delete the file.
+
+### Phone And Narrow Windows
+
+`design/mockups/phone-layout.html` is the spec. `src/layout/`:
+
+- `layout.ts`: the three modes, `phone` (below 720 px), `two` (720 to 1099 px) and
+  `desktop` (1100 px and wider), and the `matchMedia` queries. `useLayoutMode()`
+  (`hooks.ts`) follows the window live; `AppShell` puts the result in `LayoutContext`
+  and on `.app` as `data-layout`, which `narrow.css` uses for the structure. Without
+  `matchMedia` (jsdom) the mode is `desktop`, so ordinary tests see the desktop
+  unchanged. Touch sizes follow `(pointer: coarse)` instead, in `tokens.css`
+  (`--control-h` becomes `--touch-min`, and so on), so they apply at any width.
+- `backStack.ts`: the phone's Back. Each open step (a sheet, the drawer, the reading
+  screen, choosing, search, the composer) calls `useBackStep(open, onBack)`. The stack
+  keeps exactly one history entry per open step (`history.state.wemailitDepth`): it
+  pushes for a new step, goes back with `history.go()` when a step closes in the app,
+  and closes the top steps on `popstate`. Changes are reconciled in a microtask, so
+  closing one sheet and opening the next in the same click leaves the history alone. A
+  reload on a step's entry goes back to the page's own entry, so it lands on the list.
+  `App` makes one stack for the whole page (`usePageBackStack`, `BackContext`), so
+  setup and settings have Back too, and a screen that goes away with a step open (the
+  drawer, then Sign Out) still gives its entry back. On the desktop the stack is live
+  but pushes nothing, as no step opens there. Outside `App` (component tests) there is
+  no stack and `useBackStep` does nothing. A step's entry keeps whatever else another
+  script keeps in `history.state`. Tested in `backStack.test.ts` with a fake history.
+- `hooks.ts` also sets `--app-h` on `<html>` from `visualViewport` (the height above
+  the on-screen keyboard) and guesses whether the keyboard is open (`data-keyboard` on
+  `.app`), through the CSSOM, as the CSP forbids inline styles.
+- `ui/Sheet.tsx` is the bottom sheet (portalled to `<body>`: `.reader` has
+  `container-type`, which would capture fixed children). The drawer
+  (`shell/Drawer.tsx`) stays mounted while closed; the mail window portals its folder
+  pane into it, so its Escape, Tab and swipe listeners are native ones on the panel
+  (React would pass the folder pane's events to the mail window instead).
+- `test/media.ts` fakes `matchMedia` and the width (`fakeWindow`, `resizeWindow`,
+  `restoreWindow`); `layout/phone.test.tsx` covers the modes, the drawer, reading and
+  Back, touch choosing, Move To, the composer, search, focus, layout switches with
+  something open, and that the desktop pushes no history.
 
 ### Design Tokens
 
@@ -1421,6 +1759,7 @@ Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinG
 | `commands/limits.rs` | The per-person limits and the count of work that holds the exit. |
 | `commands/send.rs` | Checking a send's arguments and building the draft (as the server). |
 | `commands/sent_copies.rs` | The in-memory Sent-copy outcomes. |
+| `commands/window.rs` | `CloseGuard`: holding the window's close while a contact has unsaved changes. |
 | `commands/contract_tests.rs` | The commands against `api/openapi.json`. |
 
 ### Desktop Data And Passwords
@@ -1531,6 +1870,9 @@ so each gets an `allow-<command>` permission and is callable only when
 `capabilities/default.json` grants it. The capability lists exactly one
 `allow-<command>` per command and nothing else: no `core:default` (the UI uses no
 window, event, path or other core API), the window `main` only, and no `remote` URLs.
+Asking before the window closes with unsaved contact changes uses two app commands
+(`window_close_guard`, `window_close`) and a Tauri `Channel`, not the window or event
+API, so it needs no core permission either (see **Contacts (Round Two)**).
 A test keeps `commands::COMMANDS`, `build.rs`, `generate_handler!` in `lib.rs` and
 the capability in step, and checks the window and the absence of `remote`. A new command
 goes into all four.
@@ -1605,16 +1947,58 @@ for one route of the server and returns that route's result shape:
 | `mail_conversation` | `{conversationId}` | `ConversationView` | `GET /mail/conversations/{id}` |
 | `mail_search` | `{request: SearchRequest}` | `SearchPageView` | `POST /mail/search` |
 | `mail_body` | `{messageId}` | `MessageBodyView` (text and the HTML status, never HTML) | `GET /mail/messages/{id}/body` |
+| `mail_load_images` | `{messageId}` | `RemoteImagesView` (Load Images; `409 conflict` in Junk, `429 mail_busy`) | `POST /mail/messages/{id}/images` |
 | `mail_limits` | `{}` | `MailLimitsView` | `GET /mail/limits` |
 | `mail_sync_account` | `{accountId}` | `SyncResultView` (`running` after 20 s; the sync goes on) | `POST /mail/accounts/{id}/sync` |
 | `mail_set_flags` | `{folderId, request: FlagsRequest}` | `ActionReportView` | `POST /mail/folders/{id}/flags` |
 | `mail_move` | `{folderId, request: MoveRequest}` | `ActionReportView` | `POST /mail/folders/{id}/move` |
 | `mail_send` | `{accountId, request: SendMessageRequest}` | `SendResultView` | `POST /mail/accounts/{id}/send` |
 | `mail_sent_copy` | `{accountId, idempotencyKey}` | `SentCopyView` | `GET /mail/accounts/{id}/sent-copies/{key}` |
+| `mail_filters` | `{accountId}` | `FiltersView` (Filters; `unavailable` and `sign_in_refused` are results, not errors) | `GET /mail/accounts/{id}/filters` |
+| `mail_save_filters` | `{accountId, request: {version, rules}}` | `FiltersSaveResult` | `PUT /mail/accounts/{id}/filters` |
+| `mail_apply_filter` | `{accountId, request: {mode, rule}}` | `FilterApplyResult` (Apply To Mail Already Here) | `POST /mail/accounts/{id}/filters/apply` |
+| `mail_address_books` | `{}` | `AddressBooksView` | `GET /mail/address-books` |
+| `mail_contacts_sync` | `{accountId}` | `ContactsSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/contacts/sync` |
+| `mail_contacts_sync_status` | `{accountId}` | `ContactsSyncView` | `GET /mail/accounts/{id}/contacts/sync` |
+| `mail_contacts_query` | `{request: ContactQueryRequest}` | `ContactPageView` | `POST /mail/contacts/query` |
+| `mail_contact` | `{contactId}` | `ContactView` | `GET /mail/contacts/{id}` |
+| `mail_contacts_complete` | `{request: CompleteRequest}` | `CompletionView` | `POST /mail/contacts/complete` |
+| `mail_contacts_senders` | `{request: SendersRequest}` | `SendersView` | `POST /mail/contacts/senders` |
+| `mail_contacts_forget_recent` | `{request: ForgetRecentRequest}` | `ForgottenView` | `POST /mail/contacts/recent/forget` |
+| `mail_contact_create` | `{bookId, request: CreateContactRequest}` | `ContactSaveView` | `POST /mail/address-books/{id}/contacts` |
+| `mail_contact_update` | `{contactId, request: UpdateContactRequest}` | `ContactSaveView` | `PUT /mail/contacts/{id}` |
+| `mail_contact_copy` | `{contactId, request: CopyContactRequest}` | `ContactSaveView` | `POST /mail/contacts/{id}/copy` |
+| `mail_contacts_delete` | `{request: ContactIdsRequest}` | `DeleteResultsView` | `POST /mail/contacts/delete` |
+| `mail_contacts_deleted` | `{}` | `DeletedContactsView` | `GET /mail/contacts/deleted` |
+| `mail_contacts_restore` | `{request: ContactIdsRequest}` | `RestoreResultsView` | `POST /mail/contacts/deleted/restore` |
+| `mail_contacts_export` | `{request: ExportRequest}` | `{saved, count}` (the app's Save dialog writes the file) | `POST /mail/contacts/export` |
+| `mail_calendars` | `{}` | `CalendarsView` | `GET /mail/calendars` |
+| `mail_calendar_sync` | `{accountId}` | `CalendarSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/calendars/sync` |
+| `mail_calendar_sync_status` | `{accountId}` | `CalendarSyncView` | `GET /mail/accounts/{id}/calendars/sync` |
+| `mail_calendar_set_shown` | `{calendarId, request: ShownRequest}` | `CalendarView` | `POST /mail/calendars/{id}/shown` |
+| `mail_calendar_events` | `{from, to, timeZone}` | `EventRangeView` | `GET /mail/calendars/events` |
+| `mail_calendar_event` | `{eventId}` | `EventView` | `GET /mail/calendars/events/{id}` |
+| `mail_calendar_event_editor` | `{eventId, occurrence?}` | `EventEditorView` | `GET /mail/calendars/events/{id}/editor` |
+| `mail_calendar_event_create` | `{calendarId, request: CreateEventRequest}` | `EventSaveView` | `POST /mail/calendars/{id}/events` |
+| `mail_calendar_event_update` | `{eventId, request: UpdateEventRequest}` | `EventSaveView` | `PUT /mail/calendars/events/{id}` |
+| `mail_calendar_event_delete` | `{eventId, request: DeleteEventRequest}` | `EventDeleteView` | `POST /mail/calendars/events/{id}/delete` |
+| `mail_calendar_deleted` | `{}` | `DeletedEventView[]` | `GET /mail/calendars/deleted` |
+| `mail_calendar_restore` | `{request}` | `EventRestoreView[]` | `POST /mail/calendars/deleted/restore` |
+| `mail_calendar_settings` | `{}` | `CalendarSettingsView` | `GET /mail/calendar-settings` |
+| `mail_calendar_set_settings` | `{request: CalendarSettingsView}` | `CalendarSettingsView` | `PUT /mail/calendar-settings` |
+| `mail_calendar_reminders` | `{from, to, timeZone}` | `ReminderView[]` | `GET /mail/calendars/reminders` |
+| `mail_calendar_reminder_state` | `{request: ReminderStateRequest}` | `null` | `POST /mail/calendars/reminders/state` (204) |
+| `mail_calendar_event_answer` | `{eventId, request: EventAnswerRequest}` | `EventAnswerView` | `POST /mail/calendars/events/{id}/answer` |
+| `mail_message_invitation` | `{messageId}` | `MessageInvitationView` | `GET /mail/messages/{id}/invitation` |
+| `mail_message_invitation_answer` | `{messageId, request: InvitationAnswerRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/answer` |
+| `mail_message_invitation_update` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/update` |
+| `mail_message_invitation_remove` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/remove` |
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
-(see **In the desktop app** under [HTML Mail](#html-mail)).
+(see **In the desktop app** under [HTML Mail](#html-mail)); the document with the
+pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
+[Load Images](#load-images)).
 
 - **Saving attachments** (`commands/attachments.rs`). `mail_save_attachment` takes
   only the message id and the attachment's `index` from `mail_body`, never a path or a
@@ -1645,6 +2029,15 @@ HTML mail is not a command: the frame loads it from the app's `wemailit-mail` sc
   opened or run. The window has no dialog or file
   system permission; logs carry the command and the error code only.
 
+- **Filters.** `mail_filters` and `mail_save_filters` take `{accountId}` and
+  `{accountId, request: {version, rules}}` and return the shapes of the `GET` and `PUT`
+  routes (see **Routes** under [Mail Filters](#mail-filters-sieve-and-managesieve)).
+  Both count towards one window of 30 a minute (`429 rate_limited`) before the account is
+  looked at, and use the same engine service as the server: the account's filter server
+  (its mail host on port 4190, or the one set in Server Settings), no path, URL or host
+  in any argument. `mail_apply_filter` has its own window of 20 a minute and arguments
+  of at most 256 KiB; `apply` holds an action slot. A failure of the filter
+  service is `502` or `504 filter_service_failed` with ManageSieve's own wording.
 - **Arguments.** Ids are JSON integers (in results they stay strings, as on the
   server). Every argument type refuses unknown fields; a wrong type, a missing field or
   an unknown field is `400 invalid_body`, and the parser's detail is not echoed. An id
@@ -1725,7 +2118,8 @@ server's error body and codes, a per-command `allow-` permission in `build.rs`,
 | `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`. |
 | `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in to both servers with the new password(s); only then saves them. |
 | `account_remove` | `{accountId}` | `null` | Removes the account from this computer. |
-| `account_update_servers` | `{accountId, imap, smtp}` | `{account, mailRemoved}` | Server Settings: a new host name is first confirmed in a native dialog (declined: `409 conflict`, nothing changed); then signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`). |
+| `account_set_filter_server` | `{accountId, server: {host, port} | null}` | `AccountView` (with `filterServer`) | Server Settings → Filters (ManageSieve): holds the check slot (`mail_busy` while another check or confirmation runs); a new host is first confirmed in a native dialog (declined: `409 conflict`); validated like a mail server endpoint (`server.host`, `server.port`); contacts nothing; keeps the saved password and the downloaded mail. `null`: the IMAP host on 4190. |
+| `account_update_servers` | `{accountId, imap, smtp}` | `{account, mailRemoved}` | Server Settings: a new host name is first confirmed in a native dialog (declined: `409 conflict`, nothing changed); then signs in to the new servers with the saved passwords; only then saves them. A new IMAP host name removes the downloaded mail (`mailRemoved`) and resets the account's filter server to the default. |
 
 `AccountView` is the server's `MailAccountView` (`id`, `email`, `displayName`) plus
 `kind` (`mailcow` or `imap`), `imap` and `smtp` (the server's `Endpoint`: `host`,
@@ -1857,7 +2251,48 @@ seconds, or null) and `state` (`{status, at}` or null).
   sync; an account with `password_needed` turns the sync chip into "Password Needed"
   with a notice (Change Password over the mail window, Sync Again). A desktop sync skips
   an account whose saved password is refused and syncs the others.
-- **Not available yet.** Changing the name an account sends as, and background sync.
+- **Background sync.** `commands/mail.rs` runs the engine's scheduler (see
+  [Background Sync Scheduler](#background-sync-scheduler)) with `DesktopSync`, which
+  holds the `MailHost` weakly. `setup` starts it (`background_sync_config()`: every
+  `BACKGROUND_SYNC_INTERVAL`, 5 minutes, accounts read again every
+  `BACKGROUND_REFRESH`, 15 s, an account's first sync 10–40 s after it is first seen:
+  10–40 s after start, 10–55 s after it is added; one sync at a time). Every account
+  takes part except one whose recorded outcome is `password_needed`; the password epoch
+  is the credential token, so Change Password brings a parked account back, and so does
+  a Sync that works (it records a new outcome, so the account turns ready again, which
+  unparks it, and it is reported to the schedule with `ManualSyncs::synced`). The one
+  sync slot is a `SyncSlots<(), Shared>` (`Shared` carries the result and the password
+  epoch the background sync started at). A background sync reads the epoch first
+  (under the password lock, before it holds the slot), then takes it
+  (`begin_background`; taken: `Busy`), runs `sync_account_in_background` inside
+  `until_give_way`, and records with `after_sync(.., SyncMode::Background)` in a task
+  of its own awaited inside `until_give_way` (so waiting for the password lock never
+  keeps a pressed Sync waiting; it counts in `in_flight`, so `wind_down` waits for it,
+  and holds the host only as a `Weak`), which never records Cannot Connect and never removes
+  a password (`to_record`: a refusal records Password Needed and parks the account;
+  only a pressed or joined Sync removes it). A `mail_sync_account` goes through
+  `sync_pressed`: of the same account it joins (and records the joined result as its
+  own with `after_sync(.., SyncMode::Manual)` at the background sync's epoch, so a
+  password changed meanwhile makes it count for nothing); of another account it makes
+  the background sync give way and runs (`run_account_sync`); a joined sync that gave
+  way or was stopped lets it press again and run itself (at most `MAX_JOINS` joins,
+  then `sync_in_progress`). A `mail_sync_account` of another account still running is
+  waited for (at most `MAX_WAITING_PRESSES` waiting, `QUEUE_WAIT` each); one of the
+  same account answers `sync_in_progress`, as do those past that cap or wait (and the
+  `GIVE_WAY_WAIT` / `MAX_JOINS` cases). The exit hold (`hold_exit` in `lib.rs`) calls
+  `MailHost::wind_down`: background sync stops first (at most `BACKGROUND_STOP_WAIT`,
+  10 s), then sends and mail changes are waited for; if the window was opened again
+  meanwhile it starts background sync again. Tests (`tests/account_commands.rs`,
+  `background_sync_*` and the tests after them, against the fake IMAP server, waits
+  polled up to 60 s): new mail arrives without Sync (a one-second interval); with a
+  one-hour interval and the first sync at once, a Sync joining a held background sync
+  (released once `joined_background_syncs` shows the join; no login of its own) and a
+  Sync of another account making it give way; a refused password removed and not
+  tried again until Change Password; a plain `NO` parking an account (password kept)
+  until a pressed Sync works; nothing after stop; `wind_down` ending a held background
+  sync; an account showing Password Needed after a restart left alone until a Sync
+  works. `to_record` has a unit test (Cannot Connect only from a pressed Sync).
+- **Not available yet.** Changing the name an account sends as.
 
 ## Checks
 
@@ -1896,6 +2331,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 |---|---|
 | `engine.rs` | `Engine` and `OwnerHandle`: accounts, folders, sync, conversations, bodies, sending, mail actions (`engine/actions.rs`); fairness limits; idempotent sending. Runs SQLite work on Tokio's blocking pool. |
 | `owner.rs` | `OwnerId`, the tenant an account belongs to. |
+| `background.rs`, `background_tests.rs` | The background sync scheduler both hosts run (see [Background Sync Scheduler](#background-sync-scheduler)) and its fake-clock tests. |
 | `net.rs` | `ConnectPolicy` and the dialer every IMAP/SMTP connection goes through; connection limits. |
 | `error.rs` | Internal `Error` (for logs) and client-safe `MailError` / `ErrorCode`. |
 | `config.rs` | `AccountConfig`: how to reach the servers, IMAP and SMTP (no credentials). |
@@ -2103,6 +2539,327 @@ The submission runs in its own Tokio task that owns the account access: dropping
 caller's future does not cut off a message handed to SMTP, and the outcome is still
 recorded under the key and the Sent copy still saved.
 
+### Replied, Forwarded And Forwarded Attachments
+
+Sending round two (`engine.rs`, `compose/mod.rs`):
+
+- **Marking the original.** After a send with a `DraftLink`, the background Sent-copy
+  task (`save_to_sent`) saves the copy under the sync lock and the sync time limit and
+  hands its outcome on (recorded under the key, `SentCopyHandle` resolved) as soon as it
+  is decided. Then, still under the lock and in the same IMAP session but under a time
+  limit of its own (`flag_action_timeout`, account removal cuts it off), `mark_original`
+  sets `\Answered` (reply) or `$Forwarded` (forward) with `UID STORE +FLAGS`. So a mark
+  that stalls or fails never changes the Sent copy's outcome or the send's result; it is
+  only logged (`warn`, "marking the original as answered or forwarded failed"), and a
+  `saved` copy no longer means the mark has been tried. `mark_original` looks the
+  original up through the owner's scope and does nothing for a message of another
+  account than the session's; it skips a message already marked, a read-only folder, a
+  folder whose `PERMANENTFLAGS` do not allow the flag (`Selected::answered_flag` needs
+  `\Answered`, `Selected::forwarded_keyword` needs `\*` or `$Forwarded`), and refuses a
+  changed or missing UIDVALIDITY. A server that sends no `PERMANENTFLAGS` at all allows
+  every flag (RFC 3501 section 7.1, "the client should assume that all flags can be
+  changed permanently"; also for the Junk keywords). It stores the flags the server
+  reports; when the server reports none, it checks with `UID SEARCH` that the message is
+  still there (`present`), re-reads the stored flags and adds the mark, and leaves a
+  message gone meanwhile to the next sync. A stored mark moves the account's change
+  marker (`note_change`), so `GET /mail/sync-status` tells other windows and devices.
+- **Reading marks.** `$Forwarded` is already kept in `MessageFlags.keywords` by sync
+  (`MessageFlags::forwarded()`, case-insensitive); no migration. Summaries add
+  `MAX(m.answered)` and an `EXISTS (… json_each(m.keywords_json) …)` for `forwarded`,
+  so `ConversationSummary`, search results and `MailFlagsView` carry `answered` and
+  `forwarded`.
+- **Forwarded attachments.** `Draft::forward_attachments` (indexes into
+  `fetch_body().attachments`) is allowed only with `DraftLink::Forward`; uploaded plus
+  forwarded files count against `max_attachments`. Only `forwardable` attachments can
+  be named: every part except an inline one with a Content-ID (`cid:` images); an
+  inline part without one (some phones send photos so) is forwardable, and the body
+  views say which (`MailAttachmentView.forwardable`). The server's and the desktop
+  app's `prepare` refuse an index named twice (`duplicate_places`,
+  `forwardAttachments[i]` `duplicate`) before anything is looked up; `check_draft`
+  refuses it too (`Error::ForwardRefused`). Neither front-end reads the original: only
+  `submit` does, once, after the idempotency key is claimed and after the front-end
+  checked the send budget. `forwarded_attachments` loads it (cache, or one download)
+  and `mime::forwarded_parts` parses it **once**: every entry is checked against the
+  listing first (`check_forward_attachments`: not a forwardable file → `NotFound`,
+  over `max_attachment_size` → `TooLarge`, all at once as `Error::ForwardRefused` with
+  their places), then the parts are decoded one by one with a running total that stops
+  at the first file over the limit or over what the draft leaves of `max_draft_size`
+  (`InvalidDraft` `draft`). `MailError::forward` carries the places to the front-ends,
+  which answer with the shared `forward_refusal` (`422` for `not_found` /
+  `duplicate`, else `413 message_too_large` with `forwardAttachments[i]` `too_large`;
+  `message` `too_large` via `message_over_limit`; top-level text `MESSAGE_TOO_LARGE`),
+  so the server and the desktop app word them identically. An original larger than
+  `max_body_size` is `InvalidDraft` `draft` too. The link check comes first, so another
+  person's or account's message is the same `link.messageId` `not_found` as a missing
+  one.
+- **Names and types of forwarded files.** The name is cleaned with
+  `file_name::safe_filename` (control, direction and other invisible formatting
+  characters, path separators and characters Windows refuses become `_`; at most 120
+  characters). `forwarded_content_type` sends `multipart/*` and `message/*` parts as
+  `application/octet-stream` (attachments are always base64, which RFC 2045/2046 do
+  not allow for those types; an opaque file is safer than a `message/rfc822` part in
+  `7bit`/`8bit`, which needs valid bytes and can still be descended into by filters),
+  and a forwarded message's name ends in `.eml`. `attachment_leaf` applies the same type
+  rule and strips invisible characters from uploaded files' names too.
+- **Replays.** The server and the desktop app look the idempotency key up first
+  (their own Sent-copy record, then `OwnerHandle::send_key_recorded`, which reads the
+  engine's key record without changing it). For a known key neither the send budget
+  nor the link nor the original is checked: the engine answers from the record, so a
+  retry after a lost answer learns the outcome even when the original was moved or
+  deleted meanwhile, and nothing is refetched.
+- **Tests.** `send_tests.rs` (marks on the server and locally, keyword-less folders,
+  no `PERMANENTFLAGS`, no `\Answered`, UIDVALIDITY changed, read-only folder, another
+  account, the fallback without reported flags and with the message gone, the change
+  marker, a stalled mark that changes neither the copy nor the send, a refused `UID
+  STORE` only logged, marks read at sync, files sent, nested messages and hostile
+  names, hostile references, the size room, `send_key_recorded`),
+  `wemailit-server/tests/send.rs` (the same over HTTP, limits, bad JSON, the retry after
+  the original is gone, the budget before the original is read), `src/api/send.rs` and
+  the desktop `commands/send.rs` unit tests (the engine's refusals map alike),
+  `tests/mail_security.rs` (another person's original), the desktop `mail_commands.rs`
+  (forward checks and the retry) and `contract_tests.rs`, and in the web client
+  `contract.test.ts`, `Composer.test.tsx`, `composeHelpers.test.ts` and
+  `mail/marks.test.tsx`.
+- **Clippy allows in sending round two** (counted, each with its reason): 6
+  `struct_excessive_bools`, one per flag struct with the new `answered` / `forwarded`
+  markers (`ConversationSummary` in `model.rs`, `ConversationSummaryView` and
+  `SearchResultView` in the server's `api/mail.rs` and in the desktop `wire.rs`) and
+  `imap::session::Selected` (independent facts the server reports). The fake IMAP
+  server's `PERMANENTFLAGS` variants are an enum (`imap::fake::PermanentFlags`), not
+  more bools, so `FakeState` needs no allow.
+
+### Drafts On The Server (Round One)
+
+The design is `design/mockups/drafts.html`; what a person sees is in
+[sending.md](sending.md#drafts). Engine: `engine/drafts.rs` (module docs describe the
+removal fence), `store/drafts.rs` (migration 19: `draft_copies`, the chosen Drafts
+folder per account; migration 20: each copy's `state` (live, superseded, being
+written), its `size` (the `RFC822.SIZE` the server reported right after the save), and
+`sent` (`kept_here` / `removing`); migration 21: `alone`, a From change's copy whose
+removal is retried with the "only live copy there" check),
+`compose` (`compose_draft`, the `X-WeMailIt-Draft-Id` /
+`X-WeMailIt-Draft-Rev` headers, `In-Reply-To` / `References` /
+`X-Forwarded-Message-Id`; all `X-WeMailIt-*` headers are left out of a sent message,
+which gets its own new Message-ID).
+
+| Operation | Route / command |
+|---|---|
+| `drafts_folder(account)` | `GET /mail/accounts/{accountId}/drafts-folder`, `mail_drafts_folder` |
+| `set_drafts_folder(account, Create \| Choose(folder))` | `POST /mail/accounts/{accountId}/drafts-folder`, `mail_set_drafts_folder` |
+| `save_draft(account, draft_id, Draft, manual)` | `POST /mail/accounts/{accountId}/drafts`, `mail_save_draft` |
+| `open_draft(message)` | `GET /mail/messages/{messageId}/draft`, `mail_open_draft` |
+| `send(.., Draft { saved_copy, kept_attachments, .. })` | `POST /mail/accounts/{accountId}/send` with `draft` |
+
+- **Only the direct predecessor.** A save names the copy it continues (`savedCopyId`,
+  `Draft::saved_copy`). The new copy is stored first and its local id found (by reading
+  the folder again; else by its UID from `APPENDUID`, or found by its headers, read
+  alone); a save whose copy cannot be named fails and removes nothing. Then only that
+  predecessor goes, and only when it is this draft's own copy. Every other copy of the
+  draft id in the folder that is live (not superseded, not being removed, not left by
+  a save that was cut off) means the draft changed elsewhere: everything is kept and
+  the save becomes a new draft id (`newer_copy_elsewhere`, `other_copy`). A named
+  predecessor that is gone, not found, another person's, or another draft's is no
+  predecessor: nothing is removed and the save is stored (`removed_elsewhere`), unless
+  files of it are kept (`KeptFilesRefused`, every file by place). The new copy's row is
+  written as "being written" before the `APPEND`. A later save of the draft that finds
+  such a copy on the server (a save cut off after its `APPEND`, or a `UID REPLACE` whose
+  answer was lost) looks it up by its own `Message-ID` and treats it as a real copy:
+  recorded as live, kept, listed, and the save says `newer_copy_elsewhere` (it may hold
+  text or files no other copy has, so it is never hidden). One not on the server (the
+  `APPEND` never happened) is forgotten.
+- **The only two permanent removals** in WeMailIt: the predecessor after the newer
+  copy was saved, and a draft after its message was sent and the Sent copy saved. Both
+  pass `Scope::check_fence` right before the removing command, in the same IMAP
+  session; `UID REPLACE` goes through the same check before it is sent. The fence
+  checks, for the UID about to be removed: the store's `draft_copies` row is this
+  engine's (account, folder path, draft id, the copy's own random `Message-ID`) and is
+  the copy being removed (the save's named predecessor, or the sent draft); the server
+  reports for that UID exactly one `X-WeMailIt-Draft-Id` with the same id and exactly
+  one `Message-ID` with the same value; and its `RFC822.SIZE` equals the size the server
+  reported for that copy right after the save (read in the save's own session, not the
+  bytes sent, so a server that stores messages with other line endings or headers still
+  works). A different size means another program rewrote it with the same headers: it
+  is kept, and no longer counted as ours. **No size** (none reported after the save, or
+  none now) fails safe: the copy is never removed permanently; it stays on the server,
+  its `\Deleted` mark (if a cut-off removal left one) is taken off, and its row is marked
+  superseded, so it is neither listed nor a conflict and the next save keeps the draft
+  id (as with neither UIDPLUS nor MOVE). A sent draft kept that way is listed as
+  `kept_here` and the send answers `not_removed`. The stored UID and UIDVALIDITY
+  are only where to look: a copy is found again by `UID SEARCH HEADER
+  X-WeMailIt-Draft-Id` when they no longer lead to it (so a wrong stored UID never
+  strands a sent draft), and it is never trusted by them alone. Then `UID STORE
+  +FLAGS.SILENT (\Deleted)` and `UID EXPUNGE <uid>` (UIDPLUS), checked gone; on any
+  failure `\Deleted` is taken off again. A plain `EXPUNGE` is never sent. Without
+  UIDPLUS the old copy is moved to Trash (`UID MOVE`). With neither UIDPLUS nor MOVE
+  (or no Trash) the old copy stays on the server and its row is kept, marked
+  superseded: the draft keeps its id, the copy is never a conflict and the Drafts list
+  does not show it. A draft of another program goes to Trash. A removal that fails is
+  kept in `draft_copies.remove` and retried, checked again, at the next sync (at most 20
+  per sync). A removal cut off between `\Deleted` and `UID EXPUNGE` (a dropped
+  connection, the time limit) leaves the mark on the verified copy with its row still
+  marked; the next sync passes the fence again and finishes it, or, when the copy is now
+  to be kept, takes the mark off. The fake IMAP server counts `EXPUNGE` and `UID EXPUNGE` separately, and
+  the tests assert that a plain `EXPUNGE` is never sent and that no other UID is
+  touched.
+- **From change.** A save in account B naming a copy in account A removes A's copy
+  (checked as above) only when it is still the only live copy of the draft there;
+  otherwise both are kept and the save says `newer_copy_elsewhere`. When that removal
+  fails it is retried at A's next sync with the same check (`draft_copies.alone`).
+- **Two engines on one mailbox.** The desktop app and the server (or two servers, or a
+  store that was reset) keep their own `draft_copies`. A draft one of them saved carries
+  a WeMailIt draft id but has no row in the other, so the other always treats it as
+  changed elsewhere: opening and saving it there keeps the old copy, gives the save a
+  new draft id and shows "A Newer Copy Was Found". Nothing is lost; the person deletes
+  the old copy by hand. Removing it would need a row, and only the engine that wrote a
+  copy may remove it for good.
+- **After a send.** The send names the draft by its copy and its draft id
+  (`draft.messageId` and the required `draft.draftId`, `Draft::saved_draft_id`): a copy
+  this engine wrote is used, and removed after the send, only when its recorded draft id
+  is that one (`null` only for a draft of another program); anything else answers like
+  a missing draft before anything is sent. The draft goes only once the Sent copy is saved. The send's
+  `SentCopyHandle::into_parts` gives what became of it (`DraftRemoval`: `removed`,
+  `kept_here` when the Sent copy was not saved, `removing` when the removal is still
+  to be done, `not_removed`, also when another tab or device saved over the draft while
+  the message was sent: nothing is removed then, and `removing` is answered only when
+  the copy really is marked for the next sync); the server and desktop answer it as
+  `sentCopy.draftRemoval`. A sent draft still in Drafts is listed with `draft.sent`
+  (`kept_here`, `removing`).
+- **The Drafts list** has one row per draft message (`Store::drafts_listing`), not per
+  conversation; superseded copies and replaced copies still being removed are left out.
+- **Drafts folder roles.** A folder with another special use (Inbox, Sent, Trash, Junk,
+  Archive, All, Flagged) is never the Drafts folder: not found by name, not accepted by
+  Choose (`422 folderId not_allowed`), and Create refuses a folder named Drafts the
+  server uses otherwise (`422 mail_action_refused`). Every special-use mark WeMailIt
+  knows is a folder `role` on the wire, so a client offers exactly the folders the
+  server accepts: selectable ones whose `role` is `null` or `drafts`. A mark WeMailIt
+  does not know (such as Gmail's `\Important`) gives no role, and such a folder can be
+  chosen; the `422 not_allowed` answer stays as the server's check.
+- **Left for a later round.** Save To Sent (the After Send view's button on a draft
+  "Sent · Kept Here", putting the kept draft into Sent and then removing it): no route
+  saves a Sent copy again yet, and the rounds table does not name it for round one. The
+  draft stays in Drafts, tagged, until the person sends or deletes it.
+- **Errors.** No Drafts folder: `409 drafts_folder_missing` (engine `Refused` with field
+  `drafts_folder`). Mailbox full (`NO [OVERQUOTA]`): `507 mailbox_full` (engine
+  `ServerRejected` with field `mailbox_full`). A save already running for the draft:
+  `429 mail_busy`. An automatic save of a draft over 5 MB (all files counted, kept and
+  forwarded ones too) within 2 minutes of the last: `429 mail_busy` with the real
+  seconds in `retryAfterSeconds` and `Retry-After` (engine `DraftPaced`, field
+  `draft_pace`); a draft not known yet is paced by its account; a `manual` save is
+  never held back by that, but a large draft is saved by hand at most once every 10
+  seconds (`MANUAL_LARGE_DRAFT_INTERVAL`; `429 mail_busy` with the real wait, engine
+  `DraftPaced { manual: true }`, field `draft_manual_pace`), so a client that says
+  `manual` on every save cannot upload 25 MB continuously. Kept files the saved copy no longer has: `422` `keptAttachments[i]`
+  `kept_file_missing` (engine `KeptFilesRefused`, field `kept_attachments`; with the
+  copy itself gone also `savedCopyId` `not_found`, field `saved_copy`); on send the same
+  under `draft.keptAttachments[i]` / `draft.messageId`. Nothing is saved, sent or
+  removed then. A missing original of a reply or forward is `link.messageId`
+  `not_found`.
+- **Limits.** The sending limits (`prepare_fields` is shared with send; a save needs no
+  recipient). The person's `mail_drafts` window (120 per 10 minutes) counts saves and
+  Drafts folder changes, and `mail_drafts_read` (600 per 10 minutes) the folder reads
+  and drafts opened, each first, before any id or the body is read; a save holds one of
+  the two mail-change slots (taken before the body is read, on the desktop before the
+  arguments are) and has the 10-minute request time limit of a send. The desktop app
+  has the same windows (`limits.rs` `drafts`, `drafts_read`).
+- **Nothing logged.** No subject, text, HTML or address of a draft is logged or
+  returned by a save; only ids, times and file metadata.
+- **Tests.** `drafts_tests.rs` (append and headers, UID EXPUNGE of exactly the old copy,
+  REPLACE, nothing but the verified copy removed, changed and removed elsewhere, another
+  program's draft to Trash, no UIDPLUS, no UIDPLUS or MOVE over four saves, a failed
+  removal retried, a renumbered folder, mailbox full, read-only folder, no Drafts
+  folder, a chosen folder and every refused role, a folder named Drafts with another
+  use, kept files and kept files missing (save and send), forwarded files, removal
+  after send only when the Sent copy is saved and its `DraftRemoval`, the sent tags, a
+  wrong stored UID, a send naming a message outside Drafts, one save at a time, the
+  large-draft pace with kept files, `manual` and no draft id, hostile input, two
+  sessions saving in turn, a copy rewritten with the same headers, a save cut off after
+  its APPEND (the copy kept and listed, never hidden) or before it, a REPLACE whose
+  answer was lost, a server reporting other sizes than sent (five saves in a row) or no
+  size at all, a size missing at the removal, a removal cut off after its `\Deleted`
+  mark (finished at the next sync) and a mark left on a copy now kept (taken off), a
+  send that must name the draft's own id and another program's draft sent from without
+  one, a draft replaced while sending (`not_removed`), a From change retried at the next
+  sync that keeps a copy changed there, the manual pace of a large draft, a failed
+  refresh, From change both ways, two drafts of one conversation),
+  `wemailit-server/tests/drafts.rs` (the whole life over HTTP with `draftRemoval`,
+  hostile input, a missing or foreign saved copy with and without kept files, the
+  refused roles and a chosen plain folder, two sessions saving in turn, the large-draft
+  pace with `Retry-After` and `manual` (and the 10-second manual pace), a send whose
+  `draftId` is another draft's, `null` or missing, a draft kept for a failed Sent copy and its
+  `sent` tag, the rate limit and the separate read window), the desktop
+  `tests/mail_commands.rs` (drafts through the commands, and the two windows),
+  `tests/mail_security.rs` (another person's draft, folder and
+  account answer like missing ones), `tests/routes.rs`, `tests/mail.rs`, the desktop
+  `commands/drafts.rs` unit tests and `contract_tests.rs`, and in the web client
+  `contract.test.ts` and the composer tests.
+- **Clippy allows in drafts round one** (counted, each with its reason): 14. Twelve
+  `too_many_lines` (`prepare_fields` in the server's `api/send.rs` and the desktop
+  `commands/send.rs`, one check per field; `compose_draft`, part by part; the fake IMAP
+  server's fetch, one branch per item; `Scope::save_steps`, one server conversation;
+  the server's `the_engines_forward_refusals_map_as_on_the_desktop` unit test, forwarded
+  then kept-file refusals; the desktop `contract_tests.rs` `errors()`, one error of each
+  kind;
+  `files_are_kept_from_the_saved_copy_in_order_and_sent_once` in `drafts_tests.rs`, one
+  draft's files save by save;
+  the two tests in `wemailit-server/tests/drafts.rs`, one draft's life and one hostile
+  case after another; `body_ids_not_found` in `tests/mail_security.rs`, one case per
+  route; `drafts_are_saved_opened_and_sent_through_the_commands` in the desktop
+  `tests/mail_commands.rs`, one draft's life through the commands), one `struct_excessive_bools` (the fake IMAP server's test switches) and the
+  module-level `missing_errors_doc` of `api/drafts.rs`, as in the other API modules.
+
+#### Needs A Real Dovecot Test
+
+Nothing here was tried against Mailcow's Dovecot; the fake IMAP server stands in.
+
+- Whether UIDPLUS is offered (expected) and `APPENDUID` comes back for every APPEND.
+- Whether REPLACE (RFC 8508) is offered, and that it answers like `APPEND` plus the
+  expunge.
+- The `\Drafts` special-use mark on Mailcow's Drafts folder, and `CREATE ... (USE
+  (\Drafts))` with CREATE-SPECIAL-USE.
+- Whether `lazy_expunge` is on (expunged copies kept somewhere hidden) and how quota
+  counts superseded copies; the exact `NO [OVERQUOTA]` answer to an APPEND.
+- How other clients treat the draft headers: whether SOGo, Thunderbird and phone mail
+  apps keep `X-WeMailIt-Draft-Id` / `-Rev` when they edit a draft (expected: they drop
+  them, so their edits show as "removed elsewhere"), and how they react to a draft
+  replaced every few seconds.
+- `UID SEARCH HEADER X-WeMailIt-Draft-Id` performance on a large Drafts folder.
+- `RFC822.SIZE` of an appended draft: that Dovecot reports it right after the `APPEND`
+  (in the same session) and reports the same value later. The fence records that value
+  and compares later reads with it, so a server that stores other bytes than it was sent
+  still works; one that reports none, or a different value later, keeps every replaced
+  copy (hidden, superseded) instead of removing it. Check several saves in a row on
+  Mailcow, and that no superseded copies pile up.
+- A server with neither UIDPLUS nor MOVE (not Dovecot, but some hosted servers):
+  superseded copies stay in Drafts, are hidden from the list, and are never a conflict;
+  check that over many saves, and that a sync keeps them hidden.
+
+Inbox watching (IMAP IDLE) was also tried only against the fake server:
+
+- That Mailcow's Dovecot offers `IDLE` in the capabilities after login (expected), and
+  which untagged lines it sends during IDLE for new mail (`EXISTS`, `RECENT`), an
+  expunge (`EXPUNGE`, or `VANISHED` with QRESYNC enabled: the watcher does not enable
+  it), and a flag change from another client (`FETCH`), and how soon.
+- Dovecot's own IDLE keep-alive (`* OK Still here` every couple of minutes,
+  `imap_idle_notify_interval`) and its limit on an idle connection: the 25-minute
+  renewal must come before it; check a watcher left alone for an hour. With the
+  keep-alive the 4-minute silence limit (`IDLE_SILENCE`) never fires; without it the
+  watcher renews every 4 minutes (one `DONE`/`IDLE` round trip, no new sign-in).
+- Whether Dovecot ever ends an IDLE by itself with a tagged `OK` (handled: idled
+  again; more than 3 such ends in a row, each within a minute, fail the watcher).
+- `mail_max_userip_connections` (Mailcow: 20 per user and IP): one watcher per account
+  plus syncs, Sieve and other clients from the same address (a WeMailIt server behind
+  one IP with many people on one mailbox) must stay under it.
+- That fail2ban / Mailcow's netfilter never sees repeated logins from watchers: one
+  sign-in per watcher start, 30 s × 2ⁿ⁻¹ apart after drops of a watcher that was
+  idling, none after a refused password, and none before the next sync that works
+  after any other answer to the sign-in or a time-out. Check across a Dovecot restart
+  (every watcher drops and comes back).
+- That `DONE` and `LOGOUT` on shutdown and sign-out, and the dropped connection on
+  account removal, leave no connection open on the server (`doveadm who`).
+- How often WeMailIt's own changes (marking read, moving) cost an extra sync 30 s
+  later in daily use (`mail watcher reported a change` and `background sync` at
+  `debug`).
+
 ### Mail Actions
 
 `OwnerHandle` operations that change mail (`engine/actions.rs`; the SQL is in
@@ -2250,6 +3007,12 @@ server's `mail_secrets` table and the desktop app's Windows Credential Manager s
 | UIDs per `UID SEARCH` | 5 000 000 (`MAX_SEARCH_RESULTS`) | `imap/session.rs` |
 | Header-field bytes parsed per new message | 256 KiB (`MAX_HEADER_FIELDS_BYTES`) | `sync.rs` |
 | `References` kept per message | first + last 50 (`MAX_REFERENCES`); `In-Reply-To`: 10; Message-ID header input parsed: 64 KiB (`MAX_MESSAGE_ID_INPUT`) | `thread.rs` |
+| Inbox watcher (IDLE) connection | 64 KiB per response (its line and literals together); 1 MiB and 10 000 responses per command and per `IDLE` round (`Limits::WATCH`); more closes the connection | `imap/conn.rs` |
+| `IDLE` renewed (`DONE` and `IDLE` again) | every 25 min (`IDLE_REARM`, under the 29-minute server limit of RFC 2177), and after 4 min without a line from the server (`IDLE_SILENCE`) | `watch.rs` |
+| `IDLE` ended by the server itself (tagged `OK`) | idled again; more than 3 in a row (`IDLE_QUICK_ENDS`) each sooner than 1 min (`IDLE_QUICK_END`) fail the watcher | `watch.rs` |
+| Watcher set-up (connect, login, `EXAMINE INBOX`) / `+` to `IDLE` / `DONE` answered / `LOGOUT` | 2 min (`WATCH_SETUP_TIMEOUT`) / 30 s (`WATCH_IDLE_START`) / 5 s / 5 s (`WATCH_STOP_WAIT`) | `watch.rs` |
+| Server host's wait for a watcher whose person's access ended | 12 s (`WATCH_END_WAIT`), then dropped | `wemailit-server/src/background.rs` |
+| Change reports queued per watcher | 1 (coalesced; the queue holds `2 × max_watchers`) | `background.rs` |
 
 Configurable limits (`EngineLimits`, checked by `Engine::open`):
 
@@ -2269,6 +3032,7 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_accounts_per_owner` | 20 | `add_account` beyond it is `busy`, before any connection. |
 | `max_messages_per_account` | 250 000 | Messages stored per account. Sync stores the oldest new messages first (UID order) and stops at the cap (`FolderSyncReport::quota_reached`, `partial`); `UIDNEXT` stays at the first message not stored. A cap rather than a first-sync window, because a window would break the count-based expunge check, the empty-search safety check and the full-flag ranges, which all assume every UID below `UIDNEXT` is stored. |
 | `max_connections` / `max_connections_per_owner` | 64 / 4 | Mail-server connections (IMAP and SMTP) open at once, engine-wide and per owner. |
+| `max_watchers` / `max_watchers_per_owner` | 64 / 8 (`MAX_WATCHERS`, `MAX_WATCHERS_PER_OWNER`; each 1 to `MAX_CONCURRENCY`, per owner at most `max_watchers`) | Inbox watchers (IDLE connections) open at once, engine-wide and per owner, a pool separate from `max_connections` so a watcher never takes a sync's slot. No waiting: one more is `busy` at once (the background loop tries again after 5 minutes). The background loop also starts at most `BackgroundSyncConfig::max_watchers` (the server sets it to this). |
 | `max_verify_connections` | 8 | Connections for `verify_login` (Mailbox Login checks), a pool separate from `max_connections`, so checks and syncs cannot starve each other. |
 | `connection_wait` | 10 s | How long an operation waits for a connection slot before `busy`. |
 | `account_checks_per_owner` / `account_check_interval` | 5 / 1 min | Token bucket per owner for `add_account` (the credential check): burst 5, one more per minute. Checked after the cheap validation, before contacting anything. |
@@ -2283,6 +3047,8 @@ Configurable limits (`EngineLimits`, checked by `Engine::open`):
 | `max_html_renders_per_owner` | 2 (at most half of `max_html_renders`; 1 when that is 1) | Sanitisations at once per person; one more is `busy` at once. |
 | `html_render_burst` / `html_render_interval` | 60 / 1 s | Token bucket per person for sanitisations (cache misses only): burst 60, one more per second; past it `busy`. |
 | `html_worker_memory` | 256 MiB (at least `min_html_worker_memory()`: 128 MiB + 36 × `max_html_size` + 10 × `max_html_images_total`, 250 MiB at the defaults; at most 64 GiB) | Memory limit of one HTML worker process with `HtmlWorker::Process` (`RLIMIT_DATA` on Linux, a capped allocator elsewhere); a worker past it is stopped and the message is `too_complex`. See [HTML Mail](#html-mail), **Containment**. |
+| `max_dav_bytes_per_account` / `max_dav_items_per_account` | 1 GiB / 200 000 (not 0) | Calendar and contacts (DAV) items stored per account, all its collections together (each collection is also capped at 256 MiB / 50 000). Checked in the transaction that stores a batch; a sync that reaches it stops with `DavSync::TooLargeToKeep` (`limit: account`) and keeps what it has. See [DAV (Calendar And Contacts) Base](#dav-calendar-and-contacts-base). |
+| `max_dav_bytes_per_owner` / `max_dav_items_per_owner` | 4 GiB / 800 000 (not 0) | The same per owner, all accounts together (`limit: owner`). |
 
 **Search index.** Store migration 4 adds `message_search`, a contentless FTS5 table
 (`content=''`, `contentless_delete=1`, tokenizer `unicode61 remove_diacritics 2`,
@@ -2333,6 +3099,218 @@ ended. The operation is in `owner_operations!`, so the cross-owner test covers i
 
 One sync per account runs at a time; a second `sync_account` / `sync_folder` request
 for the account is refused as `busy` rather than queued.
+
+### Background Sync Scheduler
+
+`background.rs` holds the scheduler both hosts use to sync accounts by themselves;
+each host only says which accounts take part and how one is synced.
+
+- **`Schedule<K>`** is pure: it never reads a clock (every method takes `now`, a
+  `tokio::time::Instant`) and draws jitter from a seeded SplitMix64, so its tests are
+  exact. `update(now, candidates)` adds and refreshes accounts, and forgets one only
+  after it has been missing from the candidates for `max_backoff` (until then it is
+  kept, with its backoff and parking, and not taken); `take_due(now)` hands out the
+  due ones and remembers the credential each started with; `finish(now, key,
+  Attempt)` books the result; `manual_synced(key, now)` books a Sync the person
+  pressed that worked; `next_wake()` says when to look again.
+- **Numbers** (`BackgroundSyncConfig`, checked by `validate()`): `DEFAULT_INTERVAL`
+  5 minutes, `JITTER_PERCENT` ±10 % (at most 50), a new account's first sync after
+  `first_delay` plus a random part of `first_spread` (`every(interval)` spreads it over
+  the first interval), `BUSY_RETRY` 1 minute, `MAX_BACKOFF` 1 hour (at least the
+  interval), the candidate list re-read every `REFRESH` 60 s, and `max_parallel` syncs at
+  once.
+- **Results.** `Synced`: next after the interval ± jitter, failures reset. `Failed`:
+  interval × 2ⁿ⁻¹ ± jitter, capped at `max_backoff` (5, 10, 20, 40, 60, 60 … minutes
+  at the default: the first retry after one interval). `PasswordRefused`: the same
+  backoff, and the account is parked with the `credential` token its sync started with
+  (a token that changed while it ran is not parked); it is not taken again until
+  `update` sees a different token (a new password) or sees it turn from not ready to
+  ready, or `manual_synced` books a pressed Sync that worked; each makes it due (the
+  last one interval later) with the failures reset. `Busy` (another sync, or it gave
+  way): `busy_retry` ± jitter, not a failure. `Skipped`: the interval, not a failure. A
+  candidate with `ready: false` is never taken. `Attempt::of` maps an engine result
+  (`busy`, `not_found` and no stored password skipped, any other refused sign-in a
+  refused password, the rest failed). A credential change while an account is only
+  backing off (not parked) changes nothing. A `Synced` of an account that had failures
+  (the connection is back) brings the same group's other accounts that are backing off
+  (not parked, not running) forward to `busy_retry` ± jitter, their failures kept
+  (`bring_forward`); a `Synced` of an account without failures brings nothing forward.
+- **Groups.** Each candidate names a `group` (the server's owner): at most one sync
+  per group runs, and at most `max_parallel` in all.
+- **Sync slots.** `SyncSlots<G, R>` is the hosts' "one sync at a time per group" mark
+  for syncs the person presses and background syncs alike (the server: per owner; the
+  desktop: one group `()`); `R` is what a background sync shares with the presses that
+  join it (`SharedResult`: the `SyncResult`, plus anything the host needs; the desktop
+  adds the password epoch). `begin_background(group, account)` takes a free slot for a
+  background sync and returns a `BackgroundSlot`: `until_give_way(work)` runs the
+  engine's sync until a press asks it to give way or `stop_background(group)` is
+  called (then `None`; dropping the engine's sync keeps what it synced, and the host
+  answers with `gave_way_error()`, `busy`), and `finish(result)` lets the slot go
+  first, then hands the result to every press that joined (`Joinable` / `Join`, a
+  `watch` channel), logs a failure by its code and returns the `Attempt`.
+  `sync_pressed(group, account, run)` is a pressed sync: a free slot is taken and
+  `run` runs in it; a background sync of the same account is joined (its result comes
+  back as `PressedSync::Joined`, and the host handles it exactly like a result of its
+  own); a background sync of anything else is asked to give way and the slot is waited
+  for, at most `GIVE_WAY_WAIT` (10 s); a pressed sync of another account or a folder
+  is waited for without a limit (presses take turns; `Running::Pressed` carries its
+  account), and while a press waits (`waiting_presses`) `begin_background` refuses. A
+  joined sync that gave way or was stopped lets the press press again (it takes the
+  slot, or waits behind a press that came meanwhile), at most `MAX_JOINS` (3) joins. A
+  press answers `SyncRunning` (the hosts' `sync_in_progress`) only for a pressed sync
+  of the same account still running, a background sync that did not give way within
+  `GIVE_WAY_WAIT`, or `MAX_JOINS`.
+  The slots live in the hosts, not in the engine, because the "one sync at a time"
+  mark is the hosts' (per person on the server, one for the desktop), above the
+  engine's per-account sync lock. `joined(group)` and `is_running(group)` let tests
+  wait for a join or a release instead of sleeping.
+- **`BackgroundHost`** (`candidates() -> Result<_, CandidatesUnavailable>`, `sync(key)
+  -> Attempt`) is what a host implements; an unavailable list leaves the schedule as
+  it was. **`BackgroundSync::spawn(host, config, &Handle)`** runs the loop on the
+  given runtime: it re-reads the candidates every `refresh`, starts due syncs in a
+  `JoinSet`, and sleeps until the next due time, the next refresh, a finished sync, a
+  pressed Sync reported through `manual_syncs()` (`ManualSyncs::synced`) or the stop
+  signal. `stop().await` signals and waits for the loop, which shuts the `JoinSet`
+  down (running syncs are dropped, which the engine handles like any cancelled sync);
+  dropping the handle aborts it. It logs one `debug` line per sync (`outcome`);
+  `BackgroundSlot::finish` logs failures at `warn` with the engine's error code.
+- **Giving way.** `OwnerHandle::sync_account_in_background` is `sync_account` taken
+  with `Access::Background`: it takes the account's sync lock with `try_lock` like a
+  Sync (so the engine's own `sync_account` meeting it is `busy`; the hosts never let
+  that happen, see **Sync slots**), and watches the account gate's `lock_waiters`
+  count. Mail actions (`SyncWaitFor`) and the Sent copy (`SyncWait`) count themselves
+  there while they wait for the lock (`LockWaiter`, also when the wait is cancelled),
+  and the background sync, once it holds the lock, ends as soon as the count is above
+  zero: at once for work already waiting, never for work that came and went before.
+  It returns `Busy`; what it synced is kept, and the remembered display outcomes are
+  not dropped (only a sync that ran to its end drops them). It is in
+  `owner_operations!`, so the cross-owner test covers it.
+- **Inbox watching (IMAP IDLE).** `watch.rs` holds the rules and numbers,
+  `engine/inbox_watch.rs` the engine side, `Session::idle` the protocol. Each
+  candidate the loop may sync (ready, not parked, not missing) gets one watcher,
+  a task in a second `JoinSet` running `BackgroundHost::watch(key, WatchControl)`
+  (default: `Watched::NotOffered`, so a host without it watches nothing). The planner
+  (`Watches<K>`, pure like `Schedule`) starts a watcher only once a sync of the
+  account (background, or pressed: `ManualSyncs::synced`) worked with the credential
+  token the watcher would start with (`Watches::synced`), at most
+  `BackgroundSyncConfig::max_watchers` (default `MAX_WATCHERS`, 64; 0 turns watching
+  off), and stops those whose account left, was parked, turned not ready or got
+  another credential, by its `WatchStopper` (dropping it stops too). The hosts'
+  `watch` runs `OwnerHandle::watch_inbox(account, control)` after the same checks as
+  a background sync (the server: `ServerHost::open`, still allowed, Mail Server
+  trusted; it stops the watcher when the person's background sync ends,
+  `until_not_allowed`, waits at most `WATCH_END_WAIT`, 12 s, for it to end and still
+  records a refusal that came meanwhile; the desktop: nothing for **Only When I Press
+  Sync**, the password epoch kept). `watch_inbox` returns `Stopped` at once if it was
+  stopped before it started, connects only when the account's last sync saw `IDLE` in
+  the capabilities (`idle_offered`, kept in memory, forgotten on removal and on new
+  servers), listens to the gate's `settings` counter before it reads the account (a
+  server change saved meanwhile is never missed), takes a slot of its own limiter
+  (`max_watchers` / `max_watchers_per_owner`, never waited for: `busy`), signs in
+  with the stored password, opens the Inbox with `EXAMINE` (read-only) and compares
+  what it reports with the store (`inbox_behind`: `UIDVALIDITY`, `UIDNEXT`, then
+  `HIGHESTMODSEQ` when both have one, else the message count): different means mail
+  came while no watcher was connected, and one change is reported. Then it loops on
+  `IDLE` with `Limits::WATCH`: an `EXISTS`, `EXPUNGE`, `VANISHED` or `FETCH` (also
+  before the `+` and before `DONE` completes) calls the control's `changed`; after
+  `IDLE_REARM` (25 minutes) or `IDLE_SILENCE` (4 minutes without a line) it sends
+  `DONE` (answered within 5 s, else the connection is cut: a dead connection is
+  noticed this way, with no TCP keep-alive needed) and `IDLE` again; a tagged `OK`
+  from the server ends that IDLE and it idles again (`IdleEnd::ServerEnded`; more
+  than `IDLE_QUICK_ENDS`, 3, in a row within `IDLE_QUICK_END`, 1 min, each fail it).
+  On the wire it sends only `STARTTLS` (when used), `CAPABILITY`, `LOGIN` or
+  `AUTHENTICATE PLAIN`, `EXAMINE INBOX` (with `(CONDSTORE)` when offered, which
+  enables CONDSTORE for that session only), `IDLE`, `DONE` and `LOGOUT`; never
+  `SELECT`, `STORE`, `EXPUNGE`, `APPEND`, `COPY` or `MOVE`. The stop is raced against
+  every step: while waiting for the `+` (at most `WATCH_IDLE_START`, 30 s) and in the
+  middle of a response it marks the connection unusable and drops it (no `DONE` on a
+  half-read stream); while idling it ends with `DONE` and `LOGOUT` (each at most
+  `WATCH_STOP_WAIT`) when stopped (`WatchEnd::Stopped`) and when the account's
+  password or servers change (the `settings` counter moves, bumped after the password
+  is stored or deleted: `WatchEnd::Restart`), and drops the connection at once when
+  the account is removed (`not_found`; the removal waits for it like for a sync, so
+  it never waits on the server, and the desktop's password lock is not held for
+  long). A server without `IDLE` (or one that drops it later) is
+  `WatchEnd::NotOffered`. A failure before IDLE was reached after the password was
+  sent (a sign-in answer that is neither OK nor a refusal, a time-out, `EXAMINE` or
+  `IDLE` refused) is `WatchEnd::AwaitSync` (logged at `debug` with its code only);
+  before the password was sent (connect, TLS) it is the error. **Own changes**: the
+  engine's own connections mark `Gate::activity` before and after every `UID STORE`,
+  `UID MOVE`, `UID COPY` and `UID EXPUNGE` (`Session::mark_changes_in`, set in
+  `connect_imap`), and every change report carries that time. **Changes**: the loop
+  coalesces reports per watcher (`Report`: one queued at most, so the channel of
+  `2 × max_watchers` is never full and one account's flood cannot push out
+  another's) and `Schedule::changed(key, now, own)` notes the change (`Entry::change`,
+  the latest) and makes the account due after `watch_debounce` (2 s), never sooner
+  than `watch_min_gap` (30 s) after its last sync (background, or pressed:
+  `manual_synced` sets `last_end` too) or after `own`; a parked, not-ready or failing
+  account keeps its wait. The noted change is cleared only by a background sync that
+  started after it and worked; until then every background sync that ends `Synced` or
+  `Busy`, and every pressed sync (`manual_synced`), makes the account due
+  `watch_min_gap` after it instead of a full interval, so a change during a pressed
+  sync, or one a background sync gave way on, is never lost. **Endings** (`Watched`):
+  `Failed` (a watcher that had been idling dropped, timed out, got a bad answer)
+  waits `watch_retry` (`WATCH_RETRY`, 30 s) × 2ⁿ⁻¹ ± jitter, at most `max_backoff`; a
+  watcher that ran `WATCH_HEALTHY` (5 min) resets the count; `Stopped` may start again
+  at once; `NotOffered`, `Restart`, `AwaitSync` and `PasswordRefused` wait for the
+  account's next sync that works (`Watches::synced`), so a watcher never signs in
+  more often than syncs do and never with an untried password; `Busy` and `Skipped`
+  wait `WATCH_BUSY_RETRY` (5 min); `PasswordRefused` also parks the account like a
+  refused background sync (`Schedule::refused_while_watching`; the server logs
+  `mail.background_password_refused`, the desktop shows Password Needed and keeps the
+  password). Stopping the loop stops every watcher and waits at most
+  `2 × WATCH_STOP_WAIT` before dropping the rest. The server's
+  `stop_background_sync_of` (sign-out, a Mail Account sign-in with a new password)
+  also refreshes the candidates at once (`ManualSyncs::refresh`; asks while one is
+  queued join it), so the watcher ends without waiting for the next refresh; a
+  Settings → Mail change ends it at the next refresh (60 s on the server, 15 s on the
+  desktop), like it applies to background syncs. The over-nested-response warning
+  (`parse_response`) is logged at most once a minute per process, else at `debug`.
+- **Tests.** `watch_tests.rs` checks the planner (cap, start and stop, only after a
+  sync with the credential, `Stopped` again at once and `Restart` / `AwaitSync` after
+  a sync, backoff and its reset, not offered and refused), the schedule (debounce,
+  gap, backoff kept; a change during a pressed sync, one a background sync gave way
+  on and one before a failure never lost; WeMailIt's own change and a pressed sync
+  holding the next sync off by the gap) and the loop on paused time with a fake host
+  (a change runs a sync, an account out of background sync gets no watcher, a refresh
+  stops one at once and a burst of refreshes reads once, `max_watchers` 0, a refused
+  password parks without retrying until a new credential, a dropped watcher's backoff,
+  not offered until the next sync, 10 000 reports of one account never pushing out
+  another's, a new credential watched only after a sync with it, shutdown ends it).
+  `watch_engine_tests.rs` runs `watch_inbox` against the fake IMAP server
+  (`FakeConfig::idle`, `push_idle`, `drop_idle`, `idle_end_self`, `login_reply`):
+  changes reported and only read-only commands sent, no `IDLE` no connection, a stop
+  before the start, one sign-in for a refused password, `NO [UNAVAILABLE]` and `BAD`
+  waiting for a sync, a dropped connection, mail from before the first connection and
+  from during a reconnect reported on connecting (and nothing when synced), the own
+  change time in a report, a new password, new servers (`update_servers`) and a
+  removed password (`remove_password`) restarting, removal dropping the connection at
+  once without `DONE`, a server that keeps ending IDLE, the per-owner cap beside
+  syncs, the whole loop storing mail pushed during IDLE; and `Session::idle` over an
+  in-memory stream on paused time (renewal every 25 minutes; a silent server asked
+  again after 4 minutes and a dead one cut off 5 s later; a tagged `OK` ending IDLE
+  at once and a `NO` failing it, `BYE`, an oversized line, each asserting the error
+  and that it comes at once, with `DONE` answered; changes before the `+` and before
+  `DONE` completes; a stop while waiting for the `+` and in the middle of a response
+  sending nothing more; a `+` that never comes; an unanswered `DONE`).
+- **Tests.** `background_tests.rs` checks the schedule with exact instants (spread,
+  jitter bounds, the backoff sequence and its reset, busy and skipped not counting,
+  parking until the credential changes or the account turns ready again, parking
+  with the credential a sync started with, a credential change during backoff,
+  `manual_synced`, not-ready accounts, groups and `max_parallel`, accounts missing
+  from a list kept for the longest wait), the loop with `tokio::time::pause` and a
+  fake host (interval counts, parking, one per group, a running sync dropped by
+  `stop`, nothing after `stop`, a new account joining at a refresh, dropping the
+  handle, an unavailable list keeping the schedule, a reported pressed Sync pushing
+  the next one), and the slots (a press joining, a press of another account or a
+  folder making the background sync give way, a joined sync that gave way or was
+  stopped, a press meeting a pressed sync, the bounded wait, `stop_background`,
+  `Attempt::of`). No test sleeps in real time. `action_tests.rs`
+  (`a_background_sync_gives_way_to_a_mail_action`) holds a background sync on `LIST`
+  in the fake IMAP server and checks that a Sync meanwhile is `busy` and a flag change
+  gets through; `a_background_sync_ignores_actions_that_ended_before_it` checks that
+  actions that finished, or were cancelled while waiting, before a background sync
+  took the lock do not end it.
 
 The store has one writer connection behind a mutex. A file database also has up to
 four read-only connections (WAL, `query_only`) for reads, so listing, reading
@@ -2489,6 +3467,1394 @@ Notes:
   uniform `401`, with the cause in the server log. There is no switch to relax this;
   `tests/mail.rs` covers the successful path against the engine's fake server instead.
 
+### Mail Filters: Sieve And ManageSieve
+
+Mail filters (`design/mockups/filters.html`, user page [Filters](filters.md)): the
+engine's Sieve rules and ManageSieve client, the filters service built on them
+(`filters.rs`), Apply To Mail Already Here (`filter_apply.rs`), the server routes
+(`api/filters.rs`), the desktop commands `mail_filters`, `mail_save_filters`,
+`mail_apply_filter` and `account_set_filter_server`, and Settings → Filters in the web
+client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx`,
+`ApplyRuleDialog.tsx`, `CreateRuleDialog.tsx`, `VacationLaterPage.tsx`,
+`filtersModel.ts`).
+
+| File | What it does |
+| --- | --- |
+| `filters.rs` | The filters service: `OwnerHandle::filters` and `save_filters`, the version, the save flow (below). |
+| `sieve/model.rs` | `Rule`, `Condition`, `Action`: exactly what the rule editor offers. |
+| `sieve/writer.rs` | `validate_rules`, `write_script`, `write_section`. |
+| `sieve/reader.rs` | `read_script`: `Ours(rules)` or `MadeElsewhere { script, reason }`. |
+| `managesieve/wire.rs` | RFC 5804 framing: atoms, quoted strings, literals, with limits. |
+| `managesieve/mod.rs` | `ManageSieveConnector` and `ManageSieveSession`. |
+| `managesieve/fake.rs` | The in-process fake ManageSieve server for tests. |
+| `filter_tests.rs` | Tests of the filters service against the fake (see **Tests** below). |
+| `filter_apply.rs` | Apply To Mail Already Here: `OwnerHandle::apply_filter_rule`, checking a rule on the stored Inbox messages and changing them with `set_flags` and `move_messages` (below). |
+| `filter_apply_tests.rs` | Its tests, against the fake IMAP server. |
+| `api/filters.rs` (server) | `GET` and `PUT /mail/accounts/{accountId}/filters` and `POST …/filters/apply`: wire types, limits, validation, outcomes (module docs). |
+
+- **Script format 1.** First line `# WeMailIt filters, format 1. …`, then the `require`
+  line, then the rules between `# --- BEGIN WeMailIt rules ---` and
+  `# --- END WeMailIt rules ---`. Each rule is preceded by `# wemailit:rule {json}`
+  holding the whole rule. CRLF line endings.
+- **Reading back.** The reader is not a Sieve parser: it takes the rules from the JSON
+  lines, writes them again and accepts the script only if the text is identical (CRLF
+  and LF count as the same). Anything else, including a WeMailIt script someone edited,
+  is `MadeElsewhere` and comes back as the caller's own bytes. An empty or blank
+  script is `ScriptReading::Nothing` and may be overwritten; one with only comments is
+  made elsewhere. A newer format number is `Elsewhere::NewerFormat` and must not be
+  overwritten; `OlderFormat` is for formats a later reader can no longer read.
+- **Format stability.** Within one format version, the writer's output for rules that
+  were valid before must never change, and validation may only get looser; anything
+  else needs a new `FORMAT_VERSION`, and the reader keeps reading the old formats.
+  `format_1_output_for_existing_rules_never_changes` and
+  `the_stored_json_shape_is_stable` guard it.
+- **Rules made elsewhere: read-only, by decision.** The filters service shows such a
+  script as it is and never edits, replaces, merges or imports it (`SaveOutcome::ReadOnly`).
+  `sieve::Elsewhere` gives the reason and `write_section_with` still returns WeMailIt's
+  marked block on its own, but nothing uses it for a merge. A consequence: one line
+  another tool adds to WeMailIt's own script makes the whole script `Changed`, and a
+  WeMailIt section inside a larger script is wholly read-only.
+- **No injection.** User text is only ever a Sieve quoted string (`\` and `"` escaped);
+  control characters are refused in every field; Begins With and Ends With escape `*`,
+  `?` and `\`; `variables` and `encoded-character` are never required. Folder names
+  must be decoded UTF-8 (`Folder::name`), never IMAP's modified UTF-7: a name that
+  decodes to non-ASCII as modified UTF-7 is refused (`Problem::EncodedFolder`).
+  Forwarding addresses must be an ASCII dot-atom at a host name (letters, digits,
+  hyphens, at least one dot; international domains in `xn--` form), so no invisible
+  or bidi character can hide in one.
+- **Inserting a section elsewhere.** In a script that requires `variables` or
+  `encoded-character`, `${…}` in a string expands. `SieveSection::check_host_requires`
+  refuses (`WriteError::WouldExpand`) when the host requires either and some user text
+  contains `${`; a future merge must call it.
+- **Case.** Text conditions ignore case for ASCII only (`i;ascii-casemap`) unless the
+  writer is given `WriteOptions::for_server(extensions)` on a server that offers
+  `comparator-i;unicode-casemap`; then every text test carries
+  `:comparator "i;unicode-casemap"` and the script requires it. The reader accepts
+  both shapes.
+- **Forward limit.** `forward_limit_warning(rules, caps.max_redirects)` warns when more
+  enabled rules forward than the server's `MAXREDIRECTS`: if one message matches more
+  `redirect`s than that, Pigeonhole fails the script at run time and cancels all its
+  actions for the message. A warning for the page, not a write error.
+- **Has An Attachment** is `anyof` a Content-Disposition `filename` and a Content-Type
+  `name` parameter (`header :mime :anychild :param`, RFC 5703). Written from the RFC,
+  not yet tried on Pigeonhole.
+- **ManageSieve.** Implicit TLS or STARTTLS only; `TransportSecurity::None` is refused
+  before connecting, and so is a server that does not offer STARTTLS. Capabilities
+  from before STARTTLS are discarded and read again over TLS (servers from before
+  RFC 5804 that do not re-send them are not supported; Pigeonhole does). Sign-in is
+  `AUTHENTICATE "PLAIN"` with the initial response; a user name or password with NUL
+  is refused before anything is sent, and a server challenge is cancelled with `"*"`
+  at once. The password stays in zeroized buffers and never reaches logs or errors.
+  A script the server refuses (`PUTSCRIPT`, `CHECKSCRIPT`: `NO` without a code, or a
+  `QUOTA` code) is `ScriptVerdict::Rejected` with the server's message (control
+  characters removed, line breaks kept, cut at 600 characters); a `NO` with another
+  code (`TRYLATER`, `NONEXISTENT`, `ACTIVE`, …) is `Error::CommandFailed`. The client
+  never deletes, renames or activates a script on its own.
+- **Limits.** Line 16 KiB, quoted string 4 KiB, script literal 1 MiB
+  (`managesieve::MAX_SCRIPT_BYTES`), other literals 64 KiB, 2 000 lines per reply,
+  20 s per read, 60 s per command (plus 1 s per 32 KiB sent). The writer produces at
+  most 512 KiB and 500 rules. The session counts as broken from before a command is
+  written until its completion is parsed, so after a framing error, a timeout, or a
+  command future dropped half way (a caller's timeout), every later command fails
+  instead of reading the leftover reply. Data that arrives before a command is sent
+  also breaks it.
+- **Connect policy.** The bare `ManageSieveConnector` still goes through the ordinary
+  policy, which allows only the standard mail ports, and takes no connection permit
+  itself. The filters service does not use that path: it uses
+  `ConnectPolicy::check_managesieve` (see **Filters service** below), so an
+  administrator does not have to allow 4190.
+- **Filters service** (`filters.rs`, `OwnerHandle::filters` and `save_filters`).
+  - **Connection.** The account's saved IMAP user name and password, its filter server
+    (`AccountConfig::filter_server`: the account's own `filters` setting, else its IMAP
+    host on 4190), STARTTLS required, one of the owner's connection permits held for the whole
+    call, and a 120 second budget (`FILTERS_TIME`; tests shorten it with
+    `Engine::with_sieve_time`). One save of an account runs at a time: a second save
+    meanwhile is `ErrorCode::Busy` (`mail_busy`). Reads are not serialised; a read or a
+    save is also `Busy` when the owner's connection limits are reached, and the
+    messages say so (a read: too many connections; a save: being saved, or too many
+    connections). `check_managesieve` requires the port to be exactly
+    4190 (`DEFAULT_PORT`; 4190 is not in `STANDARD_MAIL_PORTS`), the host to be exactly
+    the account's IMAP host, and that IMAP endpoint (host and port) to be allowed
+    itself; the addresses are then vetted as for the IMAP endpoint. Nothing else may
+    use the port and ManageSieve may go nowhere else.
+  - **A filter server of its own** (`AccountConfig::filters: Option<FilterServer>`,
+    `OwnerHandle::set_filter_server`; absent in older account files, and a setting equal
+    to the IMAP host on 4190 is stored as none). It is checked exactly as a mail server
+    endpoint the person entered (`check_managesieve` with `custom`:
+    `check_endpoint_port`, then every address with `check_endpoint_address` on that
+    port), so on the `server` preset only the standard mail ports and what the
+    administrator allowed pass, private and loopback addresses only where allowed, and
+    4190 or a custom port is never added to `STANDARD_MAIL_PORTS`. A port the policy
+    refuses is `InvalidInput` on `filters.port` when it is set. STARTTLS and the
+    certificate checks are unchanged. **Server:** people cannot set it. The admin's Mail
+    Server **Sieve Host** (`MailServer::Other.sieve_host`, `mail_filter_server`) gives
+    every Mailbox Login account that host on 4190, allowed in the connect policy as a
+    StartTls endpoint; `add_mailbox` sets it on the account at sign-in, from the Mail
+    Server read when the mailbox is stored (`current_account_config`; a sign-in whose
+    IMAP or SMTP server is no longer the Mail Server's stores nothing), storing the
+    password before the filter server so the account never points at a newly set host
+    while holding the previously stored password. Changing it is
+    handled like re-pointing the mail server (`put_mail_server`): Confirm It Is You while
+    Mailbox Login uses the Mail Server, the stored mail passwords verified at the old
+    servers are deleted (`withdraw_old_trust`, audited as `mail.trust_withdrawn` with
+    `filterServerChanged`), and the account follows at the next sign-in. **Desktop:**
+    `account_set_filter_server {accountId, server: {host, port} | null}` (Server Settings
+    → Filters (ManageSieve)) validates like an endpoint (`server.host`, `server.port`),
+    asks the native `ServerConfirm` first when the host changes (`HostChange.filters`;
+    declined: `409 conflict`), contacts nothing, and keeps the saved password and the
+    downloaded mail, as a new IMAP host in Server Settings does on the desktop. It holds
+    the one check slot (`check_slot`), so only one native confirmation is open at a time
+    (a second meanwhile is `mail_busy`). A new IMAP host (`update_servers`) resets the
+    account's filter server to none (the default), and the confirmation lists that move
+    (`HostChange::between`). `update_servers` and `set_filter_server` each read the
+    account and write it in the same store call (the writer), changing only their own
+    fields, so neither undoes the other; `set_filter_server` refuses (busy) if the IMAP
+    host changed after it checked.
+  - **Show Sieve Code.** `FiltersView.code[i]` is the stored text of rule `i`
+    (`sieve::rule_code`: its `# wemailit:rule` line and its Sieve, as written in the
+    script), empty for rules made elsewhere. The web client shows it in a `<pre>` as
+    text, never as HTML.
+  - **No filter service is a state, not an error.** Nothing listening on 4190, an answer
+    that is not ManageSieve, a timeout or no STARTTLS is `FiltersState::Unavailable`
+    (`is_unavailable`); a name that does not resolve, a certificate that does not
+    verify and a connect policy refusal are errors. A sign-in refused although IMAP
+    works is `FiltersState::SignInRefused`.
+  - **Version.** SHA-256 in hex of the active script's name, a NUL byte and its content;
+    `none` when no script is active. Clients keep it opaque and send it back (at most
+    128 characters, `MAX_VERSION_CHARS`).
+  - **Reading.** `LISTSCRIPTS`, `GETSCRIPT` of the active one, `sieve::read_script`: no
+    active script, or an active `wemailit` or `wemailit-previous` that is empty or
+    WeMailIt's own, is `FilterContent::Editable`; anything else is `MadeElsewhere` with
+    its reason, its text (at most 512 KiB, else `None`) and `forwards_mail`. An active
+    script with **any other name** is always `MadeElsewhere`: `NotWeMailIt` when it is
+    empty, `Changed` when it holds byte-exact WeMailIt rules (copied or renamed),
+    otherwise its reader reason. `forwards_mail` comes from a small tokeniser
+    (`seems_to_forward`): `redirect`, `notify`, `enotify` or `include` as a word of code,
+    outside `#` and `/* */` comments, quoted strings and `text:` multi-line strings. An
+    active script whose name has a control character or is over 256 bytes is a
+    filter-service failure (`ServerRejected`, `502 filter_service_failed`), not an
+    input error. `attachments` is whether the server offers `mime`; `max_redirects` is
+    its `MAXREDIRECTS`, and `forward_limit` the warning for editable rules read from the
+    server (a save can no longer exceed it, see **Limits**).
+  - **Limits.** Per rule at most 50 conditions (`too_many_conditions` on
+    `rules[i].conditions`) and 50 actions (`too_many_actions` on `rules[i].actions`);
+    per script at most 20 enabled forwarding rules (`MAX_FORWARDS`), or the server's
+    `MAXREDIRECTS` when smaller (`too_many_forwards` on the Forward To of each rule past
+    the limit, `sieve::forward_problems`). `validate_rules` checks 20 before connecting;
+    the save checks `MAXREDIRECTS` once connected (`SaveOutcome::Invalid`, still `422`).
+    Rules whose script would be over 512 KiB are `ErrorCode::TooLarge` with field
+    `sieve::SCRIPT_FIELD` (`filters.script`), answered as `422 script_too_large` on
+    `rules`, never as "Use at most 500 rules" (checked with the default options before
+    connecting, and with the server's once connected).
+  - **Save flow.** Validate the rules and the script's size (before any connection) →
+    read the active script again; a version that is not the one sent is
+    `ChangedElsewhere`, a script made elsewhere (any other name included) is `ReadOnly`
+    → more enabled forwards than `MAXREDIRECTS` is `Invalid` → extensions the rules need
+    and the server lacks is `MissingExtensions` → write the script and run the host
+    `require` check → rules identical to the active `wemailit` write nothing (`Saved`) →
+    an inactive `wemailit` that is not WeMailIt's is `NameTaken("wemailit")` → when
+    there are rules to keep, a `wemailit-previous` that is not WeMailIt's is
+    `NameTaken("wemailit-previous")` → `CHECKSCRIPT` when offered → `HAVESPACE` for the
+    scripts to write (`NoSpace`) → `LISTSCRIPTS` and `GETSCRIPT` of the active script
+    once more; any difference is `ChangedElsewhere` → **`PUTSCRIPT wemailit`** (refused:
+    `NotAccepted { quota }`, nothing has changed, the previous version untouched) →
+    **`SETACTIVE wemailit`** unless it is already active → **`PUTSCRIPT
+    wemailit-previous`** with the rules that were in effect before (the active
+    `wemailit`'s content; nothing when the active script was empty or there was none,
+    and nothing to write when `wemailit-previous` itself was active, since it already is
+    that copy; an inactive old `wemailit` is never kept). A failure of that last step is
+    still `Saved`, with `previous_not_kept` (`warnings: true` on the wire). An error after
+    the first `PUTSCRIPT` (`SETACTIVE` refused, a lost connection, the time limit) may
+    leave the new script stored but not active: the client loads the filters again.
+    `Saved` also carries `replaced`, the rules in effect before as read in that save (for
+    the audit log).
+  - **The `SETACTIVE` rule.** `SETACTIVE wemailit` is sent only when there is no active
+    script or the active one is `wemailit` or WeMailIt's own `wemailit-previous`. An
+    active script of any other name is never deactivated, even when it is empty or holds
+    WeMailIt's rules: it is read-only (above). The design mockup says WeMailIt never
+    switches the active script; the code switches only from no script or its own.
+  - **No `DELETESCRIPT`.** The client has no such command. The only scripts replaced are
+    WeMailIt's own `wemailit` and `wemailit-previous`.
+  - **A race remains.** ManageSieve has no compare-and-swap. The second read right
+    before the first write narrows the window to that one round trip; a change made
+    elsewhere within it is overwritten.
+  - **Audit log (server).** A save that stored rules records, compared with `replaced`,
+    `mail.filter_forward_added` for each forward that is new, has another address
+    (`address_changed`, with `previousAddress`) or was switched on, and
+    `mail.filter_forward_removed` for each one removed or switched off, matched by rule
+    id (`api/filters.rs` `forward_changes`, written by
+    `MailAccess::audit_filter_forwards` in one transaction). Each entry has the actor
+    (person id and address), the client address and `details` `{account, method
+    (local_accounts or mailbox_login), rule, address, change}`. An unchanged save or one
+    that wrote nothing records nothing. A failure to write the entries is logged as an
+    error; the answer stays `saved`, since the rules are already live. The desktop app
+    has no audit log.
+  - **Error wording.** `Error::ManageSieve` wraps the session's error. Its log text and
+    the client message carry no server text (`sieve_summary`; a refused sign-in or
+    command shows only its kind, command and response code), and read "the mail server's
+    filter service (ManageSieve)", never IMAP. Over the API: `filter_service_failed`
+    (`502`, `504` for a timeout), `mail_busy`, and `mail_authentication_failed` when no
+    password is saved.
+- **Apply To Mail Already Here** (`filter_apply.rs`, `OwnerHandle::apply_filter_rule(account,
+  rule, mode)`). The rule need not be saved. It is checked on the messages stored for
+  the account's Inbox (at most `SCAN_LIMIT`, 50 000, the newest), never with IMAP SEARCH:
+  From, To Or Cc, Subject, Size and Has An Attachment, compared as `i;ascii-casemap`
+  and Sieve's `:matches`. A Header is not stored, so a rule with one is
+  `ApplyOutcome::CannotCheck` before anything changes. `Count` only counts.
+  `Apply` changes at most `EngineLimits::max_action_messages` (1 000) messages, newest
+  matching first (the rest are `remaining`), with the mail window's own
+  `move_messages` (Move To Folder; Delete is a move to Trash, never `\Deleted` or
+  `EXPUNGE` of its own) and `set_flags` (Mark Read, Flag; without a move, messages
+  already so are skipped). Forward To and Copy To Folder are never applied
+  (`not_applied`), so nothing is sent. A rule with nothing left to do is
+  `NothingToApply`; a Move To folder that does not exist, or Delete when the account has
+  no Trash, is `FolderMissing` (`missingFolder`: the folder the rule names) before
+  anything is read or changed. **Order:** the move first (`move_messages` fails only
+  when nothing changed on the server, so an error then means nothing changed), then the
+  flags on the moved copies (`ActionResult::moved_to`), or in Inbox without a move. A
+  flag failure after the move is a result, not an error: those messages are counted in
+  `partly_changed` (and `failed`), as are moved messages whose copy the server did not
+  name (no `COPYUID`); a failure of a flags-only change counts what the store then
+  holds. The result counts `total`, `scanned`, `matched`, `changed`, `failed`,
+  `remaining` and `partly_changed`.
+  **Cost bounds:** only the columns a rule tests are read (`Store::apply_candidates`);
+  the rule is compiled once (`filter_apply::Matcher`); each text compared (an address,
+  a subject) is cut to `MAX_COMPARE_CHARS` (1 000) characters; Contains and each
+  `*`-free piece of a pattern use a bit-parallel (shift-and) search, linear in the
+  text, and a pattern is matched piece by piece, leftmost (no backtracking). The check
+  runs on the blocking pool and stops after `EngineLimits::apply_scan_time`
+  (`SCAN_TIME`, 10 s): `Error::Busy`, nothing changed. One count or apply per owner at
+  a time and `SCANS_ENGINE_WIDE` (4) in the engine (`FilterApplyClaim`), counting
+  included; both refusals are `Error::Busy`.
+- **Routes** (`api/filters.rs`, tag `mail`; mail access, so another person's account is
+  `404`, and a recovery or single sign-on session is `403`):
+
+  | Route | Body | Result |
+  |---|---|---|
+  | `GET /mail/accounts/{accountId}/filters` | none | `FiltersView`: `status` (`ready`, `unavailable`, `sign_in_refused`, the last two with `200`), `host`, `version`, `editable`, `rules`, `madeElsewhere`, `scripts`, `attachments`, `maxRedirects`, `forwardLimit`, `limits` |
+  | `PUT /mail/accounts/{accountId}/filters` | `{version, rules}` (CSRF; at most 1 MiB, `payload_too_large`) | `FiltersSaveResult`: `outcome` (`saved`, `changed_elsewhere`, `read_only`, `missing_extensions`, `not_accepted`, `no_space`, `name_taken`, `unavailable`, `sign_in_refused`), `filters` (when saved), `warnings`, `missingExtensions`, `overQuota`, `scriptName` |
+  | `POST /mail/accounts/{accountId}/filters/apply` | `FilterApplyRequest` `{mode: count or apply, rule}` (CSRF; at most 256 KiB, `payload_too_large`; unknown fields `400`) | `FilterApplyResult`: `outcome` (`counted`, `applied`, `cannot_check`, `nothing_to_apply`, `folder_missing`), `folderId`, `folderName`, `total`, `scanned`, `matched`, `changed`, `failed`, `remaining`, `partlyChanged`, `cap`, `notApplied` (`forward_to`, `copy_to`), `header`, `missingFolder` |
+
+  `FiltersView` also has `port` (the filter server's port), `customServer` (the account
+  has a filter server of its own) and `code` (Show Sieve Code, one entry per rule).
+  Apply requests count towards `Policies::mail_filter_apply`, 20 a minute per person,
+  before the account is looked at; `apply` (not `count`) also counts towards
+  `Policies::mail_action` (120 a minute) and takes one of the person's mail action slots
+  (`mail_busy` while another change runs). The engine's busy refusals (another count or
+  apply of the person, too many in the engine, the 10 s check limit) are `429
+  mail_busy`, nothing changed. An `apply` with outcome `applied` is audited as
+  `mail.filter_applied` (`MailAccess::audit_filter_apply`): the person, the client's
+  address, `account`, `method`, `target` (`trash`, `folder` or `flags_only`) and
+  `matched`, `changed`, `failed`, `partlyChanged`, `remaining`; never the rule's text
+  or folder names. A failed audit write is logged; the answer still says what changed. A bad rule is `422
+  validation_failed` with fields under `rule` (`rule.conditions[0]`); no Inbox yet is
+  `422` on `rule` with code `no_inbox`; a refused sign-in is `mail_authentication_failed`
+  (`password_rejected`).
+
+  Every request counts towards `Policies::mail_filters`, 30 a minute per person, before
+  the account is looked at. A save sends the whole list, at most 500 rules. A bad rule is
+  `422 validation_failed` with one field error per problem (`rules[2].conditions[0]`,
+  `rules[0].actions[1]`, code such as `bad_address`), before any connection; a missing
+  or over-long `version` is `422` on `version`. Refusals by the mail server are
+  outcomes with `200`, never its text. Rules are `FilterRule` (`id`, `name`, `enabled`,
+  `match` `all` or `any`, `conditions`, `actions`, `stop`), field for field the
+  engine's `sieve::Rule`; unknown fields are `400`.
+- **Desktop commands** (`mail_filters {accountId}` and `mail_save_filters {accountId,
+  request: {version, rules}}`): the same shapes and the same 30 a minute window;
+  `mail_apply_filter {accountId, request: {mode, rule}}`: the same shapes as the route,
+  its own window of 20 a minute (`Policy::filter_apply`), arguments at most 256 KiB, and
+  `apply` runs in a task of its own holding an action slot (as `mail_move`);
+  `account_set_filter_server` (above). See [Desktop Mail Commands](#desktop-mail-commands).
+- **Web client.** A rule is dragged by its handle with pointer events (mouse, pen,
+  touch; `touch-action: none` on the handle, a 4 px threshold, the drop line from the
+  rows' boxes); the drop calls the same `move()` as Alt+Up/Down, so it goes through the
+  one save queue. Create Rule From This Message (`CreateRuleDialog.tsx`) gets the
+  filters client from `FiltersClientContext` (`App.tsx`; none for sample data), reads
+  the filters and folders, and on Create reads them again and saves
+  `[...rules, newRule]` on top of that version. Apply To Mail Already Here
+  (`ApplyRuleDialog.tsx`) counts, then applies on confirmation. Vacation Reply is a
+  "Later" page only (`VacationLaterPage.tsx`).
+- **Tests.** `cargo test -p wemailit-core sieve` runs the writer and reader tests
+  (golden output for the mockup's rules, validation, injection attempts, generated
+  round trips checked with a small Sieve lexer) and the client tests (hostile servers
+  over an in-memory stream, and every command against the fake over TLS and STARTTLS).
+  `cargo test -p wemailit-core filter` runs `filter_tests.rs`: the service against the
+  fake ManageSieve server (read states, every save outcome, the previous script, no
+  `DELETESCRIPT`, the port policy). `cargo test -p wemailit-server --test filters` runs
+  `tests/filters.rs`: the routes over a real server, a fake mail server and a fake
+  ManageSieve server (access, CSRF, validation, rate limit, outcomes, the forward
+  limit, Apply To Mail Already Here, and a new Sieve Host handled like a re-pointed
+  mail server). `cargo test -p wemailit-core filter_apply` runs the apply tests (each
+  condition kind, the cap, Forward To not applied, Delete as a move to Trash); the
+  custom filter server tests are in `filter_tests.rs` and `config.rs`. The desktop
+  `account_commands` test `a_new_filter_host_is_confirmed_first_and_nothing_is_contacted`
+  covers `account_set_filter_server`. Both reach the fake through the test-only `TestHooks::with_sieve_port(port)`
+  (feature `test-support`; refused in release builds): the filter service is then asked
+  on that port instead of 4190, and the host is still the account's own with every
+  other check applying. The server's shared mail fake points it at a closed port, so
+  other tests see "no filter service". Not yet tried against a real Dovecot/Mailcow
+  server, nor the attachment test (`mime`) on Pigeonhole.
+
+### DAV (Calendar And Contacts) Base
+
+The shared base of calendars (CalDAV) and contacts (CardDAV) is in the engine only
+(`crates/wemailit-core/src/dav/`, `engine/dav.rs`, `store/dav.rs`). Contacts are
+built on it (see [Contacts (Round One)](#contacts-round-one)), and so are calendars
+(see [Calendar (Round One)](#calendar-round-one)). Items are kept as the
+server sent them. **Round one only reads:** nothing is written to the
+server (the client's `PUT` and `DELETE` with `If-Match` / `If-None-Match` exist,
+crate-private and unused).
+
+- **Where it asks.** Only the account's own IMAP host, only HTTPS on port 443
+  (`dav::DAV_PORT`). The rule is `ConnectPolicy::check_dav`: the port must be exactly
+  443, the host exactly the account's IMAP host, and that IMAP endpoint itself allowed;
+  each resolved address is then vetted as for the IMAP endpoint (an administrator's
+  rule for the mail server covers its DAV service and nothing else) and the engine
+  connects to the checked address (`Dialer::connect_dav`, no second lookup). 443 is
+  never added to the mail ports. There is no address field: nothing a client sends
+  names a host, port or scheme. The certificate is verified as for mail (platform
+  store, host name); no proxy settings are read. The rule compares the port with its
+  own constant `DAV_PORT`, never with a port the caller passes. Tests move the port
+  with `TestHooks::with_dav_port(port)` (feature `test-support`, refused in release
+  builds) or `DavConnector::with_port` (`cfg(test)` / `test-support`); both give the
+  DAV connector's own dialer the test port (`Dialer::with_dav_test_port`, same
+  `cfg` gate), and nothing else ever moves it.
+- **Sign-in.** HTTP Basic with the saved mail user name (`login_name`) and password,
+  only over that TLS connection to that host; the header value is built in zeroized
+  buffers and marked sensitive. A user name with `:` or a control character, or a
+  password with NUL, CR or LF, is a refused sign-in without sending anything. A `401` /
+  `403` is an outcome (`SignInRefused`) and never marks the account as needing its
+  password (mail may work with it). Without a saved password nothing is asked
+  (`authentication_failed`, as for mail).
+- **Redirects.** At most `MAX_REDIRECTS` (3), only `301`/`302`/`303`/`307`/`308`, only
+  to the same host and port over HTTPS without a user name, and only for reads (`GET`,
+  `HEAD`, `OPTIONS`, `PROPFIND`, `REPORT`). Anything else is refused before any
+  connection, so it never receives the password; discovery notes it as
+  `RedirectRefused`. A redirect answering a change (`PUT`, `DELETE`) is never followed,
+  not even on the same host: it fails with a typed protocol error.
+- **Compression.** Requests ask for `Accept-Encoding: identity`; an answer whose
+  `Content-Encoding` is present and not `identity` is refused before its body is read
+  (a protocol error worded for DAV).
+- **Discovery** (`OwnerHandle::discover_dav(account, kind)`, `dav/discover.rs`). For
+  `/.well-known/caldav` (or `carddav`), then `/SOGo/dav/`: `PROPFIND` depth 0 for
+  `current-user-principal`, the principal for `calendar-home-set` /
+  `addressbook-home-set` (at most `MAX_HOMES`, 4), each home depth 1 for its calendars
+  (`C:calendar`) or address books (`CR:addressbook`) with display name, colour
+  (`calendar-color` as `#rrggbb`), ctag, sync-token, components and
+  `current-user-privilege-set` (read-only unless `all`, `write` or `write-content`;
+  not offered is not read-only). Every `href` is resolved against the address that
+  answered and must stay on the host and port (principal, homes) and inside the home
+  (collections), else it is skipped and counted. Outcomes (`DavDiscovery`, serialised
+  with `outcome`): `found` (collections as stored, `skipped`), `none_found` (`tried`:
+  each address with `not_found`, `redirect_refused`, `not_dav`, `no_principal`,
+  `no_home`), `sign_in_refused`, `unavailable` (`unreachable`, `no_answer`,
+  `not_https`, `tls`, `not_allowed`). A `401` / `403` at the well-known address still
+  tries `/SOGo/dav/`; `sign_in_refused` is the outcome only when no address found
+  anything and one refused the sign-in. Found replaces the stored collections of that
+  kind (known ones keep their id, `shown`, items and sync state; ones gone are dropped
+  with their items; new ones are shown); the other outcomes keep what was stored.
+- **Sync** (`OwnerHandle::sync_dav_collection(collection)`, `dav/sync.rs`).
+  `sync-collection` from the stored token when the collection offers it (a
+  `sync-token`, or the report in `supported-report-set`); `403`/`409` with
+  `DAV:valid-sync-token` starts again from an empty token (`token_refused`, a full
+  listing). The report is handled one answer ("round") at a time: a truncated answer
+  (`507` on the collection) is asked on from its token, at most `MAX_SYNC_ROUNDS` (50)
+  rounds per sync. Each round's changes are fetched and stored, then its token is
+  stored, so whatever ends a sync (the round limit, a cap, a left-out item, a broken
+  connection) the next sync continues from the last token whose changes are all
+  stored. A full listing (empty token) gets a new mark (`dav_collections.sync_gen`,
+  `full_pending`); every member it lists is marked (`dav_items.seen_gen`), across
+  rounds and syncs, and when its last round is stored the items it never listed are
+  removed. Otherwise the ctag (`PROPFIND` depth 0; unchanged: nothing more) and a
+  listing of every member's ETag (depth 1). Changed items are fetched with
+  `calendar-multiget` / `addressbook-multiget` in batches of `MULTIGET_BATCH` (50),
+  halved while an answer is over `MAX_MULTIGET_BYTES` (4 MiB); one item still over it
+  (escaping can make an item's XML five times its size), and every item when the
+  server has no multiget (`400`/`405`/`415`/`422`/`501`), by `GET`. Items are stored
+  batch by batch byte for byte; item data is moved out of the parsed answer, not
+  copied, and answers of listings and multigets are parsed on a blocking thread
+  (`spawn_blocking`) so the operation's deadline still ends the operation. Removed
+  members (`404` in the report, or missing from a full listing) are deleted. An item
+  over `MAX_ITEM_BYTES` is left out (`too_large`) and not retried until it changes.
+  `DavSync` is `Synced(report)`, `TooLargeToKeep { limit, report }` (see the storage
+  caps), `SignInRefused` or `Unavailable`; `report.complete` says whether everything
+  is stored and the token or ctag is the server's current one.
+- **Other operations.** `dav_collections(account, kind)`,
+  `set_dav_collection_shown(collection, shown)` (never sent to the server),
+  `dav_items(collection, paging)` (at most 100 a page and no more once a page holds
+  `MAX_PAGE_BYTES`, 16 MiB; ask on from `offset` plus the number returned). Every id is
+  looked up within the owner and the scope's visible accounts: another owner's is "not
+  found", like a missing one (`owner_tests.rs` covers all five operations).
+- **Concurrency.** Discovery and sync run under the account's gate (`Access::Shared`):
+  removing the account ends them with "not found". One per account at a time
+  (`DavClaim`, else `Error::Busy`); each holds one of the owner's connection permits.
+  Saving a new IMAP host (`update_servers`) ends the account's running discovery or
+  sync (it fails as busy), waits for it to end (at most the call's time limit, else
+  busy) and holds the claim until the change is saved, so none starts meanwhile.
+- **XML** (`dav/xml.rs`, `quick-xml` 0.42 without default features: pure Rust,
+  namespace-aware, already in the lockfile through Tauri). A document with a DTD is
+  refused; only the five predefined entities and character references are resolved
+  (any other entity is refused); UTF-8 only; at most `MAX_DEPTH` (32) levels,
+  `MAX_ELEMENTS` (800 256: 16 per response) elements, `MAX_ATTRIBUTES` (32) per
+  element and `MAX_RESPONSES` (50 016: a full listing of the largest collection
+  kept, plus a few) responses. Compile-time checks keep these, `MAX_LISTING_BYTES` and
+  `MAX_ITEMS_PER_COLLECTION` consistent. Elements are matched by namespace and local
+  name, whatever the prefixes (`DAV:`, CalDAV, CardDAV,
+  `http://calendarserver.org/ns/` for `getctag`, `http://apple.com/ns/ical/` for the
+  colour). Text is kept raw (no line-end normalisation). Request bodies are built
+  with fixed prefixes and escaped values.
+- **Limits** (`dav/mod.rs`). Answers: head at most `MAX_HEAD_BYTES` (64 KiB) and
+  `MAX_HEADERS` (100); discovery answers `MAX_SMALL_BYTES` (1 MiB), listings
+  `MAX_LISTING_BYTES` (32 MiB: 50 000 members at about 640 bytes each), a multiget
+  `MAX_MULTIGET_BYTES` (4 MiB), an item `MAX_ITEM_BYTES` (2 MiB); counted while
+  streaming (`Content-Length` over the cap
+  stops at once but is never trusted). Per operation `MAX_OPERATION_BYTES` (512 MiB)
+  and `MAX_OPERATION_REQUESTS` (3 000). Times (`DavTimes`): connect and TLS 10 s
+  each, head 30 s, a pause in a body 30 s, a request 120 s, a discovery 90 s, a sync
+  600 s. Stored: `MAX_COLLECTIONS` (200) per account and kind; hrefs
+  `MAX_HREF_BYTES` (4 096), ETags `MAX_ETAG_BYTES` (512), tokens `MAX_TOKEN_BYTES`
+  (4 096), names `MAX_NAME_CHARS` (256).
+- **Storage caps.** Per collection `MAX_ITEMS_PER_COLLECTION` (50 000) and
+  `MAX_COLLECTION_BYTES` (256 MiB); per account `EngineLimits::max_dav_items_per_account`
+  (200 000) and `max_dav_bytes_per_account` (1 GiB); per owner
+  `max_dav_items_per_owner` (800 000) and `max_dav_bytes_per_owner` (4 GiB), all
+  accounts together (none may be 0). They are checked in the transaction that stores
+  a batch (`Store::store_dav_items`), against running totals: an item that would take
+  the collection, account or owner over its cap is not stored. The sync then stops with
+  `DavSync::TooLargeToKeep { limit: collection | account | owner, report }`: what was
+  stored stays, the token does not move past what was not stored, and the next sync
+  checks the caps before each batch (`Store::dav_cap_full`) and stops without
+  fetching while the cap is still full, so it never loops over the same items.
+- **Storage** (migration 8: `dav_collections`, `dav_items`). Collections store the
+  mail host they were found on; every write checks, inside its own transaction, that
+  the account belongs to the owner and still points at that host (and that the
+  collection still belongs to it). Each collection keeps running totals of its items
+  (`item_count`, `item_bytes`), kept by triggers on `dav_items` in the same
+  transaction as every insert, change and delete; the account and owner use are sums
+  over their collections, so no cap check counts items. `dav_items.raw` is the last
+  column. Removing an account deletes its DAV rows
+  (`Store::delete_account`); saving a new IMAP host deletes them in the same
+  transaction (`Store::update_account_servers`), so nothing found on the old host is
+  shown or synced, and a sync of the old host still running stores nothing. The
+  password read for an operation is used only if the account still points at the host
+  it started with. Nothing DAV is kept in memory, so `forget_owner` has nothing to drop.
+- **Errors** (`Error::Dav`, `MailError::from_dav`): worded for "the mail server's
+  calendar and contacts service (DAV)", never IMAP, never the server's text (the
+  display and logs show the kind, method and status only). Logs carry the method,
+  status, owner, account, kind and outcome; never a path, header or body.
+- **Tests.** `cargo test -p wemailit-core dav` runs `dav/tests.rs` against the fake DAV
+  server (`dav/fake.rs`, HTTP/1.1 over TLS on `127.0.0.1`, shaped like SOGo):
+  discovery through the well-known redirect and the SOGo fallback, none found, `401` /
+  `403`, redirects to another host, port or scheme refused with nothing connecting
+  there, off-host and outside-home hrefs, DTD and entity XML, oversized and slow
+  answers, plain HTTP, an untrusted certificate, a refused address, the sync-token
+  flow, a refused token, the ctag and ETag fallback, multiget batches and the `GET`
+  fallback, an item too large, the clean-up on removal and on a new host, and the port
+  rule; and since the fix pass: the port refused without the test hook, a refused
+  sign-in at the well-known address falling back to SOGo, compressed answers refused,
+  changes never redirected, the multiget halving at the 4 MiB cap and the `GET` of a
+  single oversized answer, a full listing of 50 000 members within the limits, the
+  collection, account and owner caps (`too_large_to_keep`, and no fetch on the next
+  sync), running totals across every kind of write, truncated answers keeping their
+  progress across syncs (with the full listing's clean-up), and a new host ending a
+  running sync. Not yet tried against a real SOGo (Mailcow) server: the
+  well-known redirect, `current-user-principal` on `/SOGo/dav/`, `sync-collection`,
+  `getctag`, `calendar-color`, the multigets and where shared calendars appear are
+  assumptions from SOGo's documentation and other clients.
+
+### Contacts (Round One)
+
+"Read And Complete" (`design/mockups/contacts.html`, round one): address books,
+completion, the sender check. Changes are round two (below).
+
+- **Engine** (`crates/wemailit-core/src/contacts/`, `engine/contacts.rs`,
+  `store/contacts.rs`, migration in `store/migrations.rs`).
+  - `contacts/vcard.rs` reads vCard 2.1/3.0/4.0 (2.1 marked `oldVersion`): folded
+    lines, escapes, labels (`TYPE`, Apple `X-ABLabel`), several emails, phones and
+    addresses, birthday with or without a year, websites (`http`/`https` only, no
+    user info; anything else is counted as a field not shown), `dial` (digits only, for
+    `tel:`/`sms:`), the inline photo (decoded, sniffed as PNG/JPEG/GIF/WebP, never
+    SVG; at most `MAX_PHOTO_BYTES` = 1 MiB and `MAX_PHOTO_PIXELS` = 16 M), fields
+    not shown counted (`unknownCount`, also a second `FN`, `N`, `NICKNAME`, `ORG`,
+    `TITLE`, `NOTE` or `BDAY` and lines that could not be read) and listed by
+    property name only (`unknown`, each name once, at most 50, 300 characters each).
+    The per-card caps (emails, phones, addresses, websites) are checked before a
+    line's label or components are read; `X-ABLabel` labels are kept in a map of
+    at most 300 (200 characters each).
+    Hostile cards (no `BEGIN`, nesting, over `MAX_LINES` = 20 000, bad encoding) are
+    `Unreadable`, never a panic; text is cleaned of control and hidden characters
+    (`is_hidden_char`: controls, format characters, variation selectors, tag
+    characters, Hangul fillers, blank braille and the like) and capped. The raw card
+    is kept byte for byte in `dav_items.raw`.
+  - **Folding** (`contacts::fold`, the same in `web/src/contacts/names.ts`): NFKC,
+    lower case, NFD, every combining mark (`Mn`, `Me`), format character (`Cf`) and
+    hidden character dropped, a few Latin letters without a decomposition mapped
+    (æ→ae, ø→o, ß→ss, ł→l, đ→d, œ→oe, þ→th, ...), white space made single spaces.
+    `nameKey` also drops the spaces. The shared cases are
+    `crates/wemailit-core/src/contacts/fold_vectors.json` (`input`, `nameKey`,
+    `letter`), read by the core tests and the web tests. Addresses are compared by
+    `address_key`: trimmed, ASCII lower case only (never Unicode folding), so an
+    address with a hidden or look-alike character never matches a saved one.
+  - The index (`contact_index`, `contact_emails`, `recent_recipients`, migration 9)
+    is written with each stored item: names, sort keys, the folded name words and a
+    folded search text of whole words, each once (`MAX_NAME_TEXT_BYTES` 2 KiB,
+    `MAX_SEARCH_TEXT_BYTES` 4 KiB), and up to `MAX_INDEXED_ADDRESSES` = 20 addresses
+    with their address key, label (`label_kind`, `label_custom`), position and own
+    search words. A query is split into words on spaces and on `@ . _ - +` too, and
+    every word must start a word of the text, so "berg" finds "berg.example" without
+    storing every suffix. The index's bytes count toward the DAV storage caps
+    (`dav_items.size` is the raw bytes plus `IndexRow::stored_bytes`). Completion
+    and the sender check read only the index, never a stored card: completion joins
+    Recently Written To in SQL and ranks (recently written first, then sort order)
+    before the cut, de-duplicating an address over books with `ROW_NUMBER`, books
+    you can write to first. Lists (`KIND:group`, `X-ADDRESSBOOKSERVER-KIND:group`)
+    and hidden books are left out (lists come in round three, as a group of their
+    own). Every query joins `accounts` on the owner and the
+    handle's visible accounts.
+  - Owner operations: `address_books`, `sync_contacts(account, wait)`,
+    `contacts_sync`, `contacts(ContactQuery)`, `contact`, `complete_addresses`,
+    `check_senders`, `forget_recent`, `sync_contacts_in_background`. A contacts
+    sync runs in a task of its own (state in memory, `Idle` / `Running` /
+    `Finished`, with `running`, `background` and `lastSyncedAt`, the latest
+    `last_synced_at` of the account's books on its current host); a second request
+    joins the running one. Removing an account forgets its run.
+  - **Recently Written To** is recorded in a task of its own after the SMTP server
+    accepted recipients (only the accepted ones; nothing for a failed send), per
+    account and tied to the account's mail host (`recent_recipients.host`; deleted
+    with the account's DAV data when the host changes), at most `MAX_RECENT` = 500
+    per account, the oldest dropped.
+  - **The saved sender** (`savedSender`) prefers a contact in a book you can write
+    to; `readOnly` says the one shown is in a read-only book.
+  - **Background.** Background sync (server and desktop) runs an account's contacts
+    sync after the account's mail sync succeeded, in the same slot and one account
+    after another (`SyncSlots::begin_background_after`: a press never joins it, and
+    it gives way to every press like the mail sync), when due:
+    `CONTACTS_BACKGROUND_INTERVAL` (15 minutes) after the last run,
+    `CONTACTS_BACKGROUND_RETRY` (1 hour) after one that found nothing or failed. It
+    never removes a password or changes the account's outcome. A contacts Sync
+    pressed while it runs joins it, and the run then carries on in a task of its
+    own if the background sync gives way; otherwise a run that gave way is put back
+    as it was. `ContactsBackground` is `Ran(outcome)`, `NotDue` or `Busy` (another
+    run of the account holds its turn).
+  - Limits: `MAX_CONTACTS_PAGE` 500, `MAX_QUERY_CHARS` 200, `MAX_QUERY_WORDS` 10,
+    `MAX_COMPLETIONS` 10, `MAX_SENDERS` 200, `MAX_SENDER_CHARS` 320,
+    `MAX_CLASH_ADDRESSES` 5.
+- **Server routes** (`crates/wemailit-server/src/api/contacts.rs`), all
+  `Access::Mail` through `MailAccess` (a Mailbox Login session sees only its account;
+  single sign-on and recovery sessions get `403 forbidden`; another person's id is the
+  same `404 not_found` as a missing one; each request is counted, then the id is
+  checked, before the body is read):
+
+  | Route | Body / result | Rate window |
+  |---|---|---|
+  | `GET /mail/address-books` | `AddressBooksView` (passive when asked) | contacts |
+  | `POST /mail/accounts/{id}/contacts/sync` | waits up to 2 s, then `ContactsSyncView` | contacts sync |
+  | `GET /mail/accounts/{id}/contacts/sync` | `ContactsSyncView` (passive when asked) | contacts |
+  | `POST /mail/contacts/query` | `ContactQueryRequest` → `ContactPageView` (default 200) | contacts |
+  | `GET /mail/contacts/{id}` | `ContactView`, the photo as a `data:` URL (passive when asked) | contacts |
+  | `POST /mail/contacts/complete` | `CompleteRequest` → `CompletionView` (default 8) | completion |
+  | `POST /mail/contacts/senders` | `SendersRequest` → `SendersView` (passive when asked) | contacts |
+  | `POST /mail/contacts/recent/forget` | `{address}` or `{all: true}` → `ForgottenView` | contacts |
+
+  Rate windows per person (`throttle.rs`): contacts 300 a minute
+  (`mail_contacts`), completion 300 a minute (`mail_contacts_complete`), contacts
+  sync 20 in 5 minutes (`mail_contacts_sync`). Bodies are `deny_unknown_fields`;
+  validation gives `422` with `too_long`, `invalid`, `too_many` or `required`.
+  `POST /mail/contacts/senders` changes nothing, so it is the one POST that may carry
+  `X-Passive-Request: 1` (`Idle::LookupWhenAsked`, `Routes::mail_lookup`); CSRF is
+  still checked. There is no photo route: the photo is embedded in `ContactView`
+  (CSP `img-src data:` already allows it).
+- **Desktop commands** (`commands/contacts.rs`): `mail_address_books`,
+  `mail_contacts_sync`, `mail_contacts_sync_status`, `mail_contacts_query`,
+  `mail_contact`, `mail_contacts_complete`, `mail_contacts_senders`,
+  `mail_contacts_forget_recent`, with the server's shapes and checks and the same rate
+  windows (`limits.rs`); main window only (`capabilities/default.json`).
+- **Web** (`web/src/contacts/`): `ContactsView.tsx` / `ContactCard.tsx` /
+  `ContactsWindow.tsx` (the window), `contactsModel.ts` (labels, safe links, map
+  address, sync wording), `names.ts` (`fold`, `nameKey`, `mixesAlphabets`,
+  `looksLikeAddress`, `senderLabel`), `contactsClient.ts` (`ContactsClientContext`,
+  provided in `App` like the filters client; `ContactsNavContext`, provided in
+  `AppShell`). In mail: `compose/RecipientField.tsx` (the combobox),
+  `mail/senderFacts.ts` (the sender check, cached 5 minutes, forgotten after a
+  contacts sync), `mail/SenderCard.tsx`. `http.ts` keeps a photo only when it is a
+  `data:image/(png|jpeg|gif|webp);base64,` URL and websites only when `http`/`https`.
+- **Fakes and tests.** `wemailit_core::testing::FakeContacts` (feature
+  `test-support`) is the DAV fake with a test certificate for other crates' tests
+  (`start`, `add_book`, `put_card`, `set_read_only`, `hide_service`,
+  `set_password`). Engine: `cargo test -p wemailit-core contacts` and the contacts
+  sync tests in `dav/tests.rs`; `owner_tests.rs` covers every new operation. Server:
+  `tests/contacts.rs` (sync, listing, search, card, sync states, isolation,
+  completion and Recently Written To, refused recipients and failed sends not
+  recorded, the sender check, background sync of contacts after mail, validation and
+  CSRF, rate limits) and the id sweeps in `tests/mail.rs` and `tests/mail_security.rs`. Web:
+  `web/src/api/fakeContacts.ts` (`FakeServer.contacts`: `nextOutcomes`,
+  `runningPolls`, `forbidden`, `empty`, `throttleNext`) and the tests next to each
+  file.
+- **Not tried against a real SOGo server** (see the DAV base above).
+
+### Contacts (Round Two)
+
+"Add And Edit" (`design/mockups/contacts.html`, round two): new, changed, copied,
+deleted and restored contacts, Recently Deleted and export. Lists are round three
+(below).
+
+- **Engine.** `contacts/edit.rs` (tests in `contacts/edit_tests.rs`) and
+  `engine/contacts_write.rs`.
+  - `ContactFields` is what the editor changes; `edit::check(base, fields, year)`
+    returns `FieldProblem { field, code, message }` with the mockup's words (`field`
+    like `emails.2.value`; codes `required`, `email`, `phone`, `day_month`,
+    `days_in_month`, `year`, `leap_day`, `website`, `too_long`, `too_many`,
+    `control_characters`, `custom_label`, `card_too_large`, `not_editable`,
+    `company_units`). A contact needs a name, a company or an email address.
+    `check` takes the **stored** card's `EditorFields` (`edit::editor_fields(raw)`:
+    the fields, the `locked` ones and whether `ORG` has units), never the client's
+    `base`: values equal to stored ones are not refused again, a changed locked field
+    is `not_editable`, clearing a company whose `ORG` has units is `company_units`.
+    Control characters (CR, LF, U+2028/U+2029 and the rest) are refused in every
+    field, so no field text can add a line; a note's line ends are escaped (`\n`).
+  - **Notes and long text.** A note is edited as stored (unescaped, CRLF to LF,
+    trimmed), never from shown or capped text. A note over `MAX_NOTE_CHARS` (10,000)
+    or with refused characters, and a name part, company, title or nickname over
+    1,000 characters, is **locked** (`lockedFields` in the card view): shown, never
+    rewritten. Typing over the limit is `too_long` (422).
+  - **The base.** `PUT` sends `{revision, base, fields}`; `base` is the card view's
+    `fields` unchanged. It is capped like the fields (`edit::check_base`: problems
+    `base.<path>` `too_many`/`too_long`, 422) and must equal the stored card's
+    fields (normalized), else the answer is `Changed` with `merged`
+    (`edit::merge(base, fields, stored)`: entries matched by value and label; the
+    newer version wins where only it changed; a removal of an entry the server
+    changed removes nothing). Apply sends `{revision: contact.revision, base:
+    contact.fields, fields: merged}`.
+  - **Line by line** (`edit::apply(raw, base, fields, now)`): the card is split into
+    logical lines with their byte spans; only the lines of fields that differ between
+    `base` and `fields` are replaced, removed or added (after the last line of their
+    kind, before `END:VCARD`), with `REV` updated. Every other byte (unknown and `X-`
+    properties, parameters, groups, photos, line ends, folding) stays as it was.
+    Each line is read once (`Doc` entries computed once per property); within one
+    save a line is matched at most once, so a Remove of one of two equal numbers
+    removes one line, and duplicates differing only in `TYPE` lose the right one.
+    A label-only change rewrites the parameters and keeps the value bytes; a
+    quoted `TYPE` stays quoted; a custom label (`X-ABLabel`) moved to another row
+    goes with it (a new `itemN` group when needed); orphaned `X-ABLabel` lines go in
+    one walk. `FN` is regenerated only when it was empty or equalled the generated
+    form; an unreadable `BDAY` is replaced, not doubled; an `ORG` with units is never
+    removed. Work is bounded: at most 2,000 lines (`MAX_EDIT_LINES`), 200 lines of one
+    property (`MAX_EDIT_PROPERTY_LINES`), a work budget (`MAX_EDIT_WORK`, counted by
+    `apply_counted`, tested) and a 2 s deadline; past any of them the card is
+    `too_large` (not edited). Written lines are folded at 75 octets on character
+    boundaries. Cards WeMailIt does not change (`NotEditable`: `read_only_book`,
+    `unreadable`, `old_version` (2.1), `undecodable`, `no_version` (no `ETag`),
+    `too_large`, `not_kept`) are refused (`Refused`) and the card view says why
+    (`editable`, `notEditable`).
+  - **New cards** (`edit::new_card`): vCard 3.0 with `UID` (a random UUID, also the
+    file name `<uid>.vcf`), `FN`, `N`, `PRODID` and `REV`; at most
+    `MAX_CARD_BYTES` (the DAV item cap, 2 MiB). Copy To My Contacts writes the card
+    with a new `UID` (`edit::with_new_uid`).
+  - **Writes** run under the account's DAV claim (a running sync: wait up to 3 s, then
+    `Busy`), with `If-None-Match: *` for a new card or a restore and `If-Match:
+    <stored ETag>` for a change or a delete. A `412` writes nothing: the card is
+    fetched again and stored, and the answer is `Changed` (with the newer contact and
+    `merged`). After every write the card is fetched again (`fetch_one` keeps only the
+    answer whose href is the one asked) and stored, so what is stored is what the
+    server keeps. A change whose `revision` is not the stored `ETag` is `Changed`
+    without asking the server. When the written card cannot be stored here (storage
+    caps) the answer is still `saved` with `kept: false` and a contact built from the
+    card as written: not editable (`not_kept`), no revision or fields, id `""` for a
+    new or copied contact; the next sync shows it.
+  - Owner operations: `check_address_book`, `check_contact` (the id checks the routes
+    make before reading a body), `create_contact`, `update_contact`, `copy_contact`,
+    `delete_contacts` (1 to `MAX_DELETE` = 100; every id and the read-only check first,
+    so one foreign or read-only contact means nothing is deleted), `deleted_contacts`,
+    `restore_contacts`, `export_contacts` (`MAX_EXPORT` = 500 ids or one book, at most
+    `MAX_EXPORT_BYTES` = 8 MiB, built as one string with no other copy; a stored card
+    that is not UTF-8 is skipped and counted in `skipped`; the file name is
+    `contacts::export_file_stem` (the app's `safe_filename` rule, without `.vcf`,
+    "contacts" when nothing is left), from the store only). Every id is looked up within the
+    owner and the handle's visible accounts; foreign and missing are the same
+    `NotFound`; whether a book is writable is the stored collection's
+    (`read_only` from the server's privileges), never the caller's word.
+  - **Recently Deleted** (`contact_deleted`, migration 12). **No copy, no delete:**
+    the copy (account, host, book, path, name, first address, raw card) is stored
+    first (`keep_deleted_copy`), then the `DELETE` is sent. A copy that cannot be
+    kept (the card no longer stored, or the request's own copies would pass 1000 per
+    account or 64 MiB per account; a request never drops its own copies for room)
+    answers `copy_not_kept` and that contact is not deleted. On `412` the copy is
+    removed (`changed`); on `404` it is kept (`gone`, with `deletedId`); when the
+    server does not answer it is kept (`unavailable`, with `deletedId`: the delete
+    may have happened) and the rest of the request is `not_tried`. Copies older than
+    30 days (`DELETED_KEEP_SECS`), past 1000 per account or 64 MiB per account (the
+    oldest first) are dropped when a copy is kept, and every contacts sync first
+    purges expired copies of every account (`purge_expired_deleted`); removing an
+    account or changing its mail host drops them. Restore writes the copy back at
+    its path with `If-None-Match: *` (`exists` when something is there, the copy
+    stays and `contactId` is null; `book_gone` when the book is gone or read-only now).
+- **Server routes** (`api/contacts_write.rs`): counted first (`mail_contacts_write`,
+  60 a minute; Recently Deleted counts as a read), then the path id is checked, then
+  the body is read (create and update at most 256 KiB, through `Request` so a foreign
+  id never has its body read). Errors: `422 mail_action_refused` (read-only book or a
+  card not changed), `422 validation_failed` (field problems, including `base.*`),
+  `429 mail_busy` (a sync of the account runs), `413` (export over 8 MiB). Audit
+  (server only):
+  `mail.contact_created` (`count`, `copied`, `restored`), `mail.contact_changed`,
+  `mail.contact_deleted` (`count`, per account), with account, sign-in method and
+  book only.
+
+  | Route | Body / result |
+  |---|---|
+  | `POST /mail/address-books/{bookId}/contacts` | `{fields}` → `ContactSaveView` |
+  | `PUT /mail/contacts/{contactId}` | `{revision, base, fields}` → `ContactSaveView` |
+  | `POST /mail/contacts/{contactId}/copy` | `{bookId}` → `ContactSaveView` |
+  | `POST /mail/contacts/delete` | `{ids}` → `DeleteResultsView` |
+  | `GET /mail/contacts/deleted` | `DeletedContactsView` |
+  | `POST /mail/contacts/deleted/restore` | `{ids}` → `RestoreResultsView` |
+  | `POST /mail/contacts/export` | `{ids}` or `{bookId}` → `ContactsExportView` |
+
+- **Desktop commands** (`commands/contacts_write.rs`): `mail_contact_create`
+  (`{bookId, request}`), `mail_contact_update` and `mail_contact_copy`
+  (`{contactId, request}`), `mail_contacts_delete`, `mail_contacts_restore` and
+  `mail_contacts_export` (`{request}`), `mail_contacts_deleted` (`{}`), in the same
+  order of checks (window `contacts_write`, then the engine, then the ids, then the
+  request). Export opens the native Save dialog and writes the file from Rust
+  (`{saved, count, skipped}`).
+- **The account's own address book** (`personal` on `AddressBookView`, server and
+  desktop). The engine decides it from where the book is on the server, never from
+  its name: `contacts::is_personal_href(href, home)` is true for a book directly in
+  its address-book home (the `addressbook-home-set` it was found in) under the path
+  segment `personal`, which is the book SOGo makes for every user
+  (`/SOGo/dav/<user>/Contacts/personal/`). The comparison is exact and on cleaned
+  path keys, so books shared by others (`<owner>_<name>`) never match. No
+  migration: `dav_collections` already keeps `href` and `home`, and
+  `Store::address_books` marks the first such book of the account (lowest id) only,
+  so there is at most one per account and none when it cannot be told (another
+  server, another layout). The web client (`contactsModel.defaultBook`) starts New
+  Contact, Add To Contacts and Copy To My Contacts with the account's `personal`
+  book when it is writable, else its first writable book; `http.ts` reads a missing
+  `personal` as false and keeps it on the first marked book only.
+- **Unsaved changes when the desktop window closes.** A webview window closed by the
+  system does not run `beforeunload`, so the page tells the app
+  (`commands/window.rs`): `window_close_guard {guarded, onCloseRequested}` is sent
+  whenever a contact draft starts or ends (`AppShell`, through
+  `api/tauri.ts` `createWindowCloseGuard`; calls are sent in order and only the
+  latest handler is called). `onCloseRequested` is a Tauri `Channel`. While guarded,
+  `lib.rs` `on_window_event` holds the main window's `CloseRequested`
+  (`prevent_close`) and sends one message on the channel; the page shows **Discard
+  Your Changes?**, and **Discard Changes** calls `window_close`, which drops the
+  guard and closes the window the usual way (the exit hold then applies as for any
+  close). Without a draft, or when the page cannot be told (its channel is gone), the
+  window closes as before; the guard is dropped when the window is destroyed. The
+  capability gained only `allow-window-close-guard` and `allow-window-close` (the two
+  app commands): a channel's small messages are delivered by the app into the page
+  that made the channel, not through Tauri's event system, so no `core:event:*` or
+  `core:window:*` permission is granted. The browser keeps its own `beforeunload`
+  question. The two commands have no server operation; their test is
+  `commands::window` (held and told, closed after Discard, a page that cannot be told
+  never keeps the window open) and `web/src/shell/desktopClose.test.tsx`.
+- **Web**: `contacts/ContactEditor.tsx` (the form), `contactEdit.ts` (fields, checks,
+  the conflict rows), `ContactDialogs.tsx` (discard, delete, changed on the server,
+  Add To Contacts), `MoreMenu.tsx`; the fake (`fakeContacts.ts`) keeps etags, read-only
+  books and Recently Deleted like the engine.
+- **Tests.** Engine: `contacts/edit_tests.rs`, the fake-DAV tests in
+  `dav/contacts_write_tests.rs` (create, line by line, conflict, gone, read-only and old
+  cards refused, injection and folding, limits, delete and restore, copy and export,
+  a forged base, the conflict merge saved, a contact saved but not kept, no copy no
+  delete, an already-gone delete, the purge by sync, non-UTF-8 export),
+  and `owner_tests.rs`. `edit_tests.rs` covers duplicates (two equal numbers, change
+  one and remove the other, reorder, `TYPE`-only duplicates), the merge, locked
+  notes, `BDAY`, `ORG` units, a custom `FN`, label-only bytes, moved custom labels,
+  quoted `TYPE`, U+2028, base caps and counted line work. Server:
+  `tests/contacts_write.rs` (flow and audit, a second person's ids before any body,
+  CSRF, the rate window). Desktop: the contract tests. `FakeContacts` gains `items`
+  and `writes`.
+- **Not tried against a real SOGo server.** Contact writing (create, line-by-line
+  change, conflict, delete, restore, copy) has only been tested against the
+  SOGo-shaped fake DAV server (`dav/fake.rs`), not a real SOGo (Mailcow) server:
+  how SOGo answers `If-Match`/`If-None-Match`, keeps unknown lines, groups and
+  `X-ABLabel`, and names new cards is assumed from its documentation and other
+  clients.
+
+### Contacts (Round Three)
+
+"Lists shown and used as recipients, read-only" (`design/mockups/contacts.html`,
+round three, view 4). Nothing about a list is ever written.
+
+- **Engine.**
+  - **Reading a vCard list** (`contacts/vcard.rs`): a card is a list when `KIND` (or
+    Apple's `X-ADDRESSBOOKSERVER-KIND`) is `group`; its `MEMBER` /
+    `X-ADDRESSBOOKSERVER-MEMBER` lines are members. A `mailto:` member is a plain
+    address (checked like any address); anything else is a card's `UID`, compared by
+    `uid_key` (`urn:uuid:` dropped, unescaped, lower case, at most `MAX_UID_CHARS`; a
+    value with spaces or empty is unusable and counted as not found). Every card's own
+    `UID` is indexed as `uid_key` too.
+  - **Reading a SOGo list** (`read_vlist`, chosen by the first line `BEGIN:VLIST`;
+    `text/x-vlist`, which the sync now accepts): what a list made in SOGo's web
+    interface is stored as. `FN` is its name, `UID` its `UID`, `NICKNAME` and
+    `DESCRIPTION` its nickname and note; each `CARD;EMAIL=…;FN=…:<file name>` line is
+    a member (`CardMember::Reference`): the card stored under that file name in the
+    same book (`file_key`: the last path part, percent-decoded, lower case, at most
+    `MAX_UID_CHARS`, no spaces or hidden characters), with the address (checked) and
+    name (cleaned) the list saved. The same rules as the vCard reader: unfolded on
+    bytes, UTF-8, at most `MAX_LINES`, checked positions only, anything nested
+    unreadable; parsed outside the store writer, inside `catch_unwind`.
+  - **Members, each once** (both forms): a member named again (a `UID` or file name
+    in another case, the same address in another case) counts once, also past the cap;
+    at most `MAX_MEMBERS` = 1,000 are kept, the rest counted as `more`.
+  - **Storage** (migrations 15 and 16, append-only): `contact_index` gains `uid_key`
+    and `file_key` (each indexed per address book), `member_count`, and `readable`;
+    `contact_members` holds each member of a list in order (`uid_key`, `address`,
+    `file_key`, and `name` for a SOGo member), deleted with its item (and named in
+    `delete_account_dav`). Each member row counts `MEMBER_ROW_BYTES` = 56 plus its
+    texts toward the DAV caps, and each card its file name.
+  - **Indexing again on upgrade** (`Store::reindex_contacts`, run when the store
+    opens after a migration set `contacts_reindex` in `meta`): every stored card is
+    indexed again from its stored text, so nothing is emptied or downloaded again and
+    contacts, completion, lists and the saved-name and look-alike checks keep working
+    across the upgrade. In steps of at most 200 cards and 8 MiB, each read before its
+    write transaction (`index_row_guarded`); each card's size is counted again. It may
+    take `REINDEX_TIME` = 120 s; the cards not reached by then are dropped and their
+    books' sync state reset (the next sync fetches them). Stopped half way, it goes on
+    at the next open; the flag is cleared at the end.
+  - **Members are looked up in the list's own address book only**
+    (`Store::list_members`), never another book or account, and only when exactly one
+    card there carries the `UID` or file name (two cards: not found, so no second card
+    can take a member's place). A member that is a list (a list inside a list, or the
+    list itself) is `nested`: never expanded, left out, not counted as not found. A
+    SOGo member whose card is gone, cannot be read, or is named twice falls back to
+    the saved address and name, shown and used as a plain address. A `mailto:` member
+    is the contact of the book with that address when exactly one person has it.
+    `ContactQuery.show` (`ContactShow::{All, People, Lists}`) picks rows; completion
+    adds a `lists` group (`complete_lists`: name words only, hidden books left out, at
+    most the request's limit); the sender check and the look-alike check use people
+    only. SOGo lists are lists everywhere (rows, Show, counts, completion, recipients).
+  - **Refused writes.** Update, copy and delete check the list first (`NotEditable::List`,
+    wire `"list"`, before `read_only_book`), so a list in a read-only book still says
+    `list`; a delete with a list among its ids deletes nothing. Restore is unchanged.
+    **Export** writes the stored card byte for byte, vCard lists included; a `.vcf`
+    holds vCards only, so SOGo lists are left out and counted in `skipped`.
+  - **Recipients** (`contact_recipients`): 1 to `MAX_RECIPIENT_IDS` = 500 ids
+    (more: `InvalidInput`, 422), duplicates dropped; every id is checked first (one
+    foreign or missing id is `NotFound`, nothing else is told). A person gives their
+    first address; a list gives each member's address in order, each address once by
+    `address_key`. Bounds: each list gives at most its first 1,000 members (the rest
+    are `more`); the request looks at most `MAX_RECIPIENT_MEMBER_ROWS` = 5,000 list
+    members in all (found or not) and stops at `MAX_RECIPIENTS` = 1,000 addresses:
+    either sets `truncated`, and the ids after that point are left out. A list past
+    its cap does not stop the people chosen after it. The read runs under
+    `RECIPIENTS_TIMEOUT` = 3 s (`Error::Timeout`, `504 mail_server_timeout`).
+    `withoutAddress` counts people and members with no address, `notFound` members not
+    found, `nested` members that are lists.
+- **Server routes.** `POST /mail/contacts/query` takes `show` (`all` default,
+  `people`, `lists`); `ContactSummaryView` gains `list` and `members`;
+  `ContactView` gains `list` (`ListView {members: [{contactId, name, address}],
+  notFound, nested, more}`, null for a person); `CompletionView` gains `lists`
+  (`[{contactId, name, members, bookName}]`). New: `POST /mail/contacts/recipients`
+  (`{ids}` → `RecipientsView {recipients: [{name, address}], withoutAddress,
+  notFound, nested, more, truncated}`), `Access::Mail`, counted first in a window of
+  its own (`mail_contacts_recipients`, 60 a minute: each request may look at 5,000
+  members), then the body (`deny_unknown_fields`), then the ids (`422
+  validation_failed` `required` / `too_many`, then `404 not_found` for any foreign
+  id). It changes nothing, so no audit entry. Guards: `tests/routes.rs`, the id sweeps
+  in `tests/mail.rs` and `tests/mail_security.rs`.
+- **Desktop command** `mail_contacts_recipients` (`{request: {ids}}`), registered in
+  `build.rs`, `lib.rs` and `capabilities/default.json`, in its own window
+  (`contacts_recipients`, 60 a minute, `limits.rs`); the contract tests cover its
+  shapes.
+- **Web.** `contacts/ListCard.tsx` (the list's card: members, plain addresses, the
+  not-found and more notes, New Message To List, Edit List `aria-disabled` with its
+  tooltip); `ContactsView.tsx` (the Show control, list rows and tag, **No Lists
+  Here**, lists among several chosen: New Message To All expands them through
+  `contactRecipients`, Delete is off and the Delete key skips lists);
+  `compose/RecipientField.tsx` (the Lists group, `MAX_LIST_SUGGESTIONS` = 2, shown
+  only when the client has `contactRecipients`; a picked list adds its members as
+  chips and announces what was added and left out). `http.ts` reads an older
+  server's missing `list`, `members` and `lists` as a person, 0 and `[]`. The fake
+  (`fakeContacts.ts`) has two lists behind `FakeContacts.withLists` (off by default
+  so earlier counts stay; the development server turns it on), `FakeContacts.addList`
+  for tests, and answers recipients as the engine does (400 shape, 422, 404, then the
+  expansion with the same caps, `nested`, `more` and `truncated`).
+- **Tests.** Engine: `contacts/tests.rs` (parsing, `uid_key`), `store/tests.rs`
+  (migrations 15 and 16 on a store with cards, indexed again in place; indexing past
+  its time), `dav/contacts_lists_tests.rs` (sync of lists, members in their own book
+  only, show, completion, refused writes, recipients, a capped list followed by
+  people, SOGo lists with a missing and an unreadable member card, hostile SOGo list
+  text, lists inside lists and a list naming itself, a `UID` on two cards, `mailto:`
+  members who are contacts, 500 lists of unknown members against the work bound) and
+  `owner_tests.rs`. Server: `tests/contacts_lists.rs` (flow, SOGo list and the
+  recipients window, read-only refusals with nothing written, another person's ids).
+  Web: `contacts/ContactsLists.test.tsx`, the lists cases of
+  `compose/RecipientField.test.tsx` and the round-three contract tests (including the
+  fake's bounds).
+- **Not tried against a real SOGo server**: the `VLIST` reader follows SOGo's stored
+  format (`CARD` values are the member cards' file names in the same book).
+
+### Calendar (Round One)
+
+"Read" (`design/mockups/calendar.html`, round one): read-only calendars in the Day,
+Work Week, Week, Month and Agenda views with the details pane, show/hide, the states,
+and the phone agenda/day/month. Nothing is written to any calendar; the only write
+is show/hide, kept by WeMailIt. User docs: [Calendar](calendar.md).
+
+- **Engine** (`crates/wemailit-core/src/calendar/`, `engine/calendar.rs`,
+  `store/calendar.rs`, migrations 10 and 11 in `store/migrations.rs`; 11 adds
+  `calendar_events.event_key` and has calendars downloaded again).
+  - `calendar/ical.rs` reads iCalendar: linear unfolding, quoted parameters, escapes,
+    `BEGIN`/`END` nesting. Hostile input is bounded before work: `MAX_LINES` 60 000,
+    a logical line of `MAX_LINE_BYTES` 256 KiB, `MAX_PARAMS` 24, `MAX_DEPTH` 4,
+    `MAX_COMPONENTS` 2 000; anything else is `Unreadable` (`NotCalendar`, `TooLarge`,
+    `Broken`, `NoEvent`), never a panic.
+  - `calendar/tz.rs` resolves a `TZID`: an IANA name (jiff's bundled database,
+    `tzdb-bundle-always`, so Windows needs no zone files), a prefixed one
+    (`/mozilla.org/.../Europe/Berlin`), a Windows name (CLDR table), the
+    `VTIMEZONE`'s `X-LIC-LOCATION`, else a POSIX rule built from its yearly
+    `STANDARD`/`DAYLIGHT` rules, else its fixed offset. A zone that cannot be read
+    makes the time floating. `calendar/time.rs` has the civil-day arithmetic (years
+    1 to 9999) and DST-safe conversions (a time in the spring gap moves forward).
+  - `calendar/rrule.rs` is WeMailIt's own expander, not the `rrule` crate (which
+    would add the `chrono-tz` database and has no bound per call): `FREQ` DAILY,
+    WEEKLY, MONTHLY, YEARLY with `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY` (with
+    ordinals), `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `WKST`; at most `MAX_PERIODS`
+    100 000 periods per call, `MAX_BY_VALUES` 64, `INTERVAL` at most 10 000. Anything
+    else (`HOURLY`, `BYWEEKNO`, `BYYEARDAY`, a broken rule) is `Unsupported`: the
+    event shows its first occurrence with a "repeats" note (`ruleUnsupported`).
+    Only ASCII rule text is read (no slice can fall inside a character). Every
+    period visited is paid for from a `Budget`: `ITEM_WORK` 200 000 per stored item,
+    `RANGE_WORK` 1 000 000 shared by all events of one range query. A walk also
+    stops after `empty_run_limit` periods in a row without a start (about 50 years)
+    and at the first period after the window (`with_horizon`). `BY` lists are sorted
+    and deduplicated; `BYSETPOS` values past the period's size are dropped, and a
+    rule left with none, or a `BYMONTH`/`BYMONTHDAY` pair no month has, is
+    `Unsupported`. A `COUNT` series is counted once when stored (`Indexed::last`);
+    one too long to count, or a rule that never gives a second start, is shown at
+    its first occurrence (`ruleUnsupported`).
+  - `calendar/event.rs` builds the **range index** at sync time
+    (`calendar_events`, one row per `VEVENT` with its span in UTC: floating and
+    all-day spans widened by 15 hours either side, an endless series to
+    `i64::MAX`; `data` and `details` are JSON). Changed occurrences
+    (`RECURRENCE-ID`) are grouped with their series by `UID`; the series lists the
+    starts they replace. `EXDATE` (also `VALUE=DATE`) and `RDATE` are applied. A
+    range query reads only shown calendars' rows whose span overlaps, and expands
+    them off the runtime (`spawn_blocking`); no stored item is parsed per request.
+    The index's bytes count toward the DAV storage caps. Text is cleaned with the
+    contacts' `clean_line`/`clean_multiline` (hidden and bidi characters) and capped
+    (`MAX_SUMMARY_CHARS` 1 000, `MAX_DESCRIPTION_CHARS` 16 000, `MAX_ATTENDEES` 100);
+    an organizer's or attendee's address is kept only when it is a plain `mailto:`
+    address. The server colour is passed on only as a checked `#rrggbb`.
+    Each row has a stable `event_key` (SHA-256 of `UID` and `RECURRENCE-ID`): a
+    changed item updates its rows in place, so an event keeps its id. An item is
+    read before the writer is taken (`spawn_blocking`), with a panic turned into
+    `Unreadable::Broken` (`index_rows_guarded`; the contacts parser likewise); a
+    `TZID` is resolved once per item (at most 50 per item, 200 observances per
+    `VTIMEZONE`); a row's `data` over `MAX_ROW_DATA_BYTES` (32 KiB) drops its dates
+    and shows the first occurrence only. A panic while the writer is held does not
+    poison the store for good: the lock is taken back and an open transaction rolled
+    back (`recover_writer`).
+  - Limits per answer: a range of at most `MAX_RANGE_SECONDS` (62 days),
+    `MAX_OCCURRENCES` 3 000 occurrences, `MAX_OCCURRENCES_PER_EVENT` 400,
+    `MAX_RANGE_EVENTS` 20 000 index rows read and `MAX_RANGE_BYTES` 16 MiB of them,
+    both shared fairly between the calendars (`fair_shares`: what a small calendar
+    does not need goes to the others), and the shared `RANGE_WORK` (`truncated`
+    says some were left out). At most `RANGES_PER_OWNER` (2) range queries of a
+    person and `RANGES_ENGINE_WIDE` (8) in all run at once; another waits up to
+    `RANGE_WAIT` (2 s), then is `Busy` (429 `rate_limited`).
+  - Owner operations: `calendars`, `sync_calendars(account, wait)`,
+    `calendar_sync`, `set_calendar_shown`, `calendar_events(EventQuery)`,
+    `calendar_event`, `sync_calendars_in_background`. A calendar sync discovers
+    the account's calendars (`DavKind::Calendar`, task-only ones left out) and syncs
+    every shown one in a task of its own (a hidden calendar is not downloaded, and
+    hiding one drops its items and sync state; the event route gives `NotFound`
+    for it). One calendar that fails does not stop the others: the sync ends with
+    the worst problem (`failed` > `unavailable` > `too_large_to_keep`) and lists the
+    calendars in `CalendarSyncState::Finished::failed`; a refused sign-in, an
+    unreachable host, or the account or owner storage limit stops it; a second request joins it. It
+    takes the same per-owner turn as the contacts sync. The first sync the person
+    asks for records consent (`dav_consent`, kind `calendar`): until then background
+    sync never looks for calendars (`CalendarBackground::NotAsked`). Shared
+    read-only calendars start hidden. Removing an account forgets its run and
+    deletes its index rows; removing the owner's last account also deletes the
+    consent. The fallback colour comes from the calendar id, not its place.
+  - **Background.** After the account's mail sync and its contacts sync, in the
+    same slot, one after the other, with the contacts intervals (15 minutes; 1 hour
+    after a run that found nothing or failed).
+- **Server routes** (`crates/wemailit-server/src/api/calendar.rs`), all
+  `Access::Mail` through `MailAccess`; each request is counted first, then the id is
+  checked (`set_shown` checks the calendar is the person's before the body), and
+  another person's id is the same `404` as a missing or malformed one:
+
+  | Route | Body / result | Rate window |
+  |---|---|---|
+  | `GET /mail/calendars` | `CalendarsView` (passive when asked) | calendar |
+  | `POST /mail/accounts/{id}/calendars/sync` | waits up to 2 s, then `CalendarSyncView` | calendar sync |
+  | `GET /mail/accounts/{id}/calendars/sync` | `CalendarSyncView` (passive when asked) | calendar |
+  | `POST /mail/calendars/{id}/shown` | `{shown}` → `CalendarView`; showing a hidden one also starts the account's sync (without waiting) when the calendar sync window allows | calendar (+ calendar sync) |
+  | `GET /mail/calendars/events?from&to&timeZone` | `EventRangeView` (passive when asked) | calendar |
+  | `GET /mail/calendars/events/{id}` | `EventView` (passive when asked) | calendar |
+
+  Rate windows per person: calendar 300 a minute (`mail_calendar`), calendar sync
+  20 in 5 minutes (`mail_calendar_sync`). The events query gives `422` for a
+  missing or non-integer `from`/`to`, `to` not after `from` (`invalid`) or more
+  than 62 days later (`too_long`), and a `timeZone` that is not a known IANA name of
+  at most 64 characters. No event data is logged.
+- **Desktop commands** (`commands/calendar.rs`): `mail_calendars`,
+  `mail_calendar_sync`, `mail_calendar_sync_status`, `mail_calendar_set_shown`,
+  `mail_calendar_events`, `mail_calendar_event`, with the server's shapes and
+  checks, the same rate windows (`limits.rs`: `calendar`, `calendar_sync`), main
+  window only. The views are the server's, field for field (`contract_tests.rs`
+  checks them against `api/openapi.json`).
+- **Web** (`web/src/calendar/`): the window, its views and the details pane; event
+  text is rendered as text only, links only from a validated `http`/`https` value;
+  `web/src/api/fakeCalendar.ts` (`FakeServer.calendar`: `nextOutcomes`,
+  `holdRunning`, `runningPolls`, `forbidden`, `empty`, `throttleNext`,
+  `failEvents`). New tokens are in the marked calendar group of `tokens.css`.
+- **Fakes and tests.** `FakeContacts` also serves calendars (`add_calendar`,
+  `put_event`, `delete_item`). Engine: `cargo test -p wemailit-core calendar` (the
+  parsing table: zones, DST, all-day, floating, each rule part, `EXDATE`/`RDATE`,
+  changed occurrences, hostile input and caps) and the calendar sync tests in
+  `dav/tests.rs`; `owner_tests.rs` covers every new operation. Server:
+  `tests/calendar.rs` (sync, listing, ranges, details, show/hide, states,
+  isolation, validation and CSRF, rate limits, background sync after mail) and the id
+  sweeps in `tests/mail.rs` and `tests/mail_security.rs`.
+- **Not tried against a real SOGo server.**
+
+### Calendar (Round Two)
+
+"Write" (`design/mockups/calendar.html`, round two): the event editor (no attendees),
+one occurrence or the series, delete with confirmation and Recently Deleted,
+"Changed Elsewhere", reminders and Settings → Calendar. Meetings stay read-only
+(round three). User docs: [Calendar](calendar.md#adding-and-changing-events).
+
+- **Engine.**
+  - `calendar/edit.rs`: the editor's view of a stored event (`EventFields`,
+    `EditScope` single/series/occurrence, the `LOCKABLE` fields: whatever cannot be
+    carried faithfully is locked: styled descriptions, seconds, `RDATE`, several or
+    absolute `VALARM`s), the field checks with the server's codes (`required`,
+    `date`, `time`, `time_zone`, `skipped_time`, `end_before_start`, `too_long`,
+    `control_characters`, `repeat`, `reminder`, `not_editable`,
+    `series_exceptions`, `revision`) and the writer. A change rewrites only the
+    lines of the changed fields (`MAX_EDIT_LINES` 20 000); everything else stays byte
+    for byte. New events carry `VERSION:2.0`, `PRODID` (`PRODID` constant), `UID`,
+    `DTSTAMP`, `SEQUENCE`; text is escaped and folded; times use `TZID` with a
+    `VTIMEZONE`; all-day events `VALUE=DATE` with an exclusive end. Control and
+    direction characters are refused (`\n` only in the description). "This Event
+    Only" writes a `RECURRENCE-ID` override, deleting one day adds an `EXDATE`, both at
+    the occurrence's exact instant in its zone; "All Events" moves the overrides and
+    `EXDATE`s by the same shift (an `EXDATE;VALUE=DATE` or `RECURRENCE-ID;VALUE=DATE`
+    of a timed series stays a date and moves by the difference of the start days
+    only). Unsupported rules are not editable. A component with a `RECURRENCE-ID`
+    (also a changed day stored without its series) has `repeat` locked, and the
+    writer refuses to put a rule into it. A new override and a Recently Deleted copy
+    of a changed day always carry a `DTSTAMP` (added when the source had none).
+  - Checks are of the **changed fields only** (`check` compares with the stored
+    editor): an event made elsewhere without a title, without `DTEND`, or with times
+    WeMailIt would not make stays editable in its other fields, and a change that
+    does not touch the times writes no `DTEND`. Dates and times are ASCII digits only
+    (`+1`, `-5` refused).
+  - A **rule made elsewhere** (`Repeat::Kept`) moved with its series: its `UNTIL` is
+    rewritten by the same days in the form RFC 5545 asks for the new start (`DATE` for
+    an all-day start, else UTC), so the last day stays the last day
+    (`moved_until`). A kept rule with times of its own (`BYHOUR`, `BYMINUTE`,
+    `BYSECOND`, sub-daily `FREQ`) or an `UNTIL` WeMailIt cannot read locks `start`,
+    `end` and `allDay`. An `UNTIL` earlier in its day than the start (`…T000000Z` of a
+    09:00 series) shows the day before (`until_day`).
+  - Written text: a stored `TZID` holding `:`, `;` or `,` is quoted; one with `"` or a
+    control character locks the times. New properties go before the first child
+    component (`VALARM`), never after it. The edit reader refuses (`unreadable`) a
+    folded line after an empty one, where the index reader would join it differently.
+    `VTIMEZONE`s use the yearly-rule form only when that year's two changes follow a
+    rule the next year keeps; otherwise every change from the year before to three
+    years after, after the offset in force before.
+  - **Changed days.** Opening, saving or deleting a day of a series that is changed on
+    its own (also when a `412` shows it changed meanwhile) answers that day's own
+    editor (scope `occurrence`, its own event id, `seriesEventId`, `occurrence`
+    `null`), never the series'. Deleting a changed day keeps it first under Recently
+    Deleted as an event of its own (`detached_occurrence`: the override with a new
+    `UID`, no `RECURRENCE-ID` or rule, the item's `VTIMEZONE`s) at a new address in
+    the calendar; no copy, no delete. A changed day stored without its series is
+    deleted as a whole item, with its copy. Restore puts a copy back only inside its
+    own calendar (same account and host, `href` under the calendar's). The copy of a
+    changed day remembers its series' item and the day's event key (`origin_href`,
+    `origin_key`, migration 14): restore first reads the series from the server and,
+    while that day is still in it (a delete that got no answer and did not happen),
+    answers `exists` and drops the copy instead of making a duplicate; when the
+    series cannot be read it answers `unavailable` and keeps the copy. Once a restore
+    `PUT` succeeded, storing the item here, dropping the copy and finding the new id
+    are best effort (logged), so the answer is always `restored` and audited.
+  - `calendar/write.rs` and `engine/calendar_write.rs`: the owner operations
+    (`calendar_event_editor`, `create_calendar_event`, `update_calendar_event`,
+    `delete_calendar_event`, `deleted_calendar_events`, `restore_calendar_events`,
+    `calendar_settings`, `set_calendar_settings`, `calendar_reminders`,
+    `set_reminder_state`, and `check_calendar` / `check_calendar_event` for the
+    id-first checks). Only calendars the stored sync state says are writable;
+    create with `If-None-Match: *`, change and delete with `If-Match` on the stored
+    etag; `412` is `Changed` with the event fetched again; a `PUT` answer without an
+    etag (SOGo) is normal and the item is fetched again. Parsing runs outside the store
+    writer, in `catch_unwind`, with the DAV budgets and caps (`MAX_EVENT_ITEM_BYTES`
+    1 MiB). A whole delete stores the Recently Deleted copy before the `DELETE`; no
+    copy, no delete (`CopyNotKept`). Rule expansion (`refuse_early`,
+    `editor_for`, `closed_occurrence`) runs on the blocking pool in `catch_unwind`.
+    A save that changes nothing writes nothing (`Saved { changed: false }`).
+    Reminders: at most `MAX_REMINDERS` (200) in a window of at most 8 days, snooze up
+    to 7 days; read-only calendars do not remind. A poll takes a range turn (as the
+    views) and one work budget (`RANGE_WORK`), shared fairly: each row gets an equal
+    part of what is left when its turn comes, and a row that needs less leaves the
+    rest to the rows after it, so costly rows can cut only their own reminders, never
+    the one due now of a cheap row (an old daily series is cheap: its expansion
+    jumps to the window); the store reads only rows with a `VALARM` that
+    have not ended, or with a snooze (`calendar_reminder_rows`), and the states in one
+    query; each row is expanded only where its reminders can fall in the window;
+    reminders of occurrences already over are left out (missed ones show while the
+    event is on), and the answer is newest first, so old ones never crowd out the one
+    due now.
+  - Migration 13 (`store/migrations.rs`): `calendar_deleted` (30 days, at most 1000
+    copies and 64 MiB per account), `calendar_settings` (JSON) and
+    `calendar_reminders` (dismissed and snoozed); calendar items are fetched again
+    so their `VALARM`s are indexed. Migration 14 adds `origin_href` and `origin_key`
+    to `calendar_deleted` (the series of a changed day's copy).
+- **Server routes** (`crates/wemailit-server/src/api/calendar_write.rs`). Order: rate
+  limit, then every id (path and body) checked as the person's, then the body; a
+  foreign, missing or malformed id is the same `404`. Writes are never passive; CSRF as
+  on every route. Read-only calendars, meetings, cancelled events and unsupported
+  series are `422 mail_action_refused`; field problems `422` with `fields`.
+
+  | Route | Answer | Window |
+  |---|---|---|
+  | `GET /mail/calendars/events/{id}/editor?occurrence` | `EventEditorView` | calendar |
+  | `POST /mail/calendars/{id}/events` | `EventSaveView` | calendar write |
+  | `PUT /mail/calendars/events/{id}` | `{occurrence?, revision, base, fields}` → `EventSaveView` (`saved`, `changed` with `current`, `gone`) | calendar write |
+  | `POST /mail/calendars/events/{id}/delete` | `{occurrence?, series, revision}` → `EventDeleteView` (`deleted`, `changed`, `gone`, `unavailable`, `copy_not_kept`) | calendar write |
+  | `GET /mail/calendars/deleted` | `DeletedEventView[]` | calendar |
+  | `POST /mail/calendars/deleted/restore` | `{ids}` (at most 50) → `EventRestoreView[]` | calendar write |
+  | `GET` / `PUT /mail/calendar-settings` | `CalendarSettingsView` | calendar / calendar write |
+  | `GET /mail/calendars/reminders?from&to&timeZone` | `ReminderView[]` (always passive) | calendar |
+  | `POST /mail/calendars/reminders/state` | `{eventId, occurrence, action, until?}` → `204` | calendar write |
+
+  Calendar write: 60 a minute per person (`mail_calendar_write`). Audit:
+  `mail.calendar_event_created`, `_changed`, `_deleted` with the person, account and
+  calendar, never event content. Every change written on the mail server is recorded
+  (also one not stored here, and a delete answered `unavailable`, which may have
+  happened), from the account and calendar looked up before the write; a save that
+  changed nothing and `gone` are not. An audit entry that cannot be written after the
+  write is logged (`calendar_audit_failed`), never answered as a failure, so a client
+  retrying a create does not make a second event. Tests: `tests/calendar_write.rs`; every route is in the reviewed lists of
+  `tests/routes.rs` and the id sweeps of `tests/mail_security.rs` (a second person's
+  ids).
+- **Desktop commands** (`commands/calendar_write.rs`, table above): the server's
+  shapes, checks and order (rate window → engine → id → body; `limits.rs`:
+  `calendar_write`, 60 a minute), main window only; `contract_tests.rs` checks the
+  views against `api/openapi.json`. `window_request_attention` (`commands/window.rs`,
+  capability `allow-window-request-attention` only) flashes the main window's taskbar
+  button (`request_user_attention`, informational) when a reminder shows while the
+  window is not in front; the web client calls it from `Reminders.tsx` in the desktop
+  app only (`DesktopHost.requestAttention`).
+- **Web** (`web/src/calendar/`): `eventEdit.ts` (wall-clock arithmetic in a named
+  zone, presets, the editor's checks with the server's codes, conflict rows),
+  `CalendarWrite.tsx` (editor, one-or-series question, delete, Changed Elsewhere,
+  Recently Deleted; full-screen sheet on a phone), `Reminders.tsx` (the notices,
+  polled once a minute with `X-Passive-Request`; a browser notification only when on
+  and already allowed), `settings/CalendarSettingsPage.tsx` (asks for notification
+  permission only on the person's tick). Drafts use the shared "Discard Your
+  Changes?" dialog and the desktop close guard. The fake (`fakeCalendar.ts`) mirrors
+  the server: `changedElsewhere`, `failWrites`, `noDeletedCopy`, read-only and locked
+  fields, the validation codes. Tests: `eventEdit.test.ts` (Europe/Berlin and
+  America/New_York clock changes, independent of the machine's zone),
+  `CalendarWrite.test.tsx`, `Reminders.test.tsx` and the round-two contract tests.
+- **Not tried against a real SOGo server**: writing was tested only against the
+  SOGo-shaped fake (`FakeContacts` in the engine, `fakeCalendar.ts` in the web
+  client).
+
+### Calendar (Round Three)
+
+"Meetings" (`design/mockups/calendar.html`, round three): attendees in the editor,
+answers in the calendar, the invitation card in the mail reader (new, current, updated,
+cancelled, a reply to yours, in Junk). User docs: [Calendar](calendar.md#meetings).
+
+- **Who sends what.** Organizer side: the calendar server (SOGo, RFC 6638 implicit
+  scheduling) sends invitations, updates and cancellations; WeMailIt only writes
+  `ORGANIZER` / `ATTENDEE`. Attendee side: a copy the server put in the calendar gets
+  the account's `PARTSTAT` written and the server sends the answer
+  (`RepliesBy::Server`). An invitation added from a mail gets
+  `SCHEDULE-AGENT=CLIENT` on `ORGANIZER` (the server never also sends) and WeMailIt
+  sends an iMIP `METHOD:REPLY` itself (`RepliesBy::Wemailit`) through
+  `send_with_calendar` / `compose_with` (`CalendarPart`, multipart/alternative with
+  `text/calendar; method=REPLY`): the same draft and transport checks as any send, only
+  to the organizer. Unticking "Send A Reply" on a server copy sets the CLIENT marker
+  and sends nothing. Never both.
+- **Engine.**
+  - `calendar/edit.rs`: `EventFields.attendees` (mailto addresses, at most
+    `MAX_ATTENDEES` 100; `check_attendees` codes `not_editable`, `too_many`,
+    `invalid_address`, `own_address`, `duplicate`); locked for non-mailto attendees,
+    more than 100, or an occurrence. New attendees are written
+    `ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE`, `ORGANIZER` is added when
+    missing, and kept attendees are reset to `NEEDS-ACTION` when the times or the repeat
+    change. Only meetings organized by someone else are refused (`meeting`).
+    `meeting_of` gives the facts (organizer, invited, cancelled, answer, CLIENT marker).
+  - `calendar/itip.rs` reads `text/calendar` / `application/ics` parts of a mail (at
+    most `MAX_PARTS` 4 of `MAX_PART_BYTES` 512 KiB, inside `catch_unwind`):
+    `REQUEST`, `CANCEL`, `REPLY` (anything else, several UIDs, no `VEVENT`: not read).
+    `cleaned_item` makes the item stored from an invitation (one UID's `VEVENT`s and
+    `VTIMEZONE`s, `METHOD` dropped, `DTSTAMP`/`VERSION`/`PRODID` added, checked by the
+    indexer and the 1 MiB item cap). `with_answer`, `without_scheduling`
+    (`SCHEDULE-AGENT=NONE` on every other attendee), `reply` (built from scratch, never
+    from the invitation's lines; comment at most 500 characters) and `updated_item`
+    (keeps the answer unless the time moved, keeps the CLIENT marker). `is_newer`:
+    higher `SEQUENCE`, or the same with a later `DTSTAMP`.
+  - `calendar/meeting.rs` and `engine/calendar_meeting.rs`: `message_invitation`
+    (the card: kind, sender versus organizer, conflicts, tally, actions and the
+    reason), `answer_invitation`, `update_from_invitation`, `remove_from_invitation`,
+    `answer_calendar_event`. `decide` turns the facts into actions: nothing in Junk,
+    nothing when the sender is not the organizer (for a reply: not the attendee),
+    nothing for one day of a series unless new, updates only when newer, removal only
+    when the cancellation is not older than the copy. Every action reads the card again
+    and checks the revision before writing.
+  - Deletes gain `tell` (`WholeDelete`): your meeting, `false` → the item is first
+    written with `SCHEDULE-AGENT=NONE` on the attendees (`If-Match`), then deleted;
+    an invitation → whole only, `Schedule-Reply: T` (server copy) or a decline sent by
+    WeMailIt and `Schedule-Reply: F` (CLIENT copy); a cancelled event →
+    `Schedule-Reply: F` (`DavRequest::schedule_reply`, `DavSession::delete_with`).
+  - The range index (`Indexed`) gains the organizer (`o`), the answers (`pp`) and the
+    CLIENT marker (`sc`): ranges leave out declined meetings and carry `my_answer`,
+    reminders skip declined ones, details carry `role`, `my_answer`, `replies_by` and
+    `revision`. Migration 17 adds `calendar_events_key` and sets the
+    `calendar_reindex` meta key; `Store::reindex_calendar` indexes stored items again
+    on open (in batches, time-bounded), keeping event ids (reminder states survive).
+- **Server routes** (`crates/wemailit-server/src/api/calendar_meeting.rs`); order:
+  rate windows → path id (`404`) → body → body ids (`calendarId`, `404`) → refusals
+  (`422 mail_action_refused`) → field problems → revision (`changed`) → write.
+
+  | Route | Request → answer | Rate windows |
+  | --- | --- | --- |
+  | `POST /mail/calendars/events/{id}/answer` | `{answer, revision, sendReply}` → `EventAnswerView` (`reply`, `replyError`, `sent`) | calendar write; the engine checks the sending limits when WeMailIt sends |
+  | `GET /mail/messages/{id}/invitation?timeZone` | `MessageInvitationView` (never passive; changes nothing) | calendar |
+  | `POST /mail/messages/{id}/invitation/answer` | `{answer, sendReply, comment, calendarId, revision}` → `InvitationActionView` (`reply`, `replyError`, `added`) | calendar write; as above |
+  | `POST /mail/messages/{id}/invitation/update` | `{revision, confirmUnverified}` → `InvitationActionView` | calendar write |
+  | `POST /mail/messages/{id}/invitation/remove` | `{revision, confirmUnverified}` → `InvitationActionView` | calendar write |
+
+  `answer` is a string: anything but `accepted`, `tentative`, `declined` is
+  `422 validation_failed` on `answer` (server, desktop and fake alike), checked right
+  after the body. `DeleteEventRequest.tell` (default `true`). `EventFieldsView.attendees`,
+  `OccurrenceView.myAnswer` / `declined`, `EventView.role` / `myAnswer` / `declined` /
+  `repliesBy` / `revision`, `EventEditorView.sendsUpdates`, `MailMessageView.hasInvitation`
+  (from `BODYSTRUCTURE`, migration 18; left out for messages stored before), and
+  `?showDeclined=true|false` on the range (anything else: `422` on `showDeclined`). Audit:
+  `mail.calendar_event_answered`, `mail.invitation_answered`, `_updated`, `_removed`
+  with the account, the answer and the outcome, never text of the event or mail.
+  Tests: `tests/calendar_meeting.rs` (outside invitation, spoofed sender, answering in
+  the calendar, delete with `tell`), and every route in `tests/routes.rs`,
+  `tests/mail.rs` and `tests/mail_security.rs`.
+- **Desktop commands** (`commands/calendar_meeting.rs`): `mail_calendar_event_answer`,
+  `mail_message_invitation`, `mail_message_invitation_answer`,
+  `mail_message_invitation_update`, `mail_message_invitation_remove`, with the server's
+  shapes, checks and order (`limits.rs`: `calendar_write` and the sending limits).
+- **Web**: `calendar/AttendeeBox.tsx` (the chip box), the answer bar and the meeting
+  lines in the details (`CalendarParts.tsx`), the delete questions
+  (`CalendarWrite.tsx`), `mail/InvitationCard.tsx` in the reading pane. The fake
+  (`fakeCalendar.ts`) serves invitations as messages m20 to m26 with
+  `withInvitations`. Tests: `CalendarMeetings.test.tsx`, `InvitationCard.test.tsx`,
+  `fakeCalendar.test.ts` and the round-three contract tests.
+- **Fixes after review** (code review and security review of round three):
+  - **What a mail is trusted for** (`calendar/sender.rs`). A card acts only when the mail
+    has exactly one `From`, equal (case-insensitive address) to the organizer (a reply:
+    the attendee), and every changed day of an update names the same organizer.
+    `senderVerified` comes only from the **topmost** `Authentication-Results` header whose
+    authserv-id is the account's own IMAP or SMTP host: `dmarc=pass`, or `dkim=pass` with
+    a `header.d` aligned (relaxed) with the `From` domain. Every other header, and
+    anything a sender can add below it, is ignored. Unverified: the card says so, and
+    Update and Remove need `confirmUnverified: true` (else `422` on that field); answers
+    need no confirmation (they go to the organizer only). The display name, `Sender`,
+    `Reply-To` and the invitation's own text are never trusted for anything.
+  - **What is stored from an invitation.** The sender's `VALARM`s are dropped (from a new
+    invitation and from an update); an update keeps the person's own reminder from the
+    copy, and never takes an answer the sender wrote for the person: the stored answer
+    is the copy's, or `NEEDS-ACTION` when the time changed or the copy was unanswered.
+    Update My Calendar sends nothing and is offered only for copies WeMailIt answers
+    itself (`SCHEDULE-AGENT=CLIENT`): the calendar server updates its own copies.
+  - **Finding your copy.** Only the mail's account, only the person's own calendars
+    (`dav_collections.shared`, migration 18, from `DAV:owner`), hidden ones included,
+    ordered (writable first, then by id) so the same card always names the same copy.
+    When none is stored, the calendar server is asked by UID (`calendar-query`, at most
+    8 calendars, 4 items each, 10 s; a timeout is `mail_busy`) before the card says New;
+    a lookup error is an error, never New. A copy under Recently Deleted keeps an old
+    invitation from being New again (it shows with no actions and says why). An
+    invitation older than the copy is `kind: "current"` with `outdated: true`, nothing
+    offered. A cancellation applies when its `SEQUENCE` is higher, or equal with a later
+    or equal `DTSTAMP`. REPLY and CANCEL without `DTSTART` are read (`timesKnown: false`
+    when no copy gives the times). Answering in a calendar shared with you is refused.
+  - **One day of a series.** A new invitation for one day whose series you do not have
+    can be answered and is added as an event of its own. Every other one-day invitation
+    (an update, a cancellation, or one whose series you have) is shown only: answer it
+    in the calendar.
+  - **Attendees.** The `ATTENDEE` lines are rewritten only when the list changed
+    (otherwise kept byte for byte); more than 100 stay locked and intact; your own
+    answer is found by scanning every line (not only the first 100); attendee changes
+    reach the days changed on their own too. `SEQUENCE` goes up only for significant
+    changes (the times, the repeat or the place, RFC 5546 2.1.4), not for a
+    title, description, attendee list or reminder. `EventEditorView.sendsUpdates`: saving can send anything
+    (attendees, or attendees can be added).
+  - **Sending limits.** Every write that makes someone be told is checked against and
+    counted in the person's sending limits by the engine (`SendGate`, `SendBudget`; the
+    server's `RouteBudget` and the desktop's `HostBudget` keep the limit's own `429`):
+    create (each attendee), update (`people_told`: everyone invited plus those added, for
+    any change of a meeting with attendees; conservative, since SOGo decides itself
+    whether to send), delete with `tell` (your meeting: its attendees; an invitation
+    WeMailIt answers: one decline, counted on Deleted and on Gone), restore of your
+    meeting (its attendees) and every answer WeMailIt sends (one). An answer the calendar
+    server sends is not counted.
+  - **Outcomes.** `reply`: `sent`, `not_sent`, `failed` (`replyError`; the calendar was
+    still written), `by_server`; `sent` is kept (`reply` `sent` or `by_server`). A new
+    invitation declined without a reply is `not_added` (nothing added, nothing sent);
+    `added` says whether something was added. All-day conflicts are compared by the
+    viewer's local days (`timeZone` on the card's GET, else Settings → Calendar's zone,
+    else UTC); conflicts carry `startDate` / `endDate`.
+  - Tests: `calendar/itip_tests.rs`, `calendar/edit_tests.rs`, `calendar/sender.rs`,
+    `dav/meeting_tests.rs` (sender rules, copy lookup, shared calendars, Recently
+    Deleted, older cancellations, one-day, sending limits, outcomes),
+    `imap/session.rs` (`a_calendar_part_is_seen_in_the_structure`), server
+    `tests/calendar_meeting.rs` (string answers, `timeZone`, `hasInvitation`,
+    `showDeclined`, `confirmUnverified`), desktop `commands/calendar_meeting.rs`, and
+    `web/src/api/fakeCalendar.test.ts` for the fake's parity.
+- **Clippy allows in round three** (counted, each with its reason): 18 `clippy` allows
+  and one `dead_code`. `too_many_lines` 7 (`compose_with`, `delete_calendar_event` and
+  `delete_whole` in `engine/calendar_write.rs`, `invitation_context` and
+  `answer_invitation` in `engine/calendar_meeting.rs`, two scenario tests);
+  `struct_excessive_bools` 9 (`edit::Meeting`, the range facts in `event.rs`, the
+  actions and card structs in `meeting.rs`, the `decide` facts, and the server's and the
+  desktop's two views each); `needless_raw_string_hashes` 1 (`itip_tests.rs`, fixtures);
+  `missing_errors_doc` 1 (the server's `calendar_meeting.rs` routes, as its other route
+  modules); `dead_code` 1 (`InvitationQuery`, which only documents the query).
+
+#### Needs A Real SOGo Test
+
+Everything above was tested only against the SOGo-shaped fake (`dav/fake.rs`) and the
+fake mail servers. These are **assumptions**, marked in the code where they are made;
+check each against a real Mailcow (SOGo) with two mailboxes, A and B, on the same
+server, and a third address C outside it:
+
+1. **`SCHEDULE-AGENT=CLIENT` stops the server sending** (`itip.rs`, `cleaned_item`). C
+   invites A by mail; A accepts on the card. Check that C gets exactly one `REPLY`
+   (WeMailIt's), that B and C get nothing from SOGo, and that A's copy in SOGo's web UI
+   is the accepted one.
+2. **`SCHEDULE-AGENT=NONE` before a delete keeps the server quiet** (`edit.rs`,
+   `without_scheduling`; `delete_whole`). A invites B in WeMailIt, then deletes the
+   meeting with "Tell The Attendees" unticked. Check that B gets no cancellation and
+   that the item is gone in SOGo. Ticked: B gets one cancellation.
+3. **`Schedule-Reply: T` / `F` on DELETE** (`DavRequest::schedule_reply`). B, invited by A
+   (a server copy), deletes it in WeMailIt with "Tell The Organizer I Decline": A gets
+   one decline from SOGo and none from WeMailIt. Unticked: A gets nothing.
+4. **Insignificant changes.** A changes only the title or a reminder of a meeting with B:
+   check whether SOGo sends B an update anyway (WeMailIt counts everyone told for any
+   change of a meeting, so the sending limits stay on the safe side either way).
+5. **The server copy of an invitation.** A invites B; check that SOGo puts the copy in
+   B's calendar (WeMailIt then answers it there, `RepliesBy::Server`) and that B's
+   answer written there reaches A from SOGo.
+6. **The schedule inbox is not read.** WeMailIt never reads the CalDAV schedule inbox or
+   outbox (RFC 6638); invitations come only from mail and from the copies SOGo puts in
+   the calendar. Check that nothing SOGo keeps only in the schedule inbox is missed.
+7. **Authentication-Results.** Check the header rspamd (Mailcow) adds: its authserv-id
+   must be the account's IMAP or SMTP host name for `senderVerified` to be true, and it
+   must be the topmost one. If Mailcow uses another name, `senderVerified` is always
+   false (safe, but every Update and Remove asks for confirmation).
+8. **`DAV:owner`** marks calendars shared with A (`shared`, migration 18): share one of
+   B's calendars with A and check that WeMailIt neither looks for A's copies in it nor
+   answers there.
+
 ## API Contract
 
 The OpenAPI document is generated from the server code with `utoipa` and committed as
@@ -2502,6 +4868,13 @@ On Windows, run it from Git Bash. `cargo test` fails while the committed file is
 date, and `pnpm test` in `web/` fails while the web client does not match it (see
 [Trying Setup And Sign-In Without A Server](#trying-setup-and-sign-in-without-a-server)).
 The running server also serves it at `/api/v1/openapi.json`.
+
+The Filters routes, `GET` and `PUT /mail/accounts/{accountId}/filters` and `POST
+/mail/accounts/{accountId}/filters/apply`, are in the contract with their outcomes
+(`FiltersView`, `FiltersSaveResult`, `FilterApplyResult`); the web client's `http.ts`,
+`fake.ts` and `tauri.ts` and the desktop commands `mail_filters`, `mail_save_filters`
+and `mail_apply_filter` follow it (see **Routes** under
+[Mail Filters](#mail-filters-sieve-and-managesieve)).
 
 `GET /mail/messages/{messageId}/html` is in the contract but is not called by
 `http.ts`: the client only builds its address (`MailClient.htmlUrl`) for the frame's

@@ -1,0 +1,893 @@
+/*
+ * Settings → Filters (design/mockups/filters.html): the rule list, the rule editor, the
+ * made-elsewhere card and the problem states. The frame (top bar, side navigation, page)
+ * is the Settings frame in accounts/accounts.css; cards, callouts, switches, tags and
+ * dialogs are the shared ones. Values come from styles/tokens.css only.
+ */
+
+/* ---------- Shared pieces the mockup adds ---------- */
+.btn-warn {
+  border: var(--border-width) solid var(--color-warning-text);
+  background: var(--color-surface-raised);
+  color: var(--color-warning-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+.btn-warn:hover:not(:disabled) {
+  background: var(--color-warning-soft);
+}
+
+.dlg-list .risk .icon {
+  color: var(--color-warning-text);
+}
+
+.flt-dlg-title:focus {
+  outline: none;
+}
+
+.flt-page .page-title:focus {
+  outline: none;
+}
+
+.flt-spacer {
+  flex: 1;
+}
+
+.flt-acts-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-5);
+}
+
+/* ---------- Account select and save line ---------- */
+.flt-acct-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-7);
+  margin-top: var(--space-7);
+}
+
+.flt-acct-row .field {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.flt-acct-row .select {
+  width: auto;
+  min-width: var(--field-max);
+  max-width: 100%;
+}
+
+.flt-save {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.flt-save .icon {
+  color: var(--color-success);
+}
+
+.flt-save.busy .icon {
+  color: var(--color-text-muted);
+}
+
+.flt-save.bad,
+.flt-save.bad .icon {
+  color: var(--color-danger);
+}
+
+/* ---------- Card head and body ---------- */
+.flt-card-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-6);
+  padding: var(--space-6) var(--space-7);
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.flt-card-head h2 {
+  margin: var(--space-0);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.flt-meta {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.flt-card-body {
+  padding: var(--space-7);
+  display: grid;
+  gap: var(--space-6);
+}
+
+.flt-card-body p {
+  margin: var(--space-0);
+}
+
+/* ---------- Empty and problem states ---------- */
+.flt-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-4);
+  padding: var(--space-10) var(--space-8);
+}
+
+.flt-empty-icon {
+  width: var(--avatar-lg);
+  height: var(--avatar-lg);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+  margin-bottom: var(--space-2);
+}
+
+.flt-empty-icon.bad {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+
+.flt-empty-icon.warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+}
+
+.flt-empty h2 {
+  margin: var(--space-0);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.flt-empty p {
+  margin: var(--space-0);
+  max-width: var(--field-max);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+
+.flt-empty .flt-acts-row {
+  justify-content: center;
+  margin-top: var(--space-4);
+}
+
+/* ---------- Rule list ---------- */
+.flt-rules {
+  display: grid;
+  list-style: none;
+  margin: var(--space-0);
+  padding: var(--space-0);
+}
+
+.flt-rules {
+  /* The handle column: wider for a finger (see the end of this file). */
+  --flt-handle-col: var(--handle-w);
+}
+
+.flt-rule {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--flt-handle-col) auto minmax(0, 1fr) auto;
+  column-gap: var(--space-6);
+  align-items: start;
+  padding: var(--space-6) var(--space-7) var(--space-6) var(--space-5);
+  border-top: var(--border-width) solid var(--color-divider);
+  background: var(--color-surface);
+  transition: background var(--transition-fast);
+}
+
+.flt-rule:first-child {
+  border-top: var(--space-0);
+  border-radius: var(--radius-lg) var(--radius-lg) var(--space-0) var(--space-0);
+}
+
+.flt-rule:last-child {
+  border-radius: var(--space-0) var(--space-0) var(--radius-lg) var(--radius-lg);
+}
+
+.flt-rule:only-child {
+  border-radius: var(--radius-lg);
+}
+
+.flt-rule.forward {
+  box-shadow: inset var(--stripe-width) 0 0 var(--color-warning-text);
+}
+
+.flt-rule.flash {
+  background: var(--color-accent-soft);
+}
+
+.flt-handle {
+  width: var(--flt-handle-col);
+  height: var(--control-h);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-xs);
+  color: var(--color-text-faint);
+}
+
+.flt-handle:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+
+/* Dragging by the handle (mouse, pen or finger): the page does not scroll from the handle. */
+.flt-handle {
+  touch-action: none;
+  cursor: grab;
+}
+
+.flt-rule.dragging {
+  opacity: var(--drag-opacity);
+}
+
+.flt-rule.dragging .flt-handle {
+  cursor: grabbing;
+}
+
+.flt-rule.drop-before {
+  box-shadow: inset 0 var(--border-width-strong) 0 var(--color-accent);
+}
+
+.flt-rule.drop-after {
+  box-shadow: inset 0 calc(-1 * var(--border-width-strong)) 0 var(--color-accent);
+}
+
+.flt-rule .switch {
+  margin-top: var(--space-3);
+}
+
+.flt-rule-main {
+  min-width: 0;
+  padding-top: var(--space-2);
+}
+
+.flt-rule-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.flt-rule-pos {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.flt-rule-name {
+  margin: var(--space-0);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.flt-rule-sum {
+  margin: var(--space-2) var(--space-0) var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+
+.flt-rule-sum b {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.flt-rule.off .flt-rule-name,
+.flt-rule.off .flt-rule-sum b {
+  color: var(--color-text-muted);
+}
+
+.flt-arrow {
+  color: var(--color-text-faint);
+  padding: var(--space-0) var(--space-1);
+}
+
+.flt-rule-warn {
+  margin: var(--space-3) var(--space-0) var(--space-0);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+}
+
+.flt-rule-warn .icon {
+  margin-top: var(--space-1);
+}
+
+.flt-rule-warn.bad {
+  color: var(--color-danger);
+}
+
+.flt-rule-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.flt-row-menu.menu {
+  top: calc(var(--control-h) + var(--space-6));
+  right: var(--space-7);
+  width: var(--row-menu-w);
+}
+
+.flt-menu-label {
+  flex: 1;
+}
+
+.flt-row-menu .menu-item:disabled,
+.flt-row-menu .menu-item:disabled svg.icon {
+  background: none;
+  color: var(--color-text-faint);
+  cursor: default;
+}
+
+.flt-row-menu .menu-item.danger:hover:not(:disabled) {
+  color: var(--color-danger);
+}
+
+.flt-list-foot {
+  margin: var(--space-4) var(--space-0) var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+}
+
+.flt-list-foot .icon {
+  margin-top: var(--space-1);
+}
+
+/* Forwarding panel */
+.callout .flt-fwd-list {
+  list-style: none;
+  padding-left: var(--space-0);
+  margin: var(--space-3) var(--space-0) var(--space-0);
+  display: grid;
+  gap: var(--space-2);
+}
+
+.flt-fwd-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  color: var(--color-text);
+}
+
+.flt-fwd-list .mono {
+  overflow-wrap: anywhere;
+}
+
+/* Loading placeholders */
+.flt-skel {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+}
+
+.flt-skel span {
+  display: block;
+  height: var(--skel-h);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-sunken);
+}
+
+.flt-skel .a {
+  width: var(--skel-w-name);
+}
+
+.flt-skel .b {
+  width: var(--skel-w-sum);
+}
+
+/* Made elsewhere: the script text and the scripts table */
+.flt-script {
+  margin: var(--space-0);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  line-height: var(--line-height-body);
+  padding: var(--space-5) var(--space-6);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  max-height: var(--script-max-h);
+  overflow: auto;
+  white-space: pre;
+  tab-size: 2;
+}
+
+/* Show Sieve Code in the editor */
+.flt-code {
+  margin-top: var(--space-3);
+}
+
+/* Create Rule From This Message */
+.flt-quick {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.flt-quick-cond {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.flt-quick-subj {
+  align-items: center;
+}
+
+.flt-quick-subj .input {
+  grid-column: 2;
+}
+
+/* "Later" in the Settings navigation (Vacation Reply) */
+.nav-later {
+  margin-left: auto;
+}
+
+table.flt-scripts {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-size-sm);
+}
+
+.flt-scripts th,
+.flt-scripts td {
+  text-align: left;
+  vertical-align: top;
+  padding: var(--space-5) var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+  line-height: var(--line-height-body);
+}
+
+.flt-scripts th {
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: var(--letter-spacing-caps);
+  color: var(--color-text-faint);
+  background: var(--color-surface-sunken);
+  border-top: var(--space-0);
+}
+
+.flt-scripts td.nm {
+  font-family: var(--font-mono);
+  white-space: nowrap;
+}
+
+/* ---------- Rule editor ---------- */
+.page-inner:has(> .flt-page--editor) {
+  max-width: var(--editor-max);
+}
+
+.flt-crumbs .link-btn {
+  font-weight: var(--font-weight-regular);
+}
+
+.flt-sec {
+  display: grid;
+  gap: var(--space-5);
+}
+
+.flt-sec + .flt-sec {
+  margin-top: var(--space-8);
+  padding-top: var(--space-8);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.flt-sec-h {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-6);
+}
+
+.flt-sec-h h2 {
+  margin: var(--space-0);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+}
+
+.flt-sec-h .help {
+  flex-basis: 100%;
+  margin: var(--space-0);
+}
+
+.flt-rows {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.flt-erow {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--join-w) minmax(0, 1fr);
+  column-gap: var(--space-4);
+  align-items: start;
+}
+
+.flt-join {
+  padding-top: var(--space-3);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+  letter-spacing: var(--letter-spacing-caps);
+}
+
+.flt-erow-body {
+  min-width: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.flt-erow-body p {
+  margin: var(--space-0);
+}
+
+.flt-erow-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.flt-erow-ctl .flt-f {
+  width: var(--cond-field-w);
+}
+
+.flt-erow-ctl .flt-h {
+  width: var(--cond-header-w);
+}
+
+.flt-erow-ctl .flt-m {
+  width: var(--cond-match-w);
+}
+
+.flt-erow-ctl .flt-v {
+  flex: 1;
+  min-width: var(--cond-value-min);
+  width: auto;
+}
+
+.flt-erow-ctl .flt-num {
+  width: var(--size-num-w);
+}
+
+.flt-erow-ctl .flt-unit {
+  width: var(--unit-w);
+}
+
+.flt-erow-ctl .flt-a {
+  width: var(--act-w);
+}
+
+.flt-fixed {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.flt-erow-ctl .flt-rm {
+  margin-left: auto;
+}
+
+.flt-erow .help,
+.flt-erow .error {
+  font-size: var(--font-size-xs);
+}
+
+.flt-erow--fwd .flt-erow-body {
+  padding: var(--space-4) var(--space-5);
+  background: var(--color-warning-soft);
+  border-radius: var(--radius-md);
+}
+
+.flt-erow--fwd .help {
+  color: var(--color-warning-text);
+}
+
+.flt-error {
+  margin: var(--space-0);
+}
+
+.flt-pick {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.flt-pick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: var(--pick-btn-w);
+  max-width: 100%;
+  height: var(--control-h);
+  padding: var(--space-0) var(--space-4);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  text-align: left;
+}
+
+.flt-pick-btn .nm {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flt-pick-btn .nm.ph {
+  color: var(--color-text-faint);
+}
+
+.flt-pick-btn > .icon {
+  color: var(--color-text-muted);
+}
+
+.flt-pick-btn[aria-expanded="true"] {
+  border-color: var(--color-focus);
+  box-shadow: var(--shadow-focus);
+}
+
+.flt-pick-btn[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.flt-picker {
+  position: absolute;
+  top: calc(var(--control-h) + var(--space-2));
+  left: var(--space-0);
+  z-index: var(--z-menu);
+  width: var(--picker-w);
+  max-width: calc(100vw - 2 * var(--gutter-touch));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+}
+
+.flt-indent {
+  padding-left: calc(var(--space-4) + var(--space-9));
+}
+
+.flt-hint {
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-faint);
+  white-space: nowrap;
+}
+
+.flt-picker-empty {
+  padding: var(--space-7) var(--space-4);
+  text-align: center;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+}
+
+.flt-picker-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  padding-top: var(--space-4);
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-faint);
+}
+
+.flt-add-row {
+  justify-self: start;
+  margin-left: calc(var(--join-w) + var(--space-4));
+}
+
+.flt-plain-words {
+  margin: var(--space-0);
+  padding: var(--space-6) var(--space-7);
+  background: var(--color-surface-sunken);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-body);
+  overflow-wrap: anywhere;
+}
+
+.flt-plain-words b {
+  font-weight: var(--font-weight-semibold);
+}
+
+.flt-form-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-8);
+  padding-top: var(--space-7);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.flt-err-sum {
+  margin-bottom: var(--space-7);
+}
+
+.flt-err-sum:focus {
+  outline: none;
+}
+
+.flt-err-sum:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+.flt-err-sum ul {
+  list-style: none;
+  margin: var(--space-3) var(--space-0) var(--space-0);
+  padding-left: var(--space-0);
+  display: grid;
+  gap: var(--space-1);
+}
+
+.flt-err-sum .link-btn {
+  color: var(--color-danger);
+  text-decoration: underline;
+}
+
+/* ---------- Narrow pages: the rows stack ---------- */
+@container page (max-width: 560px) {
+  .flt-rule {
+    grid-template-columns: var(--flt-handle-col) auto minmax(0, 1fr);
+    padding: var(--space-5) var(--space-5) var(--space-5) var(--space-3);
+    column-gap: var(--space-4);
+  }
+
+  .flt-rule-acts {
+    grid-column: 3;
+    margin-top: var(--space-3);
+  }
+
+  .flt-row-menu.menu {
+    right: var(--space-5);
+    top: auto;
+    bottom: calc(-1 * var(--space-2));
+    transform: translateY(100%);
+  }
+
+  .flt-acct-row .field {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .flt-acct-row .select {
+    min-width: var(--space-0);
+    width: 100%;
+  }
+
+  .flt-erow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .flt-join {
+    padding-top: var(--space-0);
+  }
+
+  .flt-add-row {
+    margin-left: var(--space-0);
+  }
+
+  .flt-erow-ctl .flt-f,
+  .flt-erow-ctl .flt-h,
+  .flt-erow-ctl .flt-m,
+  .flt-erow-ctl .flt-a,
+  .flt-pick,
+  .flt-pick-btn {
+    width: 100%;
+  }
+
+  .flt-erow-ctl .flt-v {
+    min-width: var(--space-0);
+    flex-basis: 100%;
+  }
+
+  .flt-erow-ctl .flt-rm {
+    margin-left: var(--space-0);
+  }
+
+  .flt-card-head,
+  .flt-card-body {
+    padding-left: var(--space-6);
+    padding-right: var(--space-6);
+  }
+
+  .flt-scripts th,
+  .flt-scripts td {
+    padding-left: var(--space-6);
+    padding-right: var(--space-6);
+  }
+}
+
+/* ---------- Phones and fingers: finger-sized handles, switches and menu items ---------- */
+.app[data-layout="phone"] .flt-handle,
+.app[data-layout="phone"] .flt-rule-acts .btn,
+.app[data-layout="phone"] .flt-rule-acts .icon-btn,
+.app[data-layout="phone"] .flt-row-menu .menu-item {
+  min-height: var(--touch-min);
+}
+
+.app[data-layout="phone"] .flt-rule-acts .icon-btn {
+  min-width: var(--touch-min);
+}
+
+.app[data-layout="phone"] .flt-edit-l {
+  display: none;
+}
+
+.app[data-layout="phone"] .flt-form-foot .btn {
+  min-height: var(--touch-min);
+}
+
+@media (pointer: coarse) {
+  .flt-handle,
+  .flt-row-menu .menu-item {
+    min-height: var(--touch-min);
+  }
+
+  .flt-rules {
+    --flt-handle-col: var(--touch-min);
+  }
+
+  /* The switch keeps its look; its target grows to --touch-min around it. */
+  .flt-rule .switch::before {
+    content: "";
+    position: absolute;
+    inset: calc((var(--switch-h) - var(--touch-min)) / 2)
+      calc((var(--switch-w) - var(--touch-min)) / 2);
+  }
+
+  /* Text buttons: Show Rule, the links of the error summary, the way back from the editor. */
+  /* Tick boxes: the label (which ticks it too) is finger-sized. */
+  .flt-quick .check label,
+  .flt-editor .check label {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+
+  .flt-fwd-list .link-btn,
+  .flt-err-sum .link-btn,
+  .flt-crumbs .link-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--touch-min);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flt-rule {
+    transition: none;
+  }
+}

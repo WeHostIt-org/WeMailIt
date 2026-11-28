@@ -1,4 +1,8 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
+
+import { useCompose } from "../compose/composeApi.ts";
+import { useContactsClient } from "../contacts/contactsClient.ts";
+import { senderLabel } from "../contacts/names.ts";
 
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -7,6 +11,7 @@ import { useAsync } from "../ui/useAsync.ts";
 import { clock, dayMonth, weekday } from "./format.ts";
 import { useMailSource } from "./mailSourceContext.ts";
 import type { Account, Conversation, Person } from "./model.ts";
+import { givenName, senderRecipient, useSenderFacts } from "./senderFacts.ts";
 
 interface ContactSidebarProps {
   conversation: Conversation | null;
@@ -55,7 +60,7 @@ export function ContactSidebar({ conversation, accounts, open, onToggle }: Conta
   );
 }
 
-function ContactDetails({
+export function ContactDetails({
   person,
   conversationId,
   accounts,
@@ -78,19 +83,56 @@ function ContactDetails({
   const now = source.now();
   const [contact, agenda, recent] =
     state.status === "ready" ? state.value : ([null, [], []] as const);
-  const firstName = person.name.split(/\s+/)[0] ?? person.name;
+  // The same name as the message list and the sender card: your saved name, else the one
+  // the sender gives, else (when it warns) the address. The address is always shown.
+  const given = givenName(person);
+  const asked = useMemo(() => [{ address: person.address, name: given }], [person.address, given]);
+  const facts = useSenderFacts(asked)(person.address, given);
+  const label = senderLabel(person.address, given, facts);
+  const contactsOn = useContactsClient() !== null;
+  const inContacts = contactsOn ? !!facts?.saved : !!contact;
+  const compose = useCompose();
+  const writeTo = () => {
+    compose.openNewTo(senderRecipient(person.address, given, label));
+  };
+  const firstName =
+    label.saved || !label.warning ? (label.text.split(/\s+/)[0] ?? label.text) : label.text;
   const accountColor = new Map(accounts.map((a) => [a.id, a.color]));
 
   return (
     <>
       <div className="contact">
-        <Avatar name={person.name} color={person.avatarColor} size="lg" />
-        <span className="cname">{person.name}</span>
-        <span className="crole">{contact?.role ?? (contact ? "" : "Not in Your Contacts")}</span>
+        <Avatar name={label.text} color={person.avatarColor} size="lg" />
+        <span className="cname">
+          {label.warning && <Icon name="alert" size="sm" className="warn-i" />}
+          <bdi>{label.text}</bdi>
+        </span>
+        {label.text !== person.address && (
+          <span className="caddr">
+            <bdi>{person.address}</bdi>
+          </span>
+        )}
+        {inContacts ? (
+          <span className="tag tag-green in-contacts">
+            <Icon name="check" size="sm" />
+            In Contacts
+          </span>
+        ) : (
+          <span className="crole">Not In Your Contacts</span>
+        )}
+        {contact?.role && <span className="crole">{contact.role}</span>}
         <div className="contact-actions">
-          <InertButton label={`New Message to ${firstName}`} className="icon-btn">
-            <Icon name="mail" />
-          </InertButton>
+          {compose.available && (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`New Message To ${firstName}`}
+              title={`New Message To ${firstName}`}
+              onClick={writeTo}
+            >
+              <Icon name="mail" />
+            </button>
+          )}
           {contact?.phone && (
             <InertButton label={`Call ${firstName}`} className="icon-btn">
               <Icon name="phone" />
@@ -107,9 +149,18 @@ function ContactDetails({
         <dl className="kv">
           <dt>Email</dt>
           <dd>
-            <InertButton label={`Write to ${person.address}`} className="link-btn">
-              {person.address}
-            </InertButton>
+            {compose.available ? (
+              <button
+                type="button"
+                className="link-btn"
+                title={`New Message To ${person.address}`}
+                onClick={writeTo}
+              >
+                <bdi>{person.address}</bdi>
+              </button>
+            ) : (
+              <bdi>{person.address}</bdi>
+            )}
           </dd>
           {contact?.phone && (
             <>
