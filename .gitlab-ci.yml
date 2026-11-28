@@ -116,6 +116,10 @@ release:plan:
     CARGO_BUILD_JOBS: "2"
   # Up to the runner's own maximum; a warm build needs a fraction of this.
   timeout: 2h
+  # One Rust build at a time: the runner starts the jobs of a stage side by
+  # side, and several compilers sharing its memory got the largest one killed
+  # (SIGKILL), in rust:test and in the release build of wemailit-server.
+  resource_group: rust-build
   cache:
     # One cache per job: clippy and test build different things, and sharing
     # one key let each overwrite the other's. Saved on failure and time-out
