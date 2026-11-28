@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
+import type { VacationWire } from "../api/types.ts";
 import type { Person } from "../mail/model.ts";
 import type { PreferencesApi } from "../preferences/usePreferences.ts";
 import { AppearanceFields } from "../setup/desktop/AppearanceFields.tsx";
@@ -27,7 +28,8 @@ import { AccountsPage } from "./AccountsPage.tsx";
 import { ChangePasswordDialog } from "./ChangePasswordDialog.tsx";
 import { AddAccountPage } from "./AddAccountPage.tsx";
 import { ServerSettingsDialog } from "./ServerSettingsDialog.tsx";
-import { VacationLaterPage } from "../settings/VacationLaterPage.tsx";
+import type { VacationClient } from "../settings/vacationModel.ts";
+import { VacationPage } from "../settings/VacationPage.tsx";
 
 type Page = "accounts" | "add" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
 
@@ -35,14 +37,12 @@ const NAV: {
   page: "accounts" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
   icon: IconName;
   label: string;
-  /** Shown as "Later" (not part of this round). */
-  later?: boolean;
 }[] = [
   { page: "accounts", icon: "mail", label: "Accounts" },
   { page: "mail", icon: "refresh", label: "Mail" },
   { page: "filters", icon: "filter", label: "Filters" },
   { page: "calendar", icon: "calendar", label: "Calendar" },
-  { page: "vacation", icon: "away", label: "Vacation Reply", later: true },
+  { page: "vacation", icon: "away", label: "Vacation Reply" },
   { page: "appearance", icon: "palette", label: "Appearance" },
 ];
 
@@ -66,6 +66,15 @@ export interface DesktopSettingsProps {
   calendar?: CalendarSettingsPageProps["client"] | null | undefined;
   /** After Settings → Calendar was saved. */
   onCalendarSaved?: (() => void) | undefined;
+  /** Settings → Vacation Reply; without it there is no Vacation Reply page. */
+  vacation?: VacationClient | null | undefined;
+  /** The tag beside Vacation Reply in the menu ("On", "Ended"). */
+  vacationTag?: "On" | "Ended" | null | undefined;
+  /** After the vacation reply was saved: the reply now (the bar in the mail window shows it). */
+  onVacationSaved?: ((view: VacationWire) => void) | undefined;
+  /** Opened with this page (Edit in the mail window's vacation bar), for this account. */
+  startPage?: "vacation" | null | undefined;
+  startAccountId?: string | null | undefined;
 }
 
 export function DesktopSettings({
@@ -80,8 +89,13 @@ export function DesktopSettings({
   filters,
   calendar,
   onCalendarSaved,
+  vacation,
+  vacationTag,
+  onVacationSaved,
+  startPage,
+  startAccountId,
 }: DesktopSettingsProps) {
-  const [page, setPage] = useState<Page>("accounts");
+  const [page, setPage] = useState<Page>(startPage ?? "accounts");
   const [accounts, setAccounts] = useState<DesktopAccount[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -169,8 +183,20 @@ export function DesktopSettings({
     );
   } else if (page === "calendar" && calendar) {
     content = <CalendarSettingsPage client={calendar} app="desktop" onSaved={onCalendarSaved} />;
-  } else if (page === "vacation") {
-    content = <VacationLaterPage />;
+  } else if (page === "vacation" && vacation) {
+    content = (
+      <VacationPage
+        client={vacation}
+        onDirtyChange={leave.onDirtyChange}
+        onChangePassword={accounts ? changePassword : undefined}
+        onServerSettings={accounts && client.setFilterServer ? serverSettings : undefined}
+        initialAccountId={startAccountId}
+        onSaved={onVacationSaved}
+        onBackToMail={() => {
+          leave.guard(onBack);
+        }}
+      />
+    );
   } else if (page === "appearance") {
     content = (
       <>
@@ -238,7 +264,8 @@ export function DesktopSettings({
                 (n) =>
                   (n.page !== "mail" || sync) &&
                   (n.page !== "filters" || filters) &&
-                  (n.page !== "calendar" || calendar),
+                  (n.page !== "calendar" || calendar) &&
+                  (n.page !== "vacation" || vacation),
               ).map((n) => (
                 <li key={n.page}>
                   <button
@@ -254,7 +281,9 @@ export function DesktopSettings({
                   >
                     <Icon name={n.icon} size="sm" />
                     {n.label}
-                    {n.later && <span className="tag tag-neutral nav-later">Later</span>}
+                    {n.page === "vacation" && vacationTag && (
+                      <span className="tag tag-on nav-tag">{vacationTag}</span>
+                    )}
                   </button>
                 </li>
               ))}

@@ -35,6 +35,7 @@ use super::drafts as drf;
 use super::error::{CommandError, FieldError};
 use super::filters as flt;
 use super::mail::MAIL_COMMANDS;
+use super::vacation as vac;
 use super::wire::*;
 
 const SPEC: &str = include_str!("../../../../../api/openapi.json");
@@ -112,6 +113,18 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "mail_apply_filter",
         "post",
         "/mail/accounts/{accountId}/filters/apply",
+        200,
+    ),
+    (
+        "mail_vacation",
+        "get",
+        "/mail/accounts/{accountId}/vacation",
+        200,
+    ),
+    (
+        "mail_save_vacation",
+        "put",
+        "/mail/accounts/{accountId}/vacation",
         200,
     ),
     ("mail_address_books", "get", "/mail/address-books", 200),
@@ -861,6 +874,53 @@ fn filter_apply_result(full: bool, outcome: flt::FilterApplyOutcome) -> flt::Fil
         },
         header: full.then(|| "List-Id".into()),
         missing_folder: full.then(|| "Receipts".into()),
+    }
+}
+
+/// A vacation reply view: every optional field filled (`full`), or none.
+fn vacation_view(full: bool) -> vac::VacationView {
+    let reply = vac::VacationReplyView {
+        enabled: true,
+        start_date: full.then(|| "2026-12-21".to_owned()),
+        end_date: full.then(|| "2027-01-03".to_owned()),
+        time_zone: full.then(|| "Europe/Berlin".to_owned()),
+        time_zone_known: true,
+        subject: "Away".into(),
+        message: "I am away.".into(),
+        days: 7,
+        addresses: vec!["ada@example.org".into()],
+    };
+    vac::VacationView {
+        account_id: "1".into(),
+        host: "mail.example.org".into(),
+        port: 4190,
+        custom_server: full,
+        status: flt::FiltersStatus::Ready,
+        version: full.then(|| "none".to_owned()),
+        supported: true,
+        dates: full,
+        editable: full,
+        vacation: full.then_some(reply),
+        code: full.then(|| "# wemailit:vacation {}\nif true {\n  keep;\n}".to_owned()),
+        made_elsewhere: full.then(|| flt::MadeElsewhereView {
+            script_name: "sogo".into(),
+            reason: flt::ElsewhereReason::NotWemailit,
+            format_version: Some(3),
+            text: Some("vacation \"x\";".into()),
+            forwards_mail: false,
+        }),
+        found: full.then(|| vac::ForeignVacationView {
+            readable: true,
+            subject: Some("Out".into()),
+            days: Some(5),
+            addresses: vec!["ada@example.org".into()],
+            message: Some("Back soon.".into()),
+            start_date: Some("2026-07-01".into()),
+            end_date: Some("2026-07-14".into()),
+        }),
+        main_address: "ada@example.org".into(),
+        addresses: vec!["ada@example.org".into()],
+        limits: vac::VacationLimitsView::current(),
     }
 }
 
@@ -2331,6 +2391,45 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
         let result = filter_apply_result(false, outcome);
         all.push(("mail_apply_filter", 200, to_value(result), false));
     }
+    for full in [true, false] {
+        all.push(("mail_vacation", 200, to_value(vacation_view(full)), full));
+        let result = vac::VacationSaveResult {
+            vacation: Some(vacation_view(full)),
+            warnings: full,
+            missing_extensions: if full {
+                vec!["date".into()]
+            } else {
+                Vec::new()
+            },
+            over_quota: full,
+            script_name: full.then(|| "wemailit".to_owned()),
+            ..vac::VacationSaveResult::outcome(vac::VacationSaveOutcomeView::Saved)
+        };
+        all.push(("mail_save_vacation", 200, to_value(result), full));
+    }
+    for outcome in [
+        vac::VacationSaveOutcomeView::Saved,
+        vac::VacationSaveOutcomeView::ChangedElsewhere,
+        vac::VacationSaveOutcomeView::ReadOnly,
+        vac::VacationSaveOutcomeView::MissingExtensions,
+        vac::VacationSaveOutcomeView::NotAccepted,
+        vac::VacationSaveOutcomeView::NoSpace,
+        vac::VacationSaveOutcomeView::NameTaken,
+        vac::VacationSaveOutcomeView::Unavailable,
+        vac::VacationSaveOutcomeView::SignInRefused,
+    ] {
+        let result = vac::VacationSaveResult::outcome(outcome);
+        all.push(("mail_save_vacation", 200, to_value(result), false));
+    }
+    for status in [
+        flt::FiltersStatus::Ready,
+        flt::FiltersStatus::Unavailable,
+        flt::FiltersStatus::SignInRefused,
+    ] {
+        let mut view = vacation_view(false);
+        view.status = status;
+        all.push(("mail_vacation", 200, to_value(view), false));
+    }
     all.push((
         "mail_sync_account",
         200,
@@ -2488,6 +2587,26 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                 request: flt::FilterApplyRequest {
                     mode: flt::FilterApplyMode::Apply,
                     rule: filter_rule(),
+                },
+            }),
+        ),
+        ("mail_vacation", to_value(AccountArgs { account_id: 1 })),
+        (
+            "mail_save_vacation",
+            to_value(vac::SaveVacationArgs {
+                account_id: 1,
+                request: vac::VacationSaveRequest {
+                    version: "none".into(),
+                    time_zone: Some("Europe/Berlin".into()),
+                    vacation: vac::VacationInputView {
+                        enabled: true,
+                        start_date: Some("2026-12-21".into()),
+                        end_date: Some("2027-01-03".into()),
+                        subject: "Away".into(),
+                        message: "I am away.".into(),
+                        days: 7,
+                        addresses: vec!["ada@example.org".into()],
+                    },
                 },
             }),
         ),
@@ -2782,6 +2901,8 @@ fn errors() -> Vec<CommandError> {
         all.push(flt::filters_error(&err, false));
         all.push(flt::filters_error(&err, true));
         all.push(flt::apply_error(&err));
+        all.push(vac::vacation_error(&err, false));
+        all.push(vac::vacation_error(&err, true));
         all.push(cw::write_error(&err));
         all.push(cwr::write_error(&err));
     }
@@ -2816,6 +2937,42 @@ fn errors() -> Vec<CommandError> {
     let problems = wemailit_core::sieve::validate_rules(&[bad]).unwrap_err();
     all.push(flt::invalid_rules(&problems));
     all.push(flt::invalid_rule(&problems));
+
+    // Vacation problems, as `mail_save_vacation` reports them.
+    let issues = wemailit_core::sieve::prepare_vacation(
+        &wemailit_core::sieve::VacationInput {
+            enabled: true,
+            first_day: Some("2026-12-21".into()),
+            last_day: None,
+            subject: String::new(),
+            message: String::new(),
+            days: 0,
+            addresses: vec!["x@example.org".into()],
+        },
+        None,
+        "ada@example.org",
+        &[],
+    )
+    .unwrap_err();
+    all.push(vac::invalid_vacation(&issues));
+    for field in ["vacation.version", wemailit_core::sieve::SCRIPT_FIELD] {
+        all.push(vac::vacation_error(
+            &MailError {
+                retry_after: None,
+                code: if field == "vacation.version" {
+                    C::InvalidInput
+                } else {
+                    C::TooLarge
+                },
+                message: "x".into(),
+                field: Some(field),
+                rejected: Vec::new(),
+                auth: None,
+                forward: Vec::new(),
+            },
+            true,
+        ));
+    }
     all
 }
 
@@ -2920,12 +3077,17 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_search" => serde_json::from_value::<SearchArgs>(args.clone()).map(drop),
         "mail_set_flags" => serde_json::from_value::<FlagsArgs>(args.clone()).map(drop),
         "mail_move" => serde_json::from_value::<MoveArgs>(args.clone()).map(drop),
-        "mail_filters" => serde_json::from_value::<AccountArgs>(args.clone()).map(drop),
+        "mail_filters" | "mail_vacation" => {
+            serde_json::from_value::<AccountArgs>(args.clone()).map(drop)
+        }
         "mail_save_filters" => {
             serde_json::from_value::<flt::SaveFiltersArgs>(args.clone()).map(drop)
         }
         "mail_apply_filter" => {
             serde_json::from_value::<flt::ApplyFilterArgs>(args.clone()).map(drop)
+        }
+        "mail_save_vacation" => {
+            serde_json::from_value::<vac::SaveVacationArgs>(args.clone()).map(drop)
         }
         "mail_contacts_query" => serde_json::from_value::<ct::QueryArgs>(args.clone()).map(drop),
         "mail_contacts_complete" => {
@@ -2993,6 +3155,12 @@ fn the_smallest_arguments_match_too() {
         (
             "mail_apply_filter",
             json!({ "accountId": 1, "request": { "mode": "count", "rule": to_value(filter_rule()) } }),
+        ),
+        ("mail_vacation", json!({ "accountId": 1 })),
+        (
+            "mail_save_vacation",
+            json!({ "accountId": 1, "request": { "version": "none", "vacation": {
+                "enabled": false, "subject": "", "message": "", "days": 7, "addresses": [] } } }),
         ),
         ("mail_contacts_query", json!({ "request": {} })),
         ("mail_contacts_complete", json!({ "request": { "q": "m" } })),

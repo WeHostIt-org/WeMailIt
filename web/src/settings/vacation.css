@@ -1,0 +1,418 @@
+/*
+ * Settings → Vacation Reply and its bar in the mail window
+ * (design/mockups/vacation-reply.html). The frame, cards, callouts, switches and tags are
+ * the shared ones (forms.css, filters.css); values come from styles/tokens.css only.
+ */
+
+/* ---------- The page ---------- */
+.vac-page .tag-warn {
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+}
+
+.vac-errsum:focus {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--focus-offset);
+}
+
+.vac-errsum ul {
+  margin: var(--space-2) var(--space-0) var(--space-0);
+  padding-left: var(--space-7);
+}
+
+.vac-body {
+  gap: var(--space-7);
+}
+
+.vac-switch-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+}
+
+.vac-switch-label {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  cursor: pointer;
+}
+
+.vac-when p {
+  margin: var(--space-0);
+}
+
+.vac-sec {
+  display: grid;
+  gap: var(--space-5);
+  padding-top: var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.vac-sec h3 {
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+}
+
+.vac-date-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, var(--field-max)));
+  gap: var(--space-5) var(--space-7);
+}
+
+.vac-wide {
+  grid-column: 1 / -1;
+  margin: var(--space-0);
+}
+
+.vac-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-5);
+}
+
+.vac-label-row label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.vac-counter {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.vac-counter.over {
+  color: var(--color-danger);
+  font-weight: var(--font-weight-semibold);
+}
+
+.vac-textarea {
+  height: auto;
+  min-height: calc(var(--control-h) * 4);
+  padding: var(--space-4) var(--space-5);
+  line-height: var(--line-height-body);
+  resize: vertical;
+  font-family: inherit;
+}
+
+.vac-textarea[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.vac-days-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  font-size: var(--font-size-sm);
+}
+
+.vac-days-row label {
+  font-weight: var(--font-weight-semibold);
+}
+
+.vac-days {
+  width: var(--field-sm);
+}
+
+.vac-addrs {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  border: none;
+  display: grid;
+  gap: var(--space-4);
+}
+
+.vac-addrs legend {
+  margin-bottom: var(--space-3);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.vac-addrs .check + .check {
+  margin-top: var(--space-0);
+}
+
+.vac-kind {
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-regular);
+}
+
+.vac-never {
+  margin: var(--space-2) var(--space-0) var(--space-0);
+  padding-left: var(--space-7);
+}
+
+.vac-more {
+  margin-top: var(--space-3);
+}
+
+.vac-more summary {
+  cursor: pointer;
+  font-weight: var(--font-weight-medium);
+}
+
+.vac-more table {
+  margin-top: var(--space-3);
+  border-collapse: collapse;
+  width: 100%;
+}
+
+.vac-more th,
+.vac-more td {
+  padding: var(--space-3) var(--space-4);
+  border-top: var(--border-width) solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.vac-more th {
+  font-weight: var(--font-weight-semibold);
+}
+
+.vac-preview {
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  font-size: var(--font-size-sm);
+}
+
+.vac-preview dl,
+.vac-ro {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-6);
+  margin: var(--space-0);
+}
+
+.vac-preview dl {
+  padding: var(--space-5) var(--space-6);
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.vac-preview dt,
+.vac-ro dt {
+  color: var(--color-text-muted);
+}
+
+.vac-preview dd,
+.vac-ro dd {
+  margin: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+.vac-preview-body,
+.vac-ro-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: var(--line-height-body);
+}
+
+.vac-preview-body {
+  padding: var(--space-5) var(--space-6);
+  max-height: calc(var(--control-h) * 8);
+  overflow-y: auto;
+}
+
+.vac-code-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.vac-code {
+  margin: var(--space-3) var(--space-0) var(--space-0);
+  padding: var(--space-5) var(--space-6);
+  max-height: calc(var(--control-h) * 10);
+  overflow: auto;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.vac-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  padding-top: var(--space-6);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.vac-pending .icon {
+  color: var(--color-text-muted);
+}
+
+/* "On" / "Ended" in the Settings navigation */
+.nav-tag {
+  margin-left: auto;
+}
+
+/* ---------- The status bar line ---------- */
+.statusbar .item.vac {
+  gap: var(--space-2);
+  color: var(--color-accent-text);
+}
+
+/* ---------- The bar across the list and the reading pane ---------- */
+.vac-bars {
+  display: grid;
+}
+
+/* Wide windows: its own row above the list, the reading pane and the side panel; the
+   folder pane keeps its full height. */
+.workspace:has(> .vac-bars) {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.workspace:has(> .vac-bars) > * {
+  grid-row: 2;
+}
+
+.workspace:has(> .vac-bars) > .folders {
+  grid-row: 1 / -1;
+}
+
+.workspace > .vac-bars {
+  grid-row: 1;
+  grid-column: 2 / -1;
+}
+
+/* Two panes (the folders are in the drawer). */
+.app[data-layout="two"] .workspace > .vac-bars {
+  grid-column: 1 / -1;
+}
+
+.vac-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-6);
+  padding: var(--space-4) var(--space-6);
+  border-bottom: var(--border-width) solid var(--color-border);
+  background: var(--color-accent-soft);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.vac-bar > .icon {
+  color: var(--color-accent-text);
+}
+
+.vac-bar-text {
+  flex: 1;
+  margin: var(--space-0);
+  min-width: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+.vac-bar-text strong {
+  font-weight: var(--font-weight-semibold);
+}
+
+.vac-bar-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.vac-bar-acts .btn .icon {
+  margin-right: var(--space-2);
+}
+
+/* The phone: the bold line, the text below it, then the touch buttons. */
+.vac-bar--phone {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-5);
+  padding: var(--space-5) var(--gutter-touch);
+  font-size: var(--font-size-touch-xs);
+}
+
+.vac-bar--phone > .icon {
+  align-self: start;
+  margin-top: var(--space-1);
+}
+
+.vac-bar--phone strong {
+  font-size: var(--font-size-touch-sm);
+}
+
+.vac-bar--phone .vac-bar-acts {
+  grid-column: 2;
+  margin-top: var(--space-2);
+}
+
+.vac-bar--phone .btn {
+  min-height: var(--touch-min);
+  font-size: var(--font-size-touch-md);
+}
+
+.vac-bar-link {
+  color: var(--color-accent-text);
+}
+
+/* ---------- The Undo note ---------- */
+.vac-note-slot {
+  position: fixed;
+  z-index: var(--z-toast);
+  left: var(--space-0);
+  right: var(--space-0);
+  bottom: var(--space-8);
+  pointer-events: none;
+}
+
+.toast.vac-note {
+  position: static;
+  pointer-events: auto;
+  align-items: center;
+}
+
+.vac-note-text {
+  margin: var(--space-0);
+}
+
+.toast.vac-note .vac-note-text {
+  flex: 1;
+}
+
+.vac-note-acts {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* ---------- Narrow windows and phones ---------- */
+@media (max-width: 719.98px) {
+  .vac-date-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .vac-foot .flt-spacer,
+  .vac-foot > .help {
+    display: none;
+  }
+
+  .vac-foot .btn-primary {
+    flex: 1;
+  }
+}
+
+/* Composing in a narrow window hides the folder pane. */
+@media (max-width: 1100px) {
+  .workspace[data-composing="true"] > .vac-bars {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (pointer: coarse) {
+  .vac-page .input,
+  .vac-page .select,
+  .vac-textarea {
+    font-size: var(--font-size-touch-input);
+  }
+}

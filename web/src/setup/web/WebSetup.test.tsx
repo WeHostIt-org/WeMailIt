@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../../App.tsx";
@@ -257,12 +257,155 @@ describe("web setup: sign-in methods", () => {
 });
 
 describe("web setup: mail server detection", () => {
-  it("is honest when detection is not available yet", async () => {
+  const status = () => {
+    const live = document.querySelector(".detect-status");
+    if (!(live instanceof HTMLElement)) throw new Error("no detection status");
+    return within(live);
+  };
+
+  it("shows every Mailcow service found at the normalised host, keeping the field as typed", async () => {
+    const fake = renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "https://Mail.Example.Test/");
+    click("Detect Settings");
+    expect(await screen.findByText("Mailcow Detected At mail.example.test")).toBeInTheDocument();
+    const table = within(screen.getByRole("table"));
+    expect(table.getByText("mail.example.test:993")).toBeInTheDocument();
+    expect(table.getByText("mail.example.test:587")).toBeInTheDocument();
+    expect(table.getByText("mail.example.test:4190")).toBeInTheDocument();
+    expect(table.getByText("https://mail.example.test/SOGo/dav/")).toBeInTheDocument();
+    expect(table.getAllByText("STARTTLS")).toHaveLength(2);
+    // What was typed stays; the answer names the host as the server reads it.
+    expect(screen.getByLabelText("Mailcow Host Name")).toHaveValue("https://Mail.Example.Test/");
+    expect(fake.sent("/setup/mail-server/detect")).toEqual([
+      { host: "Mail.Example.Test", privateNetwork: false },
+    ]);
+    // The Review step says what was found.
+    click("Continue");
+    await heading("Choose How People Sign In");
+    fillProvider();
+    click("Continue");
+    await heading("Review And Finish");
+    const mail = screen.getByRole("region", { name: "3 Mail Server" });
+    expect(
+      within(mail).getByText("Detected: IMAP, SMTP, Sieve, CalDAV And CardDAV"),
+    ).toBeInTheDocument();
+  });
+
+  it("lists what was found and says plainly what was not", async () => {
     renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "partial.example.test");
+    click("Detect Settings");
+    expect(await screen.findByText("Mailcow Found At partial.example.test")).toBeInTheDocument();
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(3);
+    expect(status().getByText("Not Found.")).toBeInTheDocument();
+    expect(status().getByText(/Sieve: no answer on port 4190\./)).toBeInTheDocument();
+    expect(
+      status().getByText(/CalDAV And CardDAV: no contacts and calendars service/),
+    ).toBeInTheDocument();
+  });
+
+  it("says when nothing was found, and the host can still be saved", async () => {
+    const fake = renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "nothing.example.test");
+    click("Detect Settings");
+    expect(
+      await screen.findByText("No Mailcow Services Found At nothing.example.test."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    click("Continue");
+    await heading("Choose How People Sign In");
+    fillProvider();
+    click("Continue");
+    await heading("Review And Finish");
+    const mail = screen.getByRole("region", { name: "3 Mail Server" });
+    expect(within(mail).getByText("Nothing detected, saved as entered")).toBeInTheDocument();
+    click("Finish Setup");
+    await heading("Setup Is Complete");
+    expect(fake.sent("/setup/complete")[0]).toMatchObject({
+      mailServer: { kind: "mailcow", host: "nothing.example.test" },
+    });
+  });
+
+  it("reports certificate problems and unknown names", async () => {
+    renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "badcert.example.test");
+    click("Detect Settings");
+    expect(
+      await screen.findByText(/IMAP: its certificate could not be verified\./),
+    ).toBeInTheDocument();
+    type("Mailcow Host Name", "unknown.example.test");
+    expect(screen.queryByText(/certificate could not be verified/)).not.toBeInTheDocument();
+    click("Detect Settings");
+    expect(await screen.findByText("Host Not Found.")).toBeInTheDocument();
+  });
+
+  it("refuses local and reserved addresses without contacting them", async () => {
+    renderSetup();
+    await toMail();
+    for (const host of ["127.0.0.1", "169.254.169.254"]) {
+      type("Mailcow Host Name", host);
+      click("Detect Settings");
+      expect(
+        await screen.findByText("WeMailIt Does Not Connect To This Address."),
+      ).toBeInTheDocument();
+    }
+  });
+
+  it("asks for the private-network box for a private address, then detects with it", async () => {
+    const fake = renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "10.0.0.5");
+    click("Detect Settings");
+    expect(await screen.findByText("10.0.0.5 Is On A Private Network.")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "This Mail Server Is On A Private Network" }),
+    );
+    // The answer was for the other setting.
+    await waitFor(() => {
+      expect(screen.queryByText("10.0.0.5 Is On A Private Network.")).not.toBeInTheDocument();
+    });
+    click("Detect Settings");
+    expect(await screen.findByText("Mailcow Detected At 10.0.0.5")).toBeInTheDocument();
+    expect(fake.sent("/setup/mail-server/detect")).toEqual([
+      { host: "10.0.0.5", privateNetwork: false },
+      { host: "10.0.0.5", privateNetwork: true },
+    ]);
+  });
+
+  it("shows the lookup while it runs and locks the button", async () => {
+    const fake = renderSetup();
+    let finish: (r: Awaited<ReturnType<typeof fake.setup.detectMailServer>>) => void = () => {
+      throw new Error("not started");
+    };
+    vi.spyOn(fake.setup, "detectMailServer").mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
     await toMail();
     type("Mailcow Host Name", "mail.example.test");
     click("Detect Settings");
-    expect(await screen.findByText("Detection Is Not Available Yet.")).toBeInTheDocument();
+    expect(await screen.findByText("Looking up mail.example.test…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Detect Settings" })).toBeDisabled();
+    finish({ kind: "invalid", message: "Enter a host name." });
+    expect(await screen.findByText("Check The Host Name.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Detect Settings" })).toBeEnabled();
+    });
+  });
+
+  it("says when another detection is running or too many were run", async () => {
+    renderSetup({ detectBusy: true });
+    await toMail();
+    type("Mailcow Host Name", "mail.example.test");
+    click("Detect Settings");
+    expect(await screen.findByText("Try Again Shortly.")).toBeInTheDocument();
+    expect(status().getByText(/already running/)).toBeInTheDocument();
+    expect(status().getByText(/5 seconds/)).toBeInTheDocument();
   });
 
   it("shows the server's message for a host it refuses", async () => {
@@ -271,7 +414,232 @@ describe("web setup: mail server detection", () => {
     type("Mailcow Host Name", "https://not a host/");
     click("Detect Settings");
     expect(await screen.findByText("Check The Host Name.")).toBeInTheDocument();
-    expect(fake.sent("/setup/mail-server/detect")).toEqual([{ host: "not a host" }]);
+    expect(fake.sent("/setup/mail-server/detect")).toEqual([
+      { host: "not a host", privateNetwork: false },
+    ]);
+  });
+
+  it("says how long to wait in minutes when the wait is long", async () => {
+    const fake = renderSetup();
+    vi.spyOn(fake.setup, "detectMailServer").mockResolvedValue({
+      kind: "throttled",
+      retryAfterSeconds: 900,
+      message: "Too many attempts. Wait and try again.",
+    });
+    await toMail();
+    type("Mailcow Host Name", "mail.example.test");
+    click("Detect Settings");
+    expect(await screen.findByText("Try Again Later.")).toBeInTheDocument();
+    expect(status().getByText(/try again in 15 minutes\./)).toBeInTheDocument();
+  });
+
+  it("names the new outcomes and findings in plain words", async () => {
+    renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "many.example.test");
+    click("Detect Settings");
+    expect(await screen.findByText("Too Many Addresses.")).toBeInTheDocument();
+    type("Mailcow Host Name", "policy.example.test");
+    click("Detect Settings");
+    expect(
+      await screen.findByText("Not Allowed By This Server's Connection Rules."),
+    ).toBeInTheDocument();
+    type("Mailcow Host Name", "plaintext.example.test");
+    click("Detect Settings");
+    expect(
+      await screen.findByText(/IMAP: port 993 answered without encryption\./),
+    ).toBeInTheDocument();
+    expect(
+      status().getByText(/SMTP: the encrypted connection could not be set up\./),
+    ).toBeInTheDocument();
+    expect(status().getByText(/Sieve: this WeMailIt server could not load/)).toBeInTheDocument();
+  });
+
+  it("writes an IPv6 address in brackets", async () => {
+    renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "2001:4860:0:0::0:8888");
+    click("Detect Settings");
+    expect(await screen.findByText("Mailcow Detected At 2001:4860::8888")).toBeInTheDocument();
+    const table = within(screen.getByRole("table"));
+    expect(table.getByText("[2001:4860::8888]:993")).toBeInTheDocument();
+    expect(table.getByText("https://[2001:4860::8888]/SOGo/dav/")).toBeInTheDocument();
+  });
+
+  it("says when the WeMailIt server cannot be reached", async () => {
+    const fake = renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "mail.example.test");
+    fake.nextDetectTrouble = "network";
+    click("Detect Settings");
+    expect(await screen.findByText(/Cannot reach the WeMailIt server\./)).toBeInTheDocument();
+  });
+
+  it("says when the WeMailIt server answers with an unexpected status", async () => {
+    const fake = renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "mail.example.test");
+    fake.nextDetectTrouble = 500;
+    click("Detect Settings");
+    expect(
+      await screen.findByText(/answered with an unexpected error \(HTTP 500\)/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Cannot reach/)).not.toBeInTheDocument();
+  });
+
+  it("sends the administrator back to Welcome when the setup session ended, keeping entries", async () => {
+    const fake = renderSetup();
+    vi.spyOn(fake.setup, "detectMailServer").mockResolvedValue({ kind: "sessionExpired" });
+    await toMail();
+    type("Mailcow Host Name", "mail.example.test");
+    click("Detect Settings");
+    expect(await screen.findByText("The Setup Session Has Ended.")).toBeInTheDocument();
+    expect(status().getByText(/Go back to Welcome and enter the Setup Code again/)).toBeVisible();
+    expect(screen.queryByText(/Reload/)).not.toBeInTheDocument();
+    // The code is asked again; the host name stays as entered.
+    click("Back");
+    await heading("Create The Administrator");
+    click("Back");
+    await heading("Set Up This WeMailIt Server");
+    expect(screen.queryByText("The server accepted this Setup Code.")).not.toBeInTheDocument();
+    click("Continue");
+    await heading("Create The Administrator");
+    click("Continue");
+    await heading("Connect Your Mail Server");
+    expect(screen.getByLabelText("Mailcow Host Name")).toHaveValue("mail.example.test");
+  });
+
+  it("says when setup was finished by someone else", async () => {
+    const fake = renderSetup();
+    vi.spyOn(fake.setup, "detectMailServer").mockResolvedValue({ kind: "alreadyComplete" });
+    await toMail();
+    type("Mailcow Host Name", "mail.example.test");
+    click("Detect Settings");
+    expect(await screen.findByText("Setup Is Already Complete.")).toBeInTheDocument();
+  });
+
+  it("stops a running detection when the host changes and never shows its answer", async () => {
+    const fake = renderSetup();
+    let release = () => {};
+    fake.detectHold = new Promise((resolve) => {
+      release = resolve;
+    });
+    await toMail();
+    type("Mailcow Host Name", "badcert.example.test");
+    click("Detect Settings");
+    expect(await screen.findByText("Looking up badcert.example.test…")).toBeInTheDocument();
+    type("Mailcow Host Name", "mail.example.test");
+    await waitFor(() => {
+      expect(fake.detectAborts).toBe(1);
+    });
+    expect(screen.queryByText(/Looking up/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Detect Settings" })).toBeEnabled();
+    fake.detectHold = null;
+    release();
+    click("Detect Settings");
+    expect(await screen.findByText("Mailcow Detected At mail.example.test")).toBeInTheDocument();
+    expect(screen.queryByText(/certificate could not be verified/)).not.toBeInTheDocument();
+  });
+
+  it("stops a running detection when the Private Network box changes", async () => {
+    const fake = renderSetup();
+    let release = () => {};
+    fake.detectHold = new Promise((resolve) => {
+      release = resolve;
+    });
+    await toMail();
+    type("Mailcow Host Name", "10.0.0.5");
+    click("Detect Settings");
+    expect(await screen.findByText("Looking up 10.0.0.5…")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "This Mail Server Is On A Private Network" }),
+    );
+    await waitFor(() => {
+      expect(fake.detectAborts).toBe(1);
+    });
+    release();
+    fake.detectHold = null;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByText("10.0.0.5 Is On A Private Network.")).not.toBeInTheDocument();
+    click("Detect Settings");
+    expect(await screen.findByText("Mailcow Detected At 10.0.0.5")).toBeInTheDocument();
+  });
+
+  it("never shows a late answer for a host that was changed", async () => {
+    const fake = renderSetup();
+    let finish: (r: Awaited<ReturnType<typeof fake.setup.detectMailServer>>) => void = () => {
+      throw new Error("not started");
+    };
+    // A client that ignores the abort: the answer still arrives, and is dropped.
+    vi.spyOn(fake.setup, "detectMailServer").mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await toMail();
+    type("Mailcow Host Name", "old.example.test");
+    click("Detect Settings");
+    expect(await screen.findByText("Looking up old.example.test…")).toBeInTheDocument();
+    type("Mailcow Host Name", "new.example.test");
+    finish({
+      kind: "done",
+      detection: {
+        host: "old.example.test",
+        outcome: "name_not_found",
+        imap: { port: 993, security: "tls", result: "not_checked" },
+        smtp: { port: 587, security: "starttls", result: "not_checked" },
+        sieve: { port: 4190, security: "starttls", result: "not_checked" },
+        dav: { port: 443, security: "https", result: "not_checked" },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByText("Host Not Found.")).not.toBeInTheDocument();
+    expect(status().queryByText(/old\.example\.test/)).not.toBeInTheDocument();
+  });
+
+  it("shows Not Detected on Review for a refused or unknown host", async () => {
+    renderSetup();
+    await toMail();
+    type("Mailcow Host Name", "unknown.example.test");
+    click("Detect Settings");
+    expect(await screen.findByText("Host Not Found.")).toBeInTheDocument();
+    click("Continue");
+    await heading("Choose How People Sign In");
+    fillProvider();
+    click("Continue");
+    await heading("Review And Finish");
+    const mail = screen.getByRole("region", { name: "3 Mail Server" });
+    expect(within(mail).getByText("unknown.example.test")).toBeInTheDocument();
+    expect(within(mail).getByText("Not detected, saved as entered")).toBeInTheDocument();
+    expect(within(mail).queryByText(/^Detected:/)).not.toBeInTheDocument();
+    // A refused address reads the same.
+    click("Edit Mail Server");
+    await heading("Connect Your Mail Server");
+    type("Mailcow Host Name", "127.0.0.1");
+    click("Detect Settings");
+    expect(
+      await screen.findByText("WeMailIt Does Not Connect To This Address."),
+    ).toBeInTheDocument();
+    fireEvent.click(stepButton(/Review/));
+    await heading("Review And Finish");
+    expect(
+      within(screen.getByRole("region", { name: "3 Mail Server" })).getByText(
+        "Not detected, saved as entered",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("asks for a host name first and focuses the field", async () => {
+    const fake = renderSetup();
+    await toMail();
+    click("Detect Settings");
+    expect(
+      await screen.findByText("Enter the host name of your Mailcow server first."),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByLabelText("Mailcow Host Name")).toHaveFocus();
+    });
+    expect(fake.sent("/setup/mail-server/detect")).toEqual([]);
   });
 });
 

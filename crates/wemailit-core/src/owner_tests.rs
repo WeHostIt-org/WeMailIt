@@ -280,6 +280,26 @@ async fn attempt(
             )
             .await
             .map(drop)],
+        Operation::ReadVacation => vec![handle.vacation(ids.account).await.map(drop)],
+        Operation::SaveVacation => vec![handle
+            .save_vacation(
+                ids.account,
+                crate::vacation::VacationSave {
+                    version: "none".into(),
+                    time_zone: None,
+                    vacation: crate::sieve::VacationInput {
+                        enabled: true,
+                        first_day: None,
+                        last_day: None,
+                        subject: "Away".into(),
+                        message: "Away.".into(),
+                        days: 7,
+                        addresses: Vec::new(),
+                    },
+                },
+            )
+            .await
+            .map(drop)],
         // Another owner's account: not found before any folder is looked at.
         Operation::ApplyFilterRule => {
             let rule = crate::sieve::Rule {

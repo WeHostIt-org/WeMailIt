@@ -36,6 +36,11 @@ import {
   type ChangePasswordResult,
   type CheckResult,
   type CodeProblem,
+  type DetectedService,
+  type DetectFinding,
+  type DetectOutcome,
+  type DetectResult,
+  type MailDetection,
   type ConfirmResult,
   type PendingCodeResult,
   type PendingResult,
@@ -122,6 +127,12 @@ import {
   type FiltersSaveRequestWire,
   type FiltersSaveResultWire,
   type FiltersWire,
+  type ForeignVacationWire,
+  type MadeElsewhereWire,
+  type VacationReplyWire,
+  type VacationSaveRequestWire,
+  type VacationSaveResultWire,
+  type VacationWire,
   type FlagsRequestWire,
   type LoginKind,
   type LoginResult,
@@ -362,8 +373,10 @@ class Transport {
         credentials: "same-origin",
         cache: "no-store",
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch {
+      if (options?.signal?.aborted === true) throw new ApiError("Aborted", 0, "aborted");
       throw new ApiError("Cannot reach the server", 0);
     }
     let parsed: unknown = null;
@@ -523,6 +536,46 @@ export function parseSignInMethods(body: unknown): SignInMethods {
 
 // ---------------------------------------------------------------- clients
 
+const DETECT_OUTCOMES: readonly DetectOutcome[] = [
+  "checked",
+  "name_not_found",
+  "private_network_needed",
+  "address_not_allowed",
+  "too_many_addresses",
+  "not_allowed_by_policy",
+];
+const DETECT_FINDINGS: readonly DetectFinding[] = [
+  "found",
+  "not_reachable",
+  "not_offered",
+  "certificate_problem",
+  "not_encrypted",
+  "tls_failed",
+  "trust_store_unavailable",
+  "not_checked",
+];
+const DETECT_SECURITY: readonly DetectedService["security"][] = ["tls", "starttls", "https"];
+
+function parseDetectedService(value: unknown): DetectedService | null {
+  if (!isObject(value) || typeof value.port !== "number") return null;
+  const security = DETECT_SECURITY.find((s) => s === value.security);
+  const result = DETECT_FINDINGS.find((f) => f === value.result);
+  return security && result ? { port: value.port, security, result } : null;
+}
+
+/** `DetectMailServerResponse`; null when it is not one. */
+function parseDetection(body: unknown): MailDetection | null {
+  if (!isObject(body)) return null;
+  const host = str(body.host);
+  const outcome = DETECT_OUTCOMES.find((o) => o === body.outcome);
+  const imap = parseDetectedService(body.imap);
+  const smtp = parseDetectedService(body.smtp);
+  const sieve = parseDetectedService(body.sieve);
+  const dav = parseDetectedService(body.dav);
+  if (!host || !outcome || !imap || !smtp || !sieve || !dav) return null;
+  return { host, outcome, imap, smtp, sieve, dav };
+}
+
 /** 501 → not available yet; 422 → the server's message for the field. */
 function checkResult(reply: Reply, what: string): CheckResult {
   if (reply.status === 501) return { kind: "notAvailable", message: errorMessage(reply.body) };
@@ -572,10 +625,43 @@ class HttpSetupClient implements SetupClient {
     throw unexpected(reply, "Checking the Setup Code");
   }
 
-  /** POST /setup/mail-server/detect { host } → 501 `not_available_yet` or 422 (`host`). */
-  async detectMailServer(host: string): Promise<CheckResult> {
-    const reply = await this.http.request("POST", "/setup/mail-server/detect", "setup", { host });
-    return checkResult(reply, "Detecting the mail server");
+  /**
+   * POST /setup/mail-server/detect { host, privateNetwork } → 200 `DetectMailServerResponse`;
+   * 422 (`host`); 429 `rate_limited` (busy or too many); 401 / 403 (enter the code again);
+   * 409 `setup_completed`. `signal` aborts the request; the server then stops the detection.
+   */
+  async detectMailServer(
+    host: string,
+    privateNetwork: boolean,
+    signal?: AbortSignal,
+  ): Promise<DetectResult> {
+    const reply = await this.http.request(
+      "POST",
+      "/setup/mail-server/detect",
+      "setup",
+      { host, privateNetwork },
+      signal ? { signal } : undefined,
+    );
+    if (reply.status === 200) {
+      const detection = parseDetection(reply.body);
+      if (detection) return { kind: "done", detection };
+    }
+    if (reply.status === 400 || reply.status === 422) {
+      const field = errorFields(reply.body)[0];
+      return { kind: "invalid", message: field?.message ?? errorMessage(reply.body) };
+    }
+    if (reply.status === 429)
+      return {
+        kind: "throttled",
+        retryAfterSeconds: retryAfter(reply),
+        message: errorMessage(reply.body),
+      };
+    if (reply.status === 401 || reply.status === 403) {
+      this.http.forget("setup");
+      return { kind: "sessionExpired" };
+    }
+    if (reply.status === 409) return { kind: "alreadyComplete" };
+    throw unexpected(reply, "Detecting the mail server");
   }
 
   /** POST /setup/sso/test { type, issuer? } → 501 `not_available_yet` or 422 (`issuer`). */
@@ -1661,6 +1747,8 @@ export interface MailExchange {
   filters(accountId: string): Promise<Reply>;
   saveFilters(accountId: string, request: FiltersSaveRequestWire): Promise<Reply>;
   applyFilter(accountId: string, request: FilterApplyRequestWire): Promise<Reply>;
+  vacation(accountId: string): Promise<Reply>;
+  saveVacation(accountId: string, request: VacationSaveRequestWire): Promise<Reply>;
   addressBooks(options?: ReadOptions): Promise<Reply>;
   syncContacts(accountId: string): Promise<Reply>;
   contactsSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply>;
@@ -1889,6 +1977,23 @@ class HttpMailExchange implements MailExchange {
     return this.http.request(
       "POST",
       `/mail/accounts/${encodeURIComponent(accountId)}/filters/apply`,
+      "session",
+      request,
+    );
+  }
+
+  vacation(accountId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/vacation`,
+      "none",
+    );
+  }
+
+  saveVacation(accountId: string, request: VacationSaveRequestWire): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/accounts/${encodeURIComponent(accountId)}/vacation`,
       "session",
       request,
     );
@@ -2695,6 +2800,78 @@ export class ReplyMailClient implements MailClient {
         errorCode(reply.body),
       );
     throw filtersFailure(reply, "Applying the rule", this.texts, true);
+  }
+
+  /**
+   * GET /mail/accounts/{id}/vacation → 200 `VacationView` (also for a server without a
+   * filter service, or one that refuses the sign-in: see `status`).
+   */
+  async vacation(accountId: string): Promise<VacationWire> {
+    const reply = await this.exchange.vacation(accountId);
+    if (reply.status === 200) return vacationOf(reply.body);
+    throw vacationFailure(reply, "Loading the vacation reply", this.texts, false);
+  }
+
+  /**
+   * PUT /mail/accounts/{id}/vacation `VacationSaveRequest` → 200 `VacationSaveResult`
+   * (every refusal by the mail server is an `outcome`); 422 `validation_failed` is a
+   * `FieldsError` with the fields' paths.
+   */
+  async saveVacation(
+    accountId: string,
+    request: VacationSaveRequestWire,
+  ): Promise<VacationSaveResultWire> {
+    const reply = await this.exchange.saveVacation(accountId, {
+      version: request.version,
+      timeZone: request.timeZone,
+      vacation: {
+        enabled: request.vacation.enabled,
+        startDate: request.vacation.startDate,
+        endDate: request.vacation.endDate,
+        subject: request.vacation.subject,
+        message: request.vacation.message,
+        days: request.vacation.days,
+        addresses: request.vacation.addresses,
+      },
+    });
+    if (reply.status === 200) {
+      const body = reply.body;
+      if (
+        !isObject(body) ||
+        typeof body.outcome !== "string" ||
+        !FILTER_OUTCOMES.includes(body.outcome as VacationSaveResultWire["outcome"]) ||
+        typeof body.warnings !== "boolean" ||
+        typeof body.overQuota !== "boolean" ||
+        !Array.isArray(body.missingExtensions)
+      )
+        throw new ApiError("Unexpected answer from the server", 200);
+      const vacation =
+        body.vacation === null || body.vacation === undefined ? null : vacationOf(body.vacation);
+      if (body.outcome === "saved" && vacation === null)
+        throw new ApiError("Unexpected answer from the server", 200);
+      return {
+        outcome: body.outcome as VacationSaveResultWire["outcome"],
+        vacation,
+        warnings: body.warnings,
+        missingExtensions: body.missingExtensions.filter((e): e is string => typeof e === "string"),
+        overQuota: body.overQuota,
+        scriptName: str(body.scriptName) ?? null,
+      };
+    }
+    if (reply.status === 422 && errorCode(reply.body) === "validation_failed")
+      throw new FieldsError(
+        "Some fields need attention. Nothing was saved.",
+        422,
+        "validation_failed",
+        errorFields(reply.body),
+      );
+    if (reply.status === 400)
+      throw new ApiError(
+        "The server could not read this vacation reply. Nothing was saved.",
+        400,
+        errorCode(reply.body),
+      );
+    throw vacationFailure(reply, "Saving the vacation reply", this.texts, true);
   }
 
   /** GET /mail/address-books → 200 `AddressBooksView`. */
@@ -4302,6 +4479,96 @@ function filtersOf(body: unknown): FiltersWire {
     port: typeof body.port === "number" ? body.port : 4190,
     customServer: body.customServer === true,
     code: rules.map((_, i) => (typeof code[i] === "string" ? code[i] : "")),
+  };
+}
+
+/** `403 forbidden` on the vacation reply: a recovery or single sign-on session. */
+export const VACATION_FORBIDDEN =
+  "This sign-in cannot open your mail, so it cannot read or change your vacation reply either.";
+
+/** A failed vacation reply as an `ApiError` whose message can be shown as it is. */
+function vacationFailure(reply: Reply, what: string, texts: MailTexts, saving: boolean): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 403 && code === "forbidden")
+    return new ApiError(VACATION_FORBIDDEN, 403, code);
+  if (reply.status === 429 && code === "mail_busy")
+    return new ApiError(
+      saving
+        ? "The vacation reply or the filters are being saved already. Wait a moment and try again."
+        : "The mail server is busy with this account's filters. Try again in a moment.",
+      429,
+      code,
+    );
+  if (reply.status === 429 && code === "rate_limited")
+    return new ApiError(
+      "Too many vacation reply and filter requests. Wait a moment and try again.",
+      429,
+      code,
+    );
+  return filtersFailure(reply, what, texts, saving);
+}
+
+/** A `VacationReplyView`, checked on its shape; null when it is not one. */
+function vacationReplyOf(body: unknown): VacationReplyWire | null {
+  if (
+    !isObject(body) ||
+    typeof body.enabled !== "boolean" ||
+    typeof body.subject !== "string" ||
+    typeof body.message !== "string" ||
+    typeof body.days !== "number" ||
+    !Array.isArray(body.addresses)
+  )
+    return null;
+  return {
+    enabled: body.enabled,
+    startDate: str(body.startDate) ?? null,
+    endDate: str(body.endDate) ?? null,
+    timeZone: str(body.timeZone) ?? null,
+    timeZoneKnown: body.timeZoneKnown !== false,
+    subject: body.subject,
+    message: body.message,
+    days: body.days,
+    addresses: body.addresses.filter((a): a is string => typeof a === "string"),
+  };
+}
+
+/** A `VacationView`, checked on its shape; throws on anything else. */
+function vacationOf(body: unknown): VacationWire {
+  if (
+    !isObject(body) ||
+    typeof body.accountId !== "string" ||
+    typeof body.host !== "string" ||
+    !FILTERS_STATUSES.includes(body.status as string) ||
+    typeof body.editable !== "boolean" ||
+    typeof body.supported !== "boolean" ||
+    typeof body.dates !== "boolean" ||
+    typeof body.mainAddress !== "string" ||
+    !Array.isArray(body.addresses) ||
+    !isObject(body.limits)
+  )
+    throw new ApiError("Unexpected vacation reply from the server", 200);
+  const vacation =
+    body.vacation === null || body.vacation === undefined ? null : vacationReplyOf(body.vacation);
+  if (body.vacation !== null && body.vacation !== undefined && vacation === null)
+    throw new ApiError("Unexpected vacation reply from the server", 200);
+  const found = isObject(body.found) ? (body.found as unknown as ForeignVacationWire) : null;
+  return {
+    ...(body as unknown as VacationWire),
+    port: typeof body.port === "number" ? body.port : 4190,
+    customServer: body.customServer === true,
+    vacation,
+    // Show Sieve Code is text: anything that is not a string is shown as nothing.
+    code: typeof body.code === "string" ? body.code : null,
+    madeElsewhere: isObject(body.madeElsewhere)
+      ? (body.madeElsewhere as unknown as MadeElsewhereWire)
+      : null,
+    found: found && {
+      ...found,
+      addresses: Array.isArray(found.addresses)
+        ? found.addresses.filter((a): a is string => typeof a === "string")
+        : [],
+    },
+    addresses: body.addresses.filter((a): a is string => typeof a === "string"),
   };
 }
 

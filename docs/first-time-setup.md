@@ -91,8 +91,9 @@ recovery codes (see [Signing In](signing-in.md#setting-it-up)). Have your phone 
 #### 3. Mail Server (Optional)
 
 - **Mailcow**: the host name you use for the Mailcow admin page, without `https://`,
-  and optionally a **Mailcow API Key**. **Detect Settings** is not available yet; the
-  wizard says so and saves the host name.
+  and optionally a **Mailcow API Key**. **Detect Settings** checks that host for
+  Mailcow's services and lists what it found (see [Detect Settings](#detect-settings)).
+  Whatever it finds, the host name is saved as you entered it.
 - **Use A Different Mail Server**: the IMAP host (993 with TLS or 143 with STARTTLS) and
   the SMTP host (465 with TLS or 587 with STARTTLS). A Sieve host and a calendar and
   contacts (CalDAV/CardDAV) address are optional.
@@ -104,8 +105,59 @@ recovery codes (see [Signing In](signing-in.md#setting-it-up)). Have your phone 
 - **Skip This Step**: add the mail server later. Mailbox Login (next step) then needs a
   server of its own, or has to be turned off.
 
-The wizard saves the mail server settings without connecting to the mail server.
-WeMailIt first connects when someone signs in with Mailbox Login.
+Saving does not connect to the mail server; only **Detect Settings** does, when you
+press it. Otherwise WeMailIt first connects when someone signs in with Mailbox Login.
+
+##### Detect Settings
+
+Detect Settings looks for Mailcow's standard services on the host you typed, without
+signing in:
+
+| Service | Where it looks | Security |
+|---|---|---|
+| IMAP | `host:993` | TLS |
+| SMTP | `host:587` | STARTTLS |
+| Sieve (filters, vacation replies) | `host:4190` | STARTTLS |
+| CalDAV And CardDAV | `https://host/SOGo/dav/` | HTTPS |
+
+These are the settings WeMailIt saves for a Mailcow server. For each one the wizard
+shows it as found, or says plainly why not: no answer; something else answered (not
+this service, or a server without `STARTTLS`); the port answered without encryption;
+the encrypted connection could not be set up; the certificate could not be verified;
+or this WeMailIt server could not load the certificates it checks others against (see
+the server log). When nothing answers it says **No Mailcow Services Found**. You can
+still continue: the host name is saved either way.
+
+The answer names the host as the server reads it (lower case, without `https://`, an
+IPv6 address in brackets); the **Mailcow Host Name** field keeps what you typed.
+Changing the host name or the Private Network box while a detection runs stops it,
+and its answer is not shown.
+
+What it does not do:
+
+- It never sends a password, and never uses or sends the Mailcow API Key.
+- It never connects without encryption, and never accepts a certificate it cannot
+  verify (an untrusted, expired or wrong-name certificate is reported, not used).
+- It does not look anywhere else: no other ports, no autodiscover or autoconfig
+  records, and no redirects at all (a redirect from `/SOGo/dav/`, even to the same
+  host, counts as not found). A Mailcow behind a different port layout is not found;
+  use **Use A Different Mail Server** for that.
+- It refuses addresses WeMailIt never connects to (this machine, link-local and cloud
+  metadata addresses, shared and reserved ranges) and contacts nothing for them. A host
+  on a private address (`10.x`, `172.16–31.x`, `192.168.x`, `fd…`) is checked only when
+  **This Mail Server Is On A Private Network** is ticked; the wizard asks you to tick it.
+  If any address of the name is refused, the whole name is refused.
+- It contacts at most two of the name's addresses (the first, and the first of the
+  other IP version), and refuses a name with more than 16 addresses (**Too Many
+  Addresses**). WeMailIt's own connection rules can also refuse a host (**Not Allowed
+  By This Server's Connection Rules**); nothing is contacted then either.
+
+One detection runs at a time per setup session (two on the whole server), it takes at
+most about 17 seconds, and it is limited to ten every 15 minutes per setup session, ten
+per client address and a hundred for the whole server; a refusal by one limit uses up
+none of the others. Each detection is recorded in the audit log
+(`setup.mail_server_detected`, with the host and what was found), including one that
+was stopped because the page went away or the host changed (outcome `cancelled`).
 
 #### 4. Sign-In Methods
 
@@ -212,7 +264,12 @@ The first time the desktop app starts it shows five steps:
 1. **Welcome**: what the app will do, and the language.
 2. **Add Mail Account**: your name, email address and mailbox password (or an app
    password). **Detect Settings** looks for a Mailcow server at `mail.<your domain>`
-   (IMAP on port 993 with TLS, SMTP on port 587 with STARTTLS). Choose **Enter Settings
+   (IMAP on port 993 with TLS, SMTP on port 587 with STARTTLS), with the same checks
+   as the web setup's [Detect Settings](#detect-settings): one lookup, the addresses
+   vetted first, at most two of them contacted, nothing sent without encryption. As
+   on the desktop's other mail connections a private address is allowed, but this
+   machine (`localhost`), link-local and cloud metadata addresses are never contacted,
+   so a Mailcow on the same computer is not found that way. Choose **Enter Settings
    Manually** to type the IMAP and SMTP servers yourself; only TLS and STARTTLS are
    offered, and the server's certificate is always checked. **Continue** signs in to
    your incoming mail server with the password, then to your outgoing server to check
@@ -312,11 +369,12 @@ WeMailIt never shows a saved password.
 | Mailbox Login | Works (see [Sign-In](sign-in.md#mailbox-login)) |
 | Single Sign-On | Works (see [Sign-In](sign-in.md#single-sign-on)); its sessions cannot open mail yet |
 | Self-registration | Saved during setup; not available yet |
-| Mailcow Detect Settings, single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
+| Mailcow Detect Settings (web setup) | Works: checks IMAP, SMTP, Sieve and CalDAV/CardDAV on the Mailcow host without signing in |
+| Single sign-on Test Connection | Not available yet; the wizard says so and saves what you typed |
 | Connecting to the mail server | Not available yet; the mail window shows sample mail |
 | Desktop first run: adding a mail account, appearance | Works; the account's mail is downloaded when you press Sync |
 | Desktop Settings → Accounts: add, change password, Server Settings, remove | Works |
-| Desktop Detect Settings | Works (looks for the Mailcow layout) |
+| Desktop Detect Settings | Works (looks for the Mailcow layout; shows IMAP and SMTP only, Sieve and CalDAV/CardDAV are not shown yet) |
 | Desktop Check Server (WeMailIt server) | Not available yet |
 
 Developers can try the screens without a server against a built-in fake, see

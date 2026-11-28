@@ -124,6 +124,10 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/accounts/{accountId}/filters"),
     ("PUT", "/mail/accounts/{accountId}/filters"),
     ("POST", "/mail/accounts/{accountId}/filters/apply"),
+    // Vacation Reply: kept in the same filter script; switching it off keeps
+    // the text, nothing is deleted.
+    ("GET", "/mail/accounts/{accountId}/vacation"),
+    ("PUT", "/mail/accounts/{accountId}/vacation"),
     ("GET", "/mail/sync-settings"),
     ("PUT", "/mail/sync-settings"),
     // Contacts (read-only address books, completion, the sender check):

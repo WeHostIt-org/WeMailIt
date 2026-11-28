@@ -31,6 +31,23 @@ impl Capture {
     }
 }
 
+/// Setup answers that are expected, not errors: "not available yet", and a
+/// refused detection (no connection made), which logs its outcome only.
+async fn expected_setup_answers(c: &mut common::Client<'_>) {
+    let r = c
+        .post("/api/v1/setup/sso/test", &json!({ "type": "google" }))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_IMPLEMENTED);
+    let r = c
+        .post(
+            "/api/v1/setup/mail-server/detect",
+            &json!({ "host": "169.254.169.254" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"], "address_not_allowed");
+}
+
 #[tokio::test]
 async fn logs_contain_the_setup_code_and_nothing_else_secret() {
     let capture = Capture::default();
@@ -84,14 +101,7 @@ async fn logs_contain_the_setup_code_and_nothing_else_secret() {
     assert_ne!(code, code2);
 
     c.start_setup(&code2).await;
-    // The expected "not available yet" answer is not logged as an error.
-    let r = c
-        .post(
-            "/api/v1/setup/mail-server/detect",
-            &json!({ "host": "mail.example.com" }),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::NOT_IMPLEMENTED);
+    expected_setup_answers(&mut c).await;
     let r = c.post("/api/v1/setup/complete", &default_setup()).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     c.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
@@ -118,6 +128,14 @@ async fn logs_contain_the_setup_code_and_nothing_else_secret() {
     assert!(
         logs.contains("answered 501"),
         "the 501 is logged at a lower level"
+    );
+    assert!(
+        logs.contains("Detect Settings finished") && logs.contains("address_not_allowed"),
+        "the detection's outcome is logged"
+    );
+    assert!(
+        !logs.contains("169.254.169.254"),
+        "a detected host is not logged"
     );
     let errors: Vec<&str> = logs.lines().filter(|l| l.contains(" ERROR ")).collect();
     assert!(errors.is_empty(), "unexpected ERROR lines: {errors:#?}");

@@ -12,6 +12,7 @@
 
 import type {
   CheckResult,
+  DetectResult,
   Endpoint,
   FieldProblem,
   Language,
@@ -98,9 +99,20 @@ export interface WebSetupState {
     decided: boolean;
     mailcowHost: string;
     apiKey: string;
-    detect: AsyncCheck<CheckResult>;
-    /** The host the last detection was for. */
+    /** Detect Settings (Mailcow): what the server found for {@link detectedHost}. */
+    detect: AsyncCheck<DetectResult>;
+    /**
+     * The host the last detection was for, as sent (scheme and path removed, otherwise
+     * as typed). The host field is never rewritten; the server's normalised host is shown
+     * in the answer.
+     */
     detectedHost: string;
+    /**
+     * Which detection {@link detect} belongs to (unique in the page). Changing the host or
+     * the Private Network box starts a new number, so an answer that arrives later for the
+     * old one is never shown.
+     */
+    detectRequest: number;
     imapHost: string;
     imapSecurity: ImapSecurity;
     smtpHost: string;
@@ -168,6 +180,7 @@ export function initialWebState(): WebSetupState {
       apiKey: "",
       detect: { kind: "idle" },
       detectedHost: "",
+      detectRequest: 0,
       imapHost: "",
       imapSecurity: "993-tls",
       smtpHost: "",
@@ -243,6 +256,27 @@ export function normaliseHost(value: string): string {
     .trim()
     .replace(/^[a-z]+:\/\//i, "")
     .replace(/\/.*$/, "");
+}
+
+/** The Mailcow services Detect Settings asks for, in the order they are shown. */
+export const DETECT_SERVICES = [
+  { key: "imap", name: "IMAP" },
+  { key: "smtp", name: "SMTP" },
+  { key: "sieve", name: "Sieve" },
+  { key: "dav", name: "CalDAV And CardDAV" },
+] as const;
+
+/**
+ * The names of the services the last detection found, when it was for the host now
+ * entered and the host was checked; null otherwise (not detected, refused, or changed).
+ */
+export function detectedServices(mail: WebSetupState["mail"]): string[] | null {
+  const host = normaliseHost(mail.mailcowHost);
+  if (!host || host !== mail.detectedHost) return null;
+  if (mail.detect.kind !== "done" || mail.detect.result.kind !== "done") return null;
+  const detection = mail.detect.result.detection;
+  if (detection.outcome !== "checked") return null;
+  return DETECT_SERVICES.filter((s) => detection[s.key].result === "found").map((s) => s.name);
 }
 
 /** Normalises a typed domain ("@Example.COM" → "example.com"), or null if it is not one. */

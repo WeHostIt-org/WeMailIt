@@ -18,6 +18,10 @@ only shows and edits the list.
 Filters need the mail server's filter service (ManageSieve). Mailcow has it. See
 [When Filters Are Not Available](#when-filters-are-not-available).
 
+An out-of-office reply is kept in the same script and has its own page, Settings →
+Vacation Reply; see [Vacation Reply](vacation-reply.md). It runs before your rules, so
+every new message is considered for a reply even when a rule moves it.
+
 ## Opening Filters
 
 Open **Settings**, then **Filters**. The page reads the rules from your mail server,
@@ -321,8 +325,6 @@ error text.
   mail, by design.
 - Create Rule From This Message: a List-Id condition, the number of matching messages
   in its tick box, and **Open Full Editor** with the rule filled in.
-- Vacation (out-of-office) replies. Settings shows **Vacation Reply** marked **Later**,
-  with a page that says it is not part of this version.
 - The mail server's own reply text when it refuses a save, and **Copy Message** for it;
   WeMailIt shows its own explanation instead.
 - A filter host and port each person sets in the web client (the administrator's Sieve

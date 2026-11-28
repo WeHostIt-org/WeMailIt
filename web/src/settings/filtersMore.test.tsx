@@ -1,7 +1,8 @@
 /**
  * Settings → Filters, the second round (design/mockups/filters.html): dragging a rule by
  * its handle, Show Sieve Code, Apply To Mail Already Here, Create Rule From This
- * Message, the Vacation Reply "Later" page and the filter server in Server Settings.
+ * Message, the Settings menu without Vacation Reply and the filter server in Server
+ * Settings (Settings → Vacation Reply itself: vacation.test.tsx).
  */
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -462,7 +463,7 @@ describe("Settings → Filters: no filter service", () => {
 });
 
 describe("Settings → Vacation Reply", () => {
-  it("is in the menu as Later, and its page says it is not part of this round", () => {
+  it("is not in the menu without a client that can set one (no Later page any more)", () => {
     const sync = {
       syncSettings: vi.fn(() => new Promise<never>(() => {})),
       setSyncSettings: vi.fn(() => new Promise<never>(() => {})),
@@ -470,16 +471,8 @@ describe("Settings → Vacation Reply", () => {
     const { c } = stub();
     render(<WebSettings client={sync} filters={c} onBack={() => {}} />);
     const nav = screen.getByRole("navigation", { name: "Settings" });
-    const item = within(nav).getByRole("button", { name: /Vacation Reply/ });
-    expect(within(item).getByText("Later")).toBeInTheDocument();
-    fireEvent.click(item);
-    expect(screen.getByRole("heading", { level: 1, name: "Vacation Reply" })).toBeInTheDocument();
-    expect(screen.getByText("Later: Not Part Of This Round")).toBeInTheDocument();
-    expect(item).toHaveAttribute("aria-current", "page");
-    // Nothing to fill in or save.
-    expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.queryByRole("switch")).toBeNull();
-    expect(c.filters).not.toHaveBeenCalled();
+    expect(within(nav).queryByRole("button", { name: /Vacation Reply/ })).toBeNull();
+    expect(within(nav).queryByText("Later")).toBeNull();
   });
 });
 

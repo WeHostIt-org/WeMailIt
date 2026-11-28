@@ -57,7 +57,67 @@ export type SetupSessionResult =
   /** Setup was finished by someone else in the meantime. */
   | { kind: "alreadyComplete" };
 
-/** Answer of a check (detect settings, test a provider) the server cannot do yet. */
+/** Wire: `DetectOutcome`. The outcome of Detect Settings as a whole. */
+export type DetectOutcome =
+  /** The host was looked up and each service was asked. */
+  | "checked"
+  /** The name could not be looked up. */
+  | "name_not_found"
+  /** The host resolves to a private address and `privateNetwork` was not set. */
+  | "private_network_needed"
+  /** The host resolves to an address that is never contacted (loopback, link-local, …). */
+  | "address_not_allowed"
+  /** The name resolves to more addresses than a detection looks at; nothing was contacted. */
+  | "too_many_addresses"
+  /** This server's own connection rules refused the address; nothing was contacted. */
+  | "not_allowed_by_policy";
+
+/** Wire: `DetectFinding`. What one service gave; never anything the server said. */
+export type DetectFinding =
+  | "found"
+  | "not_reachable"
+  | "not_offered"
+  | "certificate_problem"
+  /** The port answered, but not with encryption (plain text where TLS was expected). */
+  | "not_encrypted"
+  /** The encrypted connection could not be set up (broken off or refused mid-way). */
+  | "tls_failed"
+  /** This server could not load the certificates it checks others against. */
+  | "trust_store_unavailable"
+  | "not_checked";
+
+/** Wire: `DetectedService`. A Mailcow service at its fixed port and security. */
+export interface DetectedService {
+  port: number;
+  security: "tls" | "starttls" | "https";
+  result: DetectFinding;
+}
+
+/** Wire: `DetectMailServerResponse`. */
+export interface MailDetection {
+  /** The host, normalised. */
+  host: string;
+  outcome: DetectOutcome;
+  imap: DetectedService;
+  smtp: DetectedService;
+  sieve: DetectedService;
+  dav: DetectedService;
+}
+
+/** Answer of Detect Settings. */
+export type DetectResult =
+  /** The server ran the detection (it may have found nothing, or refused the host). */
+  | { kind: "done"; detection: MailDetection }
+  /** The server refused the host name; `message` says what is wrong. */
+  | { kind: "invalid"; message: string }
+  /** A detection is already running, or too many were run; wait before trying again. */
+  | { kind: "throttled"; retryAfterSeconds: number; message: string }
+  /** The setup session ended: enter the Setup Code again. */
+  | { kind: "sessionExpired" }
+  /** Someone else finished setup in the meantime. */
+  | { kind: "alreadyComplete" };
+
+/** Answer of a check (test a provider) the server cannot do yet. */
 export type CheckResult =
   /** The server cannot do this yet; `message` is its explanation. */
   | { kind: "notAvailable"; message: string }
@@ -179,7 +239,17 @@ export interface SetupClient {
   getStatus(): Promise<SetupStatus>;
   /** Exchanges the Setup Code for a setup session (a cookie plus a CSRF token in memory). */
   startSession(setupCode: string): Promise<SetupSessionResult>;
-  detectMailServer(host: string): Promise<CheckResult>;
+  /**
+   * Detect Settings for a Mailcow host, without credentials. `privateNetwork`: the
+   * administrator states the server is on a private network (private addresses allowed).
+   * `signal` aborts it (the server then stops the detection); the call rejects with an
+   * `ApiError` of status 0 and code `aborted`.
+   */
+  detectMailServer(
+    host: string,
+    privateNetwork: boolean,
+    signal?: AbortSignal,
+  ): Promise<DetectResult>;
   testSso(request: SsoTestRequest): Promise<CheckResult>;
   complete(request: SetupCompleteRequest): Promise<CompleteSetupResult>;
   /** The redirect URL to register at an identity provider for a provider slug. */
@@ -1405,6 +1475,118 @@ export interface FilterApplyResultWire {
   missingFolder?: string | null;
 }
 
+/** Wire: `VacationReplyView`. A vacation reply as WeMailIt keeps it (on or off). */
+export interface VacationReplyWire {
+  enabled: boolean;
+  /** The first day, `YYYY-MM-DD`; null: from saving. */
+  startDate?: string | null;
+  /** The last day, `YYYY-MM-DD` (replies stop at its end); null: until turned off. */
+  endDate?: string | null;
+  /**
+   * The IANA time zone of the days. It is the truth: a save with `timeZone: null` keeps it
+   * (send a zone only when the person changes the days or the zone).
+   */
+  timeZone?: string | null;
+  /**
+   * Whether the server's time zone database knows `timeZone` (true without days; absent
+   * from an older server: true). When not, the reply can be saved with the same days (send
+   * `timeZone: null`) or switched off; other days need a zone it knows.
+   */
+  timeZoneKnown?: boolean;
+  subject: string;
+  /** Plain text, LF line breaks. */
+  message: string;
+  /** One reply to the same sender every this many days. */
+  days: number;
+  /** The addresses answered for, the main one first. */
+  addresses: string[];
+}
+
+/** Wire: `ForeignVacationView`. A vacation reply in a script made elsewhere (a best guess). */
+export interface ForeignVacationWire {
+  /** Its arguments could be read (else only that there is one). */
+  readable: boolean;
+  subject?: string | null;
+  days?: number | null;
+  addresses: string[];
+  message?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+}
+
+/** Wire: `VacationLimitsView`. The limits the server checks. */
+export interface VacationLimitsWire {
+  maxSubjectChars: number;
+  maxMessageChars: number;
+  minDays: number;
+  maxDays: number;
+  defaultDays: number;
+}
+
+/** Wire: `VacationView`. One account's vacation reply. */
+export interface VacationWire {
+  accountId: string;
+  host: string;
+  port: number;
+  customServer: boolean;
+  /** As the filters' status. */
+  status: FiltersStatus;
+  /** `ready`: to send back when saving (the filters' version: one script). */
+  version?: string | null;
+  /** The mail server can send vacation replies (Sieve `vacation`). */
+  supported: boolean;
+  /** The mail server can check dates (Sieve `date` and `relational`). */
+  dates: boolean;
+  /** WeMailIt's own script (or none): it can be edited. */
+  editable: boolean;
+  /** The reply as saved; null when none was ever saved. */
+  vacation?: VacationReplyWire | null;
+  /** Show Sieve Code: the stored text, shown as text only. */
+  code?: string | null;
+  madeElsewhere?: MadeElsewhereWire | null;
+  /** A vacation reply found in that script; null when none was found. */
+  found?: ForeignVacationWire | null;
+  /** Always answered for. */
+  mainAddress: string;
+  /** The addresses that may be ticked, the main one first. */
+  addresses: string[];
+  limits: VacationLimitsWire;
+}
+
+/** Wire: `VacationInputView`. */
+export interface VacationInputWire {
+  enabled: boolean;
+  startDate: string | null;
+  endDate: string | null;
+  subject: string;
+  message: string;
+  days: number;
+  /** The ticked addresses (the main one is always included). */
+  addresses: string[];
+}
+
+/** Wire: `VacationSaveRequest`. */
+export interface VacationSaveRequestWire {
+  version: string;
+  /** The person's IANA time zone; the days are whole days in it. */
+  timeZone: string | null;
+  vacation: VacationInputWire;
+}
+
+/** Wire: `VacationSaveOutcomeView`. Only `saved` changed anything on the mail server. */
+export type VacationSaveOutcome = FiltersSaveOutcome;
+
+/** Wire: `VacationSaveResult`. */
+export interface VacationSaveResultWire {
+  outcome: VacationSaveOutcome;
+  /** `saved`: the reply now. */
+  vacation?: VacationWire | null;
+  warnings: boolean;
+  missingExtensions: string[];
+  overQuota: boolean;
+  scriptName?: string | null;
+}
+
 /**
  * An `ApiError` with the server's field problems (`422 validation_failed`): the saving of
  * filters maps them onto the rule editor by their paths (`rules[2].conditions[0]` …).
@@ -1432,6 +1614,11 @@ export type SaveOutcome = "saved" | "cancelled";
  */
 export interface ReadOptions {
   byItself?: boolean;
+  /**
+   * Aborts the request: the connection is closed and the call rejects with an `ApiError`
+   * of status 0 and code `aborted`. Used by Detect Settings when the host changes.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -1526,6 +1713,21 @@ export interface MailClient
    * (paths `rule.conditions[0]` …).
    */
   applyFilter?(accountId: string, request: FilterApplyRequestWire): Promise<FilterApplyResultWire>;
+  /**
+   * The account's vacation reply, read from its mail server (the same script and service
+   * as the filters). Throws like `filters`. Clients without it have no Settings →
+   * Vacation Reply page.
+   */
+  vacation?(accountId: string): Promise<VacationWire>;
+  /**
+   * Saves the vacation reply (on or off; off keeps the text) on top of `version`, keeping
+   * the filter rules. Refusals by the mail server are outcomes; throws like `filters`, and
+   * a `FieldsError` for `422 validation_failed` (paths `vacation.subject` …).
+   */
+  saveVacation?(
+    accountId: string,
+    request: VacationSaveRequestWire,
+  ): Promise<VacationSaveResultWire>;
 }
 
 // ---------------------------------------------------------------------------

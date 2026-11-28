@@ -72,10 +72,11 @@ use crate::managesieve::{
     Capabilities, ManageSieveSession, ScriptInfo, ScriptVerdict, SpaceVerdict, PREVIOUS_SCRIPT,
     WEMAILIT_SCRIPT,
 };
+use crate::sieve::vacation::vacation_requires;
 use crate::sieve::{
-    forward_limit_warning, forward_problems, read_script, required_extensions, validate_rules,
-    write_script_with, write_section_with, Elsewhere, ForwardLimitWarning, Rule, RuleProblem,
-    ScriptReading, WriteOptions,
+    forward_limit_warning, forward_problems, read_ours, read_script, required_extensions,
+    validate_rules, write_script_full, write_script_with, write_section_full, Elsewhere,
+    ForwardLimitWarning, OurScript, Rule, RuleProblem, ScriptReading, Vacation, WriteOptions,
 };
 
 /// The longest [`FilterSet::version`] a save may name.
@@ -263,7 +264,7 @@ pub(crate) fn is_unavailable(err: &Error) -> bool {
 }
 
 /// Reads the scripts and the active one.
-async fn current(
+pub(crate) async fn current(
     session: &mut ManageSieveSession,
 ) -> Result<(Vec<ScriptInfo>, Option<(String, Vec<u8>)>)> {
     let scripts = session.list_scripts().await?;
@@ -299,7 +300,7 @@ fn is_our_name(name: &str) -> bool {
 /// name is read-only even when it is empty or holds exactly WeMailIt's
 /// rules: it belongs to the program that named it (and making `wemailit`
 /// active would switch that program's script off).
-fn content_of(name: &str, bytes: &[u8]) -> FilterContent {
+pub(crate) fn content_of(name: &str, bytes: &[u8]) -> FilterContent {
     let elsewhere = |reason| {
         let text = (bytes.len() <= MAX_SHOWN_SCRIPT_BYTES)
             .then(|| String::from_utf8_lossy(bytes).into_owned());
@@ -450,52 +451,131 @@ fn is_blank(content: &[u8]) -> bool {
 /// Nothing is written before the first `PUTSCRIPT wemailit`; an outcome
 /// other than [`SaveOutcome::Saved`] means nothing was written. An error
 /// after that `PUTSCRIPT` may leave the new rules stored but not active, or
-/// active without the copy of the rules before.
-#[allow(clippy::too_many_lines)] // the steps of one save, in order
+/// active without the copy of the rules before. A vacation reply in the
+/// script is kept as it is.
 pub(crate) async fn save(
     session: &mut ManageSieveSession,
     request: &FiltersSave,
 ) -> Result<SaveOutcome> {
+    match store(session, &request.version, Change::Rules(&request.rules)).await? {
+        Stored::Refused(outcome) => Ok(outcome),
+        Stored::Written(w) => {
+            let w = *w;
+            Ok(SaveOutcome::Saved {
+                filters: view(
+                    &w.caps,
+                    w.scripts,
+                    Some(&(WEMAILIT_SCRIPT.to_owned(), w.script)),
+                ),
+                warnings: w.warnings || w.previous_not_kept,
+                replaced: w.before.rules,
+                previous_not_kept: w.previous_not_kept,
+            })
+        }
+    }
+}
+
+/// What a save changes in WeMailIt's script; the other part is kept as read.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Change<'a> {
+    /// The filter rules (the vacation reply is kept).
+    Rules(&'a [Rule]),
+    /// The vacation reply (the rules are kept).
+    Vacation(&'a Vacation),
+}
+
+/// A script [`store`] wrote (or found exactly so).
+#[derive(Debug)]
+pub(crate) struct Written {
+    /// The server's capabilities.
+    pub caps: Capabilities,
+    /// The scripts now.
+    pub scripts: Vec<ScriptInfo>,
+    /// The active `wemailit` script now.
+    pub script: Vec<u8>,
+    /// The server accepted it with warnings.
+    pub warnings: bool,
+    /// The script before could not be kept as `wemailit-previous`.
+    pub previous_not_kept: bool,
+    /// What WeMailIt's script held before (empty without one).
+    pub before: OurScript,
+}
+
+/// What [`store`] did.
+#[derive(Debug)]
+pub(crate) enum Stored {
+    /// Written, or already exactly so.
+    Written(Box<Written>),
+    /// Nothing was written; never [`SaveOutcome::Saved`].
+    Refused(SaveOutcome),
+}
+
+/// The read, compare, write steps of a save (see the module docs), for the
+/// rules or the vacation reply: the part `change` names is replaced, the
+/// other is kept as it was read.
+#[allow(clippy::too_many_lines)] // the steps of one save, in order
+pub(crate) async fn store(
+    session: &mut ManageSieveSession,
+    expected_version: &str,
+    change: Change<'_>,
+) -> Result<Stored> {
+    let refused = |o| Ok(Stored::Refused(o));
     let (scripts, active) = current(session).await?;
     let version = version_of(active.as_ref().map(|(n, c)| (n.as_str(), c.as_slice())));
-    if version != request.version {
-        return Ok(SaveOutcome::ChangedElsewhere);
+    if version != expected_version {
+        return refused(SaveOutcome::ChangedElsewhere);
     }
     let caps = session.capabilities().clone();
     // Only `wemailit`, WeMailIt's own `wemailit-previous`, or no active
     // script at all, may be replaced as the active one.
-    let replaced = match view(&caps, Vec::new(), active.as_ref()).content {
-        FilterContent::Editable { rules } => rules,
-        FilterContent::MadeElsewhere(_) => return Ok(SaveOutcome::ReadOnly),
-    };
-    let rules = &request.rules;
-    if let Err(problems) = forward_problems(rules, caps.max_redirects) {
-        return Ok(SaveOutcome::Invalid(problems));
+    if let FilterContent::MadeElsewhere(_) = view(&caps, Vec::new(), active.as_ref()).content {
+        return refused(SaveOutcome::ReadOnly);
     }
-    let missing = caps.missing_extensions(&required_extensions(rules));
+    let before = active
+        .as_ref()
+        .and_then(|(_, c)| read_ours(c))
+        .unwrap_or_default();
+    let (rules, vacation): (&[Rule], Option<&Vacation>) = match change {
+        Change::Rules(rules) => (rules, before.vacation.as_ref()),
+        Change::Vacation(v) => (&before.rules, Some(v)),
+    };
+    if let Change::Rules(rules) = change {
+        if let Err(problems) = forward_problems(rules, caps.max_redirects) {
+            return refused(SaveOutcome::Invalid(problems));
+        }
+    }
+    let mut needed = vacation.map_or_else(Vec::new, vacation_requires);
+    needed.extend(required_extensions(rules));
+    let missing = caps.missing_extensions(&needed);
     if !missing.is_empty() {
-        return Ok(SaveOutcome::MissingExtensions(
-            missing.into_iter().map(str::to_owned).collect(),
-        ));
+        let mut names: Vec<String> = Vec::new();
+        for m in missing {
+            if !names.iter().any(|n| n == m) {
+                names.push(m.to_owned());
+            }
+        }
+        return refused(SaveOutcome::MissingExtensions(names));
     }
     let options = WriteOptions::for_server(&caps.sieve_extensions);
-    let section = write_section_with(rules, options)?;
+    let section = write_section_full(rules, vacation, options)?;
     // WeMailIt's script is the section's host: it requires exactly what the
     // section does, never `variables` or `encoded-character`.
     section.check_host_requires(&section.requires)?;
-    let script = write_script_with(rules, options)?.into_bytes();
+    let script = write_script_full(rules, vacation, options)?.into_bytes();
 
     let active_name = active.as_ref().map(|(n, _)| n.as_str());
     if let Some((WEMAILIT_SCRIPT, content)) = active.as_ref().map(|(n, c)| (n.as_str(), c)) {
         if *content == script {
             // Exactly as stored: nothing to write, so the previous version
             // is not lost to an empty save.
-            return Ok(SaveOutcome::Saved {
-                filters: view(&caps, scripts, active.as_ref()),
+            return Ok(Stored::Written(Box::new(Written {
+                caps,
+                scripts,
+                script,
                 warnings: false,
-                replaced,
                 previous_not_kept: false,
-            });
+                before,
+            })));
         }
     }
     // An inactive `wemailit` that WeMailIt did not write is never replaced.
@@ -505,7 +585,7 @@ pub(crate) async fn save(
             .await?
             .unwrap_or_default();
         if let ScriptReading::MadeElsewhere { .. } = read_script(&existing) {
-            return Ok(SaveOutcome::NameTaken(WEMAILIT_SCRIPT.to_owned()));
+            return refused(SaveOutcome::NameTaken(WEMAILIT_SCRIPT.to_owned()));
         }
     }
     // The rules in effect before this save, kept as `wemailit-previous`:
@@ -523,7 +603,7 @@ pub(crate) async fn save(
             .await?
             .unwrap_or_default();
         if let ScriptReading::MadeElsewhere { .. } = read_script(&previous) {
-            return Ok(SaveOutcome::NameTaken(PREVIOUS_SCRIPT.to_owned()));
+            return refused(SaveOutcome::NameTaken(PREVIOUS_SCRIPT.to_owned()));
         }
     }
 
@@ -531,20 +611,20 @@ pub(crate) async fn save(
     if caps.can_check_scripts() {
         match session.check_script(&script).await? {
             ScriptVerdict::Accepted { warnings: w } => warnings = w.is_some(),
-            ScriptVerdict::Rejected { code, .. } => return Ok(not_accepted(code.as_deref())),
+            ScriptVerdict::Rejected { code, .. } => return refused(not_accepted(code.as_deref())),
         }
     }
     let size = |bytes: &[u8]| u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     if let SpaceVerdict::NotEnough { .. } =
         session.have_space(WEMAILIT_SCRIPT, size(&script)).await?
     {
-        return Ok(SaveOutcome::NoSpace);
+        return refused(SaveOutcome::NoSpace);
     }
     if let Some(old) = &keep {
         if let SpaceVerdict::NotEnough { .. } =
             session.have_space(PREVIOUS_SCRIPT, size(old)).await?
         {
-            return Ok(SaveOutcome::NoSpace);
+            return refused(SaveOutcome::NoSpace);
         }
     }
 
@@ -553,13 +633,13 @@ pub(crate) async fn save(
     // compare-and-swap: a change in the round trip from here to the write is
     // still possible.)
     if current(session).await? != (scripts.clone(), active.clone()) {
-        return Ok(SaveOutcome::ChangedElsewhere);
+        return refused(SaveOutcome::ChangedElsewhere);
     }
 
     // 1. The new rules. Refused: nothing has changed.
     match session.put_script(WEMAILIT_SCRIPT, &script).await? {
         ScriptVerdict::Accepted { warnings: w } => warnings |= w.is_some(),
-        ScriptVerdict::Rejected { code, .. } => return Ok(not_accepted(code.as_deref())),
+        ScriptVerdict::Rejected { code, .. } => return refused(not_accepted(code.as_deref())),
     }
     // 2. Made active, unless they already are.
     if active_name != Some(WEMAILIT_SCRIPT) {
@@ -585,13 +665,14 @@ pub(crate) async fn save(
             expected_listing(scripts, keep.is_some() && !previous_not_kept)
         }
     };
-    let filters = view(&caps, scripts, Some(&(WEMAILIT_SCRIPT.to_owned(), script)));
-    Ok(SaveOutcome::Saved {
-        filters,
-        warnings: warnings || previous_not_kept,
-        replaced,
+    Ok(Stored::Written(Box::new(Written {
+        caps,
+        scripts,
+        script,
+        warnings,
         previous_not_kept,
-    })
+        before,
+    })))
 }
 
 /// The scripts as a save left them, when they cannot be listed again:

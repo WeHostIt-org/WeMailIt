@@ -10,7 +10,8 @@
 //!   are refused, and every error has the server's `{code, message, fields?}`
 //!   shape ([`error::CommandError`]). The Filters commands among them
 //!   (`mail_filters`, `mail_save_filters`, `mail_apply_filter`) are in
-//!   [`filters`]; the Contacts commands (`mail_address_books`,
+//!   [`filters`]; the Vacation Reply commands (`mail_vacation`,
+//!   `mail_save_vacation`) in [`vacation`]; the Contacts commands (`mail_address_books`,
 //!   `mail_contacts_*`, `mail_contact`) in [`contacts`], their changes
 //!   (`mail_contact_create`, `_update`, `_copy`, `mail_contacts_delete`,
 //!   `_deleted`, `_restore`, `_export`) in [`contacts_write`]; the Calendar
@@ -50,6 +51,7 @@ pub mod limits;
 pub mod mail;
 pub mod send;
 pub mod sent_copies;
+pub mod vacation;
 pub mod window;
 pub mod wire;
 
@@ -88,6 +90,8 @@ pub const COMMANDS: &[&str] = &[
     "mail_filters",
     "mail_save_filters",
     "mail_apply_filter",
+    "mail_vacation",
+    "mail_save_vacation",
     "mail_address_books",
     "mail_contacts_sync",
     "mail_contacts_sync_status",
@@ -226,6 +230,8 @@ mail_commands!(
     mail_filters,
     mail_save_filters,
     mail_apply_filter,
+    mail_vacation,
+    mail_save_vacation,
     mail_address_books,
     mail_contacts_sync,
     mail_contacts_sync_status,

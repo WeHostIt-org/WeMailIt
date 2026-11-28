@@ -25,6 +25,8 @@
     "allow-mail-filters",
     "allow-mail-save-filters",
     "allow-mail-apply-filter",
+    "allow-mail-vacation",
+    "allow-mail-save-vacation",
     "allow-mail-address-books",
     "allow-mail-contacts-sync",
     "allow-mail-contacts-sync-status",

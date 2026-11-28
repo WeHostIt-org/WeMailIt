@@ -20,7 +20,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, TlsProblem};
 
 /// Byte stream a mail protocol connection runs over (plain TCP or TLS).
 pub(crate) trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
@@ -50,6 +50,9 @@ pub(crate) enum TlsSource {
     /// A fixed configuration (tests, and the `test-support` feature only).
     #[cfg(any(test, feature = "test-support"))]
     Fixed(Arc<ClientConfig>),
+    /// A trust store that cannot be loaded (unit tests only).
+    #[cfg(test)]
+    Unavailable,
 }
 
 impl std::fmt::Debug for TlsSource {
@@ -58,6 +61,8 @@ impl std::fmt::Debug for TlsSource {
             Self::Platform => f.write_str("Platform"),
             #[cfg(any(test, feature = "test-support"))]
             Self::Fixed(_) => f.write_str("Fixed"),
+            #[cfg(test)]
+            Self::Unavailable => f.write_str("Unavailable"),
         }
     }
 }
@@ -67,6 +72,9 @@ impl std::fmt::Debug for TlsSource {
 pub(crate) struct TlsConfigCache {
     source: TlsSource,
     cached: Mutex<Option<Arc<ClientConfig>>>,
+    /// Failures are reported as [`Error::TlsSetup`] with the reason told
+    /// apart (Detect Settings), instead of [`Error::Tls`].
+    pub(crate) typed: bool,
 }
 
 impl TlsConfigCache {
@@ -75,12 +83,23 @@ impl TlsConfigCache {
         Self {
             source,
             cached: Mutex::new(None),
+            typed: false,
+        }
+    }
+
+    /// A cache of the same source whose failures are typed
+    /// ([`TlsConfigCache::typed`]).
+    pub(crate) fn typed_copy(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            cached: Mutex::new(None),
+            typed: true,
         }
     }
 
     pub fn config(&self) -> Result<Arc<ClientConfig>> {
-        match &self.source {
-            TlsSource::Platform => {
+        let config = match &self.source {
+            TlsSource::Platform => (|| {
                 let mut cached = self
                     .cached
                     .lock()
@@ -91,9 +110,20 @@ impl TlsConfigCache {
                 let config = platform_config()?;
                 *cached = Some(config.clone());
                 Ok(config)
-            }
+            })(),
             #[cfg(any(test, feature = "test-support"))]
             TlsSource::Fixed(config) => Ok(config.clone()),
+            #[cfg(test)]
+            TlsSource::Unavailable => Err(Error::Tls(
+                "loading the system trust store: none in this test".into(),
+            )),
+        };
+        match config {
+            Err(Error::Tls(message)) if self.typed => Err(Error::TlsSetup {
+                problem: TlsProblem::TrustStore,
+                message,
+            }),
+            other => other,
         }
     }
 
@@ -112,8 +142,42 @@ impl TlsConfigCache {
         let stream = timeout(limit, TlsConnector::from(config).connect(name, tcp))
             .await
             .map_err(|_| Error::Timeout("negotiating TLS"))?
-            .map_err(|e| Error::Tls(e.to_string()))?;
+            .map_err(|e| {
+                if self.typed {
+                    typed_failure(&e)
+                } else {
+                    Error::Tls(e.to_string())
+                }
+            })?;
         Ok(Box::new(stream))
+    }
+}
+
+/// A failed TLS handshake with its reason told apart ([`Error::TlsSetup`]):
+/// a certificate that could not be verified; a server that answered without
+/// TLS (its bytes are no TLS record); the connection broken off, or no TLS
+/// version or cipher in common.
+pub(crate) fn typed_failure(e: &std::io::Error) -> Error {
+    let inner = e
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>());
+    let problem = match inner {
+        Some(
+            rustls::Error::InvalidMessage(_)
+            | rustls::Error::InappropriateMessage { .. }
+            | rustls::Error::InappropriateHandshakeMessage { .. },
+        ) => TlsProblem::NotTls,
+        Some(
+            rustls::Error::InvalidCertificate(_)
+            | rustls::Error::NoCertificatesPresented
+            | rustls::Error::InvalidCertRevocationList(_),
+        ) => TlsProblem::Certificate,
+        None if e.kind() == std::io::ErrorKind::InvalidData => TlsProblem::NotTls,
+        _ => TlsProblem::Failed,
+    };
+    Error::TlsSetup {
+        problem,
+        message: e.to_string(),
     }
 }
 

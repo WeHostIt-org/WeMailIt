@@ -5,7 +5,7 @@
 //! | Command | Does |
 //! | --- | --- |
 //! | `account_list` | The accounts with their servers, last sync and status. |
-//! | `account_detect` | Looks for an IMAP server at `mail.<domain>`:993 (the Mailcow layout), without signing in. |
+//! | `account_detect` | Runs the engine's Detect Settings for `mail.<domain>` (the Mailcow layout, the same detection as the web setup's), without signing in; `found` says whether IMAP answered on 993. |
 //! | `account_add` | Signs in to the incoming server, then to the outgoing server (nothing is sent), then adds the account and saves its passwords. |
 //! | `account_add_cancel` | Stops the check `account_add` is running, while it can still be stopped. |
 //! | `account_change_password` | Signs in to both servers with the new password(s), then saves them (and the separate sending password, or removes it). |
@@ -932,14 +932,23 @@ async fn detect(host: &MailHost, args: DetectArgs) -> Result<DetectView, Command
     let config = mailcow("-", &email);
     let engine = host.engine()?.clone();
     let (slot, _cancel) = host.check_slot()?;
-    let probe = engine
-        .probe_imap(&config.imap, host.policy().check_timeout)
-        .await;
+    // The engine's one Detect Settings (as the server's setup): one lookup,
+    // every address vetted, the connections pinned to them, no credentials.
+    // On this computer a private address is the person's own network, so
+    // private addresses are allowed; loopback, link-local, cloud metadata
+    // and reserved ones never are. The view shows whether IMAP answered.
+    let detection = tokio::time::timeout(
+        host.policy().check_timeout,
+        engine.detect_mailcow(&config.imap.host, true),
+    )
+    .await;
     drop(slot);
-    let found = match probe {
-        Ok(()) => true,
-        Err(e) if matches!(e.code, MailCode::ConnectionFailed | MailCode::Timeout) => false,
-        Err(e) => return Err(mail_error(&e)),
+    let found = match detection {
+        Ok(Ok(detection)) => detection.services().imap == wemailit_core::Finding::Found,
+        // Out of time, or a domain that is no host name WeMailIt connects to.
+        Err(_) => false,
+        Ok(Err(e)) if matches!(e.code, MailCode::InvalidInput) => false,
+        Ok(Err(e)) => return Err(mail_error(&e)),
     };
     Ok(DetectView {
         found,

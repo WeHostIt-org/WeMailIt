@@ -4806,6 +4806,261 @@
         ]
       }
     },
+    "/mail/accounts/{accountId}/vacation": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Your vacation reply (out-of-office) of one mail account, read from its\nmail server.",
+        "description": "A server without a filter service (`unavailable`) and one that refuses\nthe sign-in for filters (`sign_in_refused`) are answered with `200` and\nthat `status`. A server without the Sieve `vacation` extension has\n`supported: false`; one without `date` and `relational` has\n`dates: false`. When the active script was made elsewhere (SOGo), it is\nreturned read-only in `madeElsewhere`, with what could be read of a\nvacation reply in it in `found`.",
+        "operationId": "get_vacation",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The vacation reply, or why it cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VacationView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`: no password is saved for the account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 vacation reply reads a minute, a window of their own: reads never use up the saves), or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`filter_service_failed`: the filter service could not be reached securely or answered unexpectedly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`filter_service_failed`: the filter service did not answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Saves your vacation reply of one mail account: on or off (off keeps the\ntext on the server, never sent), the days, the subject, the message.",
+        "description": "Read, compare, write as the filters: when the script on the server is\nnot the `version` loaded, nothing is saved (`changed_elsewhere`); a\nscript made elsewhere is never changed (`read_only`); the filter rules in\nWeMailIt's script are kept as they are. No script is ever deleted.\n\n`timeZone: null` keeps the stored reply's time zone; a zone named here\nreplaces it. The days are checked only while the reply is on.",
+        "operationId": "put_vacation",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VacationSaveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved, or why not (see `outcome`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VacationSaveResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields, or `days` not a whole number)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: a field is invalid (`vacation.subject`, `vacation.message`, `vacation.days`, `vacation.startDate`, `vacation.endDate`, `timeZone`, `vacation.addresses`; codes such as `empty_subject`, `too_long`, `control_character`, `bad_days`, `no_day`, `bad_date`, `last_before_first`, `unknown_zone`, `unknown_address`, `too_many_addresses`), the script would be too large (`vacation`, `script_too_large`), or an empty or overlong `version` (`version`, `invalid`); nothing was saved (and, except for days without a `timeZone` and none stored, nothing was connected to). Or `mail_authentication_failed`: no password is saved for the account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (30 filter requests a minute, shared with the filters' reads and saves), or `mail_busy` (another save of this account's filters or vacation reply runs, or too many connections are open)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`filter_service_failed`: the filter service could not be reached securely, refused a request or answered unexpectedly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`filter_service_failed`: the filter service did not answer in time (load the reply again to see whether the save finished; it is recorded as `mail.vacation_unknown`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/address-books": {
       "get": {
         "tags": [
@@ -10234,7 +10489,8 @@
         "tags": [
           "setup"
         ],
-        "summary": "Detect Mailcow settings for a host. **Not available yet**: validates the host\nname, then answers `501 not_available_yet`. Makes no network connection.",
+        "summary": "Detect Mailcow settings for a host, without credentials.",
+        "description": "Looks the host up once and refuses addresses the server never contacts\n(loopback, link-local, cloud metadata, shared and reserved ranges; private\nranges unless `privateNetwork`; a name with more than 16 addresses). Then\nasks, at no more than two of the looked-up addresses (the first, and the\nfirst of the other address family), Mailcow's fixed services: IMAP `993`\n(TLS), SMTP submission `587` (`STARTTLS`), ManageSieve `4190`\n(`STARTTLS`) and exactly one anonymous `PROPFIND` to\n`https://{host}/SOGo/dav/`; no redirect is followed (a redirect is\n`not_offered`). Certificates are verified; nothing is sent unencrypted; no\npassword or API key is sent.\n\nOne detection at a time per setup session, at most two server-wide; ten\nper setup session, ten per client address and a hundred server-wide per\n15 minutes, a detection refused by one of these limits counting against\nnone of them (`429 rate_limited`). Takes at most about 17 seconds (5 to\nlook the name up, 10 for the services, asked together, up to 2 for their\ngoodbyes). Each detection that starts is recorded in the audit log\n(`setup.mail_server_detected`), also when the client goes away before the\nanswer: the detection then stops and is recorded as `cancelled`.",
         "operationId": "detect_mail_server",
         "requestBody": {
           "content": {
@@ -10247,6 +10503,26 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "What was found (also when nothing was, or the host was refused)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectMailServerResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "`setup_session_required`",
             "content": {
@@ -10287,8 +10563,8 @@
               }
             }
           },
-          "501": {
-            "description": "`not_available_yet`",
+          "429": {
+            "description": "`rate_limited`: a detection is already running for this setup session or on the server, or too many detections (`Retry-After` says when to try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13095,6 +13371,20 @@
         },
         "additionalProperties": false
       },
+      "DetectFinding": {
+        "type": "string",
+        "description": "What one service gave. Never anything the server said.",
+        "enum": [
+          "found",
+          "not_reachable",
+          "not_offered",
+          "not_encrypted",
+          "certificate_problem",
+          "tls_failed",
+          "trust_store_unavailable",
+          "not_checked"
+        ]
+      },
       "DetectMailServerRequest": {
         "type": "object",
         "description": "A Mailcow host name to detect settings for.",
@@ -13104,11 +13394,99 @@
         "properties": {
           "host": {
             "type": "string",
-            "description": "Host name, without `https://`.",
+            "description": "Host name or IP address, without `https://`, a port or a path.",
             "example": "mail.example.com"
+          },
+          "privateNetwork": {
+            "type": "boolean",
+            "description": "The administrator states that the mail server is on a private network\n(the same checkbox as when saving). Without it, a host that resolves to\na private address is not contacted (`private_network_needed`)."
           }
         },
         "additionalProperties": false
+      },
+      "DetectMailServerResponse": {
+        "type": "object",
+        "description": "The answer of Detect Settings: a fixed outcome per service, nothing the\nserver said (no banners, certificate details, errors, addresses or timings).",
+        "required": [
+          "host",
+          "outcome",
+          "imap",
+          "smtp",
+          "sieve",
+          "dav"
+        ],
+        "properties": {
+          "dav": {
+            "$ref": "#/components/schemas/DetectedService",
+            "description": "`SOGo` contacts and calendars, `https://{host}/SOGo/dav/` (port 443)."
+          },
+          "host": {
+            "type": "string",
+            "description": "The host, normalised (lower case, no trailing dot)."
+          },
+          "imap": {
+            "$ref": "#/components/schemas/DetectedService",
+            "description": "IMAP, port 993, TLS."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/DetectOutcome",
+            "description": "The outcome as a whole."
+          },
+          "sieve": {
+            "$ref": "#/components/schemas/DetectedService",
+            "description": "ManageSieve (filters), port 4190, `STARTTLS`."
+          },
+          "smtp": {
+            "$ref": "#/components/schemas/DetectedService",
+            "description": "SMTP submission, port 587, `STARTTLS`."
+          }
+        }
+      },
+      "DetectOutcome": {
+        "type": "string",
+        "description": "The outcome of a detection as a whole.",
+        "enum": [
+          "checked",
+          "name_not_found",
+          "private_network_needed",
+          "address_not_allowed",
+          "too_many_addresses",
+          "not_allowed_by_policy"
+        ]
+      },
+      "DetectSecurity": {
+        "type": "string",
+        "description": "How a service is reached. Never unencrypted.",
+        "enum": [
+          "tls",
+          "starttls",
+          "https"
+        ]
+      },
+      "DetectedService": {
+        "type": "object",
+        "description": "One Mailcow service: where it is looked for and what was found.",
+        "required": [
+          "port",
+          "security",
+          "result"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The fixed Mailcow port.",
+            "minimum": 0
+          },
+          "result": {
+            "$ref": "#/components/schemas/DetectFinding",
+            "description": "What was found."
+          },
+          "security": {
+            "$ref": "#/components/schemas/DetectSecurity",
+            "description": "The fixed security."
+          }
+        }
       },
       "DraftEntryView": {
         "type": "object",
@@ -14926,6 +15304,64 @@
           }
         },
         "additionalProperties": false
+      },
+      "ForeignVacationView": {
+        "type": "object",
+        "description": "What WeMailIt could read of a vacation reply in a script made elsewhere:\na best guess, shown read-only.",
+        "required": [
+          "readable",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`:addresses`."
+          },
+          "days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "`:days` (or `:seconds` in whole days).",
+            "minimum": 0
+          },
+          "endDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last day of a date test, if one was found."
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The message (at most 10,000 characters shown)."
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Its arguments could be read (else only that there is one)."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first day of a date test, if one was found."
+          },
+          "subject": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`:subject`."
+          }
+        }
       },
       "ForgetRecentRequest": {
         "type": "object",
@@ -20252,6 +20688,370 @@
           "twoStepEnabled": {
             "type": "boolean",
             "description": "Two-step verification is on for this person."
+          }
+        }
+      },
+      "VacationInputView": {
+        "type": "object",
+        "description": "The reply's fields as the page sends them.",
+        "required": [
+          "enabled",
+          "subject",
+          "message",
+          "days",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses ticked: the account's own only (the main one is always\nincluded)."
+          },
+          "days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "From 1 to 30."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Send A Vacation Reply. Off keeps the text on the server, never sent."
+          },
+          "endDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last day, `YYYY-MM-DD`, or `null`."
+          },
+          "message": {
+            "type": "string",
+            "description": "Plain text, at most 4,000 characters; required while on."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first day, `YYYY-MM-DD`, or `null` (with `endDate`: Only Between\nThese Dates)."
+          },
+          "subject": {
+            "type": "string",
+            "description": "At most 150 characters; required while on."
+          }
+        },
+        "additionalProperties": false
+      },
+      "VacationLimitsView": {
+        "type": "object",
+        "description": "The limits the reply must keep (the same the server checks).",
+        "required": [
+          "maxSubjectChars",
+          "maxMessageChars",
+          "minDays",
+          "maxDays",
+          "defaultDays"
+        ],
+        "properties": {
+          "defaultDays": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The days when nothing was chosen.",
+            "minimum": 0
+          },
+          "maxDays": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Most days between two replies to one sender.",
+            "minimum": 0
+          },
+          "maxMessageChars": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Longest message, in characters.",
+            "minimum": 0
+          },
+          "maxSubjectChars": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Longest subject, in characters.",
+            "minimum": 0
+          },
+          "minDays": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Fewest days between two replies to one sender.",
+            "minimum": 0
+          }
+        }
+      },
+      "VacationReplyView": {
+        "type": "object",
+        "description": "A vacation reply as WeMailIt keeps it.",
+        "required": [
+          "enabled",
+          "timeZoneKnown",
+          "subject",
+          "message",
+          "days",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses answered for, the main one first."
+          },
+          "days": {
+            "type": "integer",
+            "format": "int32",
+            "description": "One reply to the same sender every this many days.",
+            "minimum": 0
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Replies are sent (between the days, when set)."
+          },
+          "endDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last day, `YYYY-MM-DD` (replies stop at its end); `null`: until\nit is turned off."
+          },
+          "message": {
+            "type": "string",
+            "description": "The plain-text message (LF line breaks)."
+          },
+          "startDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first day, `YYYY-MM-DD`; `null`: from saving."
+          },
+          "subject": {
+            "type": "string",
+            "description": "The subject of every reply."
+          },
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The IANA time zone of the days (`null` without days). It is kept by a\nsave whose `timeZone` is `null`."
+          },
+          "timeZoneKnown": {
+            "type": "boolean",
+            "description": "Whether this server's time zone database knows `timeZone` (`true`\nwithout days). When not, the reply can be saved with the same days or\nswitched off; other days need a zone it knows."
+          }
+        }
+      },
+      "VacationSaveOutcomeView": {
+        "type": "string",
+        "description": "What a save did. Only `saved` changed anything on the mail server.",
+        "enum": [
+          "saved",
+          "changed_elsewhere",
+          "read_only",
+          "missing_extensions",
+          "not_accepted",
+          "no_space",
+          "name_taken",
+          "unavailable",
+          "sign_in_refused"
+        ]
+      },
+      "VacationSaveRequest": {
+        "type": "object",
+        "description": "The body of `PUT /mail/accounts/{accountId}/vacation`.",
+        "required": [
+          "version",
+          "vacation"
+        ],
+        "properties": {
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person's IANA time zone (`Europe/Berlin`): the days are whole\ndays in it. Required with days."
+          },
+          "vacation": {
+            "$ref": "#/components/schemas/VacationInputView",
+            "description": "The reply."
+          },
+          "version": {
+            "type": "string",
+            "description": "`version` from the reply as loaded."
+          }
+        },
+        "additionalProperties": false
+      },
+      "VacationSaveResult": {
+        "type": "object",
+        "description": "The answer to a save.",
+        "required": [
+          "outcome",
+          "warnings",
+          "missingExtensions",
+          "overQuota"
+        ],
+        "properties": {
+          "missingExtensions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`missing_extensions`: the Sieve extensions missing."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/VacationSaveOutcomeView",
+            "description": "What happened."
+          },
+          "overQuota": {
+            "type": "boolean",
+            "description": "`not_accepted`: over the server's limits."
+          },
+          "scriptName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`name_taken`: the script in the way."
+          },
+          "vacation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VacationView",
+                "description": "`saved`: the reply now; otherwise `null`."
+              }
+            ]
+          },
+          "warnings": {
+            "type": "boolean",
+            "description": "`saved`: the server accepted it with a warning (its text is not\nshown), or the script before could not be kept."
+          }
+        }
+      },
+      "VacationView": {
+        "type": "object",
+        "description": "An account's vacation reply.",
+        "required": [
+          "accountId",
+          "host",
+          "port",
+          "customServer",
+          "status",
+          "supported",
+          "dates",
+          "editable",
+          "mainAddress",
+          "addresses",
+          "limits"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "The account."
+          },
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses that may be ticked, the main one first."
+          },
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Show Sieve Code: the reply's part of the stored script, as text."
+          },
+          "customServer": {
+            "type": "boolean",
+            "description": "Whether the filters are kept on another host or port than the IMAP\nhost on 4190."
+          },
+          "dates": {
+            "type": "boolean",
+            "description": "The mail server can check dates (Sieve `date` and `relational`)."
+          },
+          "editable": {
+            "type": "boolean",
+            "description": "`ready` and WeMailIt's own script (or none): it can be edited."
+          },
+          "found": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ForeignVacationView",
+                "description": "A vacation reply found in that script; `null` when none was found."
+              }
+            ]
+          },
+          "host": {
+            "type": "string",
+            "description": "The host the filters are kept on."
+          },
+          "limits": {
+            "$ref": "#/components/schemas/VacationLimitsView",
+            "description": "The limits."
+          },
+          "madeElsewhere": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MadeElsewhereView",
+                "description": "The active script when it was made elsewhere: read-only."
+              }
+            ]
+          },
+          "mainAddress": {
+            "type": "string",
+            "description": "The account's main address: always answered for."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The filter service's port.",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/FiltersStatus",
+            "description": "Whether it could be read (as the filters')."
+          },
+          "supported": {
+            "type": "boolean",
+            "description": "The mail server can send vacation replies (Sieve `vacation`)."
+          },
+          "vacation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/VacationReplyView",
+                "description": "The reply as saved (on or off); `null` when none was ever saved."
+              }
+            ]
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`ready`: the version to send back when saving (the filters' version:\none script); `null` otherwise."
           }
         }
       }

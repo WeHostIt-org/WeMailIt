@@ -241,6 +241,7 @@ describe("contract with api/openapi.json", () => {
       "/mail/sync-status",
       "/mail/accounts/{accountId}/filters",
       "/mail/accounts/{accountId}/filters/apply",
+      "/mail/accounts/{accountId}/vacation",
       "/mail/address-books",
       "/mail/accounts/{accountId}/contacts/sync",
       "/mail/contacts/query",
@@ -325,7 +326,8 @@ describe("contract with api/openapi.json", () => {
     // cancelled one; each only on a button press, never when a message is opened.
     // Drafts (round one): saving writes only the person's own draft into their Drafts
     // folder (replacing the copy it saved before); the Drafts-folder choice creates or
-    // remembers one folder, only when the person asks.
+    // remembers one folder, only when the person asks. The vacation reply is written into
+    // the same filter script as the filters; turning it off keeps its text.
     expect(mail.sort()).toEqual([
       "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
@@ -359,6 +361,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/messages/{messageId}/invitation/update",
       "POST /mail/search",
       "PUT /mail/accounts/{accountId}/filters",
+      "PUT /mail/accounts/{accountId}/vacation",
       "PUT /mail/calendar-settings",
       "PUT /mail/calendars/events/{eventId}",
       "PUT /mail/contacts/{contactId}",
@@ -939,8 +942,11 @@ describe("contract with api/openapi.json", () => {
     await setup.complete(buildCompleteRequest(fullState(), "system")); // 401, no session
     await setup.startSession("WRONG-CODE-0000");
     await setup.startSession(FAKE_SETUP_CODE);
-    await setup.detectMailServer("mail.example.test");
-    await setup.detectMailServer("not a host");
+    await setup.detectMailServer("mail.example.test", false);
+    await setup.detectMailServer("partial.example.test", false);
+    await setup.detectMailServer("169.254.169.254", true);
+    await setup.detectMailServer("10.0.0.5", false);
+    await setup.detectMailServer("not a host", false);
     await setup.testSso({ type: "google" });
     await setup.testSso({ type: "keycloak", issuer: "https://sso.example.test/realms/x" });
     await setup.testSso({ type: "generic", issuer: "http://insecure.example.test" });
@@ -961,8 +967,110 @@ describe("contract with api/openapi.json", () => {
     expect(await fake.twoStep.getPending()).toBeNull();
     expectContract(fake);
     expect(fake.exchanges.map((e) => e.status)).toEqual([
-      200, 200, 401, 401, 200, 501, 422, 501, 501, 422, 422, 202, 409, 401, 200, 204, 401,
+      200, 200, 401, 401, 200, 200, 200, 200, 200, 422, 501, 501, 422, 422, 202, 409, 401, 200, 204,
+      401,
     ]);
+  });
+
+  it("Detect Settings: refusals, limits and the end of setup match", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup } = fake;
+    expect(await setup.detectMailServer("mail.example.test", false)).toEqual({
+      kind: "sessionExpired",
+    });
+    await setup.startSession(FAKE_SETUP_CODE);
+    const outcomes: string[] = [];
+    for (const host of ["127.0.0.1", "::1", "unknown.example.test", "nothing.example.test"]) {
+      const r = await setup.detectMailServer(host, true);
+      if (r.kind === "done") outcomes.push(r.detection.outcome);
+    }
+    expect(outcomes).toEqual([
+      "address_not_allowed",
+      "address_not_allowed",
+      "name_not_found",
+      "checked",
+    ]);
+    // Ten per window, then 429 with a retry hint.
+    for (let i = 0; i < 6; i += 1) await setup.detectMailServer("mail.example.test", false);
+    expect(await setup.detectMailServer("mail.example.test", false)).toMatchObject({
+      kind: "throttled",
+      retryAfterSeconds: 900,
+    });
+    const busy = new FakeServer({ start: "setupRequired", detectBusy: true });
+    await busy.setup.startSession(FAKE_SETUP_CODE);
+    expect(await busy.setup.detectMailServer("mail.example.test", false)).toMatchObject({
+      kind: "throttled",
+      retryAfterSeconds: 5,
+    });
+    await setup.complete(buildCompleteRequest(fullState(), "dark"));
+    expect(await setup.detectMailServer("mail.example.test", false)).toEqual({
+      kind: "alreadyComplete",
+    });
+    expectContract(fake);
+    expectContract(busy);
+    expect(fake.exchanges.map((e) => e.status)).toEqual([
+      401, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 429, 202, 409,
+    ]);
+  });
+
+  it("Detect Settings: the newer outcomes and findings match", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup } = fake;
+    await setup.startSession(FAKE_SETUP_CODE);
+    const outcome = async (host: string) => {
+      const r = await setup.detectMailServer(host, false);
+      return r.kind === "done" ? r.detection : null;
+    };
+    expect((await outcome("many.example.test"))?.outcome).toBe("too_many_addresses");
+    expect((await outcome("policy.example.test"))?.outcome).toBe("not_allowed_by_policy");
+    expect(await outcome("plaintext.example.test")).toMatchObject({
+      imap: { result: "not_encrypted" },
+      smtp: { result: "tls_failed" },
+      sieve: { result: "trust_store_unavailable" },
+    });
+    expectContract(fake);
+  });
+
+  it("Detect Settings: the fake reads hosts like the server's parse_host", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup } = fake;
+    await setup.startSession(FAKE_SETUP_CODE);
+    const host = async (typed: string) => {
+      const r = await setup.detectMailServer(typed, true);
+      return r.kind === "done" ? r.detection.host : r.kind;
+    };
+    // IP addresses in their canonical form.
+    expect(await host("::FFFF:10.0.0.5")).toBe("10.0.0.5");
+    expect(await host("2001:DB8:0:0:1:0:0:1")).toBe("2001:db8::1:0:0:1");
+    expect(await host("2001:4860:0000::0:8888")).toBe("2001:4860::8888");
+    expect(await host("Mail.Example.Test.")).toBe("mail.example.test");
+    // Names resolvers would read as numbers, brackets, bad labels: refused.
+    for (const typed of [
+      "0x7f000001",
+      "0x7f.1",
+      "127.1",
+      "10.0.0.010",
+      "2130706433",
+      "[::1]",
+      "-mail.example.test",
+      "mail-.example.test",
+      "1:2:3:4:5:6:7:8:9",
+    ])
+      expect(await host(typed)).toBe("invalid");
+    expectContract(fake);
+  });
+
+  it("Detect Settings: a refusal by one limit uses up none of the others", async () => {
+    const fake = new FakeServer({ start: "setupRequired" });
+    const { setup } = fake;
+    await setup.startSession(FAKE_SETUP_CODE);
+    for (let i = 0; i < 10; i += 1)
+      expect((await setup.detectMailServer("mail.example.test", false)).kind).toBe("done");
+    expect((await setup.detectMailServer("mail.example.test", false)).kind).toBe("throttled");
+    // A new setup session is still held back by the client-address limit.
+    await setup.startSession(FAKE_SETUP_CODE);
+    expect((await setup.detectMailServer("mail.example.test", false)).kind).toBe("throttled");
+    expectContract(fake);
   });
 
   it("first-time setup with two-step verification optional signs in at once", async () => {
@@ -2459,6 +2567,193 @@ describe("contract with api/openapi.json", () => {
     // Only the version and the rules travel.
     for (const e of fake.exchanges.filter((x) => x.method === "PUT"))
       expect(Object.keys(e.request as object).sort()).toEqual(["rules", "version"]);
+  });
+
+  it("vacation reply: every request and answer matches, in every state, and off keeps the text", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const loaded = await mail.vacation?.("a1");
+    expect(loaded).toMatchObject({
+      accountId: "a1",
+      status: "ready",
+      version: "v1",
+      editable: true,
+      vacation: null,
+      mainAddress: FAKE_MAILBOX.email,
+      supported: true,
+      dates: true,
+      limits: { maxSubjectChars: 150, maxMessageChars: 4000, minDays: 1, maxDays: 30 },
+    });
+    const reply = {
+      enabled: true,
+      startDate: "2026-12-01",
+      endDate: "2026-12-12",
+      subject: 'Away "until" Dec 12',
+      message: "I am away.\n.\nBack on the 12th.",
+      days: 7,
+      addresses: [FAKE_MAILBOX.email],
+    };
+    const saved = await mail.saveVacation?.("a1", {
+      version: "v1",
+      timeZone: "Europe/Berlin",
+      vacation: reply,
+    });
+    expect(saved).toMatchObject({ outcome: "saved", warnings: false });
+    expect(saved?.vacation).toMatchObject({
+      version: "v2",
+      vacation: { ...reply, timeZone: "Europe/Berlin" },
+    });
+    // Off keeps the text.
+    const off = await mail.saveVacation?.("a1", {
+      version: "v2",
+      timeZone: "Europe/Berlin",
+      vacation: { ...reply, enabled: false },
+    });
+    expect(off?.vacation?.vacation).toMatchObject({
+      enabled: false,
+      subject: reply.subject,
+      message: reply.message,
+    });
+    // The filters and the vacation reply share one version: an old one is not saved over.
+    expect(
+      await mail.saveVacation?.("a1", { version: "v2", timeZone: null, vacation: reply }),
+    ).toMatchObject({ outcome: "changed_elsewhere", vacation: null });
+    expect((await mail.filters?.("a1"))?.version).toBe("v3");
+    // The limits are checked by the server, with the fields' paths.
+    await expect(
+      mail.saveVacation?.("a1", {
+        version: "v3",
+        timeZone: "Europe/Berlin",
+        vacation: {
+          ...reply,
+          subject: "a\tb",
+          message: "x".repeat(4001),
+          days: 31,
+          endDate: "2026-11-30",
+        },
+      }),
+    ).rejects.toMatchObject({
+      status: 422,
+      code: "validation_failed",
+      fields: [
+        { field: "vacation.subject", code: "control_character" },
+        { field: "vacation.message", code: "too_long" },
+        { field: "vacation.days", code: "bad_days" },
+        { field: "vacation.endDate", code: "last_before_first" },
+      ],
+    });
+    // A version the server never gave is an old one; only an empty (or overlong) one is a 422.
+    expect(
+      await mail.saveVacation?.("a1", { version: "v999", timeZone: null, vacation: reply }),
+    ).toMatchObject({ outcome: "changed_elsewhere" });
+    await expect(
+      mail.saveVacation?.("a1", { version: "", timeZone: null, vacation: reply }),
+    ).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "version", code: "invalid" }],
+    });
+    // Without a zone the stored one is kept; with days but none stored, it is asked for.
+    const kept = await mail.saveVacation?.("a1", {
+      version: (await mail.vacation?.("a1"))?.version ?? "",
+      timeZone: null,
+      vacation: { ...reply, startDate: "2026-12-02" },
+    });
+    expect(kept?.vacation?.vacation).toMatchObject({
+      startDate: "2026-12-02",
+      timeZone: "Europe/Berlin",
+      timeZoneKnown: true,
+    });
+    // A vacation read can fail on its own: its own rate window, a busy or broken service.
+    fake.nextVacationReads.push("throttled", "busy", "failed", "timeout");
+    await expect(mail.vacation?.("a1")).rejects.toMatchObject({
+      status: 429,
+      code: "rate_limited",
+    });
+    await expect(mail.vacation?.("a1")).rejects.toMatchObject({ status: 429, code: "mail_busy" });
+    await expect(mail.vacation?.("a1")).rejects.toMatchObject({
+      status: 502,
+      code: "filter_service_failed",
+    });
+    await expect(mail.vacation?.("a1")).rejects.toMatchObject({
+      status: 504,
+      code: "filter_service_failed",
+    });
+    expect(await mail.vacation?.("a1")).toMatchObject({ status: "ready" });
+    // Each refusal of the mail server is an outcome; the others are errors.
+    fake.nextVacationSaves.push("not_accepted", "missing_extensions", "name_taken", "warnings");
+    const outcomes = [];
+    for (let i = 0; i < 4; i++) {
+      const version = (await mail.vacation?.("a1"))?.version ?? "";
+      outcomes.push(
+        await mail.saveVacation?.("a1", { version, timeZone: "Europe/Berlin", vacation: reply }),
+      );
+    }
+    expect(outcomes.map((o) => o?.outcome)).toEqual([
+      "not_accepted",
+      "missing_extensions",
+      "name_taken",
+      "saved",
+    ]);
+    expect(outcomes[1]?.missingExtensions).toEqual(["vacation"]);
+    expect(outcomes[3]?.warnings).toBe(true);
+    const version = (await mail.vacation?.("a1"))?.version ?? "";
+    fake.nextVacationSaves.push("failed", "timeout", "busy", "throttled", "noStoredPassword");
+    const save = () =>
+      mail.saveVacation?.("a1", { version, timeZone: "Europe/Berlin", vacation: reply });
+    await expect(save()).rejects.toMatchObject({ status: 502, code: "filter_service_failed" });
+    await expect(save()).rejects.toMatchObject({ status: 504, code: "filter_service_failed" });
+    await expect(save()).rejects.toMatchObject({ status: 429, code: "mail_busy" });
+    await expect(save()).rejects.toMatchObject({ status: 429, code: "rate_limited" });
+    await expect(save()).rejects.toMatchObject({
+      status: 422,
+      code: "mail_authentication_failed",
+    });
+    // Without date and relational the days cannot be used.
+    fake.vacationDates = false;
+    expect(await save()).toMatchObject({
+      outcome: "missing_extensions",
+      missingExtensions: ["date", "relational"],
+    });
+    fake.vacationDates = true;
+    // A reply in a script made elsewhere: read-only.
+    fake.filtersMadeElsewhere = {
+      scriptName: "sogo",
+      reason: "not_wemailit",
+      forwardsMail: false,
+      formatVersion: null,
+      text: 'vacation :days 3 "Away";',
+    };
+    fake.vacationFound = {
+      readable: true,
+      subject: null,
+      days: 3,
+      addresses: [],
+      message: "Away",
+      startDate: null,
+      endDate: null,
+    };
+    expect(await mail.vacation?.("a1")).toMatchObject({
+      editable: false,
+      vacation: null,
+      found: { readable: true, days: 3 },
+    });
+    expect(await save()).toMatchObject({ outcome: "read_only" });
+    fake.filtersMadeElsewhere = null;
+    fake.vacationFound = null;
+    fake.filtersStatus = "unavailable";
+    expect(await mail.vacation?.("a1")).toMatchObject({ status: "unavailable", version: null });
+    fake.filtersStatus = "sign_in_refused";
+    expect(await mail.vacation?.("a1")).toMatchObject({ status: "sign_in_refused" });
+    fake.filtersStatus = "ready";
+    await expect(mail.vacation?.("not-mine")).rejects.toMatchObject({ status: 404 });
+    fake.filtersForbidden = true;
+    await expect(mail.vacation?.("a1")).rejects.toMatchObject({ status: 403, code: "forbidden" });
+    await expect(save()).rejects.toMatchObject({ status: 403 });
+    expectContract(fake);
+    // Only the version, the zone and the reply travel.
+    for (const e of fake.exchanges.filter((x) => x.method === "PUT"))
+      expect(Object.keys(e.request as object).sort()).toEqual(["timeZone", "vacation", "version"]);
   });
 
   it("apply to mail already here: every request and answer matches, and nothing is deleted", async () => {

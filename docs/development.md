@@ -81,7 +81,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing) |
 | `serve.rs` | Accepting connections: header read timeout, write timeout (`WriteTimeout`), connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
 | `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `PendingSignIn`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
-| `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), the not-yet-available detect/test endpoints, `complete` |
+| `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), Detect Settings for Mailcow (see [Detect Settings](#detect-settings-mailcow)), the not-yet-available SSO test endpoint, `complete` |
 | `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
 | `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
 | `api/oidc.rs` | Single sign-on routes outside `/api/v1`: `GET /auth/oidc/{slug}/start` and `/callback` (both `Public`, in their own classified table `api::sso_routes`, throttled per address), the flow cookie, the order of checks, the linking rule, uniform refusals to `/?sso=failed` (module docs) |
@@ -1957,6 +1957,8 @@ for one route of the server and returns that route's result shape:
 | `mail_filters` | `{accountId}` | `FiltersView` (Filters; `unavailable` and `sign_in_refused` are results, not errors) | `GET /mail/accounts/{id}/filters` |
 | `mail_save_filters` | `{accountId, request: {version, rules}}` | `FiltersSaveResult` | `PUT /mail/accounts/{id}/filters` |
 | `mail_apply_filter` | `{accountId, request: {mode, rule}}` | `FilterApplyResult` (Apply To Mail Already Here) | `POST /mail/accounts/{id}/filters/apply` |
+| `mail_vacation` | `{accountId}` | `VacationView` (Vacation Reply; `unavailable` and `sign_in_refused` are results; its own 60 a minute window) | `GET /mail/accounts/{id}/vacation` |
+| `mail_save_vacation` | `{accountId, request: {version, timeZone, vacation}}` | `VacationSaveResult` (the filters' 30 a minute window) | `PUT /mail/accounts/{id}/vacation` |
 | `mail_address_books` | `{}` | `AddressBooksView` | `GET /mail/address-books` |
 | `mail_contacts_sync` | `{accountId}` | `ContactsSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/contacts/sync` |
 | `mail_contacts_sync_status` | `{accountId}` | `ContactsSyncView` | `GET /mail/accounts/{id}/contacts/sync` |
@@ -2113,7 +2115,7 @@ server's error body and codes, a per-command `allow-` permission in `build.rs`,
 | Command | Arguments | Result | Does |
 |---|---|---|---|
 | `account_list` | `{}` | `AccountView[]` | The accounts with their servers, last sync and status. |
-| `account_detect` | `{email}` | `{found, imap, smtp}` | Connects to `mail.<domain>` port 993 with TLS, without signing in. |
+| `account_detect` | `{email}` | `{found, imap, smtp}` | Runs the engine's Detect Settings on `mail.<domain>` (one lookup, addresses vetted and pinned, private addresses allowed, loopback/link-local/metadata never), without signing in; `found` is whether IMAP on 993 with TLS answered. |
 | `account_add` | `{displayName, email, password, smtpPassword?, imap?, smtp?}` | `AccountView` | Signs in to the incoming server, then to the outgoing server (nothing is sent); only then adds the account and saves the password(s). |
 | `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`. |
 | `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in to both servers with the new password(s); only then saves them. |
@@ -2487,7 +2489,7 @@ the Sent copy.
 
 | Preset | Addresses | Ports |
 |---|---|---|
-| `ConnectPolicy::server()` (default) | Public unicast only. Refused: loopback, private (RFC 1918, ULA `fc00::/7`, site-local), link-local, shared/CGNAT `100.64.0.0/10`, multicast, broadcast, unspecified, documentation/benchmark/reserved ranges, IPv6 outside `2000::/3`, cloud metadata (`169.254.169.254`, `169.254.170.2`, `169.254.169.253`, `100.100.100.200`, `192.0.0.192`, `fd00:ec2::254`), and IPv6 forms embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`; local-use NAT64 `64:ff9b:1::/48` is private). | 993, 143, 465, 587 (`STANDARD_MAIL_PORTS`) |
+| `ConnectPolicy::server()` (default) | Public unicast only. Refused: loopback, private (RFC 1918, ULA `fc00::/7`, site-local), link-local, shared/CGNAT `100.64.0.0/10`, multicast, broadcast, unspecified, documentation/benchmark/reserved ranges, IPv6 outside `2000::/3`, cloud metadata (`169.254.169.254`, `169.254.170.2`, `169.254.169.253`, `100.100.100.200`, `192.0.0.192`, `fd00:ec2::254`), and IPv6 forms embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`; local-use NAT64 `64:ff9b:1::/48` takes the strictest class its embedded IPv4 address may have under any RFC 6052 prefix length, by the same full table, and is private only when every reading is private or public). | 993, 143, 465, 587 (`STANDARD_MAIL_PORTS`) |
 | `ConnectPolicy::desktop()` | Everything except unspecified, multicast and broadcast. | any but 0 |
 
 An administrator overrides the `server` rules with `allow_host(entry)` and
@@ -2502,6 +2504,115 @@ host and no other. An IP-address host allows exactly that address. A host name i
 still vetted like any other unless `private_network` is set, in which case it may
 resolve to non-public addresses other than cloud metadata (the administrator's
 explicit `privateNetwork` statement). There is no other switch.
+
+### Detect Settings (Mailcow)
+
+`Engine::detect_mailcow(host, private_network)` (`crates/wemailit-core/src/detect.rs`)
+is the one detection the server runs for `POST /setup/mail-server/detect`. It never
+signs in: no password, no Mailcow API key, no `AUTH`/`AUTHENTICATE`, no
+`Authorization` header. The desktop app's `account_detect` runs the same detection
+(`engine.detect_mailcow(mail.<domain>, true)` within the check time-out) and shows
+whether IMAP was found; its view (`{found, imap, smtp}`) is unchanged. Follow-up:
+showing the SMTP, Sieve and DAV findings there needs new desktop screens.
+
+1. **Host.** Normalised like the server's `parse_host` (`detect::normalise`: trimmed,
+   brackets around IPv6 removed, lower case, trailing dot dropped, IP literals
+   canonical; a name resolvers would read as a number, such as `127.1`, `0x7f` or
+   `2130706433`, is refused: `looks_numeric`, the same rule as the server). The
+   caller gives no ports, paths or schemes: the ports are Mailcow's fixed 993 (TLS),
+   587 (STARTTLS), 4190 (STARTTLS) and 443 (`/SOGo/dav/`).
+2. **One lookup** (5 s). No answer, or an empty one: `name_not_found`. More than 16
+   addresses (`MAX_ADDRESSES`): `too_many_addresses`, nothing contacted.
+3. **Every address** is classed; one refused address refuses the host, whatever the
+   others are. Never contacted: loopback, link-local, cloud metadata, shared,
+   documentation, reserved, multicast, unspecified and the embedded forms
+   (`address_not_allowed`), including the local-use NAT64 prefix `64:ff9b:1::/48`,
+   whose embedded IPv4 address is classed by the full table in `net.rs` (the
+   strictest class over the RFC 6052 layouts), the same rule every mail connection
+   uses. Private ranges, **including private IP literals** (stricter than saving,
+   where a private literal is allowed as typed), only with `private_network`
+   (`private_network_needed` otherwise). A never-allowed address wins over a private
+   one.
+4. **The policy** is `ConnectPolicy::server()` plus `allow_endpoint` for the host on
+   the IMAP and SMTP ports, and `check_connect` must accept every address; when it
+   does not, the outcome is `not_allowed_by_policy` (nothing contacted).
+5. **Pinned, at most two addresses.** The dialer's resolver is `Resolver::Pinned`
+   with the first looked-up address and the first of the other address family
+   (`MAX_CONTACTED`, 2); any other name fails, nothing is looked up again, and the
+   dialer still vets each address and checks the connected peer (DNS rebinding).
+6. **Probes**, all four at once, together bounded by 10 s (and the 15 s overall
+   deadline): IMAP greeting then `LOGOUT`; SMTP `EHLO`, `STARTTLS`, `EHLO`, `QUIT`;
+   ManageSieve greeting, `STARTTLS`, `LOGOUT` (on the mail host only, as for
+   filters); exactly one anonymous `PROPFIND` (depth 0, `resourcetype`) to
+   `https://host/SOGo/dav/` through the DAV client on its anonymous budget
+   (1 request, 128 KiB; the answer is read up to 64 KiB). The anonymous DAV session
+   follows **no redirect at all**: `207` or `401` is found; anything else, or any
+   redirect (also to the same host), is `not_offered`. The finding is decided before
+   `LOGOUT`/`QUIT`, which have their own 2 s bound and never change it.
+
+Every certificate is verified. The connectors used here report TLS failures typed
+(`Error::TlsSetup { problem: TlsProblem, .. }`, `with_typed_tls_failures`):
+`certificate_problem` only when certificate verification failed; `not_encrypted`
+when the port answered with something that is not TLS (plain text); `tls_failed` when
+the handshake broke off or failed otherwise; `trust_store_unavailable` when the
+platform certificates could not be loaded. A closed port, broken connection or
+time-out is `not_reachable`, a server without `STARTTLS` or something that is not the
+service `not_offered`. The engine logs only the outcome and the four findings (no
+host, address, banner, certificate or error text); a detection dropped before it ends
+logs `Detect Settings cancelled before it ended` (outcome `cancelled`). The answer
+carries the outcome and findings, plus the fixed port and security per service.
+`Engine::detect_mailcow` has its own bound: `MAX_RUNNING_DETECTIONS` (2) at once in
+the engine, more get `Busy`.
+
+**Server route.** `SetupSession` access (setup session cookie and CSRF, `409
+setup_completed` afterwards). In order: `parse_host` (422 `host`); one run per setup
+session and two server-wide (`AppState::claim_setup_detection`, 429 with
+`retryAfterSeconds: 5`, not counted below); the limits `setup_detect_session` (10 per
+15 minutes per setup session), `setup_detect_ip` (10) and `setup_detect_global` (100),
+429 `rate_limited`, all three checked before any is counted (a refusal by one uses up
+none of the others); the detection, in a task of its own that holds the claim; the
+audit entry `setup.mail_server_detected` (`actor: setup`, the client address, the
+host, `privateNetwork`, the outcome and the four findings). When the client goes away
+(the browser aborts the request, the page closes), the handler is dropped, the task
+stops the detection, still writes the audit row with outcome `cancelled`, then
+releases the claim. There is no Administration mail-server page yet, so there is no
+administrator route.
+
+**Web client.** `detectMailServer(host, privateNetwork, signal)` passes the signal to
+`fetch` (`ReadOptions.signal`; an abort rejects with `ApiError` status 0, code
+`aborted`). The Mail Server step aborts a running detection when the host or the
+Private Network box changes, and numbers each detection (`mail.detectRequest`) so an
+answer for an old one is never shown. It keeps the host field as typed and shows the
+server's normalised host in the answer. A failed request says either that the WeMailIt
+server cannot be reached or that it answered with an unexpected status. A session that
+ended clears the accepted Setup Code and sends the administrator back to Welcome, as at
+Finish Setup. The fake (`fake.ts`) reads hosts like `parse_host` (canonical IPv6,
+`looks_numeric`) and keeps the three limits.
+
+**Tests.** `detect/tests.rs` runs the engine's fakes (IMAP, SMTP, ManageSieve, DAV)
+on `127.0.0.1` with a test certificate for a fixed name and a fixed resolver: found
+with no credentials sent and one lookup, a second detection vetting the new answer
+(rebinding to metadata refused), DAV redirects (other host and same host) not
+followed, each service on its own, nothing listening (a bound socket that does not
+listen, so the port cannot be taken meanwhile), untrusted certificates, plain text on a
+TLS port, a handshake broken off, a trust store that cannot be loaded, SMTP and Sieve
+without `STARTTLS`, a slow goodbye not changing the finding, servers that never answer
+and a slow or unknown name (both on paused time), refused DNS answers (NAT64 included,
+too many addresses), the policy refusing, only two addresses contacted, refused IP
+literals and numeric names, and a dropped detection closing every connection.
+`crates/wemailit-server/tests/setup_detect.rs` covers the route: every refusal with
+production rules (no connection), validation and unknown fields, setup session, CSRF
+and `409` after setup, the audit entry, the three rate limits (a refusal using up none
+of the others) and the defaults, the busy answer, a client going away mid-probe (audit
+row `cancelled`, claim released), the newer outcomes and findings, and
+found/partial/nothing/certificate cases through `TestHooks::with_detect_ports` (the
+only way detection may use loopback; test builds only).
+
+**Needs a real Mailcow.** That a real Mailcow answers each probe as expected (SOGo's
+`PROPFIND` answer at `/SOGo/dav/` without credentials, Postfix's `STARTTLS` on 587,
+Dovecot's ManageSieve on 4190), behaviour behind a reverse proxy or with
+`SKIP_SOGO=y` (DAV `not_offered`), a real public certificate chain, IPv6-only hosts,
+and timings over a slow network. See [Tests Against a Real Server](#tests-against-a-real-server).
 
 ### Client Errors
 
@@ -3475,8 +3586,8 @@ engine's Sieve rules and ManageSieve client, the filters service built on them
 (`api/filters.rs`), the desktop commands `mail_filters`, `mail_save_filters`,
 `mail_apply_filter` and `account_set_filter_server`, and Settings → Filters in the web
 client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx`,
-`ApplyRuleDialog.tsx`, `CreateRuleDialog.tsx`, `VacationLaterPage.tsx`,
-`filtersModel.ts`).
+`ApplyRuleDialog.tsx`, `CreateRuleDialog.tsx`, `filtersModel.ts`). The vacation reply
+shares the script and the version; see [Vacation Reply](#vacation-reply).
 
 | File | What it does |
 | --- | --- |
@@ -3686,7 +3797,11 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
     `MailAccess::audit_filter_forwards` in one transaction). Each entry has the actor
     (person id and address), the client address and `details` `{account, method
     (local_accounts or mailbox_login), rule, address, change}`. An unchanged save or one
-    that wrote nothing records nothing. A failure to write the entries is logged as an
+    that wrote nothing records nothing. The save and these entries run in a task of
+    their own that the handler awaits, so a client that goes away cannot leave a
+    forward saved but not recorded; a save that timed out in the engine (it may have
+    reached the mail server) records each forward that is on as
+    `mail.filter_forward_unknown` (change `outcome_unknown`). A failure to write the entries is logged as an
     error; the answer stays `saved`, since the rules are already live. The desktop app
     has no audit log.
   - **Error wording.** `Error::ManageSieve` wraps the session's error. Its log text and
@@ -3752,7 +3867,8 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
   (`password_rejected`).
 
   Every request counts towards `Policies::mail_filters`, 30 a minute per person, before
-  the account is looked at. A save sends the whole list, at most 500 rules. A bad rule is
+  the account is looked at (with the vacation reply's saves; its reads have their own
+  window, see [Vacation Reply](#vacation-reply)). A save sends the whole list, at most 500 rules. A bad rule is
   `422 validation_failed` with one field error per problem (`rules[2].conditions[0]`,
   `rules[0].actions[1]`, code such as `bad_address`), before any connection; a missing
   or over-long `version` is `422` on `version`. Refusals by the mail server are
@@ -3772,8 +3888,8 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
   filters client from `FiltersClientContext` (`App.tsx`; none for sample data), reads
   the filters and folders, and on Create reads them again and saves
   `[...rules, newRule]` on top of that version. Apply To Mail Already Here
-  (`ApplyRuleDialog.tsx`) counts, then applies on confirmation. Vacation Reply is a
-  "Later" page only (`VacationLaterPage.tsx`).
+  (`ApplyRuleDialog.tsx`) counts, then applies on confirmation. Vacation Reply has its
+  own page (below).
 - **Tests.** `cargo test -p wemailit-core sieve` runs the writer and reader tests
   (golden output for the mockup's rules, validation, injection attempts, generated
   round trips checked with a small Sieve lexer) and the client tests (hostile servers
@@ -3794,6 +3910,156 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
   other check applying. The server's shared mail fake points it at a closed port, so
   other tests see "no filter service". Not yet tried against a real Dovecot/Mailcow
   server, nor the attachment test (`mime`) on Pigeonhole.
+
+### Vacation Reply
+
+The out-of-office reply (`design/mockups/vacation-reply.html`, user page
+[Vacation Reply](vacation-reply.md)) is a block in WeMailIt's own filter script, so it
+uses the filters' ManageSieve client, script names (`wemailit`, `wemailit-previous`),
+save flow and version (one SHA-256 of the script: saving the filters or the reply
+changes it for both).
+
+| File | What it does |
+| --- | --- |
+| `crates/wemailit-core/src/sieve/vacation.rs` | `Vacation`, the limits, `prepare` / `prepare_keeping` / `precheck` / `check_fields` / `validate_vacation`, `day_offsets`, `write_vacation`, and `read_foreign` (a best-effort reading of a reply in a script made elsewhere). |
+| `crates/wemailit-core/src/vacation.rs` | The service: `OwnerHandle::vacation` and `save_vacation`, read, compare, write on top of the filters' script. |
+| `crates/wemailit-server/src/api/vacation.rs` | `GET` / `PUT /mail/accounts/{accountId}/vacation`, the views, the audit events. |
+| `apps/desktop/src-tauri/src/commands/vacation.rs` | `mail_vacation {accountId}` and `mail_save_vacation {accountId, request}`. |
+| `web/src/settings/VacationPage.tsx`, `vacationModel.ts` | Settings → Vacation Reply and its pure functions (checks, dates, words). |
+| `web/src/settings/vacationSummary.ts`, `VacationBars.tsx` | The mail window's bar, the status bar line, the Settings tag, Turn Off with a 10 s Undo. |
+
+- **The script.** The block is written first in WeMailIt's section, before every rule,
+  so a rule that moves or stops a message cannot hide it from the reply. It is a
+  comment line `# wemailit:vacation {json}` (the reply as JSON, which escapes every
+  control character) and one `if allof (…) { vacation :days N :subject "…" :addresses
+  […] text: … . ; }`. `require` gains `vacation`, and `date` and `relational` only when
+  there are dates. A script with a vacation block is format 2 (`# WeMailIt filters,
+  format 2.`), so an older WeMailIt shows it read-only as newer and never drops it.
+- **Never answered.** The tests, in order: `false` when switched off (the text stays and
+  never runs), `currentdate :zone "+HHMM" :value "ge"/"le" "date" "YYYY-MM-DD"` for the
+  first and last day, then one test per header, so that **any one** of them stops the
+  reply (RFC 5228: `exists` with a list is true only when *all* the headers exist, so
+  `not exists ["list-id", "list-unsubscribe"]` would answer a message with only one of
+  them): `not exists "list-id"`, `not exists "list-unsubscribe"`, `not header :is
+  "precedence" ["bulk", "list", "junk"]`, `Auto-Submitted` absent or `no`, `not header
+  :contains "x-auto-response-suppress" ["all", "oof", "autoreply"]` (Exchange's), `not
+  header :is ["x-spam-flag", "x-spam"] "yes"`, `not header :matches "x-spam-status"
+  "yes*"` (SpamAssassin's `Yes, score=…`), `not header :contains "content-type"
+  "multipart/report"` (bounces and receipts), and `not address :localpart :is "from"`
+  the never-answered local parts (`no-reply`, `noreply`, `do-not-reply`, `donotreply`,
+  `mailer-daemon`, `postmaster`). The header and list tests match any of their keys, so
+  one list per test is right there. A bounce with the empty envelope sender (`<>`) is
+  never answered by the `vacation` extension itself (RFC 5230 §4.6), so the script does
+  not need `envelope`; a bounce whose envelope sender is not empty but whose `From` is a
+  daemon is caught by the local parts and `multipart/report`. `vacation_tests.rs` checks
+  each test alone with a small RFC 5228 evaluator (`one_header_alone_stops_the_reply`).
+- **Older scripts.** The first format 2 scripts had the five tests of before
+  (`not exists ["list-id", "list-unsubscribe"]`, …): the reader still recognises that
+  form as WeMailIt's (`Guards::Legacy`, tried after the current form), never as made
+  elsewhere, and the next save of the reply or the filters writes it in the current
+  form (the script bytes differ, so it is always written).
+- **Long lines.** A message line over 998 bytes (RFC 5322's limit for a line of the
+  reply) is folded when the script is written: broken after its last space within the
+  limit, else at a character boundary, each piece at most 998 bytes. The stored JSON
+  keeps the line as typed, and folding is deterministic, so the reader still
+  recognises the block.
+- **Time zone.** Days are whole days in an IANA zone. The stored zone is the truth: the
+  `GET` returns it (with `timeZoneKnown`, whether this machine's database knows it), and
+  a `PUT` with `timeZone: null` keeps it (the engine reads the script before checking
+  the days); a `PUT` names a zone only when the person changes the days or the zone.
+  Days with `timeZone: null` and no stored zone are `timeZone` `unknown_zone`. A stored
+  zone this machine does not know is still accepted with the same days (the stored
+  offsets are kept) or switched off. Sieve `currentdate :zone` takes a fixed offset X,
+  and its date turns over at midnight of X, so `day_offsets` (jiff) gives each edge the
+  X for which the day's first instant in the zone is exactly midnight: X = that day
+  00:00 read as UTC minus the day's first instant. On an ordinary day that is the
+  offset in force; on a day whose midnight is skipped (America/Santiago on 2026-09-06:
+  00:00 -0400 becomes 01:00 -0300) the day starts at its first instant (04:00 UTC,
+  X = -0400), not an hour early. The first edge is the first day's start and the last
+  edge is the start of the day after the last day, each exact; in between the reply
+  runs whatever the offset (a change of offset does not move either edge).
+- **No injection.** The subject and addresses are Sieve quoted strings (`"` and `\`
+  escaped) and may hold no control character (C0, DEL or C1); the message is a `text:`
+  string, dot-stuffed (a line starting with `.` gets a second one), with LF allowed and
+  no other control character (no lone CR, NUL, tab, C1). The script never requires
+  `variables` or `encoded-character`, so `${…}` stays plain text. Dates, offsets and the
+  zone are checked to their exact shapes before they are written.
+- **Recognition.** The reader accepts WeMailIt's section only if writing back what it
+  parsed (the JSON comment line) gives the same lines (in the current or the older
+  form); a hand-edited block makes the script "made elsewhere", shown read-only. The
+  stored zone is checked for its shape only, never against this machine's database, so
+  a reply saved by a WeMailIt with a newer database still reads as WeMailIt's. For a
+  script made elsewhere (SOGo's, a hand written one) `read_foreign` reports what it can
+  of a `vacation` command (subject up to 1,000 characters, days or seconds rounded up,
+  at most 50 addresses of at most 254 characters, message up to 10,000 characters,
+  dates), shown read-only, never written; over the script size limit it only says
+  whether there is one.
+- **Limits** (checked by the server and the desktop whatever the client checked, before
+  any connection): subject at most 150 characters, message at most 4,000 (both Unicode
+  scalar values, CRLF counted as one), days 1 to 30 (7 by default), at most 20
+  addresses of at most 254 bytes, a known zone, only the account's own address (always
+  included in `:addresses`), a body of at most 64 KiB, and the whole script within the
+  filters' size limit (`vacation`, `script_too_large`). The days are checked only while
+  the reply is on: both days or none (`YYYY-MM-DD`, years 1000 to 9999, a blank day is
+  none), last not before first; off, days that cannot be used are dropped and days in
+  the wrong order kept. Every problem is reported, in field order. `422
+  validation_failed` with paths such as `vacation.subject` and codes such as
+  `too_long`, `control_character`, `bad_days`, `no_day`, `bad_date`,
+  `last_before_first`, `unknown_zone`, `unknown_address`, `too_many_addresses`, `version`
+  `invalid`; nothing typed is echoed. `api/vacation-validation-vectors.json` holds the
+  server's exact answers (fields, codes and texts) to a set of requests; the server
+  (`the_validation_vectors_are_the_servers_answers`) and the web fake
+  (`web/src/api/fakeVacation.test.ts`) are both tested against it.
+- **Routes.** As the filters: the mail access class, the person's own accounts only
+  (another's is `404`), `403 forbidden` for a recovery or single sign-on session, CSRF
+  on the `PUT`, and each request is counted before the account is looked at: a `GET`
+  in its own window `Policies::mail_vacation_read` (60 a minute), so the reads of the
+  bar, the status bar and the page cannot use up the saves, and a `PUT` in
+  `Policies::mail_filters` (30 a minute, shared with the filters). Over either is `429
+  rate_limited` with `Retry-After`. Refusals by the mail server are `200` outcomes
+  (`changed_elsewhere`, `read_only`, `missing_extensions`, `not_accepted`, `no_space`,
+  `name_taken`, `unavailable`, `sign_in_refused`), never its text. The desktop
+  commands have the same shapes and windows (`Policy::vacation_reads`, 60 a minute, and
+  `Policy::filters`).
+- **Audit.** A save that switched the reply on is `mail.vacation_on`, off
+  `mail.vacation_off`, and a change to a reply that stays on `mail.vacation_changed`
+  (with the names of the fields changed): the person, the account, `method`, the
+  client's address, the days and the zone. Never the subject, the message or the
+  addresses, and none of them is logged. The save and its audit event run in a task
+  of their own (`tokio::spawn`, awaited by the handler), so a client that goes away or
+  the request's time limit cannot leave a reply saved but not recorded. A save that
+  timed out in the engine (the script may have reached the mail server after all) is
+  `mail.vacation_unknown` (`outcome: "unknown"`, on or off, the days, the zone and
+  `days` as asked). The filters save records its forwards the same way, and a timed
+  out one records each forward that is on as `mail.filter_forward_unknown` (change
+  `outcome_unknown`).
+- **Web client.** One Save for the page; leaving with changes asks first
+  (`leaveGuard.tsx`). `useVacationSummary` (`AppShell.tsx`) reads each account's reply
+  for the bar above the list, the status bar and the Settings tag; it never writes on
+  its own (an ended reply only offers Turn Off). Turn Off saves `enabled: false` with the
+  kept text and offers Undo for 10 s, which saves it on again over the new version. The
+  fake server (`web/src/api/fake.ts`) checks the fields exactly as the server (same
+  order: the sizes, every field with a placeholder zone, the version, then the days in
+  the stored zone; the vectors file above), and `nextVacationReads` makes its next
+  reads fail (`throttled` `429 rate_limited`, `busy`, `failed`, `timeout`);
+  `contract.test.ts` checks its traffic against `api/openapi.json`.
+- **Tests.** `cargo test -p wemailit-core vacation` (writer golden output, each
+  never-answered test alone, the older form, folding, injection attempts,
+  dot-stuffing, the offsets with a real midnight gap, recognition, foreign scripts and
+  their caps, the service against the fake ManageSieve server: the rules' order, the
+  stored zone, a script too large), `cargo test -p wemailit-server --test vacation`
+  (access, CSRF, validation and the vectors, the two rate windows, outcomes, audit
+  without text, a client that goes away, a time-out recorded as unknown, the stored
+  zone, a script too large) and `--test filters` (the same for the forwards), the
+  desktop `commands::vacation` tests and `contract_tests.rs`, and in `web/`
+  `src/settings/vacation.test.tsx`, `src/api/fakeVacation.test.ts` and
+  `src/api/contract.test.ts`.
+- **Needs a real Mailcow/Dovecot test.** None of this has run against Pigeonhole yet:
+  that it accepts the script (`currentdate :zone` with an offset, `:addresses`,
+  `relational` with `:value`), that the reply is sent once per sender per `:days`, that
+  `X-Spam-Flag` or `X-Spam` is the header Mailcow's Rspamd adds, that lists and
+  automatic senders are skipped, which extensions `SIEVE` advertises, and how SOGo's
+  own vacation script looks to `read_foreign`.
 
 ### DAV (Calendar And Contacts) Base
 

@@ -108,6 +108,15 @@ pub struct Policies {
     pub unauthenticated_verifications: WindowLimit,
     /// `POST /setup/session`: all attempts per client address.
     pub setup_ip_attempts: WindowLimit,
+    /// `POST /setup/mail-server/detect` (Detect Settings): detections per
+    /// setup session. Each one connects to four services of the host typed.
+    pub setup_detect_session: WindowLimit,
+    /// `POST /setup/mail-server/detect`: detections per client address.
+    pub setup_detect_ip: WindowLimit,
+    /// `POST /setup/mail-server/detect`: detections server-wide. Ten times the
+    /// per-session and per-address limits, so one setup session or address
+    /// cannot use it up for everyone.
+    pub setup_detect_global: WindowLimit,
     /// `POST /mail/.../sync`: sync requests per signed-in user.
     pub mail_sync: WindowLimit,
     /// `POST /mail/accounts/{accountId}/send`: messages sent per signed-in user.
@@ -139,10 +148,16 @@ pub struct Policies {
     /// so this is lower than the other mail limits.
     pub mail_images: WindowLimit,
     /// Reading and saving filter rules (`/mail/accounts/{accountId}/filters`)
+    /// and saving the vacation reply (`PUT /mail/accounts/{accountId}/vacation`)
     /// per signed-in user. Each request signs in to the mail server's filter
     /// service (ManageSieve), so this is low: a page load and a few saves a
     /// minute are far below it.
     pub mail_filters: WindowLimit,
+    /// Reading the vacation reply (`GET /mail/accounts/{accountId}/vacation`)
+    /// per signed-in user: a window of its own, so the mail window's reads
+    /// of every account's reply (at each opening) never use up the saves,
+    /// and Turn Off still works while reads are refused.
+    pub mail_vacation_read: WindowLimit,
     /// Apply To Mail Already Here (`POST /mail/accounts/{accountId}/filters/apply`,
     /// counting and applying) per signed-in user. Each request may look at
     /// up to 50 000 stored messages and change up to 1000.
@@ -251,6 +266,18 @@ impl Default for Policies {
                 max: 10,
                 window: 15 * 60,
             },
+            setup_detect_session: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            setup_detect_ip: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            setup_detect_global: WindowLimit {
+                max: 100,
+                window: 15 * 60,
+            },
             mail_sync: WindowLimit {
                 max: 20,
                 window: 5 * 60,
@@ -285,6 +312,7 @@ impl Default for Policies {
             },
             mail_images: WindowLimit::per_minute(30),
             mail_filters: WindowLimit::per_minute(30),
+            mail_vacation_read: WindowLimit::per_minute(60),
             mail_filter_apply: WindowLimit::per_minute(20),
             mail_contacts: WindowLimit::per_minute(300),
             mail_contacts_complete: WindowLimit::per_minute(300),
@@ -344,6 +372,12 @@ pub enum Scope {
     UnauthenticatedVerifications,
     /// Setup code attempts per address.
     SetupIpAttempts,
+    /// Detect Settings runs per setup session.
+    SetupDetectSession,
+    /// Detect Settings runs per address.
+    SetupDetectIp,
+    /// Detect Settings runs server-wide (one key).
+    SetupDetectGlobal,
     /// Mail sync requests per signed-in user.
     MailSync,
     /// Messages sent per signed-in user.
@@ -362,8 +396,10 @@ pub enum Scope {
     MailDraftsRead,
     /// Load Images requests per signed-in user.
     MailImages,
-    /// Filter reads and saves per signed-in user.
+    /// Filter reads and saves, and vacation reply saves, per signed-in user.
     MailFilters,
+    /// Vacation reply reads per signed-in user.
+    MailVacationRead,
     /// Apply To Mail Already Here requests per signed-in user.
     MailFilterApply,
     /// Contacts reads per signed-in user.

@@ -560,6 +560,52 @@ mod access {
                 .map_err(AppError::from)
         }
 
+        /// Records a vacation reply save that switched it on, off or changed
+        /// it (`mail.vacation_on`, `mail.vacation_off`,
+        /// `mail.vacation_changed`; [`super::super::vacation::audit_event`]),
+        /// or one whose outcome is not known (`mail.vacation_unknown`):
+        /// the person, how the session signed in, the client's address and
+        /// `details` (the account, the days, the time zone, the fields
+        /// changed). Never the subject, the message or the addresses.
+        ///
+        /// # Errors
+        ///
+        /// The store failed.
+        pub(crate) async fn audit_vacation(
+            &self,
+            action: &'static str,
+            mut details: serde_json::Value,
+        ) -> Result<(), AppError> {
+            let user_id = self.ctx.user_id;
+            let actor = self.ctx.user_email.clone();
+            details["method"] = serde_json::Value::from(if self.ctx.mailbox_session {
+                "mailbox_login"
+            } else {
+                "local_accounts"
+            });
+            let ip = self.ctx.client_ip.map(|ip| ip.to_string());
+            let now = self.ctx.state.clock().now();
+            self.ctx
+                .state
+                .db()
+                .call(move |c| {
+                    store::audit(
+                        c,
+                        &NewAudit {
+                            actor_user_id: Some(user_id),
+                            actor: &actor,
+                            action,
+                            client_ip: ip.as_deref(),
+                            details,
+                        },
+                        now,
+                    )?;
+                    Ok(())
+                })
+                .await
+                .map_err(AppError::from)
+        }
+
         /// Records `mail.filter_applied`: an Apply To Mail Already Here that
         /// changed mail (not a count): the person, how the session signed
         /// in, the client's address, the account, what kind of change
@@ -1135,9 +1181,32 @@ mod access {
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 
-        /// Takes a filters request (read or save) from the person's rate limit
-        /// (`mail_filters`). Called first thing, before the account is looked
-        /// at, so every request counts, also one that only probes ids.
+        /// Takes a vacation reply read from the person's rate limit for those
+        /// (`mail_vacation_read`), apart from the saves. Called first thing,
+        /// like [`Self::count_filters`].
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_vacation_reads(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_vacation_read;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailVacationRead,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Takes a filters request (read or save) or a vacation reply save
+        /// from the person's rate limit (`mail_filters`). Called first thing,
+        /// before the account is looked at, so every request counts, also one
+        /// that only probes ids.
         ///
         /// # Errors
         ///

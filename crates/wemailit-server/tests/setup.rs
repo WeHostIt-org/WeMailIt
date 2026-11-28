@@ -599,26 +599,11 @@ async fn malformed_bodies_are_rejected_without_echoing_values() {
 }
 
 #[tokio::test]
-async fn detection_and_sso_test_are_honestly_unavailable() {
+async fn sso_test_is_honestly_unavailable() {
+    // Detect Settings is real now: see tests/setup_detect.rs.
     let s = TestServer::new();
     let mut c = s.client();
     c.start_setup(&s.code()).await;
-    let r = c
-        .post(
-            "/api/v1/setup/mail-server/detect",
-            &json!({ "host": "https://x" }),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let r = c
-        .post(
-            "/api/v1/setup/mail-server/detect",
-            &json!({ "host": "mail.example.com" }),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(r.code(), "not_available_yet");
-
     let r = c
         .post(
             "/api/v1/setup/sso/test",

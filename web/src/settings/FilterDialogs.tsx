@@ -108,16 +108,19 @@ export function ForwardDialog({
 }
 
 export function DiscardDialog({
+  title = "Discard Your Changes To This Rule?",
   onKeep,
   onDiscard,
 }: {
+  /** The question (Settings → Vacation Reply asks about the vacation reply). */
+  title?: string | undefined;
   onKeep: () => void;
   onDiscard: () => void;
 }) {
   return (
     <Modal titleId="flt-discard-title" role="alertdialog" onClose={onKeep}>
       <h2 className="dlg-title flt-dlg-title" id="flt-discard-title" tabIndex={-1}>
-        Discard Your Changes To This Rule?
+        {title}
       </h2>
       <p className="dlg-text">
         Your changes are not saved. Nothing on the mail server changes either way.

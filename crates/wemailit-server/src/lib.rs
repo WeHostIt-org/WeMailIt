@@ -175,6 +175,28 @@ struct Inner {
     data_dir: PathBuf,
     untrusted_proxy_seen: AtomicBool,
     setup_code_paused_until: AtomicI64,
+    /// Setup sessions (token hashes) with a Detect Settings running.
+    setup_detections: Arc<Mutex<HashSet<[u8; 32]>>>,
+}
+
+/// Most Detect Settings running at once, server-wide.
+pub const MAX_SETUP_DETECTIONS: usize = 2;
+
+/// A running Detect Settings of one setup session; ends its claim when
+/// dropped.
+#[derive(Debug)]
+pub struct DetectionClaim {
+    running: Arc<Mutex<HashSet<[u8; 32]>>>,
+    session: [u8; 32],
+}
+
+impl Drop for DetectionClaim {
+    fn drop(&mut self) {
+        self.running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.session);
+    }
 }
 
 /// Shared state handed to request handlers.
@@ -263,6 +285,7 @@ impl AppState {
                 data_dir: options.data_dir,
                 untrusted_proxy_seen: AtomicBool::new(false),
                 setup_code_paused_until: AtomicI64::new(0),
+                setup_detections: Arc::new(Mutex::new(HashSet::new())),
             }),
         };
 
@@ -661,6 +684,24 @@ impl AppState {
         self.inner
             .setup_code_paused_until
             .fetch_max(until, Ordering::SeqCst);
+    }
+
+    /// Claims a Detect Settings run for the setup session `session`: `None`
+    /// while that session already has one running, or while
+    /// [`MAX_SETUP_DETECTIONS`] run server-wide.
+    pub fn claim_setup_detection(&self, session: [u8; 32]) -> Option<DetectionClaim> {
+        let mut running = self
+            .inner
+            .setup_detections
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if running.len() >= MAX_SETUP_DETECTIONS || !running.insert(session) {
+            return None;
+        }
+        Some(DetectionClaim {
+            running: self.inner.setup_detections.clone(),
+            session,
+        })
     }
 }
 

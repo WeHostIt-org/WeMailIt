@@ -24,7 +24,7 @@ import {
 } from "../contacts/contactsClient.ts";
 import { DiscardDialog } from "../contacts/ContactDialogs.tsx";
 import { ContactsWindow } from "../contacts/ContactsWindow.tsx";
-import type { ReminderWire } from "../api/types.ts";
+import type { ReminderWire, VacationWire } from "../api/types.ts";
 import {
   CalendarNavContext,
   useCalendarClient,
@@ -56,6 +56,9 @@ import { LeaveCancelled } from "./leaveCancelled.ts";
 import type { PhoneChrome } from "./PhoneBars.tsx";
 import { useWindowLayout } from "../layout/hooks.ts";
 import { LayoutContext } from "../layout/layout.ts";
+import { VacationBars, VacationNote } from "../settings/VacationBars.tsx";
+import { useVacationClient } from "../settings/vacationClientContext.ts";
+import { useVacationSummary } from "../settings/vacationSummary.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { useSyncStatus, type SyncProblem, type SyncStatusSource } from "./useSyncStatus.ts";
 
@@ -113,6 +116,13 @@ export interface SettingsFrame {
   onSyncSaved: () => void;
   /** After Settings → Calendar was saved: the calendar and the reminders read it again. */
   onCalendarSaved: () => void;
+  /** The tag beside Vacation Reply in the Settings menu ("On", "Ended"). */
+  vacationTag: "On" | "Ended" | null;
+  /** After the vacation reply was saved: the reply now, for the bar and the status bar. */
+  onVacationSaved: (view: VacationWire) => void;
+  /** Opened from Edit in the vacation bar: this page, for this account. */
+  startPage: "vacation" | null;
+  startAccountId: string | null;
 }
 
 /**
@@ -456,6 +466,42 @@ export function AppShell({
   const kept = useKeptValue(overviewState, [source]);
   const overview = kept.value;
 
+  // The vacation reply (design/mockups/vacation-reply.html, view 2): each account's is read
+  // once and kept (again every 15 minutes, a failed read sooner); a save in Settings hands
+  // over the new one. Never on every new message, nor on every Back from Settings.
+  const vacationClient = useVacationClient();
+  const accountKey =
+    overview?.accounts.map((a) => `${a.id}\u0001${a.address}`).join("\u0000") ?? "";
+  const vacationAccounts = useMemo(
+    () =>
+      accountKey === ""
+        ? []
+        : accountKey.split("\u0000").map((x) => {
+            const [id = "", address = ""] = x.split("\u0001");
+            return { id, address };
+          }),
+    [accountKey],
+  );
+  const vacation = useVacationSummary(vacationClient, vacationAccounts);
+  /** Edit in the vacation bar: Settings opens at Vacation Reply for that account. */
+  const [settingsStart, setSettingsStart] = useState<{ accountId: string } | null>(null);
+  const editVacation = (accountId: string) => {
+    guardContacts(() => {
+      setSettingsStart({ accountId });
+      setModuleState("settings");
+    });
+  };
+  const vacationBar = vacationClient
+    ? (accountId: string | undefined) => (
+        <VacationBars
+          summary={vacation}
+          accountId={accountId}
+          onEdit={editVacation}
+          phone={layout.mode === "phone"}
+        />
+      )
+    : undefined;
+
   // Ctrl+K goes to search: the search box, or on a phone the search screen.
   const goToSearch = useEffectEvent(() => {
     if (layout.mode === "phone" && source.search) {
@@ -577,11 +623,16 @@ export function AppShell({
                     )}
                     {settings({
                       onBack: () => {
+                        setSettingsStart(null);
                         setModule("mail");
                       },
                       owner: overview?.owner,
                       onSyncSaved: refreshBackground,
                       onCalendarSaved,
+                      vacationTag: vacation.tag,
+                      onVacationSaved: vacation.saved,
+                      startPage: settingsStart ? "vacation" : null,
+                      startAccountId: settingsStart?.accountId ?? null,
                     })}
                   </div>
                 ) : (
@@ -628,6 +679,7 @@ export function AppShell({
                           folderSlot={narrow ? folderSlot : null}
                           onFolderChosen={closeDrawer}
                           phone={phoneChrome}
+                          vacationBar={vacationBar}
                         />
                       ) : (
                         <main className="workspace-message" id="main">
@@ -710,6 +762,7 @@ export function AppShell({
                         engine={engine}
                         nextSync={sync ? background.status?.next : null}
                         calendar={module === "calendar" ? calendarStatus : null}
+                        vacation={vacation.status}
                       />
                     )}
                     {narrow && (
@@ -771,6 +824,7 @@ export function AppShell({
                     requestAttention={requestAttention}
                   />
                 )}
+                {vacationClient && <VacationNote summary={vacation} />}
                 {changingPassword && desktopAccounts && (
                   <ChangePasswordDialog
                     client={desktopAccounts.client}

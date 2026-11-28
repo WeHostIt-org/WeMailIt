@@ -295,10 +295,18 @@ impl ManageSieveConnector {
 
     /// Replaces the TLS source (the `test-support` feature: trust a test
     /// root).
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub(crate) fn with_tls(mut self, source: crate::tls::TlsSource) -> Self {
         self.tls = TlsConfigCache::new(source);
+        self
+    }
+
+    /// TLS failures are told apart ([`crate::Error::TlsSetup`]): Detect
+    /// Settings.
+    #[must_use]
+    pub(crate) fn with_typed_tls_failures(mut self) -> Self {
+        self.tls = self.tls.typed_copy();
         self
     }
 

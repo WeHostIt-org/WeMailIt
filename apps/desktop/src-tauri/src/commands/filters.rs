@@ -497,7 +497,7 @@ pub struct FiltersView {
     pub limits: FilterLimitsView,
 }
 
-fn elsewhere_reason(reason: Elsewhere) -> (ElsewhereReason, Option<u32>) {
+pub(super) fn elsewhere_reason(reason: Elsewhere) -> (ElsewhereReason, Option<u32>) {
     match reason {
         Elsewhere::TooLarge => (ElsewhereReason::TooLarge, None),
         Elsewhere::NotUtf8 => (ElsewhereReason::NotUtf8, None),

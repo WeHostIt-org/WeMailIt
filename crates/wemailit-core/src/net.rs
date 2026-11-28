@@ -18,8 +18,9 @@
 //! multicast, broadcast, unspecified, documentation and other reserved addresses,
 //! cloud metadata addresses, and IPv6 forms that embed such an IPv4 address
 //! (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`; the
-//! local-use NAT64 prefix `64:ff9b:1::/48` is private, and a cloud metadata
-//! address when it embeds one in any RFC 6052 layout); it only
+//! local-use NAT64 prefix `64:ff9b:1::/48` is private, unless the IPv4 address
+//! it embeds in any RFC 6052 layout is in a stricter class: cloud metadata,
+//! loopback, link-local, shared, multicast, broadcast or reserved); it only
 //! allows the standard mail ports. An administrator allow-list of host names,
 //! addresses and networks, and of extra ports, overrides the address rules.
 
@@ -194,30 +195,62 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     None
 }
 
-/// Whether an address in the local-use NAT64 prefix `64:ff9b:1::/48` (RFC 8215)
-/// embeds a cloud metadata IPv4 address. The operator picks the length of the
-/// translation prefix inside it, so every RFC 6052 layout a /48 can carry is
-/// checked: /48, /56, /64 and /96 (octet 8, the `u` octet, is never part of the
-/// address).
-fn local_nat64_embeds_metadata(ip: Ipv6Addr) -> bool {
+/// The class of an address in the local-use NAT64 prefix `64:ff9b:1::/48`
+/// (RFC 8215), `None` outside it.
+///
+/// The operator picks the length of the translation prefix inside it, so the
+/// IPv4 address of every RFC 6052 layout a /48 can carry is classified: /48,
+/// /56, /64 and /96 (octet 8, the `u` octet, is never part of the address).
+/// The most restrictive class wins, so an address that may stand for a cloud
+/// metadata, loopback, link-local, shared, multicast or reserved IPv4 host is
+/// that, never "private". A layout whose IPv4 address is in `0.0.0.0/8` is
+/// left out: no translator forwards to "this network", and the short forms
+/// of small addresses (`64:ff9b:1::a00:1` under /48) would otherwise all read
+/// as unspecified. Anything else in the prefix is private.
+fn local_nat64_class(ip: Ipv6Addr) -> Option<AddressClass> {
+    use AddressClass::{
+        Broadcast, LinkLocal, Loopback, Metadata, Multicast, Private, Public, Reserved, Shared,
+        Unspecified,
+    };
     if !in_v6(ip, Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48) {
-        return false;
+        return None;
     }
     let o = ip.octets();
-    [
+    let classes: Vec<AddressClass> = [
         [o[6], o[7], o[9], o[10]],    // /48
         [o[7], o[9], o[10], o[11]],   // /56
         [o[9], o[10], o[11], o[12]],  // /64
         [o[12], o[13], o[14], o[15]], // /96
     ]
     .into_iter()
-    .any(|v4| is_metadata_v4(Ipv4Addr::from(v4)))
+    .filter(|v4| v4[0] != 0)
+    .map(|v4| classify_v4(Ipv4Addr::from(v4)))
+    .collect();
+    // Most restrictive first.
+    let order = [
+        Metadata,
+        Unspecified,
+        Broadcast,
+        Multicast,
+        Loopback,
+        LinkLocal,
+        Shared,
+        Reserved,
+    ];
+    let strictest = order.into_iter().find(|c| classes.contains(c));
+    debug_assert!(classes
+        .iter()
+        .all(|c| order.contains(c) || matches!(c, Public | Private)));
+    Some(strictest.unwrap_or(Private))
 }
 
 pub(crate) fn classify_v6(ip: Ipv6Addr) -> AddressClass {
     use AddressClass::{LinkLocal, Loopback, Metadata, Multicast, Private, Public, Reserved};
-    if METADATA_V6.contains(&ip) || local_nat64_embeds_metadata(ip) {
+    if METADATA_V6.contains(&ip) {
         return Metadata;
+    }
+    if let Some(class) = local_nat64_class(ip) {
+        return class;
     }
     if ip.is_unspecified() {
         return AddressClass::Unspecified;
@@ -228,12 +261,11 @@ pub(crate) fn classify_v6(ip: Ipv6Addr) -> AddressClass {
     if let Some(v4) = embedded_v4(ip) {
         return classify_v4(v4);
     }
-    let ranges: [(Ipv6Addr, u32, AddressClass); 10] = [
+    let ranges: [(Ipv6Addr, u32, AddressClass); 9] = [
         (Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0), 8, Multicast),
         (Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10, LinkLocal),
         (Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0), 10, Private), // site-local
         (Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0), 7, Private),  // unique local
-        (Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48, Private), // local-use NAT64
         (Ipv6Addr::new(0x100, 0, 0, 0, 0, 0, 0, 0), 64, Reserved), // discard
         (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23, Reserved), // IETF, Teredo, ORCHID
         (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32, Reserved), // documentation
@@ -828,6 +860,16 @@ pub(crate) enum Resolver {
     /// The operating system's resolver.
     #[default]
     System,
+    /// Exactly one name, answered with addresses looked up and vetted earlier
+    /// (Detect Settings, [`crate::detect`]): every connection of one detection
+    /// goes to these addresses, so no later DNS answer can change the target.
+    /// Any other name fails; IP literals work.
+    Pinned {
+        /// The name, normalised (lower case, no trailing dot).
+        host: String,
+        /// Its vetted addresses.
+        addrs: Arc<[IpAddr]>,
+    },
     /// Fixed answers (tests only). Names not in the map fail; IP literals work.
     #[cfg(test)]
     Fixed(Arc<FixedDns>),
@@ -884,6 +926,7 @@ impl fmt::Debug for Resolver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::System => f.write_str("System"),
+            Self::Pinned { .. } => f.write_str("Pinned"),
             #[cfg(test)]
             Self::Fixed(_) => f.write_str("Fixed"),
         }
@@ -900,6 +943,19 @@ impl Resolver {
                 .await
                 .map_err(|e| Error::io(crate::error::RESOLVING, &e))?
                 .collect()),
+            Self::Pinned {
+                host: pinned,
+                addrs,
+            } => {
+                if normalize_host(host) == *pinned {
+                    Ok(addrs.iter().map(|ip| SocketAddr::new(*ip, port)).collect())
+                } else {
+                    Err(Error::Io {
+                        context: crate::error::RESOLVING,
+                        message: "not the name being detected".into(),
+                    })
+                }
+            }
             #[cfg(test)]
             Self::Fixed(dns) => {
                 if let Some(delay) = dns.delay() {
@@ -947,11 +1003,13 @@ impl Dialer {
         }
     }
 
-    #[cfg(test)]
+    /// A dialer with its own resolver: Detect Settings' pinned answer
+    /// ([`Resolver::Pinned`]), or a test's fixed answers.
     pub fn with_resolver(policy: ConnectPolicy, resolver: Resolver) -> Self {
         Self {
             policy: Arc::new(std::sync::RwLock::new(Arc::new(policy))),
             resolver,
+            #[cfg(any(test, feature = "test-support"))]
             dav_test_port: None,
         }
     }

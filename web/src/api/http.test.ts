@@ -125,7 +125,7 @@ describe("HTTP setup client", () => {
         : apiError(501, "not_available_yet"),
     );
     await clients.setup.startSession("code");
-    await clients.setup.detectMailServer("mail.example.test");
+    await clients.setup.testSso({ type: "google" });
     await clients.auth.login("local", "a@x.test", "pw").catch(() => undefined);
     expect(header(fetchMock.mock.calls[0]?.[1], "X-CSRF-Token")).toBeUndefined();
     expect(header(fetchMock.mock.calls[1]?.[1], "X-CSRF-Token")).toBe("csrf-setup");
@@ -140,7 +140,7 @@ describe("HTTP setup client", () => {
       }),
     ];
     const { clients, fetchMock } = setup(() => replies.shift() ?? json(500, {}));
-    await expect(clients.setup.detectMailServer("mail.example.test")).resolves.toEqual({
+    await expect(clients.setup.testSso({ type: "google" })).resolves.toEqual({
       kind: "notAvailable",
       message: "Message for not_available_yet.",
     });
@@ -151,6 +151,123 @@ describe("HTTP setup client", () => {
     expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(
       JSON.stringify({ type: "generic", issuer: "x" }),
     );
+  });
+
+  it("maps every Detect Settings answer", async () => {
+    const service = (port: number, security: string, result: string) => ({
+      port,
+      security,
+      result,
+    });
+    const found = {
+      host: "mail.example.test",
+      outcome: "checked",
+      imap: service(993, "tls", "found"),
+      smtp: service(587, "starttls", "not_reachable"),
+      sieve: service(4190, "starttls", "certificate_problem"),
+      dav: service(443, "https", "not_offered"),
+    };
+    const replies = [
+      json(200, found),
+      apiError(422, "validation_failed", {
+        fields: [{ field: "host", code: "invalid", message: "Enter a host name." }],
+      }),
+      apiError(429, "rate_limited", { retryAfterSeconds: 5 }),
+      apiError(401, "setup_session_required"),
+      apiError(403, "csrf_rejected"),
+      apiError(409, "setup_completed"),
+      json(200, { ...found, outcome: "anything_else" }),
+    ];
+    const { clients, fetchMock } = setup(() => replies.shift() ?? json(500, {}));
+    await expect(clients.setup.detectMailServer("mail.example.test", true)).resolves.toEqual({
+      kind: "done",
+      detection: found,
+    });
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ host: "mail.example.test", privateNetwork: true }),
+    );
+    await expect(clients.setup.detectMailServer("x", false)).resolves.toEqual({
+      kind: "invalid",
+      message: "Enter a host name.",
+    });
+    await expect(clients.setup.detectMailServer("x", false)).resolves.toEqual({
+      kind: "throttled",
+      retryAfterSeconds: 5,
+      message: "Message for rate_limited.",
+    });
+    await expect(clients.setup.detectMailServer("x", false)).resolves.toEqual({
+      kind: "sessionExpired",
+    });
+    await expect(clients.setup.detectMailServer("x", false)).resolves.toEqual({
+      kind: "sessionExpired",
+    });
+    await expect(clients.setup.detectMailServer("x", false)).resolves.toEqual({
+      kind: "alreadyComplete",
+    });
+    // An answer that is not a detection is not shown as one.
+    await expect(clients.setup.detectMailServer("x", false)).rejects.toThrow();
+  });
+
+  it("reads the newer Detect Settings outcomes and findings", async () => {
+    const service = (port: number, security: string, result: string) => ({
+      port,
+      security,
+      result,
+    });
+    const tls = {
+      host: "mail.example.test",
+      outcome: "checked",
+      imap: service(993, "tls", "not_encrypted"),
+      smtp: service(587, "starttls", "tls_failed"),
+      sieve: service(4190, "starttls", "trust_store_unavailable"),
+      dav: service(443, "https", "found"),
+    };
+    const nothing = (outcome: string) => ({
+      ...tls,
+      outcome,
+      imap: service(993, "tls", "not_checked"),
+      smtp: service(587, "starttls", "not_checked"),
+      sieve: service(4190, "starttls", "not_checked"),
+      dav: service(443, "https", "not_checked"),
+    });
+    const replies = [
+      json(200, tls),
+      json(200, nothing("too_many_addresses")),
+      json(200, nothing("not_allowed_by_policy")),
+    ];
+    const { clients } = setup(() => replies.shift() ?? json(500, {}));
+    await expect(clients.setup.detectMailServer("x", false)).resolves.toEqual({
+      kind: "done",
+      detection: tls,
+    });
+    await expect(clients.setup.detectMailServer("x", false)).resolves.toMatchObject({
+      detection: { outcome: "too_many_addresses" },
+    });
+    await expect(clients.setup.detectMailServer("x", false)).resolves.toMatchObject({
+      detection: { outcome: "not_allowed_by_policy" },
+    });
+  });
+
+  it("passes the abort signal of Detect Settings to fetch, and says it was aborted", async () => {
+    const { clients, fetchMock } = setup((_url, init) => {
+      const signal = init.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        });
+      });
+    });
+    const controller = new AbortController();
+    const pending = clients.setup.detectMailServer("x", false, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ status: 0, code: "aborted" });
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBe(controller.signal);
+    // Without a signal, a network failure is "cannot reach", not "aborted".
+    const down = setup(() => Promise.reject(new TypeError("Failed to fetch")));
+    await expect(down.clients.setup.detectMailServer("x", false)).rejects.toMatchObject({
+      status: 0,
+      code: undefined,
+    });
   });
 
   it("maps Finish answers, including the field list", async () => {

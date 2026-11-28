@@ -25,6 +25,8 @@ import type {
   AdminClient,
   ApiClients,
   AuthClient,
+  DetectFinding,
+  DetectOutcome,
   FieldProblem,
   FilterLimitsWire,
   FilterRuleWire,
@@ -44,6 +46,10 @@ import type {
   SyncProblemWire,
   TwoStepClient,
   TwoStepPolicy,
+  ForeignVacationWire,
+  VacationInputWire,
+  VacationLimitsWire,
+  VacationReplyWire,
 } from "./types.ts";
 
 /** Test values of the fake server (not real accounts). */
@@ -142,6 +148,14 @@ export type FakeFilterSaveTrouble =
   | "throttled"
   | "noStoredPassword";
 
+/**
+ * See `FakeServer.nextVacationReads`: what the next vacation reply reads meet, as the
+ * server answers them: `throttled` is `429 rate_limited` (the reads' own window,
+ * `mail_vacation_read`, with `Retry-After`), `busy` `429 mail_busy`, `failed` and `timeout`
+ * `502`/`504 filter_service_failed`.
+ */
+export type FakeVacationReadTrouble = "throttled" | "busy" | "failed" | "timeout";
+
 /** Filter limits as the real server's (wemailit-core `filters`). */
 export const FAKE_FILTER_LIMITS: FilterLimitsWire = {
   maxRules: 500,
@@ -151,6 +165,183 @@ export const FAKE_FILTER_LIMITS: FilterLimitsWire = {
   maxFolderBytes: 1000,
   maxAddressBytes: 254,
 };
+
+/** Vacation reply limits as the real server's (wemailit-core `sieve::vacation`). */
+export const FAKE_VACATION_LIMITS: VacationLimitsWire = {
+  maxSubjectChars: 150,
+  maxMessageChars: 4000,
+  minDays: 1,
+  maxDays: 30,
+  defaultDays: 7,
+};
+
+/** Time zones the fake knows (the real server knows every IANA zone). */
+const FAKE_ZONES = new Set([
+  "UTC",
+  "Europe/Berlin",
+  "Europe/London",
+  "America/New_York",
+  "Asia/Kolkata",
+]);
+
+/** Whether `day` is a `YYYY-MM-DD` day of the calendar, years 1000 to 9999 (the server's). */
+function isCalendarDay(day: string): boolean {
+  if (!/^[1-9][0-9]{3}-[0-9]{2}-[0-9]{2}$/.test(day)) return false;
+  const d = new Date(`${day}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === day;
+}
+
+/** A control character as Rust's `char::is_control`: C0, DEL and C1. */
+function isControl(c: number): boolean {
+  return c < 32 || (c >= 127 && c <= 159);
+}
+
+/** White space as Rust's `char::is_whitespace` (not U+FEFF, which `String.trim` drops). */
+const RUST_WHITE_SPACE = new Set([
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004,
+  0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+]);
+
+/** The longest version and time zone name the server reads (`MAX_VERSION_CHARS`, `MAX_ZONE_CHARS`). */
+const MAX_VACATION_VERSION_CHARS = 128;
+const MAX_VACATION_ZONE_CHARS = 64;
+
+/** The server's answer to a zone it cannot use. */
+const UNKNOWN_ZONE = "Choose a time zone WeMailIt knows, such as Europe/Berlin.";
+
+/** What `vacationCheck` found: the field problems, and the days that are kept. */
+interface VacationVerdict {
+  problems: FieldProblem[];
+  /** The days and their zone as saved; null: no days (none asked, or dropped while off). */
+  dates: { startDate: string; endDate: string; timeZone: string } | null;
+}
+
+/**
+ * The sizes the server checks before the fields (`check_sizes` in the server's
+ * `api/vacation.rs`): one problem at most.
+ */
+function vacationSizeProblem(
+  version: string,
+  zone: string | null,
+  addresses: readonly string[],
+): FieldProblem | null {
+  if (version === "" || charCount(version) > MAX_VACATION_VERSION_CHARS)
+    return {
+      field: "version",
+      code: "invalid",
+      message: "Load the vacation reply again, then save.",
+    };
+  if (zone !== null && charCount(zone) > MAX_VACATION_ZONE_CHARS)
+    return { field: "timeZone", code: "unknown_zone", message: UNKNOWN_ZONE };
+  if (addresses.length > 20)
+    return {
+      field: "vacation.addresses",
+      code: "too_many_addresses",
+      message: "Answer for at most 20 addresses.",
+    };
+  return null;
+}
+
+/**
+ * The vacation reply's field problems, exactly as wemailit-core `sieve::vacation::prepare`
+ * (`api/vacation-validation-vectors.json` holds the server's answers; `fakeVacation.test.ts`
+ * checks the fake against them): the same paths, codes and texts, every problem, in field
+ * order (subject, message, days, the days of the calendar, zone, addresses). The days are
+ * checked only while on: off, days that cannot be used are dropped and days in the wrong
+ * order kept. `zone` is the request's, else the stored reply's. Never holds a submitted
+ * value.
+ */
+function vacationCheck(v: VacationInputWire, zone: string | null, main: string): VacationVerdict {
+  const problems: FieldProblem[] = [];
+  const add = (field: string, code: string, message: string): void => {
+    problems.push({ field, code, message });
+  };
+  // A control character: anything but a line break in the message.
+  const control = (text: string, lineBreaks: boolean): boolean => {
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if (lineBreaks && c === 10) continue;
+      if (isControl(c)) return true;
+    }
+    return false;
+  };
+  // Every white space character is one UTF-16 unit.
+  const blank = (text: string): boolean => {
+    for (let i = 0; i < text.length; i++)
+      if (!RUST_WHITE_SPACE.has(text.charCodeAt(i))) return false;
+    return true;
+  };
+  const message = v.message.replace(/\r\n/g, "\n");
+  if (control(v.subject, false))
+    add(
+      "vacation.subject",
+      "control_character",
+      "Line breaks, tabs and other control characters are not allowed in the subject.",
+    );
+  else if (charCount(v.subject) > FAKE_VACATION_LIMITS.maxSubjectChars)
+    add("vacation.subject", "too_long", "Keep the subject to 150 characters or fewer.");
+  else if (v.enabled && blank(v.subject))
+    add("vacation.subject", "empty_subject", "Write a subject for the reply.");
+  if (control(message, true))
+    add(
+      "vacation.message",
+      "control_character",
+      "Tabs and other control characters are not allowed in the message; line breaks are fine.",
+    );
+  else if (charCount(message) > FAKE_VACATION_LIMITS.maxMessageChars)
+    add("vacation.message", "too_long", "Keep the message to 4,000 characters or fewer.");
+  else if (v.enabled && blank(message))
+    add(
+      "vacation.message",
+      "empty_message",
+      "Write the message people get. An empty reply is never sent.",
+    );
+  if (v.days < FAKE_VACATION_LIMITS.minDays || v.days > FAKE_VACATION_LIMITS.maxDays)
+    add("vacation.days", "bad_days", "Choose a whole number of days from 1 to 30.");
+  let dates: VacationVerdict["dates"] = null;
+  const first = v.startDate === null || blank(v.startDate) ? null : v.startDate;
+  const last = v.endDate === null || blank(v.endDate) ? null : v.endDate;
+  if (first === null && last !== null) {
+    if (v.enabled)
+      add(
+        "vacation.startDate",
+        "no_day",
+        "Choose the first day, or untick Only Between These Dates.",
+      );
+  } else if (first !== null && last === null) {
+    if (v.enabled)
+      add("vacation.endDate", "no_day", "Choose the last day, or untick Only Between These Dates.");
+  } else if (first !== null && last !== null) {
+    const found: FieldProblem[] = [];
+    const firstOk = isCalendarDay(first);
+    const lastOk = isCalendarDay(last);
+    const bad = (field: string): void => {
+      found.push({ field, code: "bad_date", message: "This is not a day WeMailIt can use." });
+    };
+    if (!firstOk) bad("vacation.startDate");
+    if (!lastOk) bad("vacation.endDate");
+    else if (firstOk && v.enabled && last < first)
+      found.push({
+        field: "vacation.endDate",
+        code: "last_before_first",
+        message: "The last day is before the first day.",
+      });
+    const known = zone !== null && FAKE_ZONES.has(zone);
+    if (!known) found.push({ field: "timeZone", code: "unknown_zone", message: UNKNOWN_ZONE });
+    if (found.length === 0 && zone !== null)
+      dates = { startDate: first, endDate: last, timeZone: zone };
+    // Off: days that cannot be used are dropped, not refused.
+    else if (v.enabled) problems.push(...found);
+  }
+  const others = v.addresses.filter((a) => a.trim().toLowerCase() !== main.toLowerCase());
+  if (others.length > 0)
+    add(
+      "vacation.addresses",
+      "unknown_address",
+      "WeMailIt only answers for this account's own addresses.",
+    );
+  return { problems, dates };
+}
 
 /** The fake mailbox's rules at the start (fictional). */
 export const FAKE_FILTER_RULES: readonly FilterRuleWire[] = [
@@ -207,6 +398,8 @@ export interface FakeOptions {
   rejectComplete?: FieldProblem[];
   /** Forget the setup session before `POST /setup/complete`, as if it expired. */
   expireSetupSession?: boolean;
+  /** Answer Detect Settings as if another detection were still running (429). */
+  detectBusy?: boolean;
   /**
    * false: Mailbox Login is on but this server cannot do it (no IMAP server is set), so it
    * reports `available: false`. Defaults to true.
@@ -490,6 +683,190 @@ const isEmail = (email: string) => /^[^@\s]+@[^@\s]+\.[^@\s.]+$/.test(email.trim
 const isHost = (host: string) => /^(?!-)[a-z0-9-]+(\.[a-z0-9-]+)*$/i.test(host.trim());
 const isHttps = (url: string) => /^https:\/\/[^/\s?#]+/i.test(url.trim());
 
+/**
+ * Detections per 15 minutes (src/throttle.rs): per setup session (`setup_detect_session`),
+ * per client address (`setup_detect_ip`) and on the whole server (`setup_detect_global`).
+ */
+const DETECTIONS_PER_SESSION = 10;
+const DETECTIONS_PER_ADDRESS = 10;
+const DETECTIONS_ON_SERVER = 100;
+
+/** Rust's `Ipv4Addr` parser: four decimal numbers up to 255, no leading zeros. */
+function parseV4(v: string): number[] | null {
+  const parts = v.split(".");
+  if (parts.length !== 4 || !parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p))) return null;
+  const n = parts.map(Number);
+  return n.every((x) => x <= 255) ? n : null;
+}
+
+/** Rust's `Ipv6Addr` parser: eight 16-bit groups, `::` for one or more zero groups. */
+function parseV6(v: string): number[] | null {
+  const halves = v.split("::");
+  if (halves.length > 2) return null;
+  const groups = (s: string, last: boolean): number[] | null => {
+    if (s === "") return [];
+    const parts = s.split(":");
+    const out: number[] = [];
+    for (const [i, p] of parts.entries()) {
+      if (last && i === parts.length - 1 && p.includes(".")) {
+        const v4 = parseV4(p);
+        if (!v4) return null;
+        const [a = 0, b = 0, c = 0, d = 0] = v4;
+        out.push(a * 256 + b, c * 256 + d);
+      } else if (/^[0-9a-f]{1,4}$/.test(p)) out.push(parseInt(p, 16));
+      else return null;
+    }
+    return out;
+  };
+  const head = groups(halves[0] ?? "", halves.length === 1);
+  if (!head) return null;
+  if (halves.length === 1) return head.length === 8 ? head : null;
+  const tail = groups(halves[1] ?? "", true);
+  if (!tail || head.length + tail.length > 7) return null;
+  return [...head, ...Array<number>(8 - head.length - tail.length).fill(0), ...tail];
+}
+
+/**
+ * An IP address in Rust's canonical text (`IpAddr::to_canonical`, then `Display`):
+ * `::ffff:a.b.c.d` becomes `a.b.c.d`; IPv6 in lower case with the first longest run of
+ * two or more zero groups as `::`. Null when `v` is not an IP address.
+ */
+function canonicalIp(v: string): string | null {
+  const v4 = parseV4(v);
+  if (v4) return v4.join(".");
+  if (!v.includes(":")) return null;
+  const g = parseV6(v);
+  if (!g) return null;
+  if (g.slice(0, 5).every((x) => x === 0) && g[5] === 0xffff) {
+    const [hi = 0, lo = 0] = g.slice(6);
+    return [hi >> 8, hi & 255, lo >> 8, lo & 255].join(".");
+  }
+  let best = -1;
+  let bestLen = 1;
+  for (let i = 0; i < 8;) {
+    if (g[i] !== 0) {
+      i += 1;
+      continue;
+    }
+    let j = i;
+    while (j < 8 && g[j] === 0) j += 1;
+    if (j - i > bestLen) {
+      best = i;
+      bestLen = j - i;
+    }
+    i = j;
+  }
+  const hex = (xs: number[]) => xs.map((x) => x.toString(16)).join(":");
+  if (best < 0) return hex(g);
+  return `${hex(g.slice(0, best))}::${hex(g.slice(best + bestLen))}`;
+}
+
+/** The server's `is_dns_name`: labels of a–z, 0–9 and `-`, not starting or ending in `-`. */
+function isDnsName(v: string): boolean {
+  return (
+    v.length > 0 &&
+    v.length <= 253 &&
+    v
+      .split(".")
+      .every((l) => l.length > 0 && l.length <= 63 && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(l))
+  );
+}
+
+/** The server's `looks_numeric`: a name resolvers would read as a number (`127.1`, `0x7f`). */
+function looksNumeric(v: string): boolean {
+  const number = (l: string) =>
+    l.startsWith("0x") ? /^[0-9a-f]*$/.test(l.slice(2)) : /^\d+$/.test(l);
+  const last = v.split(".").pop() ?? "";
+  return /^\d*$/.test(last) || v.split(".").every(number);
+}
+
+/** The server's `parse_host`: a lower-case host name or a canonical IP address, or null. */
+function detectHost(value: string): string | null {
+  const v = value.trim().replace(/\.+$/, "").toLowerCase();
+  const ip = canonicalIp(v);
+  if (ip) return ip;
+  return isDnsName(v) && !looksNumeric(v) ? v : null;
+}
+
+/** The server's address rule for an IP literal: null when it may be contacted. */
+function refusedAddress(host: string, privateNetwork: boolean): DetectOutcome | null {
+  const v4 = host.replace(/^::ffff:/, "");
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(v4)) {
+    const [a = 0, b = 0] = v4.split(".").map(Number);
+    const never =
+      a === 0 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 192 && b === 0) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+      (a === 203 && b === 0) ||
+      a >= 224;
+    if (never) return "address_not_allowed";
+    const isPrivate = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    return isPrivate && !privateNetwork ? "private_network_needed" : null;
+  }
+  if (!host.includes(":")) return null;
+  // IPv6: global unicast (2000::/3) is public, fc00::/7 private; everything else
+  // (loopback, link-local, NAT64-mapped metadata, documentation, multicast) never.
+  if (/^(fc|fd)/.test(host)) return privateNetwork ? null : "private_network_needed";
+  if (/^[23]/.test(host) && !host.startsWith("2001:db8")) return null;
+  return "address_not_allowed";
+}
+
+/**
+ * What the fake "finds" for a host, by convention (names are not looked up):
+ * `unknown.*` or `*.invalid` → name not found; `nothing.*` → nothing answers;
+ * `partial.*` → IMAP and SMTP only; `badcert.*` → every certificate fails;
+ * `many.*` → too many addresses; `policy.*` → refused by the connection rules;
+ * `plaintext.*` → IMAP not encrypted, SMTP TLS failed, Sieve without a trust store, DAV found;
+ * anything else → all four Mailcow services.
+ */
+function fakeDetection(host: string, privateNetwork: boolean): Record<string, unknown> {
+  const service = (port: number, security: string, result: DetectFinding) => ({
+    port,
+    security,
+    result,
+  });
+  const answer = (
+    outcome: DetectOutcome,
+    results: [DetectFinding, DetectFinding, DetectFinding, DetectFinding],
+  ) => ({
+    host,
+    outcome,
+    imap: service(993, "tls", results[0]),
+    smtp: service(587, "starttls", results[1]),
+    sieve: service(4190, "starttls", results[2]),
+    dav: service(443, "https", results[3]),
+  });
+  const notChecked: [DetectFinding, DetectFinding, DetectFinding, DetectFinding] = [
+    "not_checked",
+    "not_checked",
+    "not_checked",
+    "not_checked",
+  ];
+  const refused = refusedAddress(host, privateNetwork);
+  if (refused) return answer(refused, notChecked);
+  if (host.startsWith("unknown.") || host.endsWith(".invalid"))
+    return answer("name_not_found", notChecked);
+  if (host.startsWith("nothing."))
+    return answer("checked", ["not_reachable", "not_reachable", "not_reachable", "not_reachable"]);
+  if (host.startsWith("partial."))
+    return answer("checked", ["found", "found", "not_reachable", "not_offered"]);
+  if (host.startsWith("many.")) return answer("too_many_addresses", notChecked);
+  if (host.startsWith("policy.")) return answer("not_allowed_by_policy", notChecked);
+  if (host.startsWith("plaintext."))
+    return answer("checked", ["not_encrypted", "tls_failed", "trust_store_unavailable", "found"]);
+  if (host.startsWith("badcert."))
+    return answer("checked", [
+      "certificate_problem",
+      "certificate_problem",
+      "certificate_problem",
+      "certificate_problem",
+    ]);
+  return answer("checked", ["found", "found", "found", "found"]);
+}
+
 /** The field of the server's `409` that says identity links would be removed. */
 function linksAtRiskField(field: string, n: number): FieldProblem {
   return {
@@ -679,6 +1056,19 @@ export class FakeServer implements ApiClients {
   readonly failingConversations = new Set<string>();
   /** Tests: folder conversation lists wait for this before they are answered. */
   listHold: Promise<void> | null = null;
+  /**
+   * Tests: Detect Settings waits for this before it is answered. Aborting the request
+   * while it waits ends it like the browser does (an `AbortError`), counted in
+   * {@link detectAborts}; the server then stops the detection and releases its claim.
+   */
+  detectHold: Promise<void> | null = null;
+  /** Tests: Detect Settings requests aborted while they waited. */
+  detectAborts = 0;
+  /**
+   * Tests: the next Detect Settings request fails this way instead: `network` (the
+   * WeMailIt server cannot be reached) or an HTTP status the client does not expect.
+   */
+  nextDetectTrouble: "network" | number | null = null;
   /** Tests: every folder's conversation list answers `502 mail_server_unavailable`. */
   failingLists = false;
   /** Tests: conversation ids whose message lists come back empty. */
@@ -772,6 +1162,18 @@ export class FakeServer implements ApiClients {
   filterServer: { host: string; port: number } | null = null;
   /** The rules and version of each person's filters, by address. */
   private readonly filterState = new Map<string, { rules: FilterRuleWire[]; version: number }>();
+  /** Vacation reply: the server has Sieve `vacation`. */
+  vacationSupported = true;
+  /** Vacation reply: the server has Sieve `date` and `relational` (the days can be used). */
+  vacationDates = true;
+  /** Vacation reply: what was read of one in a script made elsewhere (with `filtersMadeElsewhere`). */
+  vacationFound: ForeignVacationWire | null = null;
+  /** Tests: what the next vacation reply saves meet, one entry per save. */
+  readonly nextVacationSaves: FakeFilterSaveTrouble[] = [];
+  /** Tests: what the next vacation reply reads meet, one entry per read (then normal again). */
+  readonly nextVacationReads: FakeVacationReadTrouble[] = [];
+  /** Each person's vacation reply, by address (in the filters' script: the same version). */
+  private readonly vacationState = new Map<string, VacationReplyWire>();
   /** Messages the fake "mail server" transmitted, for tests (`never sent twice`). */
   readonly transmitted: {
     from: string;
@@ -786,6 +1188,10 @@ export class FakeServer implements ApiClients {
   private codeFailures = 0;
   private codePausedUntil = 0;
   private setupAttempts = 0;
+  private readonly detectionsBySession = new Map<string, number>();
+  /** The fake has one client address, so this counts every session's detections too. */
+  private detectionsFromAddress = 0;
+  private detectionsOnServer = 0;
   private readonly loginLockout = new Lockout(LOGIN);
   private readonly recoveryLockout = new Lockout(RECOVERY);
   private readonly codeLockout = new Lockout(CODES);
@@ -971,6 +1377,28 @@ export class FakeServer implements ApiClients {
     return this.loseResponse;
   }
 
+  /** Waits for `hold`, or rejects like `fetch` when `signal` aborts first. */
+  private async heldUnlessAborted(
+    hold: Promise<void>,
+    signal: AbortSignal | null | undefined,
+  ): Promise<void> {
+    const aborted = () => {
+      this.detectAborts += 1;
+      return new DOMException("The operation was aborted.", "AbortError");
+    };
+    if (signal?.aborted === true) throw aborted();
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        reject(aborted());
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      void hold.then(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      });
+    });
+  }
+
   /** A `fetch` that answers like `wemailit-server` under /api/v1. */
   readonly fetch = async (input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const ms = this.options.latencyMs ?? 0;
@@ -987,6 +1415,17 @@ export class FakeServer implements ApiClients {
       await this.conversationHold;
     if (this.listHold && /^\/mail\/folders\/[^/]+\/conversations\?/.test(path)) await this.listHold;
     const method = (init.method ?? "GET").toUpperCase();
+    if (method === "POST" && path === "/setup/mail-server/detect") {
+      const trouble = this.nextDetectTrouble;
+      this.nextDetectTrouble = null;
+      if (trouble === "network") throw new TypeError("Failed to fetch");
+      if (trouble !== null)
+        return new Response(JSON.stringify({ code: "internal", message: "Something failed." }), {
+          status: trouble,
+          headers: { "Content-Type": "application/json" },
+        });
+      if (this.detectHold) await this.heldUnlessAborted(this.detectHold, init.signal);
+    }
     if (method === "POST" && /^\/mail\/accounts\/[^/]+\/drafts$/.test(path)) {
       this.draftSaveStarts += 1;
       if (this.draftHold) await this.draftHold;
@@ -1046,7 +1485,7 @@ export class FakeServer implements ApiClients {
           ok({ csrfToken: this.csrfFor("setup", token), expiresAt: this.now + 3600 }),
         );
       case "POST /setup/mail-server/detect":
-        return this.withSetup(csrf, true, () => this.detect(body));
+        return this.withSetup(csrf, true, (token) => this.detect(token, body));
       case "POST /setup/sso/test":
         return this.withSetup(csrf, true, () => this.testSso(body));
       case "POST /setup/complete":
@@ -1177,9 +1616,20 @@ export class FakeServer implements ApiClients {
     return ok({ csrfToken: this.csrfFor("setup", token), expiresAt: this.now + 3600 });
   }
 
-  private detect(body: unknown): Answer {
-    const host = isObject(body) && typeof body.host === "string" ? body.host : "";
-    if (!isHost(host))
+  /**
+   * Detect Settings like the server (src/api/setup.rs): the same refusals for IP
+   * addresses and the same limits. Names are not looked up; see {@link fakeDetection}.
+   */
+  private detect(token: string, body: unknown): Answer {
+    if (
+      !isObject(body) ||
+      typeof body.host !== "string" ||
+      Object.keys(body).some((k) => k !== "host" && k !== "privateNetwork") ||
+      (body.privateNetwork !== undefined && typeof body.privateNetwork !== "boolean")
+    )
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const host = detectHost(body.host);
+    if (!host)
       return err(422, "validation_failed", "Some values need attention.", {
         fields: [
           {
@@ -1189,11 +1639,24 @@ export class FakeServer implements ApiClients {
           },
         ],
       });
-    return err(
-      501,
-      "not_available_yet",
-      "Detecting mail server settings is not available yet in this version of WeMailIt. Your settings can still be saved.",
-    );
+    if (this.options.detectBusy)
+      return err(429, "rate_limited", "A detection is already running. Wait for it to finish.", {
+        retryAfterSeconds: 5,
+      });
+    // All three limits are checked before any is counted, like `hit_detection_limits`.
+    const session = this.detectionsBySession.get(token) ?? 0;
+    if (
+      session >= DETECTIONS_PER_SESSION ||
+      this.detectionsFromAddress >= DETECTIONS_PER_ADDRESS ||
+      this.detectionsOnServer >= DETECTIONS_ON_SERVER
+    )
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: 900,
+      });
+    this.detectionsBySession.set(token, session + 1);
+    this.detectionsFromAddress += 1;
+    this.detectionsOnServer += 1;
+    return ok(fakeDetection(host, body.privateNetwork === true));
   }
 
   private testSso(body: unknown): Answer {
@@ -4380,6 +4843,170 @@ export class FakeServer implements ApiClients {
     });
   }
 
+  /** `VacationView` of one person's (only) account. */
+  private vacationView(email: string, box: FakeMailbox): Record<string, unknown> {
+    const base = {
+      accountId: box.account.id,
+      host: this.filterServer?.host ?? "mail.example.test",
+      port: this.filterServer?.port ?? 4190,
+      customServer: this.filterServer !== null,
+      mainAddress: email,
+      addresses: [email],
+      limits: FAKE_VACATION_LIMITS,
+      supported: this.vacationSupported,
+      dates: this.vacationDates,
+    };
+    if (this.filtersStatus !== "ready")
+      return {
+        ...base,
+        status: this.filtersStatus,
+        version: null,
+        editable: false,
+        vacation: null,
+        code: null,
+        madeElsewhere: null,
+        found: null,
+      };
+    const elsewhere = this.filtersMadeElsewhere;
+    const reply = elsewhere ? null : (this.vacationState.get(email) ?? null);
+    return {
+      ...base,
+      status: "ready",
+      version: `v${String(this.filtersOf(email).version)}`,
+      editable: elsewhere === null,
+      // The fake only takes zones it knows.
+      vacation: reply ? { ...reply, timeZoneKnown: true } : null,
+      // Show Sieve Code: roughly what a real server would hold (text only).
+      code: reply
+        ? `# wemailit:vacation {"format":2}\nif allof (${reply.enabled ? "" : "false, "}…) {\n  vacation :days ${String(reply.days)} :subject ${JSON.stringify(reply.subject)} text:\n…\n.\n  ;\n}`
+        : null,
+      madeElsewhere: elsewhere,
+      found: elsewhere ? this.vacationFound : null,
+    };
+  }
+
+  /** `PUT /mail/accounts/{id}/vacation` like the server's: check, read, compare, write. */
+  private putVacation(email: string, box: FakeMailbox, body: unknown): Answer {
+    const asked = isObject(body) && isObject(body.vacation) ? body.vacation : null;
+    if (
+      !isObject(body) ||
+      typeof body.version !== "string" ||
+      !(body.timeZone === null || typeof body.timeZone === "string") ||
+      asked === null ||
+      Object.keys(body).some((k) => k !== "version" && k !== "timeZone" && k !== "vacation") ||
+      typeof asked.enabled !== "boolean" ||
+      typeof asked.subject !== "string" ||
+      typeof asked.message !== "string" ||
+      typeof asked.days !== "number" ||
+      !Number.isInteger(asked.days) ||
+      !(asked.startDate === null || typeof asked.startDate === "string") ||
+      !(asked.endDate === null || typeof asked.endDate === "string") ||
+      !Array.isArray(asked.addresses) ||
+      asked.addresses.some((a) => typeof a !== "string")
+    )
+      return err(400, "invalid_body", "The request could not be read.");
+    const input = asked as unknown as VacationInputWire;
+    const state = this.filtersOf(email);
+    const invalid = (fields: FieldProblem[]): Answer =>
+      err(422, "validation_failed", "Some values need attention.", { fields });
+    // As the server: the sizes, then every field before connecting (a request without a
+    // zone checked as if it named a known one), then the version, then the days in the
+    // stored zone when the request names none.
+    const size = vacationSizeProblem(body.version, body.timeZone, input.addresses);
+    if (size !== null) return invalid([size]);
+    const before = vacationCheck(input, body.timeZone ?? "UTC", email);
+    if (before.problems.length > 0) return invalid(before.problems);
+    const outcome = (name: string, extra: Record<string, unknown> = {}): Answer =>
+      ok({
+        outcome: name,
+        vacation: null,
+        warnings: false,
+        missingExtensions: [],
+        overQuota: false,
+        scriptName: null,
+        ...extra,
+      });
+    const trouble = this.nextVacationSaves.shift();
+    switch (trouble) {
+      case "invalid":
+        return err(422, "validation_failed", "Some values need attention.", {
+          fields: [
+            { field: "vacation.subject", code: "empty_subject", message: "Write a subject." },
+          ],
+        });
+      case "failed":
+        return err(
+          502,
+          "filter_service_failed",
+          "The filter service of the mail server refused the request. Nothing was saved.",
+        );
+      case "timeout":
+        return err(
+          504,
+          "filter_service_failed",
+          "The filter service of the mail server did not answer in time. Nothing was saved.",
+        );
+      case "busy":
+        return err(429, "mail_busy", "This vacation reply is being saved already.");
+      case "throttled":
+        return err(429, "rate_limited", "Too many filter requests.", { retryAfterSeconds: 30 });
+      case "noStoredPassword":
+        return err(422, "mail_authentication_failed", "No password is saved for this account.");
+      case "changed_elsewhere":
+        state.version += 1;
+        return outcome("changed_elsewhere");
+      case "over_quota":
+        return outcome("not_accepted", { overQuota: true });
+      case "missing_extensions":
+        return outcome("missing_extensions", { missingExtensions: ["vacation"] });
+      case "name_taken":
+        return outcome("name_taken", { scriptName: "wemailit" });
+      case "not_accepted":
+      case "no_space":
+      case "unavailable":
+      case "sign_in_refused":
+        return outcome(trouble);
+      case "warnings":
+      case undefined:
+        break;
+    }
+    if (this.filtersStatus !== "ready") return outcome(this.filtersStatus);
+    if (body.version !== `v${String(state.version)}`) return outcome("changed_elsewhere");
+    if (this.filtersMadeElsewhere) return outcome("read_only");
+    const stored = this.vacationState.get(email);
+    // The stored time zone is the truth: kept unless the request names one.
+    const zone = body.timeZone ?? stored?.timeZone ?? null;
+    const { problems, dates } = vacationCheck(input, zone, email);
+    if (problems.length > 0) return invalid(problems);
+    const missing = [
+      ...(this.vacationSupported ? [] : ["vacation"]),
+      ...(dates !== null && !this.vacationDates ? ["date", "relational"] : []),
+    ];
+    if (missing.length > 0) return outcome("missing_extensions", { missingExtensions: missing });
+    const reply: VacationReplyWire = {
+      enabled: input.enabled,
+      startDate: dates?.startDate ?? null,
+      endDate: dates?.endDate ?? null,
+      timeZone: dates?.timeZone ?? null,
+      subject: input.subject,
+      message: input.message.replace(/\r\n/g, "\n"),
+      days: input.days,
+      addresses: [email],
+    };
+    if (JSON.stringify(stored) !== JSON.stringify(reply)) {
+      this.vacationState.set(email, reply);
+      state.version += 1;
+    }
+    return ok({
+      outcome: "saved",
+      vacation: this.vacationView(email, box),
+      warnings: trouble === "warnings",
+      missingExtensions: [],
+      overQuota: false,
+      scriptName: null,
+    });
+  }
+
   /**
    * `POST /mail/accounts/{id}/filters/apply` like the server's: the rule is checked on
    * the stored Inbox messages (A Header cannot be: `cannot_check`), and carried out with
@@ -4583,6 +5210,48 @@ export class FakeServer implements ApiClients {
         return ok(this.filtersView(session.email, box));
       }
       return this.putFilters(session.email, box, body);
+    }
+    if (route === "GET accounts/{id}/vacation" || route === "PUT accounts/{id}/vacation") {
+      if (this.filtersForbidden || session.method === "single_sign_on")
+        return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
+      if (!box || id !== box.account.id) return notFound;
+      if (method === "GET") {
+        switch (this.nextVacationReads.shift()) {
+          case "throttled":
+            return err(429, "rate_limited", "Too many requests. Try again in a moment.", {
+              retryAfterSeconds: 30,
+            });
+          case "busy":
+            return err(
+              429,
+              "mail_busy",
+              "The mail server is busy with these filters. Try again in a moment.",
+            );
+          case "failed":
+            return err(
+              502,
+              "filter_service_failed",
+              "The filter service of the mail server could not be reached securely.",
+            );
+          case "timeout":
+            return err(
+              504,
+              "filter_service_failed",
+              "The filter service of the mail server did not answer in time.",
+            );
+          case undefined:
+            break;
+        }
+        if (this.failingFilters)
+          return err(
+            502,
+            "filter_service_failed",
+            "The filter service of the mail server could not be reached securely.",
+          );
+        if (this.busyFilters) return err(429, "mail_busy", "The filters are busy.");
+        return ok(this.vacationView(session.email, box));
+      }
+      return this.putVacation(session.email, box, body);
     }
     if (!box) return notFound;
     if (

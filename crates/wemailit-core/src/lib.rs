@@ -55,6 +55,8 @@
 //! - [`dav`]: the shared base of calendars and contacts: the HTTPS `WebDAV`
 //!   client, discovery on the account's own mail host, sync and the stored
 //!   copy ([`OwnerHandle::discover_dav`], [`OwnerHandle::sync_dav_collection`]).
+//! - [`detect`]: Detect Settings for a Mailcow server, without credentials
+//!   ([`Engine::detect_mailcow`]).
 
 pub mod background;
 pub mod calendar;
@@ -62,6 +64,7 @@ pub mod compose;
 pub mod config;
 pub mod contacts;
 pub mod dav;
+pub mod detect;
 pub mod engine;
 pub mod error;
 pub mod file_name;
@@ -87,6 +90,7 @@ mod store;
 mod sync;
 pub mod thread;
 mod tls;
+pub mod vacation;
 pub mod watch;
 
 pub use compose::{
@@ -99,6 +103,7 @@ pub use dav::{
     DavCollection, DavDiscovery, DavItem, DavKind, DavStorageLimit, DavSync, DavSyncMethod,
     DavSyncReport, DavTried, DavTriedReason, DavUnavailable,
 };
+pub use detect::{Detection, Finding, MailcowServices, MAX_RUNNING_DETECTIONS};
 pub use engine::{
     same_host, DraftNote, DraftRemoval, DraftRemovalHandle, DraftSaved, DraftsFolder,
     DraftsFolderChoice, Engine, EngineInfo, EngineLimits, EngineOptions, IdempotencyKey,
@@ -141,9 +146,9 @@ pub const TEST_SUPPORT: Option<&str> = Some("WEMAILIT-TEST-SUPPORT-BUILD-7c1e");
 #[cfg(not(feature = "test-support"))]
 pub const TEST_SUPPORT: Option<&str> = None;
 pub use error::{
-    AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result, DRAFTS_FOLDER_FIELD,
-    DRAFT_MANUAL_PACE_FIELD, DRAFT_PACE_FIELD, KEPT_FILES_FIELD, MAILBOX_FULL_FIELD,
-    SAVED_COPY_FIELD,
+    AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result, TlsProblem,
+    DRAFTS_FOLDER_FIELD, DRAFT_MANUAL_PACE_FIELD, DRAFT_PACE_FIELD, KEPT_FILES_FIELD,
+    MAILBOX_FULL_FIELD, SAVED_COPY_FIELD,
 };
 pub use html::{is_plain_link_host, HtmlProblem, RemoteSource, SafeHtml, MAX_HREF_BYTES};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
@@ -181,6 +186,8 @@ mod owner_tests;
 mod send_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vacation_tests;
 #[cfg(test)]
 mod watch_engine_tests;
 

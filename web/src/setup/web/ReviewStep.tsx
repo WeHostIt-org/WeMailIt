@@ -6,6 +6,7 @@ import { Icon } from "../../ui/Icon.tsx";
 import { languageLabel, THEME_LABELS } from "../languages.ts";
 import { PanelHead } from "../PanelHead.tsx";
 import {
+  detectedServices,
   mailServerImap,
   normaliseHost,
   previewMethods,
@@ -19,6 +20,13 @@ import {
   type WebStepId,
 } from "./model.ts";
 import { PRESETS } from "./presets.ts";
+
+/** The Review's Settings row: what Detect Settings found for the host entered. */
+function settingsRow(found: string[] | null): ReactNode {
+  if (found === null) return "Not detected, saved as entered";
+  if (found.length === 0) return <Warn>Nothing detected, saved as entered</Warn>;
+  return `Detected: ${found.join(", ")}`;
+}
 
 function Warn({ children }: { children: ReactNode }) {
   return (
@@ -116,6 +124,7 @@ export function ReviewStep({
               <Warn>Not entered</Warn>
             ),
           ],
+          ["Settings", settingsRow(detectedServices(mail))],
           ["Mailcow API Key", mail.apiKey.trim() ? "Added" : "Not added, Quarantine is hidden"],
           privateNetworkRow,
         ]

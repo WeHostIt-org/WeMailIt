@@ -48,6 +48,8 @@ fn main() {
             "mail_filters",
             "mail_save_filters",
             "mail_apply_filter",
+            "mail_vacation",
+            "mail_save_vacation",
             "mail_address_books",
             "mail_contacts_sync",
             "mail_contacts_sync_status",

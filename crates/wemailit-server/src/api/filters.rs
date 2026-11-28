@@ -58,6 +58,14 @@
 //! person, the account, how the session signed in (`method`), the client's
 //! address, the rule id and the forward address ([`forward_changes`]).
 //!
+//! The save and these records run in a task of their own that the handler
+//! waits for, so a client that goes away or the request's time limit (30
+//! seconds, shorter than the engine's) cannot leave forwards saved but not
+//! recorded. A save that timed out in the engine may still have reached the
+//! mail server: each forward that is on in the rules asked for is then
+//! recorded as `mail.filter_forward_unknown` (change `outcome_unknown`,
+//! [`unknown_forwards`]).
+//!
 //! An apply that changed mail (`outcome: applied`, not a count) records
 //! `mail.filter_applied`: the person, the account, `method`, the client's
 //! address, the kind of change (`target`: `trash`, `folder` or
@@ -543,7 +551,7 @@ pub struct FiltersView {
     pub limits: FilterLimitsView,
 }
 
-fn elsewhere_reason(reason: Elsewhere) -> (ElsewhereReason, Option<u32>) {
+pub(crate) fn elsewhere_reason(reason: Elsewhere) -> (ElsewhereReason, Option<u32>) {
     match reason {
         Elsewhere::TooLarge => (ElsewhereReason::TooLarge, None),
         Elsewhere::NotUtf8 => (ElsewhereReason::NotUtf8, None),
@@ -632,14 +640,14 @@ impl FiltersView {
 }
 
 /// Where an account's filters are kept.
-struct Where {
-    host: String,
-    port: u16,
-    custom: bool,
+pub(crate) struct Where {
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) custom: bool,
 }
 
 impl Where {
-    fn of(config: &wemailit_core::AccountConfig) -> Self {
+    pub(crate) fn of(config: &wemailit_core::AccountConfig) -> Self {
         let (server, custom) = config.filter_server();
         Self {
             host: server.host,
@@ -734,7 +742,8 @@ pub(crate) struct ForwardChange {
     /// The forward address.
     pub address: String,
     /// Why: `new`, `address_changed`, `switched_on`; `removed`,
-    /// `switched_off`.
+    /// `switched_off`; `outcome_unknown` (the save timed out after it may
+    /// have been written: [`unknown_forwards`]).
     pub change: &'static str,
     /// `address_changed`: the address before.
     pub previous_address: Option<String>,
@@ -742,7 +751,9 @@ pub(crate) struct ForwardChange {
 
 impl ForwardChange {
     pub(crate) fn action(&self) -> &'static str {
-        if self.added {
+        if self.change == OUTCOME_UNKNOWN {
+            "mail.filter_forward_unknown"
+        } else if self.added {
             "mail.filter_forward_added"
         } else {
             "mail.filter_forward_removed"
@@ -762,6 +773,28 @@ impl ForwardChange {
         }
         details
     }
+}
+
+/// [`ForwardChange::change`] of a save whose outcome is not known.
+const OUTCOME_UNKNOWN: &str = "outcome_unknown";
+
+/// For a save that timed out after its rules may have reached the mail
+/// server: every forward that is on in `after` (`mail.filter_forward_unknown`,
+/// change `outcome_unknown`), since what was in effect before is not known
+/// either.
+pub(crate) fn unknown_forwards(after: &[sieve::Rule]) -> Vec<ForwardChange> {
+    after
+        .iter()
+        .filter_map(|rule| {
+            live_forward(rule).map(|address| ForwardChange {
+                added: true,
+                rule: rule.id.clone(),
+                address: address.to_owned(),
+                change: OUTCOME_UNKNOWN,
+                previous_address: None,
+            })
+        })
+        .collect()
 }
 
 /// The address a rule forwards to while it is on, if any.
@@ -865,7 +898,7 @@ pub(crate) const SCRIPT_TOO_LARGE: &str =
 
 /// Maps an engine error of the filter service: its own code and wording.
 /// `saving`: the error of a save (else of a read).
-fn filters_error(err: &MailError, saving: bool) -> AppError {
+pub(crate) fn filters_error(err: &MailError, saving: bool) -> AppError {
     match err.code {
         MailCode::Busy => mail_busy(if saving { BUSY_SAVING } else { BUSY_READING }),
         MailCode::TooLarge if err.field == Some(sieve::SCRIPT_FIELD) => {
@@ -1028,37 +1061,25 @@ pub async fn put_filters(
     if let Err(problems) = sieve::validate_rules(&rules) {
         return Err(invalid_rules(&problems));
     }
-    let saving = rules.clone();
-    let outcome = mail
-        .mail()
-        .save_filters(
-            id,
-            FiltersSave {
-                version: request.version,
-                rules,
-            },
-        )
+    let save = FiltersSave {
+        version: request.version,
+        rules,
+    };
+    // The save and its audit events run in a task of their own: a client
+    // that goes away, or the request's time limit, cannot leave forwards
+    // saved but not recorded.
+    let task_mail = mail.clone();
+    let outcome = tokio::spawn(async move { save_and_record(&task_mail, id, save).await })
         .await
-        .map_err(|e| filters_error(&e, true))?;
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("filters save task failed: {e}")))??;
     let result = match outcome {
         SaveOutcome::Saved {
-            filters,
+            filters, warnings, ..
+        } => FiltersSaveResult {
+            filters: Some(FiltersView::ready(id, host, filters)),
             warnings,
-            replaced,
-            ..
-        } => {
-            // The rules are saved: a failure to record them is logged, not
-            // answered as a failed save.
-            let changes = forward_changes(&replaced, &saving);
-            if let Err(err) = mail.audit_filter_forwards(id, changes).await {
-                tracing::error!(error = ?err, "recording the forwards of a filter save failed");
-            }
-            FiltersSaveResult {
-                filters: Some(FiltersView::ready(id, host, filters)),
-                warnings,
-                ..FiltersSaveResult::outcome(FiltersSaveOutcome::Saved)
-            }
-        }
+            ..FiltersSaveResult::outcome(FiltersSaveOutcome::Saved)
+        },
         SaveOutcome::Invalid(problems) => return Err(invalid_rules(&problems)),
         SaveOutcome::ChangedElsewhere => {
             FiltersSaveResult::outcome(FiltersSaveOutcome::ChangedElsewhere)
@@ -1082,6 +1103,39 @@ pub async fn put_filters(
         _ => FiltersSaveResult::outcome(FiltersSaveOutcome::Unavailable),
     };
     Ok(Json(result).into_response())
+}
+
+/// Saves `save` and records the forwards it switched on or off. Saved: a
+/// failure to record them is logged, not answered as a failed save. Timed
+/// out (the rules may have reached the mail server after all): every
+/// forward that is on in the rules asked for is recorded as
+/// `mail.filter_forward_unknown`.
+async fn save_and_record(
+    mail: &MailAccess,
+    id: AccountId,
+    save: FiltersSave,
+) -> ApiResult<SaveOutcome> {
+    let saving = save.rules.clone();
+    match mail.mail().save_filters(id, save).await {
+        Ok(outcome) => {
+            if let SaveOutcome::Saved { replaced, .. } = &outcome {
+                let changes = forward_changes(replaced, &saving);
+                if let Err(err) = mail.audit_filter_forwards(id, changes).await {
+                    tracing::error!(error = ?err, "recording the forwards of a filter save failed");
+                }
+            }
+            Ok(outcome)
+        }
+        Err(e) => {
+            if e.code == MailCode::Timeout {
+                let changes = unknown_forwards(&saving);
+                if let Err(err) = mail.audit_filter_forwards(id, changes).await {
+                    tracing::error!(error = ?err, "recording the forwards of a timed-out filter save failed");
+                }
+            }
+            Err(filters_error(&e, true))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -245,16 +245,60 @@ fn the_local_use_nat64_prefix_embedding_metadata_is_metadata() {
         .check_connect("idp.example.com", 443, ip("64:ff9b:1::a00:1"))
         .is_ok());
     // Other addresses in it stay private.
-    for private in ["64:ff9b:1::1", "64:ff9b:1::a00:1", "64:ff9b:1:a9fe::"] {
+    for private in ["64:ff9b:1::1", "64:ff9b:1::a00:1", "64:ff9b:1::c0a8:101"] {
         assert!(!crate::is_cloud_metadata(ip(private)), "{private}");
         assert_eq!(classify(ip(private)), AddressClass::Private, "{private}");
     }
+    // One that may stand for a link-local host (169.254.0.0 in the /48
+    // layout) is link-local, not private.
+    assert_eq!(classify(ip("64:ff9b:1:a9fe::")), AddressClass::LinkLocal);
     assert!(ConnectPolicy::server()
         .allow_endpoint("x", 0, false)
         .is_err());
     assert!(ConnectPolicy::server()
         .allow_endpoint("bad host", 993, false)
         .is_err());
+}
+
+#[test]
+fn the_local_use_nat64_prefix_takes_the_strictest_class_it_may_stand_for() {
+    use AddressClass::{LinkLocal, Loopback, Multicast, Reserved, Shared};
+    for (addr, class) in [
+        ("64:ff9b:1::7f00:1", Loopback),     // /96: 127.0.0.1
+        ("64:ff9b:1:7f00:0001::", Loopback), // /48: 127.0.1.0 (u octet skipped)
+        ("64:ff9b:1:0:7f:0:1:0", Loopback),  // /64: 127.0.0.0
+        ("64:ff9b:1::a9fe:1", LinkLocal),    // /96: 169.254.0.1
+        ("64:ff9b:1::6440:1", Shared),       // /96: 100.64.0.1
+        ("64:ff9b:1::e000:1", Multicast),    // /96: 224.0.0.1
+        ("64:ff9b:1::c000:201", Reserved),   // /96: 192.0.2.1
+    ] {
+        assert_eq!(classify(ip(addr)), class, "{addr}");
+    }
+    // Detection never contacts them, even on a stated private network; the
+    // mail paths' private-network endpoint rule still applies as before
+    // (it allows every class but public and metadata), and a stricter class
+    // than "private" never makes an address public.
+    let p = ConnectPolicy::server();
+    for addr in [
+        "64:ff9b:1::7f00:1",
+        "64:ff9b:1::a9fe:1",
+        "64:ff9b:1::e000:1",
+    ] {
+        assert!(
+            p.check_connect("mail.example.com", 993, ip(addr)).is_err(),
+            "{addr}"
+        );
+    }
+    // A multicast form is never allowed, whatever the endpoint entry says.
+    let private = ConnectPolicy::server()
+        .allow_endpoint("mail.example.com", 993, true)
+        .unwrap();
+    assert!(private
+        .check_connect("mail.example.com", 993, ip("64:ff9b:1::e000:1"))
+        .is_err());
+    assert!(private
+        .check_connect("mail.example.com", 993, ip("64:ff9b:1::a00:1"))
+        .is_ok());
 }
 
 #[test]

@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 
 import { createPortal } from "react-dom";
@@ -101,6 +102,12 @@ interface MailViewProps {
   onFolderChosen?: (() => void) | undefined;
   /** Below 720 px: the phone layout's own bars (app bar, search screen, Sync). */
   phone?: PhoneChrome | undefined;
+  /**
+   * The vacation reply's bar, for the account whose mail is shown (undefined in the unified
+   * views: every account's): wide windows across the list and the reading pane, the phone
+   * above the list.
+   */
+  vacationBar?: ((accountId: string | undefined) => ReactNode) | undefined;
 }
 
 /** What the list shows: a folder's conversations or search results. */
@@ -373,6 +380,7 @@ export function MailView({
   folderSlot,
   onFolderChosen,
   phone,
+  vacationBar,
 }: MailViewProps) {
   const source = useMailSource();
   const compose = useCompose();
@@ -2176,6 +2184,7 @@ export function MailView({
               unread={unread}
             />
           )}
+          {!choosingNow && !searchScreen && vacationBar?.(shownFolderAccount)}
           {notice && !readingOpen && (
             <NoticeStrip
               notice={notice}
@@ -2337,6 +2346,9 @@ export function MailView({
         : folderSlot
           ? createPortal(folderPane, folderSlot)
           : null}
+
+      {/* Across the list and the reading pane (vacation.css places it). */}
+      {vacationBar?.(shownFolderAccount)}
 
       <section
         className="list-pane"
