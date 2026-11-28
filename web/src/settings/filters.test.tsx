@@ -509,7 +509,9 @@ describe("Settings → Filters: the editor", () => {
       await screen.findByText("The Rules Changed On The Server While You Were Editing")
     ).closest(".callout");
     expect(notice).toHaveClass("warn");
-    expect(document.activeElement).toBe(notice);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(notice);
+    });
     expect(screen.getByLabelText("Rule Name")).toHaveValue("Big Files");
     fireEvent.click(screen.getByRole("button", { name: "Load The New Version" }));
     await waitFor(() => {
@@ -551,7 +553,9 @@ describe("Settings → Filters: the editor", () => {
       fireEvent.click(screen.getByRole("button", { name: "Save Rule" }));
       const notice = (await screen.findByText(title)).closest(".callout");
       expect(notice).toHaveClass("bad");
-      expect(document.activeElement).toBe(notice);
+      await waitFor(() => {
+        expect(document.activeElement).toBe(notice);
+      });
       expect(within(notice as HTMLElement).getByText(text)).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: /Copy Message/ })).not.toBeInTheDocument();
       expect(screen.getByLabelText("Rule Name")).toHaveValue("News");
@@ -576,7 +580,10 @@ describe("Settings → Filters: the editor", () => {
     fireEvent.change(screen.getByLabelText("Rule Name"), { target: { value: "Big" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Rule" }));
     const sum = (await screen.findByText("Fix 2 Things To Save This Rule")).closest(".callout");
-    expect(document.activeElement).toBe(sum);
+    // Focus moves in an effect after the summary is shown; on a slow machine that is later.
+    await waitFor(() => {
+      expect(document.activeElement).toBe(sum);
+    });
     expect(screen.getByLabelText("Rule Name")).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByLabelText("Rule Name")).toHaveAccessibleDescription(
       "This name is too long.",
