@@ -9098,6 +9098,304 @@
         ]
       }
     },
+    "/mail/messages/{messageId}/draft/choose": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Keep one copy of a draft that changed elsewhere.",
+        "description": "After a save answered `newer_copy_elsewhere`, both copies are in Drafts.\nKeeping one moves the other to Trash (never removed for good; move it back\nfor Undo), with the older copies of the other draft this app saved before\nit changed. Right before the move, the mail server is checked: when\neither copy changed again, or is gone, nothing is moved and the answer is\n`changed_again` with the other draft's newest copy to compare.",
+        "operationId": "choose_draft_copy",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "This copy: the `messageId` of the save that answered `newer_copy_elsewhere`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChooseDraftCopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done, or changed again (nothing moved; also when the other copy is no longer in this Drafts folder, then with `otherCopyId` `null`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftChosenView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: this copy is not one of yours in Drafts saved here as `draftId`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`drafts_folder_missing`: the account no longer has a Drafts folder; nothing was moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`draftId` `invalid`, `otherCopyId` `invalid` when it is this copy), `mail_action_refused` (the account has no Trash folder, the mail server cannot move messages safely, the Drafts folder is read-only, or the copies cannot be told apart; both are kept) or `mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (too many draft requests in a short time), or `mail_busy` (this draft is being saved, the account is being synced, or other changes of yours are running)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/draft/save-to-sent": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Save the copy of a sent message in Sent, from its draft.",
+        "description": "For a draft marked \"Sent · Kept Here\" whose copy in Sent could not be\nsaved (`sentCopyMissing` in the Drafts list): the message exactly as it\nwas sent is added to Sent (unless Sent holds it already), and only then\ndoes the draft leave Drafts. When saving fails, the draft stays.",
+        "operationId": "save_draft_to_sent",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "The draft",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveToSentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "In Sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedToSentView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`, also when the mail server rejected the stored password of a Mailbox Login session (the session has ended)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such draft of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`idempotencyKey` `invalid`), `mail_action_refused` (nothing is waiting to be saved for this draft, the account has no Sent folder, Sent is read-only, or the mail server refused the copy; the draft stays) or `mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (too many draft requests in a short time), or `mail_busy` (this draft is being saved or saved to Sent, or other changes of yours are running)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "`mailbox_full`: the mail server refused the copy because the mailbox is full; the draft stays",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/messages/{messageId}/html": {
       "get": {
         "tags": [
@@ -12006,6 +12304,38 @@
         },
         "additionalProperties": false
       },
+      "ChoiceOutcomeView": {
+        "type": "string",
+        "description": "What became of a choice.",
+        "enum": [
+          "done",
+          "changed_again"
+        ]
+      },
+      "ChooseDraftCopyRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/messages/{messageId}/draft/choose`.",
+        "required": [
+          "draftId",
+          "otherCopyId",
+          "keep"
+        ],
+        "properties": {
+          "draftId": {
+            "type": "string",
+            "description": "This copy's draft id (`draftId` of the save that answered\n`newer_copy_elsewhere`)."
+          },
+          "keep": {
+            "$ref": "#/components/schemas/DraftKeepView",
+            "description": "Which one to keep."
+          },
+          "otherCopyId": {
+            "type": "string",
+            "description": "The other copy, as compared (`otherCopyId` of that save)."
+          }
+        },
+        "additionalProperties": false
+      },
       "CodeRequest": {
         "type": "object",
         "description": "A code from the authenticator app.",
@@ -13488,12 +13818,60 @@
           }
         }
       },
+      "DraftChosenView": {
+        "type": "object",
+        "description": "The outcome of a choice.",
+        "required": [
+          "outcome",
+          "draftsFolderId",
+          "trashed"
+        ],
+        "properties": {
+          "draftsFolderId": {
+            "type": "string",
+            "description": "The Drafts folder."
+          },
+          "keptId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `done`: the copy kept, in Drafts."
+          },
+          "otherCopyId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `changed_again`: the other draft's newest copy now (`null`: none\nis left in Drafts)."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ChoiceOutcomeView",
+            "description": "Done, or changed again."
+          },
+          "trashFolderId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "With `done`: the Trash folder."
+          },
+          "trashed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrashedCopyView"
+            },
+            "description": "With `done`: what was moved to Trash, the copy not kept first (then\nolder copies of the other draft this app saved before it changed)."
+          }
+        }
+      },
       "DraftEntryView": {
         "type": "object",
         "description": "A draft row of the Drafts folder.",
         "required": [
           "messageId",
-          "to"
+          "to",
+          "sentCopyMissing"
         ],
         "properties": {
           "messageId": {
@@ -13507,9 +13885,13 @@
               },
               {
                 "$ref": "#/components/schemas/DraftSentView",
-                "description": "Its message was sent, yet the draft is still here: `kept_here` (the\ncopy in Sent was not saved, so this is the copy of what was sent:\n\"Sent · Kept Here\") or `removing` (removed at the next sync: \"Sent ·\nRemoving\"). `null` for a draft not sent."
+                "description": "Its message was sent, yet the draft is still here: `kept_here` (the\ncopy in Sent was not saved, so this is the copy of what was sent:\n\"Sent · Kept Here\"), `removing` (removed at the next sync: \"Sent ·\nRemoving\") or `in_sent` (Save To Sent put the message in Sent, but the\ndraft stays because it changed elsewhere; never retried: \"Sent · Now In\nSent\"). `null` for a draft not sent."
               }
             ]
+          },
+          "sentCopyMissing": {
+            "type": "boolean",
+            "description": "With `kept_here`: the message as it was sent is kept here, so it can\nstill be saved in Sent (`POST /mail/messages/{messageId}/draft/save-to-sent`,\nSave To Sent). `false` otherwise."
           },
           "subject": {
             "type": [
@@ -13526,6 +13908,14 @@
             "description": "Its first recipients (at most 5)."
           }
         }
+      },
+      "DraftKeepView": {
+        "type": "string",
+        "description": "Which copy to keep.",
+        "enum": [
+          "mine",
+          "other"
+        ]
       },
       "DraftLinkKind": {
         "type": "string",
@@ -13625,7 +14015,8 @@
         "description": "See [`DraftEntryView::sent`].",
         "enum": [
           "kept_here",
-          "removing"
+          "removing",
+          "in_sent"
         ]
       },
       "DraftsFolderAction": {
@@ -17324,6 +17715,14 @@
             "description": "Its revision, with the id.",
             "minimum": 0
           },
+          "savedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was saved, as its date says (Unix seconds); `null` when it has\nnone."
+          },
           "subject": {
             "type": "string",
             "description": "Subject."
@@ -18497,6 +18896,20 @@
           "gone"
         ]
       },
+      "SaveToSentRequest": {
+        "type": "object",
+        "description": "The body of `POST /mail/messages/{messageId}/draft/save-to-sent`.",
+        "required": [
+          "idempotencyKey"
+        ],
+        "properties": {
+          "idempotencyKey": {
+            "type": "string",
+            "description": "A new key per Save To Sent the person asks for, kept for its retries\n(1 to 128 letters, digits, `.`, `_`, `:` or `-`): a repeat answers the\nfirst outcome and never saves a second copy."
+          }
+        },
+        "additionalProperties": false
+      },
       "SavedSenderView": {
         "type": "object",
         "description": "The contact saved with a sender's address.",
@@ -18522,6 +18935,41 @@
           "readOnly": {
             "type": "boolean",
             "description": "Its address book is read-only for the account (shared): the name\nwas saved by someone else. Own writable books are preferred."
+          }
+        }
+      },
+      "SavedToSentView": {
+        "type": "object",
+        "description": "The outcome of Save To Sent.",
+        "required": [
+          "sentFolderId",
+          "alreadySaved",
+          "draft",
+          "replayed"
+        ],
+        "properties": {
+          "alreadySaved": {
+            "type": "boolean",
+            "description": "Sent held the message already (an earlier try got there): nothing was\nadded."
+          },
+          "draft": {
+            "$ref": "#/components/schemas/DraftRemovalView",
+            "description": "What became of the draft: `removed`, `removing` (tried again at the\nnext sync) or `not_removed`."
+          },
+          "replayed": {
+            "type": "boolean",
+            "description": "A repeat with the same key: this is the first answer."
+          },
+          "sentFolderId": {
+            "type": "string",
+            "description": "The Sent folder."
+          },
+          "sentMessageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The copy in Sent, when it is stored here already."
           }
         }
       },
@@ -20281,6 +20729,26 @@
           "tls",
           "starttls"
         ]
+      },
+      "TrashedCopyView": {
+        "type": "object",
+        "description": "A copy moved to Trash by a choice.",
+        "required": [
+          "messageId"
+        ],
+        "properties": {
+          "messageId": {
+            "type": "string",
+            "description": "The copy, as it was in Drafts."
+          },
+          "trashMessageId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The copy in Trash, when the mail server named it: move it back to\nDrafts for Undo. `null`: it is found at the next sync of Trash."
+          }
+        }
       },
       "TriedView": {
         "type": "object",

@@ -392,13 +392,25 @@ describe("the draft saver", () => {
     expect(h.closed).toEqual([]);
     expect(h.draft().question).toBe("closeFailed");
     expect(h.draft().server.reason).toMatch(
-      /^The server is busy\. WeMailIt saves this draft by itself in 90 seconds/,
+      /^The mail server is busy\. WeMailIt saves this draft by itself in 90 seconds/,
     );
     // The automatic save comes once the wait is over, not before.
     await wait(89_000);
     expect(h.requests).toHaveLength(1);
     await wait(1_000);
     expect(h.requests).toHaveLength(2);
+  });
+
+  it("a long 429 of WeMailIt's own limit (rate_limited) says so on close", async () => {
+    const h = harness();
+    h.answers.push({ kind: "busy", retryAfterSeconds: 90, throttled: true });
+    h.type("Hello");
+    h.saver.saveNow(NEW_DRAFT, { close: true });
+    await wait(0);
+    expect(h.draft().question).toBe("closeFailed");
+    expect(h.draft().server.reason).toMatch(
+      /^Too many drafts were saved in a short time\. WeMailIt saves this draft by itself in 90 seconds/,
+    );
   });
 
   it("asks again when Save Draft on close did not work", async () => {

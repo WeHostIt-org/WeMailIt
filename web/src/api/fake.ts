@@ -23,6 +23,7 @@ import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
   AccountClient,
   AdminClient,
+  DraftSentWire,
   ApiClients,
   AuthClient,
   DetectFinding,
@@ -1185,6 +1186,12 @@ export class FakeServer implements ApiClients {
     files: string[];
   }[] = [];
   private loseResponse = false;
+  /** Save To Sent outcomes by `messageId/key` (the engine's idempotency record). */
+  private readonly savedToSent = new Map<string, Record<string, unknown>>();
+  /** See `failNextSavesToSent`. */
+  private readonly nextSaveToSent: SaveToSentTrouble[] = [];
+  /** See `refuseNextChoice` and `busyNextChoice`. */
+  private chooseTrouble: "refused" | "busy" | null = null;
   private codeFailures = 0;
   private codePausedUntil = 0;
   private setupAttempts = 0;
@@ -3411,6 +3418,13 @@ export class FakeServer implements ApiClients {
         }
       } else if (this.sentCopyMode !== "pending") {
         sentDraft.sent = "kept_here";
+        // As the engine: the message as it was sent is kept for Save To Sent.
+        sentDraft.sentCopy = {
+          stored,
+          subject,
+          text: body.text,
+          to: accepted.map((r) => r.address),
+        };
         draftRemoval = "kept_here";
       }
       if (draftRemoval !== "removed") this.changedMail(box.account.email);
@@ -4024,7 +4038,254 @@ export class FakeServer implements ApiClients {
         ? { kind: record.link.kind, messageId: original ? record.link.messageId : null }
         : null,
       editable: record.editable,
+      savedAt: typeof message.meta.date === "number" ? message.meta.date : null,
     });
+  }
+
+  /**
+   * `POST /mail/messages/{id}/draft/choose` like the engine's: this copy and the other must
+   * still be those copies, and neither draft may have a newer copy (the fence); otherwise
+   * nothing moves (`changed_again`, with the other draft's newest copy). The copy not kept
+   * goes to Trash (never removed), with the other draft's older copies saved here.
+   */
+  private chooseDraftCopy(box: FakeMailbox, messageId: string, body: unknown): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    const all = box.conversations.flatMap((c) => c.messages);
+    // The owner-scoped lookup first, as the server's: before the body is looked at.
+    if (!box.synced || !all.some((m) => m.meta.id === messageId)) return notFound;
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => !["draftId", "otherCopyId", "keep"].includes(k)) ||
+      typeof body.draftId !== "string" ||
+      typeof body.otherCopyId !== "string" ||
+      (body.keep !== "mine" && body.keep !== "other")
+    )
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    const otherId = body.otherCopyId;
+    const invalid = (field: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field, code: "invalid", message }],
+      });
+    if (!/^[0-9a-f]{32}$/.test(body.draftId))
+      return invalid("draftId", "This is not a WeMailIt draft id.");
+    if (otherId === messageId)
+      return invalid("otherCopyId", "The other copy must be another message.");
+    const folder = this.draftsFolderOf(box);
+    const stored = (id: string) =>
+      folder !== undefined && all.some((m) => m.meta.id === id && m.meta.folderId === folder.id);
+    const inDrafts = (id: string) => stored(id) && box.drafts.has(id);
+    // As the server and the desktop app: no Drafts folder is its own answer (nothing moved).
+    if (!folder)
+      return err(
+        409,
+        "drafts_folder_missing",
+        "This account has no Drafts folder, so no copy can be chosen.",
+      );
+    const mine = box.drafts.get(messageId);
+    if (!mine || !inDrafts(messageId) || mine.draftId !== body.draftId) return notFound;
+    const changed = (otherCopyId: string | null) =>
+      ok({
+        outcome: "changed_again",
+        keptId: null,
+        draftsFolderId: folder.id,
+        trashFolderId: null,
+        trashed: [],
+        otherCopyId,
+      });
+    // As the engine: any message stored in this Drafts folder can be the other copy
+    // (another program's draft too, with no record here and so no draft id).
+    if (!stored(otherId)) return changed(null);
+    const other = box.drafts.get(otherId);
+    const otherDraftId = other?.draftId ?? null;
+    // As the engine: another of the person's changes, or a save of this draft, is running.
+    if (this.chooseTrouble === "busy") {
+      this.chooseTrouble = null;
+      return err(
+        429,
+        "mail_busy",
+        "This draft is being saved, or your mail is being synced. Try again in a moment.",
+      );
+    }
+    const copiesOf = (draftId: string | null) =>
+      draftId === null
+        ? []
+        : [...box.drafts.entries()]
+            .filter(([id, d]) => d.draftId === draftId && inDrafts(id))
+            .map(([id]) => id);
+    const newestOf = (draftId: string | null) =>
+      copiesOf(draftId).reduce<string | null>(
+        (best, id) => (best === null || draftSeq(id) > draftSeq(best) ? id : best),
+        null,
+      );
+    const mineNewer = copiesOf(mine.draftId).some(
+      (id) => id !== messageId && id !== otherId && draftSeq(id) > draftSeq(messageId),
+    );
+    const otherNewer = copiesOf(otherDraftId).some(
+      (id) => id !== otherId && draftSeq(id) > draftSeq(otherId),
+    );
+    if (mineNewer || otherNewer || other?.changedAgain === true) {
+      if (other) other.changedAgain = false;
+      return changed(otherDraftId === mine.draftId ? otherId : newestOf(otherDraftId));
+    }
+    const trash = box.folders.find((f) => f.role === "trash");
+    if (!trash) return err(422, "mail_action_refused", "This account has no Trash folder.");
+    if (this.chooseTrouble === "refused") {
+      this.chooseTrouble = null;
+      return err(
+        422,
+        "mail_action_refused",
+        "The mail server cannot move messages safely (it supports neither MOVE nor UIDPLUS).",
+      );
+    }
+    const discarded = body.keep === "mine" ? otherId : messageId;
+    // The other draft's older copies saved here (not changed elsewhere) go with it.
+    const older =
+      otherDraftId === mine.draftId
+        ? []
+        : copiesOf(otherDraftId).filter(
+            (id) =>
+              id !== otherId &&
+              draftSeq(id) < draftSeq(otherId) &&
+              box.drafts.get(id)?.changedElsewhere !== true,
+          );
+    const moved = this.mailAction(box, folder, "move", {
+      messageIds: [discarded, ...older],
+      target: "trash",
+    });
+    const results =
+      (moved.body as { results?: { messageId: string; movedToMessageId?: string }[] } | undefined)
+        ?.results ?? [];
+    // As the engine: the copy kept saves on without a conflict (it is the newest there is).
+    if (body.keep === "other" && other) other.changedElsewhere = false;
+    this.changedMail(box.account.email);
+    return ok({
+      outcome: "done",
+      keptId: body.keep === "mine" ? messageId : otherId,
+      draftsFolderId: folder.id,
+      trashFolderId: trash.id,
+      trashed: results.map((r) => ({
+        messageId: r.messageId,
+        trashMessageId: r.movedToMessageId ?? null,
+      })),
+      otherCopyId: null,
+    });
+  }
+
+  /**
+   * `POST /mail/messages/{id}/draft/save-to-sent` like the engine's: for a draft kept for a
+   * failed copy in Sent, the message as it was sent goes to Sent, then the draft goes. A
+   * failure leaves the draft; a repeat with the same key answers the first outcome.
+   */
+  private saveDraftToSent(box: FakeMailbox, messageId: string, body: unknown): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    // The owner-scoped lookup first, as the server's. A draft that is gone may still have
+    // been saved to Sent with this key (answered from the record below); with an unknown
+    // draft every problem with the body is not found too.
+    const all = box.conversations.flatMap((c) => c.messages);
+    const known = box.synced && all.some((m) => m.meta.id === messageId);
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => k !== "idempotencyKey") ||
+      typeof body.idempotencyKey !== "string"
+    )
+      return known
+        ? err(400, "invalid_body", "The request body is not valid JSON or is missing fields.")
+        : notFound;
+    const key = body.idempotencyKey;
+    if (!/^[A-Za-z0-9._:-]{1,128}$/.test(key))
+      return known
+        ? err(422, "validation_failed", "Some values need attention.", {
+            fields: [
+              {
+                field: "idempotencyKey",
+                code: "invalid",
+                message: "Use 1 to 128 letters, digits, '.', '_', ':' or '-'.",
+              },
+            ],
+          })
+        : notFound;
+    const recordKey = `${box.account.id}/${messageId}/${key}`;
+    const stored = this.savedToSent.get(recordKey);
+    if (stored) return ok({ ...stored, replayed: true });
+    if (!known) return notFound;
+    const draft = box.drafts.get(messageId);
+    const waiting = draft?.sent === "kept_here" ? draft.sentCopy : undefined;
+    if (!draft || !waiting)
+      return err(
+        422,
+        "mail_action_refused",
+        "This draft has no copy waiting to be saved to Sent. It was saved there already, or it was not sent from here.",
+      );
+    const trouble = this.nextSaveToSent.shift();
+    if (trouble === "busy")
+      return err(429, "mail_busy", "This draft is being saved to Sent. Try again in a moment.");
+    if (trouble === "rate_limited")
+      return err(429, "rate_limited", "Too many requests. Try again in a moment.");
+    if (trouble === "full")
+      return err(
+        507,
+        "mailbox_full",
+        "The mailbox is full, so the copy was not saved in Sent. The draft stays.",
+      );
+    if (trouble === "refused")
+      return err(422, "mail_action_refused", "The Sent folder is read-only on the mail server.");
+    if (trouble === "unavailable")
+      return err(502, "mail_server_unavailable", "The mail server cannot be reached.");
+    const sent = box.folders.find((f) => f.role === "sent");
+    if (!sent)
+      return err(
+        422,
+        "mail_action_refused",
+        "This account has no Sent folder, so the copy cannot be saved there.",
+      );
+    const already = all.some((m) => m.meta.id === waiting.stored);
+    if (!already)
+      this.storeSentCopy(box, waiting.stored, waiting.subject, waiting.text, waiting.to);
+    // Exception (b): the draft goes only now that the copy is in Sent; one that changed
+    // elsewhere stays, listed as in Sent (never kept here, no Save To Sent).
+    const stays = trouble === "not_removed";
+    if (stays) {
+      draft.sent = "in_sent";
+      delete draft.sentCopy;
+    } else this.removeStored(box, messageId);
+    this.changedMail(box.account.email);
+    const saved = {
+      sentFolderId: sent.id,
+      sentMessageId: waiting.stored,
+      alreadySaved: already,
+      draft: stays ? "not_removed" : "removed",
+      replayed: false,
+    };
+    this.savedToSent.set(recordKey, saved);
+    if (trouble === "lost") this.loseResponse = true;
+    return ok(saved);
+  }
+
+  /** Tests: the draft `messageId` was saved again on another device while being compared. */
+  changeDraftAgain(email: string, messageId: string): void {
+    const draft = this.mailboxes.get(email)?.drafts.get(messageId);
+    if (!draft) throw new Error(`no draft ${messageId}`);
+    draft.changedAgain = true;
+  }
+
+  /** Tests: the next choice of a copy is refused by the mail server (nothing moves). */
+  refuseNextChoice(): void {
+    this.chooseTrouble = "refused";
+  }
+
+  /** Tests: the next choice of a copy finds the draft busy (`429 mail_busy`; nothing moves). */
+  busyNextChoice(): void {
+    this.chooseTrouble = "busy";
+  }
+
+  /**
+   * Tests: what the next Save To Sent runs into, in order. `not_removed`: the copy goes to
+   * Sent but the draft stays (changed elsewhere), listed as `in_sent`; `rate_limited`:
+   * WeMailIt's own limit (`429 rate_limited`), `busy`: the draft is being saved
+   * (`429 mail_busy`).
+   */
+  failNextSavesToSent(...troubles: SaveToSentTrouble[]): void {
+    this.nextSaveToSent.push(...troubles);
   }
 
   /** Tests: the drafts in `email`'s Drafts folder, by message id (content included). */
@@ -5273,6 +5534,18 @@ export class FakeServer implements ApiClients {
     if (route === "POST accounts/{id}/send")
       return id === box.account.id ? this.sendMessage(box, body) : notFound;
     if (
+      route === "POST messages/{id}/draft" &&
+      parts.length === 4 &&
+      (parts[3] === "choose" || parts[3] === "save-to-sent")
+    ) {
+      // As the server: counted towards `mail_drafts` before anything is looked at.
+      const limited = this.countDraftRequest(box);
+      if (limited) return limited;
+      return parts[3] === "choose"
+        ? this.chooseDraftCopy(box, id, body)
+        : this.saveDraftToSent(box, id, body);
+    }
+    if (
       route === "GET accounts/{id}/drafts-folder" ||
       route === "POST accounts/{id}/drafts-folder" ||
       route === "POST accounts/{id}/drafts" ||
@@ -5514,10 +5787,25 @@ interface FakeDraft {
   /** false: an encrypted or signed draft that opens to read only. */
   editable: boolean;
   /**
-   * Its message was sent: `kept_here` (the copy in Sent failed, so it stays as the copy)
-   * or `removing` (not removed yet; the next sync tries again).
+   * Its message was sent: `kept_here` (the copy in Sent failed, so it stays as the copy),
+   * `removing` (not removed yet; the next sync tries again) or `in_sent` (Save To Sent put
+   * it in Sent; the draft stays as it changed elsewhere).
    */
-  sent?: "kept_here" | "removing" | null;
+  sent?: DraftSentWire | null;
+  /** With `kept_here`: the message as it was sent, for Save To Sent. */
+  sentCopy?: { stored: string; subject: string; text: string; to: string[] };
+  /** Tests: saved again elsewhere while being compared (`changeDraftAgain`). */
+  changedAgain?: boolean;
+}
+
+/** What a fake Save To Sent can run into (`FakeServer.failNextSavesToSent`). */
+type SaveToSentTrouble =
+  "full" | "refused" | "unavailable" | "lost" | "busy" | "rate_limited" | "not_removed";
+
+/** The order a fake draft copy was stored in (`m-draft-7`, also once moved): 0 for others. */
+function draftSeq(messageId: string): number {
+  const found = /^m-draft-(\d+)/.exec(messageId);
+  return found ? Number(found[1]) : 0;
 }
 
 /** A conversation's summary after its messages changed (counts, flag, newest message). */
@@ -5571,6 +5859,9 @@ function draftEntry(
     subject: typeof newest.meta.subject === "string" ? newest.meta.subject : null,
     to: to.slice(0, 5),
     sent: drafts.get(newest.meta.id)?.sent ?? null,
+    sentCopyMissing:
+      drafts.get(newest.meta.id)?.sent === "kept_here" &&
+      drafts.get(newest.meta.id)?.sentCopy !== undefined,
   };
 }
 

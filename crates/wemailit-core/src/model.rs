@@ -330,6 +330,12 @@ pub struct DraftEntry {
     /// The draft's message was sent, yet the draft is still here: why.
     /// Only for WeMailIt's own drafts.
     pub sent: Option<DraftSentState>,
+    /// With [`DraftSentState::KeptHere`]: the copy in Sent failed and the
+    /// message as it was sent is kept, so Save To Sent can put it in Sent now
+    /// ([`OwnerHandle::save_draft_to_sent`](crate::OwnerHandle::save_draft_to_sent)).
+    /// `false` when the copy in Sent was saved and only the draft could not
+    /// be removed.
+    pub sent_copy_missing: bool,
 }
 
 /// Why a draft whose message was sent is still in the Drafts folder
@@ -338,12 +344,17 @@ pub struct DraftEntry {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DraftSentState {
-    /// The copy in Sent was not saved: the draft stays as the person's copy
-    /// ("Sent · Kept Here").
+    /// The draft stays as the person's copy ("Sent · Kept Here"): the copy in
+    /// Sent was not saved ([`DraftEntry::sent_copy_missing`]), or the mail
+    /// server can neither remove nor move the draft.
     KeptHere,
     /// Removing it is still to be done; tried again at the next sync
     /// ("Sent · Removing").
     Removing,
+    /// Save To Sent put the message in Sent, but the draft stays because it
+    /// changed elsewhere meanwhile ("Sent · Now In Sent"); never retried, and
+    /// [`DraftEntry::sent_copy_missing`] is `false`.
+    InSent,
 }
 
 impl DraftSentState {
@@ -351,6 +362,7 @@ impl DraftSentState {
         match self {
             Self::KeptHere => "kept_here",
             Self::Removing => "removing",
+            Self::InSent => "in_sent",
         }
     }
 
@@ -358,6 +370,7 @@ impl DraftSentState {
         match s {
             "kept_here" => Some(Self::KeptHere),
             "removing" => Some(Self::Removing),
+            "in_sent" => Some(Self::InSent),
             _ => None,
         }
     }

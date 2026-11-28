@@ -22,6 +22,66 @@ use crate::model::{
 /// written elsewhere).
 pub(crate) const MAX_DRAFT_COPIES: i64 = 2000;
 
+/// The most sent messages kept per account for Save To Sent
+/// ([`Store::keep_sent_copy`]); each may be as large as a message.
+pub(crate) const MAX_SENT_COPIES: i64 = 20;
+
+/// The most bytes of sent messages kept per account for Save To Sent: the
+/// newest are kept up to this total (one message of the largest draft the
+/// engine saves, encoded, always fits).
+pub(crate) const MAX_SENT_COPY_BYTES: i64 = 64 * 1024 * 1024;
+
+/// How long a sent message is kept for Save To Sent (seconds): after 30 days
+/// its draft stays, without Save To Sent.
+pub(crate) const MAX_SENT_COPY_AGE: i64 = 30 * 24 * 60 * 60;
+
+/// Drops the kept sent messages of `account` that are no longer wanted
+/// ([`Store::sweep_sent_copies`]). Returns how many went.
+fn sweep_sent_copies_in(conn: &rusqlite::Connection, account: i64, at: i64) -> Result<usize> {
+    // Too old, or its draft copy is no longer remembered (forgotten, or
+    // pushed out by `MAX_DRAFT_COPIES`).
+    let mut gone = conn.execute(
+        "DELETE FROM draft_sent_copies WHERE account_id = ?1 AND (created_at < ?2 \
+           OR NOT EXISTS (SELECT 1 FROM draft_copies d \
+             WHERE d.account_id = draft_sent_copies.account_id \
+               AND d.message_id = draft_sent_copies.draft_message_id))",
+        params![account, at.saturating_sub(MAX_SENT_COPY_AGE)],
+    )?;
+    // At most `MAX_SENT_COPIES` and `MAX_SENT_COPY_BYTES`: the newest stay.
+    gone += conn.execute(
+        "DELETE FROM draft_sent_copies WHERE rowid IN ( \
+           SELECT rowid FROM ( \
+             SELECT rowid, ROW_NUMBER() OVER w AS n, SUM(length(raw)) OVER w AS total \
+             FROM draft_sent_copies WHERE account_id = ?1 \
+             WINDOW w AS (ORDER BY created_at DESC, rowid DESC \
+                          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) \
+           WHERE n > ?2 OR total > ?3)",
+        params![account, MAX_SENT_COPIES, MAX_SENT_COPY_BYTES],
+    )?;
+    Ok(gone)
+}
+
+/// Drops the sent messages kept for the draft copy stored at `uid` in
+/// `folder` when that is its draft's folder: the draft copy leaves it
+/// (removed there, or moved away), so Save To Sent can no longer be offered
+/// for it. Called before the message row goes.
+pub(super) fn forget_sent_copies_of(
+    conn: &rusqlite::Connection,
+    folder: FolderId,
+    uid: u32,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM draft_sent_copies WHERE (account_id, draft_message_id) IN ( \
+           SELECT d.account_id, d.message_id FROM messages m \
+           JOIN folders f ON f.id = m.folder_id \
+           JOIN draft_copies d ON d.account_id = m.account_id \
+             AND d.message_id = m.message_id_header AND d.folder_path = f.path \
+           WHERE m.folder_id = ?1 AND m.uid = ?2)",
+        params![folder.0, uid],
+    )?;
+    Ok(())
+}
+
 /// What a remembered copy is now ([`DraftCopy::state`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CopyState {
@@ -182,6 +242,8 @@ impl Store {
                ORDER BY id DESC LIMIT -1 OFFSET ?3)",
             params![copy.account_id.0, row, MAX_DRAFT_COPIES - 1],
         )?;
+        // The messages kept for a forgotten copy's Save To Sent go with it.
+        sweep_sent_copies_in(&tx, copy.account_id.0, now())?;
         tx.commit()?;
         Ok(row)
     }
@@ -275,6 +337,17 @@ impl Store {
         Ok(())
     }
 
+    /// A sent draft the sync could not remove: marked kept here, unless Save
+    /// To Sent already put its message in Sent (`in_sent` stays).
+    pub fn mark_draft_copy_kept(&mut self, row: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE draft_copies SET sent = 'kept_here' \
+             WHERE id = ?1 AND (sent IS NULL OR sent <> 'in_sent')",
+            params![row],
+        )?;
+        Ok(())
+    }
+
     /// Records where a copy was found.
     pub fn set_draft_copy_uid(&mut self, row: i64, uidvalidity: u32, uid: u32) -> Result<()> {
         self.conn.execute(
@@ -284,10 +357,135 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets a copy (it is gone from the server, or was kept for good).
+    /// Forgets a copy (it is gone from the server, or was kept for good), and
+    /// the message kept for its Save To Sent.
     pub fn forget_draft_copy(&mut self, row: i64) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM draft_copies WHERE id = ?1", [row])?;
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM draft_sent_copies WHERE (account_id, draft_message_id) IN ( \
+               SELECT account_id, message_id FROM draft_copies WHERE id = ?1)",
+            [row],
+        )?;
+        tx.execute("DELETE FROM draft_copies WHERE id = ?1", [row])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Keeps the message as it was sent (`raw`, its `Message-ID`
+    /// `sent_message_id`) for the draft copy `draft_message_id` of `account`,
+    /// whose copy in Sent could not be saved. A draft copy sent again without
+    /// a Sent copy keeps both messages (Save To Sent saves each). At most
+    /// [`MAX_SENT_COPIES`] and [`MAX_SENT_COPY_BYTES`] per account, each for at
+    /// most [`MAX_SENT_COPY_AGE`] (the oldest go first: their drafts stay,
+    /// without Save To Sent).
+    pub(crate) fn keep_sent_copy(
+        &mut self,
+        account: AccountId,
+        draft_message_id: &str,
+        sent_message_id: &str,
+        raw: &[u8],
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO draft_sent_copies \
+               (account_id, draft_message_id, sent_message_id, raw, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT (account_id, draft_message_id, sent_message_id) DO UPDATE SET \
+               raw = excluded.raw, created_at = excluded.created_at",
+            params![account.0, draft_message_id, sent_message_id, raw, now()],
+        )?;
+        sweep_sent_copies_in(&tx, account.0, now())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Drops the kept sent messages of `account` that are too old (at `at`,
+    /// Unix seconds), whose draft copy is no longer remembered, or beyond
+    /// the per-account limits. Returns how many went. Run at each sync of
+    /// the account and when the store opens.
+    pub(crate) fn sweep_sent_copies(&mut self, account: AccountId, at: i64) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let gone = sweep_sent_copies_in(&tx, account.0, at)?;
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// [`Self::sweep_sent_copies`] now.
+    pub(crate) fn sweep_sent_copies_now(&mut self, account: AccountId) -> Result<usize> {
+        self.sweep_sent_copies(account, now())
+    }
+
+    /// [`Self::sweep_sent_copies`] for every account (when the store opens).
+    pub(crate) fn sweep_all_sent_copies(&mut self, at: i64) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let accounts: Vec<i64> = {
+            let mut stmt = tx.prepare("SELECT DISTINCT account_id FROM draft_sent_copies")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let mut gone = 0;
+        for account in accounts {
+            gone += sweep_sent_copies_in(&tx, account, at)?;
+        }
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// The `Message-ID`s of the messages kept for the Save To Sent of the
+    /// draft copy `draft_message_id` of `account`, oldest first.
+    pub(crate) fn sent_copies_waiting(
+        &self,
+        account: AccountId,
+        draft_message_id: &str,
+    ) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT sent_message_id FROM draft_sent_copies \
+             WHERE account_id = ?1 AND draft_message_id = ?2 ORDER BY created_at, rowid",
+        )?;
+        let rows = stmt.query_map(params![account.0, draft_message_id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The bytes of one message kept for a Save To Sent, if it is still kept.
+    pub(crate) fn sent_copy_raw(
+        &self,
+        account: AccountId,
+        draft_message_id: &str,
+        sent_message_id: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT raw FROM draft_sent_copies \
+                 WHERE account_id = ?1 AND draft_message_id = ?2 AND sent_message_id = ?3",
+                params![account.0, draft_message_id, sent_message_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// How many sent messages `account` keeps for Save To Sent (tests).
+    #[cfg(test)]
+    pub(crate) fn sent_copies_kept_for_tests(&self, account: AccountId) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM draft_sent_copies WHERE account_id = ?1",
+            [account.0],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Drops one message kept for a Save To Sent (its copy in Sent is saved).
+    pub(crate) fn drop_sent_copy(
+        &mut self,
+        account: AccountId,
+        draft_message_id: &str,
+        sent_message_id: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM draft_sent_copies \
+             WHERE account_id = ?1 AND draft_message_id = ?2 AND sent_message_id = ?3",
+            params![account.0, draft_message_id, sent_message_id],
+        )?;
         Ok(())
     }
 
@@ -355,7 +553,11 @@ impl Store {
                m.flagged, m.answered, {forwarded}, m.has_attachments, \
                COALESCE(m.date, m.internal_date) AS latest, m.snippet, \
                (SELECT d.sent FROM draft_copies d \
-                WHERE d.account_id = m.account_id AND d.message_id = m.message_id_header) \
+                WHERE d.account_id = m.account_id AND d.message_id = m.message_id_header), \
+               EXISTS (SELECT 1 FROM draft_sent_copies c JOIN draft_copies d \
+                 ON d.account_id = c.account_id AND d.message_id = c.draft_message_id \
+                WHERE c.account_id = m.account_id AND c.draft_message_id = m.message_id_header \
+                  AND d.sent = 'kept_here') \
              {LISTED} \
              ORDER BY latest IS NULL, latest DESC, m.id DESC \
              LIMIT ?2 OFFSET ?3",
@@ -376,6 +578,7 @@ impl Store {
                 r.get::<_, Option<i64>>(10)?,
                 r.get::<_, Option<String>>(11)?,
                 r.get::<_, Option<String>>(12)?,
+                r.get::<_, bool>(13)?,
             ))
         })?;
         let mut items = Vec::new();
@@ -388,6 +591,7 @@ impl Store {
                 latest_date,
                 snippet,
                 sent,
+                sent_copy_missing,
             ) = row?;
             let participants: Vec<EmailAddress> = from_json(&from).unwrap_or_default();
             let mut to: Vec<EmailAddress> = from_json(&to).unwrap_or_default();
@@ -409,6 +613,7 @@ impl Store {
                     subject,
                     to,
                     sent: sent.as_deref().and_then(DraftSentState::parse),
+                    sent_copy_missing,
                 }),
             });
         }

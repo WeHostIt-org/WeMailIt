@@ -804,6 +804,26 @@ ALTER TABLE draft_copies ADD COLUMN sent TEXT;
     r"
 ALTER TABLE draft_copies ADD COLUMN alone INTEGER NOT NULL DEFAULT 0;
 ",
+    // 22: drafts, round two (Save To Sent). The message as it was sent, kept
+    //    when its copy in Sent could not be saved and its draft stays as the
+    //    person's copy ("Sent · Kept Here"): `draft_message_id` is the draft
+    //    copy's own Message-ID, `sent_message_id` the sent message's. Save To
+    //    Sent appends exactly these bytes to Sent (once: Sent is searched for
+    //    the sent Message-ID first), then the draft leaves Drafts. A draft
+    //    copy sent twice without a Sent copy keeps both messages (one row
+    //    each). A row goes when its copy in Sent is saved, when the draft copy
+    //    leaves its Drafts folder or is forgotten, and after 30 days; at most
+    //    20 rows and 64 MiB per account are kept (the oldest go first).
+    r"
+CREATE TABLE draft_sent_copies (
+    account_id       INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    draft_message_id TEXT    NOT NULL,
+    sent_message_id  TEXT    NOT NULL,
+    raw              BLOB    NOT NULL,
+    created_at       INTEGER NOT NULL,
+    PRIMARY KEY (account_id, draft_message_id, sent_message_id)
+);
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

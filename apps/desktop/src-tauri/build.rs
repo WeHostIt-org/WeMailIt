@@ -91,6 +91,8 @@ fn main() {
             "mail_set_drafts_folder",
             "mail_save_draft",
             "mail_open_draft",
+            "mail_choose_draft_copy",
+            "mail_save_draft_to_sent",
             "account_list",
             "account_detect",
             "account_add",

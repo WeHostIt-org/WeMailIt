@@ -183,8 +183,10 @@ pub struct DraftEntryView {
     pub subject: Option<String>,
     /// Its first recipients (at most 5).
     pub to: Vec<MailAddressView>,
-    /// Sent, yet still here: `kept_here` or `removing`.
+    /// Sent, yet still here: `kept_here`, `removing` or `in_sent`.
     pub sent: Option<DraftSentView>,
+    /// With `kept_here`: the sent message is kept here for Save To Sent.
+    pub sent_copy_missing: bool,
 }
 
 /// `DraftSentView`.
@@ -195,6 +197,8 @@ pub enum DraftSentView {
     KeptHere,
     /// Being removed; tried again at the next sync.
     Removing,
+    /// In Sent now (Save To Sent); the draft stays as it changed elsewhere.
+    InSent,
 }
 
 impl From<wemailit_core::ConversationSummary> for ConversationSummaryView {
@@ -217,8 +221,10 @@ impl From<wemailit_core::ConversationSummary> for ConversationSummaryView {
                 to: addresses(&d.to),
                 sent: d.sent.map(|s| match s {
                     wemailit_core::DraftSentState::KeptHere => DraftSentView::KeptHere,
+                    wemailit_core::DraftSentState::InSent => DraftSentView::InSent,
                     _ => DraftSentView::Removing,
                 }),
+                sent_copy_missing: d.sent_copy_missing,
             }),
         }
     }
@@ -1589,6 +1595,154 @@ pub struct OpenedDraftView {
     pub link: Option<OpenedLinkView>,
     /// `false`: encrypted or signed, read only.
     pub editable: bool,
+    /// When it was saved, as its date says (Unix seconds).
+    pub saved_at: Option<i64>,
+}
+
+// ----------------------------------------------- drafts, round two
+
+/// `DraftKeepView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "snake_case")]
+pub enum DraftKeepView {
+    /// Keep My Copy.
+    Mine,
+    /// Use The Other Copy.
+    Other,
+}
+
+/// `ChooseDraftCopyRequest`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChooseDraftCopyRequest {
+    /// This copy's draft id.
+    pub draft_id: String,
+    /// The other copy, as compared.
+    pub other_copy_id: i64,
+    /// Which one to keep.
+    pub keep: DraftKeepView,
+}
+
+/// `{ messageId, request }` of `mail_choose_draft_copy`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChooseDraftCopyArgs {
+    /// This copy.
+    pub message_id: i64,
+    /// The server's `ChooseDraftCopyRequest`.
+    pub request: ChooseDraftCopyRequest,
+}
+
+/// `SaveToSentRequest`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveToSentRequest {
+    /// One key per Save To Sent, kept for its retries.
+    pub idempotency_key: String,
+}
+
+/// `{ messageId, request }` of `mail_save_draft_to_sent`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveToSentArgs {
+    /// The draft.
+    pub message_id: i64,
+    /// The server's `SaveToSentRequest`.
+    pub request: SaveToSentRequest,
+}
+
+/// `ChoiceOutcomeView`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChoiceOutcomeView {
+    /// The copy not kept is in Trash.
+    Done,
+    /// A copy changed again: nothing moved.
+    ChangedAgain,
+}
+
+/// `TrashedCopyView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashedCopyView {
+    /// The copy, as it was in Drafts.
+    pub message_id: String,
+    /// The copy in Trash, when named (for Undo).
+    pub trash_message_id: Option<String>,
+}
+
+/// `DraftChosenView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftChosenView {
+    /// Done, or changed again.
+    pub outcome: ChoiceOutcomeView,
+    /// With `done`: the copy kept.
+    pub kept_id: Option<String>,
+    /// The Drafts folder.
+    pub drafts_folder_id: String,
+    /// With `done`: the Trash folder.
+    pub trash_folder_id: Option<String>,
+    /// With `done`: what went to Trash, the copy not kept first.
+    pub trashed: Vec<TrashedCopyView>,
+    /// With `changed_again`: the other draft's newest copy.
+    pub other_copy_id: Option<String>,
+}
+
+impl From<wemailit_core::DraftChosen> for DraftChosenView {
+    fn from(c: wemailit_core::DraftChosen) -> Self {
+        Self {
+            outcome: match c.outcome {
+                wemailit_core::ChoiceOutcome::Done => ChoiceOutcomeView::Done,
+                _ => ChoiceOutcomeView::ChangedAgain,
+            },
+            kept_id: c.kept.map(|m| m.0.to_string()),
+            drafts_folder_id: c.drafts_folder.0.to_string(),
+            trash_folder_id: c.trash_folder.map(|f| f.0.to_string()),
+            trashed: c
+                .trashed
+                .into_iter()
+                .map(|t| TrashedCopyView {
+                    message_id: t.message.0.to_string(),
+                    trash_message_id: t.in_trash.map(|m| m.0.to_string()),
+                })
+                .collect(),
+            other_copy_id: c.other_copy.map(|m| m.0.to_string()),
+        }
+    }
+}
+
+/// `SavedToSentView`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedToSentView {
+    /// The Sent folder.
+    pub sent_folder_id: String,
+    /// The copy in Sent, when stored here.
+    pub sent_message_id: Option<String>,
+    /// Sent held it already: nothing added.
+    pub already_saved: bool,
+    /// What became of the draft.
+    pub draft: DraftRemovalView,
+    /// A repeat with the same key.
+    pub replayed: bool,
+}
+
+impl From<wemailit_core::SavedToSent> for SavedToSentView {
+    fn from(s: wemailit_core::SavedToSent) -> Self {
+        Self {
+            sent_folder_id: s.sent_folder.0.to_string(),
+            sent_message_id: s.sent_message.map(|m| m.0.to_string()),
+            already_saved: s.already_saved,
+            draft: s.draft.into(),
+            replayed: s.replayed,
+        }
+    }
 }
 
 impl From<wemailit_core::OpenedDraft> for OpenedDraftView {
@@ -1613,6 +1767,7 @@ impl From<wemailit_core::OpenedDraft> for OpenedDraftView {
                 message_id: l.message.map(|m| m.0.to_string()),
             }),
             editable: d.editable,
+            saved_at: d.saved_at,
         }
     }
 }

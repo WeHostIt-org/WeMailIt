@@ -341,10 +341,20 @@ of the composer. What happens when a message is sent, and the limits, are descri
   the composer asks once: **Create Drafts Folder** or **Choose A Folder** (Inbox, Sent,
   Trash, Junk, Archive and the server's All and Flagged views cannot be chosen; a plain
   folder, or one with a mark WeMailIt does not know such as `\Important`, can). If the
-  draft was changed on another device, both copies are kept and the composer says so
-  ("A Newer Copy Was Found"), with **Open The Other Copy** when the server names it: the
-  Drafts folder opens with that copy shown. If the saved copy was removed elsewhere, the
-  text is saved as a new draft and the composer says so.
+  draft was changed on another device, both copies are kept and the composer says
+  **This Draft Changed On Another Device**, with **Keep Both** (the main button: both stay
+  in Drafts), **Keep My Copy**, **Use The Other Copy** (it opens in this composer) and
+  **Compare Copies**. Compare Copies shows This Copy and The Other Copy side by side (on a
+  phone, one above the other in a sheet): To, Cc, the files and the first lines that
+  differ, with what only one copy has marked. Keep Both says "Both Copies Are In
+  Drafts." Keep My Copy and Use The Other Copy save your latest changes first; while one
+  runs, the buttons are greyed and the focus stays on the one pressed. The copy you do
+  not keep goes to Trash, and the note after it has **Undo** when the mail server names
+  where in Trash it went (otherwise it says it can be moved back from Trash); the note
+  stays while the pointer or the focus is on it. If a copy was saved again while you
+  were choosing, nothing is moved and the comparison shows both copies again as they are
+  now, with the focus on its title. If the saved copy was removed elsewhere, the text is
+  saved as a new draft and the composer says so.
 - **Files a saved draft no longer has** (the file or its copy was deleted elsewhere)
   stay listed, marked **Not In Drafts Any More**, with a note naming them: attach them again or
   remove them. The draft is not saved or sent until then.
@@ -363,8 +373,12 @@ of the composer. What happens when a message is sent, and the limits, are descri
 - **The Drafts folder** lists each saved draft as its own row, by who it is to ("No
   Recipients Yet" when there is nobody), with a red **Draft** tag; a draft already sent
   is tagged **Sent · Kept Here** (the copy in Sent could not be saved, so the draft is
-  your copy; Save To Sent comes in a later round) or **Sent · Removing** (it leaves
-  Drafts at the next sync). A folder you chose as Drafts works the same way, and the
+  your copy; choosing it shows **Save To Sent**, which puts it in Sent and then removes
+  it from Drafts, or says why it could not, with **Try Again**; only a limited number of
+  sent messages per account are kept for Save To Sent), **Sent · Removing** (it leaves
+  Drafts at the next sync) or **Sent · Now In Sent** (Save To Sent put it in Sent, but
+  the draft changed elsewhere, so it stays until you discard it, which moves it to
+  Trash; no Save To Sent). A folder you chose as Drafts works the same way, and the
   indicator's details show its own name. Choosing a draft shows it in the reading pane with
   **Edit Draft**; double-click or Enter opens it in the composer, with its From,
   recipients, subject, text, files and the line saying what it replies to or forwards,
@@ -659,8 +673,9 @@ On a phone:
   The formatting buttons show above the keyboard while you write the message text.
 - **Search** opens its own screen with the keyboard. The keyboard's Search key searches
   at once; Back ends the search.
-- Menus and questions (Move To, More, Discard This Message?) come up from the bottom of
-  the screen. Close them with Back, Escape, a tap above them or a swipe down on the
+- Menus and questions (Move To, More, Discard This Message?, and Compare Copies' Which
+  Copy Do You Want To Keep?, which fills the screen) come up from the bottom of the
+  screen. Close them with Back, Escape, a tap above them or a swipe down on the
   handle. They stay open when the keyboard opens. Turning the phone on its side (most
   phones are wider than 720 pixels then) closes menus and More; a question about the
   message you are writing is asked again in the new layout.

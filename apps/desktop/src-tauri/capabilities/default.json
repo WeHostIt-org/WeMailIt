@@ -68,6 +68,8 @@
     "allow-mail-set-drafts-folder",
     "allow-mail-save-draft",
     "allow-mail-open-draft",
+    "allow-mail-choose-draft-copy",
+    "allow-mail-save-draft-to-sent",
     "allow-account-list",
     "allow-account-detect",
     "allow-account-add",

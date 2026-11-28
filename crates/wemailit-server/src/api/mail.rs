@@ -1948,9 +1948,15 @@ pub struct DraftEntryView {
     pub to: Vec<MailAddressView>,
     /// Its message was sent, yet the draft is still here: `kept_here` (the
     /// copy in Sent was not saved, so this is the copy of what was sent:
-    /// "Sent · Kept Here") or `removing` (removed at the next sync: "Sent ·
-    /// Removing"). `null` for a draft not sent.
+    /// "Sent · Kept Here"), `removing` (removed at the next sync: "Sent ·
+    /// Removing") or `in_sent` (Save To Sent put the message in Sent, but the
+    /// draft stays because it changed elsewhere; never retried: "Sent · Now In
+    /// Sent"). `null` for a draft not sent.
     pub sent: Option<DraftSentView>,
+    /// With `kept_here`: the message as it was sent is kept here, so it can
+    /// still be saved in Sent (`POST /mail/messages/{messageId}/draft/save-to-sent`,
+    /// Save To Sent). `false` otherwise.
+    pub sent_copy_missing: bool,
 }
 
 /// See [`DraftEntryView::sent`].
@@ -1961,6 +1967,8 @@ pub enum DraftSentView {
     KeptHere,
     /// Being removed; tried again at the next sync.
     Removing,
+    /// In Sent now (Save To Sent); the draft stays as it changed elsewhere.
+    InSent,
 }
 
 /// A page of conversations, newest first.
@@ -2317,8 +2325,10 @@ pub async fn conversations(
                     to: addresses(&d.to),
                     sent: d.sent.map(|s| match s {
                         wemailit_core::DraftSentState::KeptHere => DraftSentView::KeptHere,
+                        wemailit_core::DraftSentState::InSent => DraftSentView::InSent,
                         _ => DraftSentView::Removing,
                     }),
+                    sent_copy_missing: d.sent_copy_missing,
                 }),
             })
             .collect(),

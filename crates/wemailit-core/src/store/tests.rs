@@ -1333,3 +1333,209 @@ fn events_are_indexed_again_keeping_their_ids() {
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ------------------------------------------- sent messages kept for Save To Sent
+
+/// A draft copy `draft-{n}@x` at UID `n` of the INBOX (standing in for a
+/// Drafts folder), remembered as this engine's.
+fn kept_draft(store: &mut Store, account: AccountId, inbox: FolderId, n: u32) -> String {
+    let header = format!("draft-{n}@x");
+    store
+        .insert_messages(inbox, &[msg(n, &header, "Plans", &[], 100)])
+        .unwrap();
+    store
+        .record_draft_copy(&NewDraftCopy {
+            account_id: account,
+            draft_id: &format!("{n:032x}"),
+            message_id: &header,
+            folder_path: "INBOX",
+            uidvalidity: None,
+            uid: Some(n),
+            revision: 1,
+            state: CopyState::Live,
+            size: Some(100),
+        })
+        .unwrap();
+    header
+}
+
+#[test]
+fn a_kept_sent_message_goes_when_its_draft_copy_leaves_its_folder() {
+    let (mut store, account, inbox, sent) = store_with_folders();
+    let kept = |s: &Store| s.sent_copies_kept_for_tests(account).unwrap();
+    // Removed (seen gone at a sync, or expunged by this engine).
+    let one = kept_draft(&mut store, account, inbox, 1);
+    store
+        .keep_sent_copy(account, &one, "sent-1@x", b"one")
+        .unwrap();
+    assert_eq!(kept(&store), 1);
+    store.remove_uids(inbox, &[1]).unwrap();
+    assert_eq!(kept(&store), 0);
+    // Fetched again at once (it did not match): kept.
+    let two = kept_draft(&mut store, account, inbox, 2);
+    store
+        .keep_sent_copy(account, &two, "sent-2@x", b"two")
+        .unwrap();
+    store.remove_uids_to_fetch_again(inbox, &[2]).unwrap();
+    assert_eq!(kept(&store), 1);
+    store
+        .conn
+        .execute("DELETE FROM draft_sent_copies", [])
+        .unwrap();
+    // Moved away (to Trash, or anywhere else).
+    let three = kept_draft(&mut store, account, inbox, 3);
+    store
+        .keep_sent_copy(account, &three, "sent-3@x", b"three")
+        .unwrap();
+    store
+        .apply_move(
+            inbox,
+            sent,
+            None,
+            &[Moved {
+                uid: 3,
+                new_uid: None,
+            }],
+        )
+        .unwrap();
+    assert_eq!(kept(&store), 0);
+    // Forgotten, directly or pushed out of the remembered copies.
+    let four = kept_draft(&mut store, account, inbox, 4);
+    store
+        .keep_sent_copy(account, &four, "sent-4@x", b"four")
+        .unwrap();
+    let row = store
+        .draft_copy_by_message_id(account, &four)
+        .unwrap()
+        .unwrap()
+        .row;
+    store.forget_draft_copy(row).unwrap();
+    assert_eq!(kept(&store), 0);
+    let five = kept_draft(&mut store, account, inbox, 5);
+    store
+        .keep_sent_copy(account, &five, "sent-5@x", b"five")
+        .unwrap();
+    store
+        .conn
+        .execute("DELETE FROM draft_copies WHERE message_id = ?1", [&five])
+        .unwrap();
+    assert_eq!(store.sweep_sent_copies_now(account).unwrap(), 1);
+    assert_eq!(kept(&store), 0);
+}
+
+#[test]
+fn kept_sent_messages_are_bounded_by_age_count_and_bytes() {
+    use super::drafts::{MAX_SENT_COPIES, MAX_SENT_COPY_AGE, MAX_SENT_COPY_BYTES};
+    let (mut store, account, inbox, _) = store_with_folders();
+    let kept = |s: &Store| s.sent_copies_kept_for_tests(account).unwrap();
+    let one = kept_draft(&mut store, account, inbox, 1);
+    store
+        .keep_sent_copy(account, &one, "sent-1@x", b"one")
+        .unwrap();
+    // Not yet too old; then too old (at a sync, or when the store opens).
+    assert_eq!(store.sweep_sent_copies(account, now()).unwrap(), 0);
+    assert_eq!(
+        store
+            .sweep_all_sent_copies(now() + MAX_SENT_COPY_AGE + 1)
+            .unwrap(),
+        1
+    );
+    assert_eq!(kept(&store), 0);
+    // At most MAX_SENT_COPIES: the oldest go first.
+    let total = u32::try_from(MAX_SENT_COPIES).unwrap() + 1;
+    for n in 1..=total {
+        let draft = kept_draft(&mut store, account, inbox, 100 + n);
+        store
+            .keep_sent_copy(account, &draft, &format!("sent-{n}@x"), b"m")
+            .unwrap();
+    }
+    assert_eq!(kept(&store), MAX_SENT_COPIES);
+    assert_eq!(
+        store.sent_copies_waiting(account, "draft-101@x").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        store.sent_copies_waiting(account, "draft-102@x").unwrap(),
+        vec!["sent-2@x".to_owned()]
+    );
+    store
+        .conn
+        .execute("DELETE FROM draft_sent_copies", [])
+        .unwrap();
+    // At most MAX_SENT_COPY_BYTES: the newest stay.
+    let half = usize::try_from(MAX_SENT_COPY_BYTES / 2).unwrap() + 1;
+    let big = vec![b'x'; half];
+    for n in 1..=2 {
+        let draft = kept_draft(&mut store, account, inbox, 200 + n);
+        store
+            .keep_sent_copy(account, &draft, &format!("big-{n}@x"), &big)
+            .unwrap();
+    }
+    assert_eq!(kept(&store), 1);
+    assert_eq!(
+        store.sent_copies_waiting(account, "draft-202@x").unwrap(),
+        vec!["big-2@x".to_owned()]
+    );
+}
+
+#[test]
+fn a_sync_that_keeps_a_sent_draft_leaves_the_in_sent_mark() {
+    use crate::model::DraftSentState;
+    let (mut store, account, inbox, _) = store_with_folders();
+    let sent_mark = |s: &Store, header: &str| -> Option<String> {
+        s.conn
+            .query_row(
+                "SELECT sent FROM draft_copies WHERE message_id = ?1",
+                [header],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let one = kept_draft(&mut store, account, inbox, 1);
+    let row = store
+        .draft_copy_by_message_id(account, &one)
+        .unwrap()
+        .unwrap()
+        .row;
+    // Removing, then kept by the sync: kept here.
+    store
+        .set_draft_copy_sent(row, Some(DraftSentState::Removing))
+        .unwrap();
+    store.mark_draft_copy_kept(row).unwrap();
+    assert_eq!(sent_mark(&store, &one).as_deref(), Some("kept_here"));
+    // Already in Sent (Save To Sent): it stays in Sent.
+    store
+        .set_draft_copy_sent(row, Some(DraftSentState::InSent))
+        .unwrap();
+    store.mark_draft_copy_kept(row).unwrap();
+    assert_eq!(sent_mark(&store, &one).as_deref(), Some("in_sent"));
+    assert_eq!(
+        DraftSentState::parse("in_sent"),
+        Some(DraftSentState::InSent)
+    );
+}
+
+#[test]
+fn a_draft_copy_sent_twice_keeps_both_sent_messages() {
+    let (mut store, account, inbox, _) = store_with_folders();
+    let one = kept_draft(&mut store, account, inbox, 1);
+    store
+        .keep_sent_copy(account, &one, "sent-a@x", b"first")
+        .unwrap();
+    store
+        .keep_sent_copy(account, &one, "sent-b@x", b"second")
+        .unwrap();
+    assert_eq!(
+        store.sent_copies_waiting(account, &one).unwrap(),
+        vec!["sent-a@x".to_owned(), "sent-b@x".to_owned()]
+    );
+    assert_eq!(
+        store.sent_copy_raw(account, &one, "sent-a@x").unwrap(),
+        Some(b"first".to_vec())
+    );
+    store.drop_sent_copy(account, &one, "sent-a@x").unwrap();
+    assert_eq!(
+        store.sent_copies_waiting(account, &one).unwrap(),
+        vec!["sent-b@x".to_owned()]
+    );
+}

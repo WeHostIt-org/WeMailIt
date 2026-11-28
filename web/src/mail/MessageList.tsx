@@ -14,7 +14,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { insideRow, type Point } from "./floating.ts";
 import { groupByDate, listTime, newMessagesLabel } from "./format.ts";
 import { anchorRow } from "./listAnchor.ts";
-import type { Account, Conversation, Person, Tag } from "./model.ts";
+import type { Account, Conversation, DraftEntry, Person, Tag } from "./model.ts";
 import { highlight as split, type SearchTerms } from "./searchText.ts";
 import { givenName, useSenderFacts } from "./senderFacts.ts";
 
@@ -134,8 +134,15 @@ function rowLabel(c: Conversation, time: string, senders: RowSenders): string {
 }
 
 /** A draft that was sent already (drafts.html, view 7). */
-function sentTag(sent: "kept_here" | "removing"): string {
-  return sent === "kept_here" ? "Sent · Kept Here" : "Sent · Removing";
+function sentTag(sent: NonNullable<DraftEntry["sent"]>): string {
+  switch (sent) {
+    case "kept_here":
+      return "Sent · Kept Here";
+    case "removing":
+      return "Sent · Removing";
+    case "in_sent":
+      return "Sent · Now In Sent";
+  }
 }
 
 /** Who a draft is to, as its row says it. */

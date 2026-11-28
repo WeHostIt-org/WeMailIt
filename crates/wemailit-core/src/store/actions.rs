@@ -216,6 +216,9 @@ impl Store {
                 out.push(None);
                 continue;
             };
+            // A draft copy leaving its Drafts folder: what was kept for its
+            // Save To Sent goes (moving it back does not bring that back).
+            super::drafts::forget_sent_copies_of(&tx, source, m.uid)?;
             let mut new_id = None;
             if let (true, Some(uid)) = (can_store, m.new_uid) {
                 message.uid = uid;

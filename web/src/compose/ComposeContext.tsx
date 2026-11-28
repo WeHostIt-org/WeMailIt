@@ -23,7 +23,13 @@ import {
   useState,
 } from "react";
 
-import type { DraftsFolderRequestWire, SentCopyStatus } from "../api/types.ts";
+import type {
+  DraftChosenWire,
+  DraftsFolderRequestWire,
+  SavedToSentWire,
+  SaveToSentResult,
+  SentCopyStatus,
+} from "../api/types.ts";
 import { useOnline } from "../shell/useOnline.ts";
 import type { Account, Conversation, Folder } from "../mail/model.ts";
 import {
@@ -41,6 +47,7 @@ import {
   withMode,
 } from "./composeState.ts";
 import {
+  type ChooseResult,
   type ComposeApi,
   ComposeContext,
   type ComposeLeave,
@@ -49,6 +56,7 @@ import {
   type LimitsState,
   type OpenDraftNote,
   type OpenDraftResult,
+  type OtherCopy,
   UNAVAILABLE,
 } from "./composeApi.ts";
 import { hostOf, missingFiles, missingFilesText, openedDraft } from "./draftRequest.ts";
@@ -528,18 +536,23 @@ export function ComposeProvider({
     services?.onSent();
   }, [services]);
 
-  /** Moves a saved draft back from Trash (Undo). */
+  /** Moves saved drafts back from Trash (Undo). */
   const moveBack = useCallback(
-    (trashId: string, messageId: string, draftsId: string) => {
+    (trashId: string, messageIds: string[], draftsId: string, key?: DraftKey) => {
       if (!client) return;
       setDraftToast(null);
-      client.moveMessages(trashId, { messageIds: [messageId], targetFolderId: draftsId }).then(
+      const owner = key === undefined ? {} : { key };
+      client.moveMessages(trashId, { messageIds, targetFolderId: draftsId }).then(
         (report) => {
-          if (report.done > 0) showToast({ kind: "restored" });
+          if (report.done >= messageIds.length) showToast({ kind: "restored", ...owner });
           else
             showToast({
               kind: "failed",
-              text: "The draft could not be moved back. It is in Trash.",
+              text:
+                report.done > 0
+                  ? "Not every copy could be moved back. The rest is in Trash."
+                  : "The draft could not be moved back. It is in Trash.",
+              ...owner,
             });
           reloadLists();
         },
@@ -547,6 +560,7 @@ export function ComposeProvider({
           showToast({
             kind: "failed",
             text: `The draft could not be moved back: ${err instanceof Error ? err.message : String(err)} It is in Trash.`,
+            ...owner,
           });
         },
       );
@@ -601,7 +615,7 @@ export function ComposeProvider({
             undo:
               back !== null && trash !== null
                 ? () => {
-                    moveBack(trash, back, folder);
+                    moveBack(trash, [back], folder);
                   }
                 : null,
           });
@@ -710,16 +724,22 @@ export function ComposeProvider({
   const dismissDraftToast = useCallback(() => {
     setDraftToast(null);
   }, []);
-  // A note stays 10 seconds (Undo with it); after that a draft comes back from Trash.
+  // The note the pointer or the focus is on (it is not taken away while it is used).
+  const [heldToast, setHeldToast] = useState<number | null>(null);
+  const holdDraftToast = useCallback((n: number | null) => {
+    setHeldToast(n);
+  }, []);
+  // A note stays 10 seconds (Undo with it), and while it is held; after that a draft
+  // comes back from Trash.
   useEffect(() => {
-    if (!draftToast) return;
+    if (!draftToast || heldToast === draftToast.n) return;
     const timer = setTimeout(() => {
       setDraftToast((t) => (t?.n === draftToast.n ? null : t));
     }, DRAFT_TOAST_MS);
     return () => {
       clearTimeout(timer);
     };
-  }, [draftToast]);
+  }, [draftToast, heldToast]);
 
   const openDraftsFolder = useCallback(
     (accountId: string, folderId: string | null = null, messageId: string | null = null) => {
@@ -761,6 +781,192 @@ export function ComposeProvider({
     [folders],
   );
 
+  // ------------------------------------------------------------ drafts round two
+
+  const choosesCopies = typeof client?.chooseDraftCopy === "function";
+
+  const loadOtherCopy = useCallback(
+    async (key: DraftKey): Promise<OtherCopy> => {
+      const draft = draftsRef.current.get(key);
+      const id = draft?.server.otherCopyId ?? null;
+      if (!draft || id === null) throw new Error("The other copy is not known any more.");
+      if (!client?.openDraft) throw new Error("Drafts cannot be opened here.");
+      const wire = await client.openDraft(id);
+      const other = openedDraft(wire, key, draft.server.folderId ?? "", accountsRef.current);
+      const savedAt = typeof wire.savedAt === "number" ? new Date(wire.savedAt * 1000) : null;
+      return { messageId: id, draft: other, savedAt };
+    },
+    [client],
+  );
+
+  /** Clears `choosing` (the choice is over, whatever it came to). */
+  const doneChoosing = useCallback(
+    (key: DraftKey) => {
+      commit((current) => {
+        const d = current.get(key);
+        if (d?.choosing !== true) return current;
+        return new Map(current).set(key, { ...d, choosing: false });
+      });
+    },
+    [commit],
+  );
+
+  const choosingNow = useRef(new Set<DraftKey>());
+  const chooseCopy = useCallback(
+    async (key: DraftKey, keep: "mine" | "other", given?: OtherCopy): Promise<ChooseResult> => {
+      const fail = (message: string): ChooseResult => ({ kind: "failed", message });
+      if (!client?.chooseDraftCopy) return fail("Copies of a draft cannot be chosen here.");
+      if (choosingNow.current.has(key)) return { kind: "running" };
+      choosingNow.current.add(key);
+      // The copy the person chose against: the one compared, or the one the banner was
+      // about at the press.
+      const seen = given?.messageId ?? draftsRef.current.get(key)?.server.otherCopyId ?? null;
+      try {
+        // The latest changes first: Keep My Copy keeps every one of them, and Use The
+        // Other Copy never replaces text that is not in Drafts.
+        await saver.saveFirst(key);
+        const draft = draftsRef.current.get(key);
+        const other = draft?.server.otherCopyId ?? null;
+        // That save found another copy (changed again, or gone): nothing is chosen, and
+        // the copies are compared again as they are now. Never a copy not seen.
+        if (seen !== null && other !== seen) return { kind: "changedAgain", otherCopyId: other };
+        const mine = draft?.server.savedCopyId ?? null;
+        const draftId = draft?.server.draftId ?? null;
+        if (!draft || other === null || mine === null || draftId === null)
+          return fail("This copy is not in Drafts yet, so nothing was moved.");
+        if (unsaved(draft) || draft.server.state !== "saved")
+          return fail(
+            "Your latest changes are not in Drafts yet, so nothing was moved. Try again once they are saved.",
+          );
+        // From here until the answer nothing is saved or changed in this composer.
+        update(key, (d) => ({ ...d, choosing: true }));
+        let loaded = given?.messageId === other ? given : undefined;
+        if (keep === "other" && !loaded)
+          try {
+            loaded = await loadOtherCopy(key);
+          } catch (err) {
+            return fail(
+              `The other copy could not be read, so nothing was moved: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+        let answer: DraftChosenWire;
+        try {
+          answer = await client.chooseDraftCopy(mine, { draftId, otherCopyId: other, keep });
+        } catch (err) {
+          return fail(err instanceof Error ? err.message : String(err));
+        }
+        if (answer.outcome === "changed_again") {
+          const newest = answer.otherCopyId ?? null;
+          // Nothing was moved. With no other copy left, there is nothing to choose.
+          update(key, (d) => ({
+            ...d,
+            server: {
+              ...d.server,
+              otherCopyId: newest,
+              note: newest === null ? null : d.server.note,
+            },
+          }));
+          if (newest === null)
+            showToast({
+              kind: "failed",
+              text: "The other copy is no longer in Drafts, so nothing was moved. Your copy stays in Drafts.",
+              key,
+            });
+          return { kind: "changedAgain", otherCopyId: newest };
+        }
+        const trashId = answer.trashFolderId ?? null;
+        const back = answer.trashed.map((t) => t.trashMessageId ?? null);
+        const named = back.filter((b): b is string => b !== null);
+        const inTrash = back.length > 0;
+        // Undo only when every copy moved is named in Trash; else the note says where it is.
+        const undo =
+          trashId !== null && inTrash && named.length === back.length
+            ? () => {
+                moveBack(trashId, named, answer.draftsFolderId, key);
+              }
+            : null;
+        if (keep === "other" && loaded) {
+          // The other copy is loaded here and saves on as itself.
+          const o = loaded.draft;
+          const savedAt = loaded.savedAt;
+          saver.forget(key);
+          commit((current) => {
+            const d = current.get(key);
+            if (!d) return current;
+            return new Map(current).set(key, {
+              ...d,
+              uid: o.uid,
+              to: o.to,
+              cc: o.cc,
+              bcc: o.bcc,
+              showCc: o.showCc,
+              showBcc: o.showBcc,
+              subject: o.subject,
+              format: o.format,
+              body: o.body,
+              files: [],
+              forwardLeftOut: [],
+              opened: o.opened,
+              banner: null,
+              serverErrors: {},
+              question: null,
+              editedAt: null,
+              choosing: false,
+              server: {
+                ...o.server,
+                savedAt,
+                copies: [...new Set([...d.server.copies, ...o.server.copies])],
+              },
+            });
+          });
+        } else
+          update(key, (d) => ({
+            ...d,
+            choosing: false,
+            server: { ...d.server, note: null, otherCopyId: null },
+          }));
+        showToast({ kind: "chosen", keep, inTrash, undo, key });
+        reloadLists();
+        return { kind: "done" };
+      } finally {
+        choosingNow.current.delete(key);
+        doneChoosing(key);
+      }
+    },
+    [client, saver, commit, update, loadOtherCopy, moveBack, showToast, reloadLists, doneChoosing],
+  );
+
+  const keepBoth = useCallback(
+    (key: DraftKey) => {
+      update(key, (d) => ({ ...d, server: { ...d.server, note: null, otherCopyId: null } }));
+      showToast({ kind: "keptBoth", key });
+    },
+    [update, showToast],
+  );
+
+  const [savedToSent, setSavedToSent] = useState<ReadonlyMap<string, SavedToSentWire["draft"]>>(
+    new Map(),
+  );
+  const saveToSent = useCallback(
+    async (accountId: string, messageId: string, idempotencyKey: string) => {
+      if (!client?.saveDraftToSent)
+        return {
+          kind: "failed",
+          message: "Save To Sent is not available here.",
+          status: 0,
+        } satisfies SaveToSentResult;
+      const result = await client.saveDraftToSent(messageId, idempotencyKey);
+      if (result.kind === "saved") {
+        const draft = result.saved.draft;
+        setSavedToSent((known) => new Map(known).set(messageId, draft));
+        showToast({ kind: "savedToSent", accountId, draft });
+        reloadLists();
+      }
+      return result;
+    },
+    [client, showToast, reloadLists],
+  );
+
   const value = useMemo<ComposeApi>(
     () =>
       services
@@ -799,6 +1005,7 @@ export function ComposeProvider({
             setDraftsFolder,
             draftToast,
             dismissDraftToast,
+            holdDraftToast,
             draftsFolder,
             openDraftsFolder,
             draftsFolderIds,
@@ -806,6 +1013,12 @@ export function ComposeProvider({
             folderName,
             openNote,
             dismissOpenNote,
+            choosesCopies,
+            loadOtherCopy,
+            chooseCopy,
+            keepBoth,
+            saveToSent,
+            savedToSent,
           }
         : UNAVAILABLE,
     [
@@ -842,6 +1055,7 @@ export function ComposeProvider({
       setDraftsFolder,
       draftToast,
       dismissDraftToast,
+      holdDraftToast,
       draftsFolder,
       openDraftsFolder,
       draftsFolderIds,
@@ -849,6 +1063,12 @@ export function ComposeProvider({
       folderName,
       openNote,
       dismissOpenNote,
+      choosesCopies,
+      loadOtherCopy,
+      chooseCopy,
+      keepBoth,
+      saveToSent,
+      savedToSent,
     ],
   );
 

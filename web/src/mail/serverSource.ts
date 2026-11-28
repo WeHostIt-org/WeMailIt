@@ -420,7 +420,13 @@ export class ServerMailSource implements MailSource {
             draft: {
               messageId: draft.messageId,
               to: (Array.isArray(draft.to) ? draft.to : []).map(person),
-              ...(sent === "kept_here" || sent === "removing" ? { sent } : {}),
+              ...(sent === "kept_here" || sent === "removing" || sent === "in_sent"
+                ? { sent }
+                : {}),
+              ...(sent === "kept_here" &&
+              (draft as { sentCopyMissing?: unknown }).sentCopyMissing === true
+                ? { sentCopyMissing: true }
+                : {}),
             },
           }
         : {}),

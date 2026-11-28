@@ -190,9 +190,16 @@ export interface DraftEntry {
   to: Person[];
   /**
    * It was sent already (drafts.html, view 7): `kept_here` the copy in Sent failed, so the
-   * draft stays as the person's copy; `removing` it leaves Drafts at the next sync.
+   * draft stays as the person's copy; `removing` it leaves Drafts at the next sync;
+   * `in_sent` Save To Sent put it in Sent, but the draft stays (it changed elsewhere), never
+   * removed by itself: the person discards it when it is no longer needed.
    */
-  sent?: "kept_here" | "removing";
+  sent?: "kept_here" | "removing" | "in_sent";
+  /**
+   * With `kept_here`: the message as it was sent is kept, so Save To Sent can put it in
+   * Sent (drafts round two).
+   */
+  sentCopyMissing?: boolean;
 }
 
 export interface Contact {

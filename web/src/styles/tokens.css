@@ -221,6 +221,8 @@
   --editor-inline-min-h: 110px;
   --original-max-h: 320px; /* Open Original's text scrolls beyond this */
   --dialog-w: 420px;
+  --compare-w: 640px; /* Compare Copies: both copies side by side (drafts.html, view 8) */
+  --ver-col-min: 220px; /* the two copies side by side above this, else one above the other */
   --toast-w: 460px;
   --popout-w: 900px;
   --popout-h: 780px;

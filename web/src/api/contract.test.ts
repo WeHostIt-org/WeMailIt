@@ -327,7 +327,9 @@ describe("contract with api/openapi.json", () => {
     // Drafts (round one): saving writes only the person's own draft into their Drafts
     // folder (replacing the copy it saved before); the Drafts-folder choice creates or
     // remembers one folder, only when the person asks. The vacation reply is written into
-    // the same filter script as the filters; turning it off keeps its text.
+    // the same filter script as the filters; turning it off keeps its text. Drafts round
+    // two: choosing a copy moves the copy not kept to Trash (never removed for good), and
+    // Save To Sent removes the draft only once its copy is in Sent.
     expect(mail.sort()).toEqual([
       "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
@@ -355,6 +357,8 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/folders/{folderId}/flags",
       "POST /mail/folders/{folderId}/move",
       "POST /mail/folders/{folderId}/sync",
+      "POST /mail/messages/{messageId}/draft/choose",
+      "POST /mail/messages/{messageId}/draft/save-to-sent",
       "POST /mail/messages/{messageId}/images",
       "POST /mail/messages/{messageId}/invitation/answer",
       "POST /mail/messages/{messageId}/invitation/remove",
@@ -586,6 +590,208 @@ describe("contract with api/openapi.json", () => {
         kind: "invalid",
       });
     expect(fake.transmitted).toHaveLength(before);
+  });
+
+  it("drafts round two: choosing a copy and Save To Sent match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    if (!mail.saveDraft || !mail.chooseDraftCopy || !mail.saveDraftToSent || !mail.openDraft)
+      throw new Error("the HTTP client chooses copies and saves to Sent");
+    const request = {
+      keptAttachments: [],
+      to: [{ address: "bea@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Plans",
+      text: "one",
+      attachments: [],
+    };
+    const saveDraft = mail.saveDraft.bind(mail);
+    const conflict = async () => {
+      const first = await saveDraft(accountId, request);
+      if (first.kind !== "saved") throw new Error(first.kind);
+      fake.changeDraftElsewhere(FAKE_MAILBOX.email, first.saved.messageId);
+      const mine = await saveDraft(accountId, {
+        ...request,
+        text: "two",
+        draftId: first.saved.draftId,
+        savedCopyId: first.saved.messageId,
+      });
+      if (mine.kind !== "saved") throw new Error(mine.kind);
+      expect(mine.saved.note).toBe("newer_copy_elsewhere");
+      return { mine: mine.saved, other: mine.saved.otherCopyId ?? "" };
+    };
+    // Keep My Copy: the other goes to Trash, with its id there for Undo.
+    let c = await conflict();
+    const kept = await mail.chooseDraftCopy(c.mine.messageId, {
+      draftId: c.mine.draftId,
+      otherCopyId: c.other,
+      keep: "mine",
+    });
+    expect(kept).toMatchObject({ outcome: "done", keptId: c.mine.messageId });
+    expect(kept.trashed[0]?.messageId).toBe(c.other);
+    expect(fake.trashedDrafts(FAKE_MAILBOX.email).size).toBe(1);
+    // Undo moves it back.
+    await mail.moveMessages(kept.trashFolderId ?? "", {
+      messageIds: [kept.trashed[0]?.trashMessageId ?? ""],
+      targetFolderId: kept.draftsFolderId,
+    });
+    expect(fake.trashedDrafts(FAKE_MAILBOX.email).size).toBe(0);
+    // Use The Other Copy; changed again first.
+    c = await conflict();
+    fake.changeDraftAgain(FAKE_MAILBOX.email, c.other);
+    const again = await mail.chooseDraftCopy(c.mine.messageId, {
+      draftId: c.mine.draftId,
+      otherCopyId: c.other,
+      keep: "other",
+    });
+    expect(again).toMatchObject({ outcome: "changed_again", trashed: [] });
+    const used = await mail.chooseDraftCopy(c.mine.messageId, {
+      draftId: c.mine.draftId,
+      otherCopyId: c.other,
+      keep: "other",
+    });
+    expect(used).toMatchObject({ outcome: "done", keptId: c.other });
+    // Refusals.
+    await expect(
+      mail.chooseDraftCopy(c.other, {
+        draftId: "nope",
+        otherCopyId: c.mine.messageId,
+        keep: "mine",
+      }),
+    ).rejects.toBeInstanceOf(Error);
+    await expect(
+      mail.chooseDraftCopy("m-missing", {
+        draftId: c.mine.draftId,
+        otherCopyId: c.other,
+        keep: "mine",
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    c = await conflict();
+    fake.refuseNextChoice();
+    await expect(
+      mail.chooseDraftCopy(c.mine.messageId, {
+        draftId: c.mine.draftId,
+        otherCopyId: c.other,
+        keep: "mine",
+      }),
+    ).rejects.toMatchObject({ status: 422 });
+    fake.busyNextChoice();
+    await expect(
+      mail.chooseDraftCopy(c.mine.messageId, {
+        draftId: c.mine.draftId,
+        otherCopyId: c.other,
+        keep: "mine",
+      }),
+    ).rejects.toMatchObject({ status: 429, code: "mail_busy" });
+    // Another program's draft in Drafts (no record of it here) can be the other copy, as
+    // in the engine: it goes to Trash like any copy.
+    const foreign = fake.storeOtherDraft(FAKE_MAILBOX.email, { subject: "Plans", text: "there" });
+    (fake as unknown as { mailboxes: Map<string, { drafts: Map<string, unknown> }> }).mailboxes
+      .get(FAKE_MAILBOX.email)
+      ?.drafts.delete(foreign);
+    const theirs = await mail.chooseDraftCopy(c.mine.messageId, {
+      draftId: c.mine.draftId,
+      otherCopyId: foreign,
+      keep: "mine",
+    });
+    expect(theirs).toMatchObject({ outcome: "done", keptId: c.mine.messageId });
+    expect(theirs.trashed[0]?.messageId).toBe(foreign);
+
+    // Save To Sent: a draft kept for a failed copy in Sent.
+    const saved = await mail.saveDraft(accountId, { ...request, text: "ready" });
+    if (saved.kind !== "saved") throw new Error(saved.kind);
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-0")).toMatchObject({
+      kind: "failed",
+      status: 422,
+    });
+    fake.sentCopyMode = "failed";
+    await mail.send(accountId, {
+      idempotencyKey: "kept-for-sent",
+      to: [{ address: "bea@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Plans",
+      text: "ready",
+      attachments: [],
+      draft: {
+        messageId: saved.saved.messageId,
+        draftId: saved.saved.draftId,
+        keptAttachments: [],
+      },
+    });
+    const drafts = (await mail.folders(accountId)).find((f) => f.role === "drafts")?.id ?? "";
+    const row = (await mail.conversations(drafts, { offset: 0, limit: 50 })).items.find(
+      (r) => r.draft?.messageId === saved.saved.messageId,
+    );
+    expect(row?.draft).toMatchObject({ sent: "kept_here", sentCopyMissing: true });
+    fake.failNextSavesToSent("busy", "rate_limited", "full", "refused");
+    // 429 mail_busy (this draft is being saved) and 429 rate_limited (WeMailIt's own
+    // limit) are told apart by `throttled`.
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toMatchObject({
+      kind: "busy",
+      throttled: false,
+    });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toMatchObject({
+      kind: "busy",
+      throttled: true,
+    });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toEqual({
+      kind: "mailboxFull",
+    });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toMatchObject({
+      kind: "failed",
+    });
+    const done = await mail.saveDraftToSent(saved.saved.messageId, "sts-1");
+    expect(done).toMatchObject({ kind: "saved", saved: { draft: "removed", replayed: false } });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "sts-1")).toMatchObject({
+      kind: "saved",
+      saved: { replayed: true },
+    });
+    expect(await mail.saveDraftToSent(saved.saved.messageId, "bad key")).toMatchObject({
+      kind: "failed",
+    });
+    // As the server: with an unknown draft, a bad key is not found too.
+    expect(await mail.saveDraftToSent("m-missing", "bad key")).toMatchObject({
+      kind: "failed",
+      status: 404,
+    });
+
+    // The copy goes to Sent but the draft stays (changed elsewhere): listed as in Sent,
+    // never again as kept here with Save To Sent.
+    const second = await mail.saveDraft(accountId, { ...request, text: "again" });
+    if (second.kind !== "saved") throw new Error(second.kind);
+    await mail.send(accountId, {
+      idempotencyKey: "kept-for-sent-2",
+      to: [{ address: "bea@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Plans",
+      text: "again",
+      attachments: [],
+      draft: {
+        messageId: second.saved.messageId,
+        draftId: second.saved.draftId,
+        keptAttachments: [],
+      },
+    });
+    fake.failNextSavesToSent("not_removed");
+    expect(await mail.saveDraftToSent(second.saved.messageId, "sts-2")).toMatchObject({
+      kind: "saved",
+      saved: { draft: "not_removed" },
+    });
+    const stays = (await mail.conversations(drafts, { offset: 0, limit: 50 })).items.find(
+      (r) => r.draft?.messageId === second.saved.messageId,
+    );
+    expect(stays?.draft).toMatchObject({ sent: "in_sent", sentCopyMissing: false });
+    expect(await mail.saveDraftToSent(second.saved.messageId, "sts-3")).toMatchObject({
+      kind: "failed",
+      status: 422,
+    });
+    expectContract(fake);
   });
 
   it("sending: a lost answer is retried with the same key and never sends twice", async () => {

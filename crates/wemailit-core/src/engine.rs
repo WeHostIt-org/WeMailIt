@@ -67,8 +67,9 @@ mod dav;
 mod drafts;
 mod inbox_watch;
 pub use drafts::{
-    DraftNote, DraftRemoval, DraftSaved, DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft,
-    OpenedLink, OpenedLinkKind, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
+    ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
+    DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft, OpenedLink, OpenedLinkKind,
+    SavedToSent, TrashedCopy, LARGE_DRAFT, LARGE_DRAFT_INTERVAL, MANUAL_LARGE_DRAFT_INTERVAL,
 };
 
 use crate::model::{
@@ -5400,7 +5401,7 @@ impl Scope {
             Ok(access) => access,
             Err(err) => {
                 done(failed(&err));
-                return self.keep_sent_draft(saved_copy, draft_done).await;
+                return self.keep_sent_draft(saved_copy, composed, draft_done).await;
             }
         };
         let account = &access.account;
@@ -5416,7 +5417,7 @@ impl Scope {
             Err(err) => {
                 drop(access);
                 done(failed(&err));
-                return self.keep_sent_draft(saved_copy, draft_done).await;
+                return self.keep_sent_draft(saved_copy, composed, draft_done).await;
             }
         };
         // The draft the message came from goes only now that the Sent copy
@@ -5429,7 +5430,7 @@ impl Scope {
             session.logout().await;
             drop(access);
             done(copy);
-            return self.keep_sent_draft(saved_copy, draft_done).await;
+            return self.keep_sent_draft(saved_copy, composed, draft_done).await;
         }
         done(copy);
         if let Some(draft) = retire {
@@ -5460,7 +5461,7 @@ impl Scope {
             };
             draft_done(removal);
         } else {
-            self.keep_sent_draft(saved_copy, draft_done).await;
+            self.keep_sent_draft(saved_copy, composed, draft_done).await;
         }
         let Some(link) = link else {
             session.logout().await;
@@ -5490,13 +5491,16 @@ impl Scope {
     }
 
     /// Without a Sent copy the draft a message was written in stays, as the
-    /// person's copy of what was sent ("Sent · Kept Here").
+    /// person's copy of what was sent ("Sent · Kept Here"), and the message as
+    /// it was sent is kept for Save To Sent ([`drafts`]).
     async fn keep_sent_draft(
         &self,
         saved_copy: Option<MessageId>,
+        composed: &Composed,
         draft_done: impl FnOnce(DraftRemoval) + Send,
     ) {
         if let Some(copy) = saved_copy {
+            self.keep_sent_message(copy, composed).await;
             self.mark_sent_draft(copy, DraftSentState::KeptHere).await;
             draft_done(DraftRemoval::KeptHere);
         }
@@ -6910,6 +6914,44 @@ owner_operations! {
     /// that is not in a Drafts folder; [`ErrorCode::TooLarge`] for a draft
     /// larger than WeMailIt downloads; connection errors.
     OpenDraft => fn open_draft(message: MessageId) -> OpenedDraft;
+
+    /// After a save found the draft changed elsewhere
+    /// ([`DraftNote::NewerCopyElsewhere`]): keeps this composer's copy or the
+    /// other one, and moves the copy not kept to Trash (with the other
+    /// draft's older copies this engine wrote), never removing it for good.
+    /// Right before the move, the copies are checked on the server; a copy
+    /// changed again meanwhile moves nothing and answers
+    /// [`ChoiceOutcome::ChangedAgain`] with the copy to compare now. See
+    /// [`drafts`](self::drafts).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a copy that is not a draft of this owner
+    /// (also another owner's), for this composer's copy when it is not this
+    /// engine's copy of `draft_id`, and for an other copy in another folder;
+    /// [`ErrorCode::InvalidInput`] for a malformed draft id or the same copy
+    /// twice; [`ErrorCode::Refused`] for an account without a Trash folder,
+    /// when the server cannot move messages safely, or when the move did
+    /// not happen (both copies are kept); [`ErrorCode::Busy`]
+    /// while the draft is saved or the account syncs; connection errors.
+    ChooseDraftCopy => fn choose_draft_copy(choice: DraftChoice) -> DraftChosen;
+
+    /// Save To Sent for a draft kept as the person's copy of a sent message
+    /// whose copy in Sent failed ([`crate::DraftEntry::sent_copy_missing`]): puts the
+    /// message as it was sent in Sent (unless Sent has it already), then the
+    /// draft leaves Drafts as after a send. A repeat with the same `key`
+    /// answers the first outcome ([`SavedToSent::replayed`]) and never saves
+    /// twice.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a message that is not a draft of this
+    /// owner; [`ErrorCode::Refused`] when nothing waits to be saved to Sent,
+    /// the account has no Sent folder or it is read-only;
+    /// [`ErrorCode::ServerRejected`] with field [`crate::MAILBOX_FULL_FIELD`]
+    /// when the mailbox is full; [`ErrorCode::Busy`] while it runs or the
+    /// account syncs; connection errors. The draft stays after every error.
+    SaveDraftToSent => fn save_draft_to_sent(message: MessageId, key: IdempotencyKey) -> SavedToSent;
 
     /// Whether [`OwnerHandle::send_message`] with `key` from `account` would
     /// answer from an earlier send with that key (its report, `Busy` while it

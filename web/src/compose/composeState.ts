@@ -6,6 +6,7 @@
 import type {
   DraftRemovalWire,
   RejectedRecipientWire,
+  SavedToSentWire,
   SentCopyStatus,
   SentCopyWire,
 } from "../api/types.ts";
@@ -100,6 +101,12 @@ export interface Draft {
   opened: OpenedFrom | null;
   /** Where the draft is saved on the server (drafts round one). */
   server: DraftServer;
+  /**
+   * Keep My Copy or Use The Other Copy is running (drafts round two): nothing is saved and
+   * the composer cannot be changed until it is done, so the copies chosen between stay
+   * the ones compared.
+   */
+  choosing?: boolean;
 }
 
 /** A draft opened from the Drafts folder. */
@@ -336,6 +343,22 @@ export const isMine = (accounts: Account[]) => (address: string) =>
  * replaced it meanwhile, or another program's draft could not be moved to Trash).
  */
 export type DraftRemoval = DraftRemovalWire;
+
+/**
+ * What became of a draft after Save To Sent, as a sentence. Only `removing` is tried
+ * again by itself; `not_removed` (the draft changed somewhere else meanwhile, so it is not
+ * removed) stays until the person discards it.
+ */
+export function savedToSentText(draft: SavedToSentWire["draft"]): string {
+  switch (draft) {
+    case "removed":
+      return "Its draft was removed from Drafts.";
+    case "removing":
+      return "Its draft could not be removed from Drafts yet; WeMailIt tries again at the next sync.";
+    case "not_removed":
+      return "Its draft stays in Drafts because it was changed somewhere else meanwhile. Discard it when you no longer need it.";
+  }
+}
 
 /** The send answer's `draftRemoval`; null without a saved draft or while not known. */
 export function draftRemovalOf(copy: SentCopyWire | null | undefined): DraftRemoval | null {

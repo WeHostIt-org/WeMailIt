@@ -118,6 +118,11 @@ import {
   type OpenedDraftWire,
   type SaveDraftRequestWire,
   type SaveDraftResult,
+  type ChooseDraftCopyRequestWire,
+  type DraftChosenWire,
+  type SavedToSentWire,
+  type SaveToSentResult,
+  type TrashedCopyWire,
   type SenderMatchWire,
   type SenderQueryWire,
   FieldsError,
@@ -1654,6 +1659,83 @@ function openedDraftOf(body: unknown): OpenedDraftWire | null {
     attachments: attachmentsOf(body.attachments),
     link: link && kind ? { kind, messageId: str(link.messageId) ?? null } : null,
     editable: body.editable !== false,
+    savedAt: typeof body.savedAt === "number" ? body.savedAt : null,
+  };
+}
+
+/** A `DraftChosenView`, or null when it is not one. Unknown outcomes read as the careful one. */
+export function draftChosenOf(body: unknown): DraftChosenWire | null {
+  if (!isObject(body)) return null;
+  const draftsFolderId = str(body.draftsFolderId);
+  if (draftsFolderId === undefined || !Array.isArray(body.trashed)) return null;
+  const trashed: TrashedCopyWire[] = [];
+  for (const t of body.trashed) {
+    const messageId = isObject(t) ? str(t.messageId) : undefined;
+    if (!isObject(t) || messageId === undefined) return null;
+    trashed.push({ messageId, trashMessageId: str(t.trashMessageId) ?? null });
+  }
+  return {
+    outcome: body.outcome === "done" ? "done" : "changed_again",
+    keptId: str(body.keptId) ?? null,
+    draftsFolderId,
+    trashFolderId: str(body.trashFolderId) ?? null,
+    trashed,
+    otherCopyId: str(body.otherCopyId) ?? null,
+  };
+}
+
+/** A `SavedToSentView`, or null when it is not one. */
+export function savedToSentOf(body: unknown): SavedToSentWire | null {
+  if (!isObject(body)) return null;
+  const sentFolderId = str(body.sentFolderId);
+  if (sentFolderId === undefined) return null;
+  const draft =
+    body.draft === "removed" || body.draft === "removing" ? body.draft : ("not_removed" as const);
+  return {
+    sentFolderId,
+    sentMessageId: str(body.sentMessageId) ?? null,
+    alreadySaved: body.alreadySaved === true,
+    draft,
+    replayed: body.replayed === true,
+  };
+}
+
+/** The answer to a Save To Sent, by status and error code (see `saveDraftToSent`). */
+function saveToSentResult(reply: Reply, texts: MailTexts): SaveToSentResult {
+  const code = errorCode(reply.body);
+  if (reply.status === 200) {
+    const saved = savedToSentOf(reply.body);
+    return saved
+      ? { kind: "saved", saved }
+      : { kind: "failed", message: "Unexpected answer from the server.", status: 200 };
+  }
+  switch (reply.status) {
+    case 404:
+      return { kind: "failed", message: "This draft is no longer there.", status: 404 };
+    case 422:
+      if (code === "mail_authentication_failed")
+        return { kind: "failed", message: texts.authenticationFailed, status: 422 };
+      return {
+        kind: "failed",
+        message: errorMessage(reply.body) || "The copy could not be saved in Sent.",
+        status: 422,
+      };
+    case 429:
+      return {
+        kind: "busy",
+        retryAfterSeconds: retryAfter(reply),
+        throttled: code !== "mail_busy",
+      };
+    case 507:
+      return { kind: "mailboxFull" };
+    default:
+      if (reply.status === 408 || (reply.status >= 500 && code === undefined))
+        return { kind: "network" };
+  }
+  return {
+    kind: "failed",
+    message: mailFailure(reply, "Saving the copy in Sent", texts).message,
+    status: reply.status,
   };
 }
 
@@ -1740,6 +1822,9 @@ export interface MailExchange {
   /** Throws when the server could not be reached. */
   saveDraft(accountId: string, request: SaveDraftRequestWire): Promise<Reply>;
   openDraft(messageId: string): Promise<Reply>;
+  chooseDraftCopy(messageId: string, request: ChooseDraftCopyRequestWire): Promise<Reply>;
+  /** Throws when the server could not be reached. */
+  saveDraftToSent(messageId: string, idempotencyKey: string): Promise<Reply>;
   syncAccount(accountId: string): Promise<Reply>;
   syncSettings(): Promise<Reply>;
   setSyncSettings(choice: SyncChoice): Promise<Reply>;
@@ -1933,6 +2018,24 @@ class HttpMailExchange implements MailExchange {
       "GET",
       `/mail/messages/${encodeURIComponent(messageId)}/draft`,
       "none",
+    );
+  }
+
+  chooseDraftCopy(messageId: string, request: ChooseDraftCopyRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/draft/choose`,
+      "session",
+      request,
+    );
+  }
+
+  saveDraftToSent(messageId: string, idempotencyKey: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/draft/save-to-sent`,
+      "session",
+      { idempotencyKey },
     );
   }
 
@@ -2622,6 +2725,61 @@ export class ReplyMailClient implements MailClient {
     const draft = openedDraftOf(reply.body);
     if (!draft) throw new ApiError("Unexpected draft from the server", 200);
     return draft;
+  }
+
+  /**
+   * POST /mail/messages/{id}/draft/choose `ChooseDraftCopyRequest` → 200 `DraftChosenView`
+   * (`done`, or `changed_again` with nothing moved). Throws an `ApiError` that can be shown
+   * otherwise; nothing was moved then either.
+   */
+  async chooseDraftCopy(
+    messageId: string,
+    request: ChooseDraftCopyRequestWire,
+  ): Promise<DraftChosenWire> {
+    const reply = await this.exchange.chooseDraftCopy(messageId, request);
+    const code = errorCode(reply.body);
+    if (reply.status === 200) {
+      const chosen = draftChosenOf(reply.body);
+      if (!chosen) throw new ApiError("Unexpected answer from the server.", 200);
+      return chosen;
+    }
+    if (reply.status === 404)
+      throw new ApiError("This copy is no longer in Drafts. Both copies were kept.", 404, code);
+    if (reply.status === 429)
+      throw new ApiError(
+        code === "mail_busy"
+          ? "This draft is being saved, or your mail is being synced. Try again in a moment."
+          : "Too many draft changes in a short time. Wait a moment and try again.",
+        429,
+        code,
+      );
+    if (reply.status === 409 && code === "drafts_folder_missing")
+      throw new ApiError(
+        "This account no longer has a Drafts folder. Both copies were kept.",
+        409,
+        code,
+      );
+    if (reply.status === 422 && code === "mail_action_refused")
+      throw new ApiError(
+        errorMessage(reply.body) || "The mail server refused. Both copies were kept.",
+        422,
+        code,
+      );
+    throw mailFailure(reply, "Keeping a copy", this.texts);
+  }
+
+  /**
+   * POST /mail/messages/{id}/draft/save-to-sent `{ idempotencyKey }` → 200
+   * `SavedToSentView`. Never throws: every answer is a `SaveToSentResult`.
+   */
+  async saveDraftToSent(messageId: string, idempotencyKey: string): Promise<SaveToSentResult> {
+    let reply: Reply;
+    try {
+      reply = await this.exchange.saveDraftToSent(messageId, idempotencyKey);
+    } catch {
+      return { kind: "network" };
+    }
+    return saveToSentResult(reply, this.texts);
   }
 
   /**

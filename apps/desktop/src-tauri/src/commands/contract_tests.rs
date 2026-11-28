@@ -338,6 +338,18 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "/mail/messages/{messageId}/draft",
         200,
     ),
+    (
+        "mail_choose_draft_copy",
+        "post",
+        "/mail/messages/{messageId}/draft/choose",
+        200,
+    ),
+    (
+        "mail_save_draft_to_sent",
+        "post",
+        "/mail/messages/{messageId}/draft/save-to-sent",
+        200,
+    ),
 ];
 
 struct Checker {
@@ -637,8 +649,23 @@ fn summary(full: bool) -> ConversationSummaryView {
             subject: Some("Plans".into()),
             to: vec![address(Some("Bea"))],
             sent: Some(DraftSentView::KeptHere),
+            sent_copy_missing: true,
         }),
     }
+}
+
+/// With `full`, also a draft Save To Sent put in Sent (`in_sent`).
+fn summaries(full: bool) -> Vec<ConversationSummaryView> {
+    let mut items = vec![summary(full)];
+    if full {
+        let mut in_sent = summary(true);
+        if let Some(d) = in_sent.draft.as_mut() {
+            d.sent = Some(DraftSentView::InSent);
+            d.sent_copy_missing = false;
+        }
+        items.push(in_sent);
+    }
+    items
 }
 
 fn message(full: bool) -> MailMessageView {
@@ -2230,7 +2257,7 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
                 "mail_conversations",
                 200,
                 to_value(ConversationPageView {
-                    items: vec![summary(full)],
+                    items: summaries(full),
                     total: 1,
                     offset: 0,
                     limit: 50,
@@ -2631,6 +2658,7 @@ fn attachment(full: bool) -> MailAttachmentView {
     }
 }
 
+#[allow(clippy::too_many_lines)] // One entry per command.
 fn drafts_results() -> Vec<(&'static str, u16, Value, bool)> {
     let mut all = Vec::new();
     for full in [true, false] {
@@ -2682,11 +2710,80 @@ fn drafts_results() -> Vec<(&'static str, u16, Value, bool)> {
                         message_id: Some("11".into()),
                     }),
                     editable: full,
+                    saved_at: full.then_some(1_700_000_000),
+                }),
+                full,
+            ),
+            (
+                "mail_choose_draft_copy",
+                200,
+                to_value(DraftChosenView {
+                    outcome: if full {
+                        ChoiceOutcomeView::Done
+                    } else {
+                        ChoiceOutcomeView::ChangedAgain
+                    },
+                    kept_id: full.then(|| "15".into()),
+                    drafts_folder_id: "4".into(),
+                    trash_folder_id: full.then(|| "6".into()),
+                    trashed: if full {
+                        vec![TrashedCopyView {
+                            message_id: "14".into(),
+                            trash_message_id: Some("30".into()),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    other_copy_id: (!full).then(|| "17".into()),
+                }),
+                full,
+            ),
+            (
+                "mail_save_draft_to_sent",
+                200,
+                to_value(SavedToSentView {
+                    sent_folder_id: "5".into(),
+                    sent_message_id: full.then(|| "31".into()),
+                    already_saved: !full,
+                    draft: if full {
+                        DraftRemovalView::Removed
+                    } else {
+                        DraftRemovalView::Removing
+                    },
+                    replayed: !full,
                 }),
                 full,
             ),
         ]);
     }
+    all.push((
+        "mail_choose_draft_copy",
+        200,
+        to_value(DraftChosenView {
+            outcome: ChoiceOutcomeView::Done,
+            kept_id: Some("14".into()),
+            drafts_folder_id: "4".into(),
+            trash_folder_id: Some("6".into()),
+            trashed: vec![TrashedCopyView {
+                message_id: "15".into(),
+                trash_message_id: None,
+            }],
+            other_copy_id: None,
+        }),
+        false,
+    ));
+    all.push((
+        "mail_save_draft_to_sent",
+        200,
+        to_value(SavedToSentView {
+            sent_folder_id: "5".into(),
+            sent_message_id: None,
+            already_saved: false,
+            draft: DraftRemovalView::NotRemoved,
+            replayed: false,
+        }),
+        false,
+    ));
     // Every note, old-copy outcome and link kind is one the contract knows.
     for (note, old) in [
         (DraftNoteView::RemovedElsewhere, OldCopyView::Replaced),
@@ -2775,6 +2872,27 @@ fn drafts_arguments() -> Vec<(&'static str, Value)> {
             }),
         ),
         ("mail_open_draft", to_value(MessageArgs { message_id: 15 })),
+        (
+            "mail_choose_draft_copy",
+            to_value(ChooseDraftCopyArgs {
+                message_id: 15,
+                request: ChooseDraftCopyRequest {
+                    draft_id: "0123456789abcdef0123456789abcdef".into(),
+                    other_copy_id: 14,
+                    keep: DraftKeepView::Mine,
+                },
+            }),
+        ),
+        // `keep: "other"` is in the smallest arguments (one entry per command here).
+        (
+            "mail_save_draft_to_sent",
+            to_value(SaveToSentArgs {
+                message_id: 15,
+                request: SaveToSentRequest {
+                    idempotency_key: "sts-1".into(),
+                },
+            }),
+        ),
     ]
 }
 
@@ -2826,6 +2944,26 @@ fn drafts_errors() -> Vec<CommandError> {
             (false, true),
             &wemailit_core::EngineLimits::default(),
         ));
+    }
+    // Round two: a choice and Save To Sent.
+    for (code, field) in [
+        (C::Refused, None),
+        (C::ServerRejected, Some(wemailit_core::MAILBOX_FULL_FIELD)),
+        (C::Busy, None),
+        (C::InvalidInput, Some("draft_id")),
+        (C::InvalidInput, Some("other_copy")),
+        (C::InvalidInput, None),
+    ] {
+        let err = MailError {
+            retry_after: None,
+            code,
+            message: "x".into(),
+            field,
+            rejected: Vec::new(),
+            auth: None,
+            forward: Vec::new(),
+        };
+        all.push(drf::round_two_error(&err, "Busy."));
     }
     all
 }
@@ -3125,11 +3263,18 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_set_drafts_folder" => {
             serde_json::from_value::<SetDraftsFolderArgs>(args.clone()).map(drop)
         }
+        "mail_choose_draft_copy" => {
+            serde_json::from_value::<ChooseDraftCopyArgs>(args.clone()).map(drop)
+        }
+        "mail_save_draft_to_sent" => {
+            serde_json::from_value::<SaveToSentArgs>(args.clone()).map(drop)
+        }
         _ => serde_json::from_value::<SendArgs>(args.clone()).map(drop),
     }
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One entry per command.
 fn the_smallest_arguments_match_too() {
     let checker = Checker::new();
     let minimal = [
@@ -3209,6 +3354,15 @@ fn the_smallest_arguments_match_too() {
             json!({ "messageId": 55, "request": { "answer": "accepted", "calendarId": "3" } }),
         ),
         ("mail_save_draft", json!({ "accountId": 1, "request": {} })),
+        (
+            "mail_choose_draft_copy",
+            json!({ "messageId": 15, "request": {
+                "draftId": "0123456789abcdef0123456789abcdef", "otherCopyId": 14, "keep": "other" } }),
+        ),
+        (
+            "mail_save_draft_to_sent",
+            json!({ "messageId": 15, "request": { "idempotencyKey": "k" } }),
+        ),
         (
             "mail_set_drafts_folder",
             json!({ "accountId": 1, "request": { "action": "create" } }),

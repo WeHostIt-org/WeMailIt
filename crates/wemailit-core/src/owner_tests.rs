@@ -722,6 +722,34 @@ async fn attempt(
             handle.open_draft(ids.message).await.map(drop),
             handle.open_draft(ids.cached).await.map(drop),
         ],
+        Operation::ChooseDraftCopy => {
+            let choice = |mine, other, keep| crate::DraftChoice {
+                mine,
+                draft_id: "0123456789abcdef0123456789abcdef".into(),
+                other,
+                keep,
+            };
+            vec![
+                handle
+                    .choose_draft_copy(choice(ids.message, ids.cached, crate::DraftKeep::Mine))
+                    .await
+                    .map(drop),
+                handle
+                    .choose_draft_copy(choice(ids.cached, ids.message, crate::DraftKeep::Other))
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::SaveDraftToSent => vec![
+            handle
+                .save_draft_to_sent(ids.message, IdempotencyKey::new("probe-2").unwrap())
+                .await
+                .map(drop),
+            handle
+                .save_draft_to_sent(ids.cached, IdempotencyKey::new("probe-3").unwrap())
+                .await
+                .map(drop),
+        ],
         Operation::SendKeyRecorded => vec![handle
             .send_key_recorded(ids.account, IdempotencyKey::new("probe-1").unwrap())
             .await

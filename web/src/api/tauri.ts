@@ -43,6 +43,7 @@ import {
   type ContactFieldsWire,
   type ContactQueryWire,
   type ContactsExportTarget,
+  type ChooseDraftCopyRequestWire,
   type DraftsFolderRequestWire,
   type EventRangeRequest,
   type SaveDraftRequestWire,
@@ -307,6 +308,27 @@ export class TauriMailExchange implements MailExchange {
 
   openDraft(messageId: string): Promise<Reply> {
     return this.call("mail_open_draft", () => ({ messageId: id(messageId) }));
+  }
+
+  chooseDraftCopy(messageId: string, request: ChooseDraftCopyRequestWire): Promise<Reply> {
+    return this.call("mail_choose_draft_copy", () => ({
+      messageId: id(messageId),
+      request: {
+        draftId: request.draftId,
+        // An unreadable id is the server's "not found" (id 0 is never found).
+        otherCopyId: linkId(request.otherCopyId),
+        keep: request.keep,
+      },
+    }));
+  }
+
+  /** Throws when the app did not answer, so the same key is tried again. */
+  saveDraftToSent(messageId: string, idempotencyKey: string): Promise<Reply> {
+    return this.call(
+      "mail_save_draft_to_sent",
+      () => ({ messageId: id(messageId), request: { idempotencyKey } }),
+      true,
+    );
   }
 
   syncAccount(accountId: string): Promise<Reply> {

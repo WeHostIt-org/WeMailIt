@@ -2,7 +2,13 @@
 
 import { createContext, useContext } from "react";
 
-import type { DraftsFolderRequestWire, MailClient, MailLimits } from "../api/types.ts";
+import type {
+  DraftsFolderRequestWire,
+  MailClient,
+  MailLimits,
+  SavedToSentWire,
+  SaveToSentResult,
+} from "../api/types.ts";
 import type { Account, Conversation } from "../mail/model.ts";
 import type { Draft, DraftKey, DraftServer, Notice } from "./composeState.ts";
 import type { PeopleBook } from "./peopleBook.ts";
@@ -91,6 +97,11 @@ export interface ComposeApi {
   draftToast: DraftToast | null;
   dismissDraftToast: () => void;
   /**
+   * The note `n` stays while the pointer or the focus is on it (it has Undo); null lets
+   * it go, with its full time again.
+   */
+  holdDraftToast: (n: number | null) => void;
+  /**
    * Bumped to show an account's Drafts folder (Open Drafts); `folderId` when known;
    * `messageId`: the draft to show in it (Open The Other Copy).
    */
@@ -117,7 +128,61 @@ export interface ComposeApi {
   /** What the last Edit Draft came to, when it did not open (shown in the preview). */
   openNote: OpenDraftNote | null;
   dismissOpenNote: () => void;
+  // ---------------------------------------------------- drafts round two
+  /** The client can choose between two copies of a draft changed elsewhere. */
+  choosesCopies: boolean;
+  /**
+   * Compare Copies: reads the other copy of a draft changed elsewhere (`otherCopyId`).
+   * Throws an `Error` that can be shown.
+   */
+  loadOtherCopy: (key: DraftKey) => Promise<OtherCopy>;
+  /**
+   * Keep My Copy (`mine`) or Use The Other Copy (`other`): the latest changes are saved
+   * first, then the copy not kept goes to Trash (with Undo when Trash names it). `other`:
+   * the copy as compared; read now when not given. When that save finds the other copy
+   * changed again, nothing is chosen (`changedAgain`). Never throws.
+   */
+  chooseCopy: (key: DraftKey, keep: "mine" | "other", other?: OtherCopy) => Promise<ChooseResult>;
+  /** Keep Both: both copies stay in Drafts (this one is a separate draft already); a note says so. */
+  keepBoth: (key: DraftKey) => void;
+  /**
+   * Save To Sent for a draft kept as the copy of a sent message: `idempotencyKey` is made
+   * once per press and kept for its retries. Says the result in a note when it worked.
+   */
+  saveToSent: (
+    accountId: string,
+    messageId: string,
+    idempotencyKey: string,
+  ) => Promise<SaveToSentResult>;
+  /**
+   * The drafts saved to Sent in this tab, by message id, and what became of each: the
+   * preview says the message is in Sent now, even before the lists are loaded again.
+   */
+  savedToSent: ReadonlyMap<string, SavedToSentWire["draft"]>;
 }
+
+/** The other copy of a draft changed elsewhere, read for Compare Copies. */
+export interface OtherCopy {
+  /** Its message id (the `otherCopyId` it was read for). */
+  messageId: string;
+  /** As the composer would hold it (recipients, subject, text and files). */
+  draft: Draft;
+  /** When it was saved, as its date says. */
+  savedAt: Date | null;
+}
+
+/** What Keep My Copy or Use The Other Copy came to. */
+export type ChooseResult =
+  | { kind: "done" }
+  /**
+   * A copy changed again (or is gone) while choosing: nothing was moved. `otherCopyId`:
+   * the other draft's newest copy now (compare again); null: no other copy is left.
+   */
+  | { kind: "changedAgain"; otherCopyId: string | null }
+  /** Nothing was moved; `message` can be shown as it is. */
+  | { kind: "failed"; message: string }
+  /** A choice for this draft is running already: this press did nothing. */
+  | { kind: "running" };
 
 export interface OpenDraftNote {
   messageId: string;
@@ -151,8 +216,26 @@ export type DraftToast = { n: number } & (
   | { kind: "trashed"; undo: (() => void) | null }
   /** A draft that never reached the server, discarded; Undo puts the text back. */
   | { kind: "discarded"; undo: () => void }
-  | { kind: "restored" }
-  | { kind: "failed"; text: string }
+  /** `key`: the Undo of a choice made in that composer (shown there while it is open). */
+  | { kind: "restored"; key?: DraftKey }
+  | { kind: "failed"; text: string; key?: DraftKey }
+  /**
+   * Keep My Copy or Use The Other Copy. `inTrash`: the copy not kept went to Trash (false:
+   * it was no longer in Drafts, so nothing was moved); `undo` only when every copy moved
+   * can be named in Trash.
+   */
+  | {
+      kind: "chosen";
+      keep: "mine" | "other";
+      inTrash: boolean;
+      undo: (() => void) | null;
+      /** The composer it was chosen in: shown there while it is open. */
+      key: DraftKey;
+    }
+  /** Keep Both: both copies stay in Drafts. */
+  | { kind: "keptBoth"; key: DraftKey }
+  /** Save To Sent worked; `draft`: what became of the draft. */
+  | { kind: "savedToSent"; accountId: string; draft: SavedToSentWire["draft"] }
 );
 
 /**
@@ -201,6 +284,7 @@ export const UNAVAILABLE: ComposeApi = {
   setDraftsFolder: () => Promise.resolve(),
   draftToast: null,
   dismissDraftToast: noop,
+  holdDraftToast: noop,
   draftsFolder: null,
   openDraftsFolder: noop,
   draftsFolderIds: new Map(),
@@ -208,6 +292,13 @@ export const UNAVAILABLE: ComposeApi = {
   folderName: () => null,
   openNote: null,
   dismissOpenNote: noop,
+  choosesCopies: false,
+  loadOtherCopy: () => Promise.reject(new Error("Composing is not available.")),
+  chooseCopy: () => Promise.resolve({ kind: "failed", message: "Composing is not available." }),
+  keepBoth: noop,
+  saveToSent: () =>
+    Promise.resolve({ kind: "failed", message: "Composing is not available.", status: 0 }),
+  savedToSent: new Map(),
 };
 
 export const ComposeContext = createContext<ComposeApi>(UNAVAILABLE);

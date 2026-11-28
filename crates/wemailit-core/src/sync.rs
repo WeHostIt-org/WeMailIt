@@ -452,7 +452,7 @@ async fn fetch_new(
         let (changed, replace) = db
             .call(move |s| {
                 let replace = s.mismatched_copies(folder, &described)?;
-                s.remove_uids(folder, &replace)?;
+                s.remove_uids_to_fetch_again(folder, &replace)?;
                 Ok((s.update_flags(folder, &updates)?, replace))
             })
             .await?;

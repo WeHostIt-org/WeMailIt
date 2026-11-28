@@ -861,6 +861,16 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             drafts::open_draft,
         )
         .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/draft/choose",
+            drafts::choose_draft_copy,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/draft/save-to-sent",
+            drafts::save_draft_to_sent,
+        )
+        .mail(
             Method::GET,
             "/mail/accounts/{accountId}/sent-copies/{idempotencyKey}",
             send::sent_copy,
@@ -1241,6 +1251,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         drafts::set_drafts_folder,
         drafts::save_draft,
         drafts::open_draft,
+        drafts::choose_draft_copy,
+        drafts::save_draft_to_sent,
         sync_settings::get_sync_settings,
         sync_settings::put_sync_settings,
         sync_settings::sync_status,

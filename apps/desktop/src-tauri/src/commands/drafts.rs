@@ -1,5 +1,7 @@
 //! Drafts saved on the server, round one: `mail_drafts_folder`,
-//! `mail_set_drafts_folder`, `mail_save_draft` and `mail_open_draft`, the
+//! `mail_set_drafts_folder`, `mail_save_draft` and `mail_open_draft`; round
+//! two: `mail_choose_draft_copy` and `mail_save_draft_to_sent` (the server's
+//! `POST /mail/messages/{messageId}/draft/choose` and `.../save-to-sent`). The
 //! server's `GET`/`POST /mail/accounts/{accountId}/drafts-folder`, `POST
 //! /mail/accounts/{accountId}/drafts` and `GET /mail/messages/{messageId}/draft`
 //! (`crates/wemailit-server/src/api/drafts.rs`), with the same wire shapes,
@@ -33,8 +35,9 @@ use super::send::{
     kept_refused, link_not_found, prepare_fields, saved_copy_id, DraftFields, Errors,
 };
 use super::wire::{
-    AccountArgs, DraftLinkKind, DraftSavedView, DraftsFolderAction, DraftsFolderView, MessageArgs,
-    OpenedDraftView, SaveDraftArgs, SetDraftsFolderArgs,
+    AccountArgs, ChooseDraftCopyArgs, DraftChosenView, DraftKeepView, DraftLinkKind,
+    DraftSavedView, DraftsFolderAction, DraftsFolderView, MessageArgs, OpenedDraftView,
+    SaveDraftArgs, SaveToSentArgs, SavedToSentView, SetDraftsFolderArgs,
 };
 
 /// The drafts command names, in [`dispatch`] order.
@@ -43,6 +46,8 @@ pub const DRAFTS_COMMANDS: &[&str] = &[
     "mail_set_drafts_folder",
     "mail_save_draft",
     "mail_open_draft",
+    "mail_choose_draft_copy",
+    "mail_save_draft_to_sent",
 ];
 
 /// Runs drafts command `name`.
@@ -56,6 +61,8 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
         "mail_set_drafts_folder" => to_json(set_drafts_folder(host, args).await),
         "mail_save_draft" => to_json(save_draft(host, args).await),
         "mail_open_draft" => to_json(open_draft(host, args).await),
+        "mail_choose_draft_copy" => to_json(choose_draft_copy(host, args).await),
+        "mail_save_draft_to_sent" => to_json(save_draft_to_sent(host, args).await),
         _ => Err(CommandError::not_found()),
     }
 }
@@ -305,9 +312,133 @@ async fn open_draft(host: &MailHost, args: Value) -> Result<OpenedDraftView, Com
         .map_err(|e| mail_error(&e))
 }
 
+/// The server's `round_two_error`: a failed choice or Save To Sent. Nothing
+/// was moved or saved.
+pub fn round_two_error(err: &MailError, busy: &str) -> CommandError {
+    match err.code {
+        MailCode::Refused if err.field == Some(DRAFTS_FOLDER_FIELD) => drafts_folder_missing(),
+        MailCode::Refused => CommandError::new(422, ErrorCode::MailActionRefused, &err.message),
+        MailCode::ServerRejected if err.field == Some(MAILBOX_FULL_FIELD) => CommandError::new(
+            507,
+            ErrorCode::MailboxFull,
+            "The mailbox is full, so the copy was not saved in Sent. The draft stays.",
+        ),
+        MailCode::Busy => CommandError::mail_busy(busy),
+        MailCode::InvalidInput => match err.field {
+            Some("draft_id") => {
+                CommandError::problem("draftId", "invalid", "This is not a WeMailIt draft id.")
+            }
+            Some("other_copy") => CommandError::problem(
+                "otherCopyId",
+                "invalid",
+                "The other copy must be another message.",
+            ),
+            _ => CommandError::problem("keep", "invalid", "This choice cannot be made."),
+        },
+        _ => mail_error(err),
+    }
+}
+
+/// `POST /mail/messages/{messageId}/draft/choose`.
+async fn choose_draft_copy(host: &MailHost, args: Value) -> Result<DraftChosenView, CommandError> {
+    host.hit_drafts()?;
+    let mail = host.mail()?;
+    let args: ChooseDraftCopyArgs = parse(args)?;
+    let mine = MessageId(id(args.message_id)?);
+    let other = MessageId(id(args.request.other_copy_id)?);
+    // The owner-scoped lookup first, as on the server.
+    mail.message(mine).await.map_err(|e| mail_error(&e))?;
+    let slot = host.action_slot()?;
+    let choice = wemailit_core::DraftChoice {
+        mine,
+        draft_id: args.request.draft_id,
+        other,
+        keep: match args.request.keep {
+            DraftKeepView::Mine => wemailit_core::DraftKeep::Mine,
+            DraftKeepView::Other => wemailit_core::DraftKeep::Other,
+        },
+    };
+    let guard = host.in_flight().start();
+    let task = tokio::spawn(async move {
+        let _slot = slot;
+        let _guard = guard;
+        mail.choose_draft_copy(choice).await
+    });
+    match task.await {
+        Ok(Ok(chosen)) => Ok(chosen.into()),
+        Ok(Err(e)) => Err(round_two_error(
+            &e,
+            "This draft is being saved, or your mail is being synced. Try again in a moment.",
+        )),
+        Err(_) => Err(CommandError::internal()),
+    }
+}
+
+/// `POST /mail/messages/{messageId}/draft/save-to-sent`.
+async fn save_draft_to_sent(host: &MailHost, args: Value) -> Result<SavedToSentView, CommandError> {
+    host.hit_drafts()?;
+    let mail = host.mail()?;
+    let args: SaveToSentArgs = parse(args)?;
+    let message = MessageId(id(args.message_id)?);
+    // The owner-scoped lookup first, as on the server. A draft that is gone
+    // may have been saved to Sent with this key already (a retry after a lost
+    // answer), which the engine answers from its record; with an unknown
+    // draft a bad key is not found too, as on the server.
+    let known = match mail.message(message).await {
+        Ok(_) => true,
+        Err(e) if e.code == MailCode::NotFound => false,
+        Err(e) => return Err(mail_error(&e)),
+    };
+    let Ok(key) = wemailit_core::IdempotencyKey::new(args.request.idempotency_key) else {
+        if !known {
+            return Err(CommandError::not_found());
+        }
+        return Err(CommandError::problem(
+            "idempotencyKey",
+            "invalid",
+            "Use 1 to 128 letters, digits, '.', '_', ':' or '-'.",
+        ));
+    };
+    let slot = host.action_slot()?;
+    let guard = host.in_flight().start();
+    let task = tokio::spawn(async move {
+        let _slot = slot;
+        let _guard = guard;
+        mail.save_draft_to_sent(message, key).await
+    });
+    match task.await {
+        Ok(Ok(saved)) => Ok(saved.into()),
+        Ok(Err(e)) => Err(round_two_error(
+            &e,
+            "This draft is being saved to Sent. Try again in a moment.",
+        )),
+        Err(_) => Err(CommandError::internal()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same answers as the server's `round_two_error` tests.
+    #[test]
+    fn round_two_errors_map_as_on_the_server() {
+        let map = |e: &MailError| round_two_error(e, "busy");
+        let e = map(&engine(MailCode::Refused, None));
+        assert_eq!((e.status, e.code), (422, ErrorCode::MailActionRefused));
+        let e = map(&engine(MailCode::Refused, Some(DRAFTS_FOLDER_FIELD)));
+        assert_eq!((e.status, e.code), (409, ErrorCode::DraftsFolderMissing));
+        let e = map(&engine(MailCode::ServerRejected, Some(MAILBOX_FULL_FIELD)));
+        assert_eq!((e.status, e.code), (507, ErrorCode::MailboxFull));
+        let e = map(&engine(MailCode::Busy, None));
+        assert_eq!((e.status, e.code), (429, ErrorCode::MailBusy));
+        let e = map(&engine(MailCode::NotFound, None));
+        assert_eq!(e, CommandError::not_found());
+        let e = map(&engine(MailCode::InvalidInput, Some("draft_id")));
+        assert_eq!(e.fields.unwrap()[0].field, "draftId");
+        let e = map(&engine(MailCode::InvalidInput, Some("other_copy")));
+        assert_eq!(e.fields.unwrap()[0].field, "otherCopyId");
+    }
 
     fn engine(code: MailCode, field: Option<&'static str>) -> MailError {
         MailError {

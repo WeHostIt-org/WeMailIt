@@ -337,6 +337,12 @@ END:VCARD
                     "enabled": false, "startDate": null, "endDate": null,
                     "subject": "", "message": "", "days": 7, "addresses": [] } })
             })
+        } else if path.ends_with("/draft/choose") {
+            // Not a draft id: refused once the copy is found to be B's.
+            Some(json!({ "draftId": "not-a-draft-id",
+                "otherCopyId": b_ids["messageId"], "keep": "mine" }))
+        } else if path.ends_with("/draft/save-to-sent") {
+            Some(json!({ "idempotencyKey": "sts-route-sweep" }))
         } else if path.ends_with("/drafts-folder") {
             // B has a Drafts folder: nothing is made.
             (method == Method::POST).then(|| json!({ "action": "create" }))
@@ -375,7 +381,7 @@ END:VCARD
         saved.json()["messageId"].as_str().unwrap().to_owned(),
     );
     let ids_for = |path: &str| {
-        if path == "/mail/messages/{messageId}/draft" {
+        if path.starts_with("/mail/messages/{messageId}/draft") {
             &b_draft_ids
         } else {
             &b_ids
@@ -435,6 +441,22 @@ END:VCARD
         // (see tests/calendar_meeting.rs for the ones that are done).
         let meeting_action = r.method == Method::POST
             && (r.path.ends_with("/answer") || r.path.contains("/invitation/"));
+        // B's draft changed nowhere else and was not sent: B's own choice
+        // (with a draft id that is none) and Save To Sent get
+        // past the id checks and are refused (see tests/drafts.rs for the
+        // ones that are done).
+        if r.path.ends_with("/draft/choose") || r.path.ends_with("/draft/save-to-sent") {
+            assert_eq!(
+                own.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{} {}: {}",
+                r.method,
+                r.path,
+                own.body
+            );
+            checked += 1;
+            continue;
+        }
         if meeting_action {
             assert_eq!(
                 own.status,

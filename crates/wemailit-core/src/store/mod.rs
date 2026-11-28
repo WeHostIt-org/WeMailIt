@@ -459,6 +459,11 @@ impl Store {
         if let Err(err) = store.reindex_calendar(calendar::REINDEX_TIME) {
             tracing::warn!(error = %err, "indexing the stored events again failed");
         }
+        // Sent messages kept for Save To Sent past their time (also swept at
+        // each sync of their account).
+        if let Err(err) = store.sweep_all_sent_copies(now()) {
+            tracing::warn!(error = %err, "dropping old kept sent messages failed");
+        }
         Ok(store)
     }
 
@@ -618,6 +623,10 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM conversations WHERE account_id = ?1", [id.0])?;
         tx.execute("DELETE FROM send_keys WHERE account_id = ?1", [id.0])?;
+        tx.execute(
+            "DELETE FROM draft_sent_copies WHERE account_id = ?1",
+            [id.0],
+        )?;
         dav::delete_account_dav(&tx, id)?;
         let n = tx.execute(
             "DELETE FROM accounts WHERE id = ?1 AND owner = ?2",
@@ -826,6 +835,28 @@ impl Store {
             )
             .optional()?;
         Ok(found.is_some())
+    }
+
+    /// The recorded report of a completed operation with `key` of `account`,
+    /// younger than `retention_secs`. Changes nothing.
+    pub fn send_key_report(
+        &self,
+        account: AccountId,
+        key: &str,
+        retention_secs: i64,
+    ) -> Result<Option<String>> {
+        let found: Option<Option<String>> = self
+            .conn
+            .prepare_cached(
+                "SELECT report_json FROM send_keys WHERE account_id = ?1 AND key = ?2 \
+                 AND state = 'sent' AND created_at >= ?3",
+            )?
+            .query_row(
+                params![account.0, key, now().saturating_sub(retention_secs)],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.flatten())
     }
 
     /// Records the outcome of a send with `key`: `Some(report)` sent, `None` the
@@ -1167,7 +1198,24 @@ impl Store {
     }
 
     /// Removes messages by UID (expunged on the server). Returns how many existed.
+    /// A draft copy that goes this way takes the sent messages kept for its
+    /// Save To Sent with it.
     pub fn remove_uids(&mut self, folder: FolderId, uids: &[u32]) -> Result<u32> {
+        self.remove_uids_with(folder, uids, true)
+    }
+
+    /// [`Self::remove_uids`] of stored copies that are fetched again at once
+    /// (they did not match the server's): the message is still there, so
+    /// what is kept for it stays.
+    pub(crate) fn remove_uids_to_fetch_again(
+        &mut self,
+        folder: FolderId,
+        uids: &[u32],
+    ) -> Result<u32> {
+        self.remove_uids_with(folder, uids, false)
+    }
+
+    fn remove_uids_with(&mut self, folder: FolderId, uids: &[u32], gone: bool) -> Result<u32> {
         if uids.is_empty() {
             return Ok(0);
         }
@@ -1182,6 +1230,9 @@ impl Store {
             let mut stmt =
                 tx.prepare_cached("DELETE FROM messages WHERE folder_id = ?1 AND uid = ?2")?;
             for uid in uids {
+                if gone {
+                    drafts::forget_sent_copies_of(&tx, folder, *uid)?;
+                }
                 if stmt.execute(params![folder.0, uid])? > 0 {
                     removed += 1;
                 }

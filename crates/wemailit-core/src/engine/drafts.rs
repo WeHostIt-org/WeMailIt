@@ -73,6 +73,13 @@
 //! treats it as a real copy: it is recorded as live, kept, listed, and the
 //! save says the draft was changed elsewhere. One not found on the server
 //! (the `APPEND` never happened) is forgotten.
+//!
+//! ## Round two
+//!
+//! Choosing which copy to keep after a change elsewhere (the copy not kept
+//! goes to Trash) and Save To Sent are in [`round_two`]; neither adds a
+//! permanent removal: Save To Sent retires the draft through
+//! [`Scope::retire_after_send`], once its copy is in Sent.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -98,6 +105,9 @@ use crate::model::{
 };
 use crate::owner::OwnerId;
 use crate::store::{CopyState, DraftCopy, NewDraftCopy};
+
+mod round_two;
+pub use round_two::{ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, SavedToSent, TrashedCopy};
 
 /// Drafts larger than this (bytes, as [`draft_size`] counts, with kept and
 /// forwarded files) are saved automatically at most once every
@@ -177,7 +187,7 @@ pub enum OldCopy {
 
 /// What became of the draft a sent message was written in
 /// ([`SentCopyHandle`](crate::SentCopyHandle)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DraftRemoval {
@@ -275,6 +285,9 @@ pub struct OpenedDraft {
     /// `false` for an encrypted or signed draft WeMailIt cannot rebuild: it
     /// opens to read only.
     pub editable: bool,
+    /// When it was saved (Unix time: its `Date` header, else when the server
+    /// received it), for comparing two copies.
+    pub saved_at: Option<i64>,
 }
 
 /// One save per draft at a time, and the times of large saves.
@@ -361,6 +374,8 @@ async fn compose_copy(
 /// The copy a save continues.
 #[derive(Debug, Clone)]
 struct Base {
+    /// The message it was found by.
+    message: MessageId,
     account: AccountId,
     folder: FolderId,
     uidvalidity: Option<u32>,
@@ -668,6 +683,7 @@ impl Scope {
             attachments: content.attachments,
             link,
             editable: !content.sealed,
+            saved_at: summary.date,
         })
     }
 
@@ -882,6 +898,7 @@ impl Scope {
         }
         let ours = row.filter(|r| r.folder_path == location.folder_path);
         Ok(Some(Base {
+            message: id,
             account: summary.account_id,
             folder: summary.folder_id,
             uidvalidity: location.uidvalidity,
@@ -1103,6 +1120,19 @@ impl Scope {
         for (uid, m) in &marks {
             if m.draft_id.as_deref() != Some(draft_id.as_str()) {
                 // `HEADER` search matches part of a value: not this draft.
+                continue;
+            }
+            // The very copy this save continues, written by WeMailIt on
+            // another device (no record here: a draft opened from there, or
+            // the other copy chosen after a conflict): the predecessor, not a
+            // change elsewhere. It goes to Trash below, never further.
+            if base_here.is_some_and(|b| {
+                b.ours.is_none()
+                    && b.uidvalidity == Some(validity)
+                    && b.uid == *uid
+                    && b.message_id_header.is_some()
+                    && b.message_id_header == m.message_id
+            }) {
                 continue;
             }
             let row = rows.iter().find(|r| {
@@ -1807,12 +1837,27 @@ impl Scope {
     /// After a send whose Sent copy was saved: retires the draft it came
     /// from, in the session of the sending account (`account`), and says
     /// what became of it. The draft `copy` was checked to be this owner's
-    /// before the send.
+    /// before the send. A draft that stays (`not_removed`) is listed as kept
+    /// here.
     pub(super) async fn retire_after_send(
         &self,
         session: &mut Session,
         account: AccountId,
         copy: MessageId,
+    ) -> DraftRemoval {
+        self.retire_sent_as(session, account, copy, DraftSentState::KeptHere)
+            .await
+    }
+
+    /// [`Self::retire_after_send`], with a draft that stays marked `stays`:
+    /// [`DraftSentState::KeptHere`] after a send, [`DraftSentState::InSent`]
+    /// after Save To Sent (the message is in Sent now).
+    pub(super) async fn retire_sent_as(
+        &self,
+        session: &mut Session,
+        account: AccountId,
+        copy: MessageId,
+        stays: DraftSentState,
     ) -> DraftRemoval {
         let outcome = self.retire_sent_draft(session, account, copy).await;
         let removal = match outcome {
@@ -1849,8 +1894,9 @@ impl Scope {
             }
             // WeMailIt's own copy that stays (no size to check, or a server
             // that can neither remove nor move it): listed as kept here.
+            // After Save To Sent: listed as in Sent instead.
             DraftRemoval::NotRemoved => {
-                self.mark_sent_draft(copy, DraftSentState::KeptHere).await;
+                self.mark_sent_draft(copy, stays).await;
             }
             DraftRemoval::Removed | DraftRemoval::KeptHere => {}
         }
@@ -1989,6 +2035,15 @@ impl Scope {
     /// At a sync: the removals still to be done for `account` (at most
     /// [`REMOVALS_PER_SYNC`]), each checked again. Failures are only logged.
     pub(super) async fn retire_pending(&self, session: &mut Session, account: AccountId) {
+        // Sent messages kept for Save To Sent past their time, or beyond the
+        // limits, go (their drafts stay, without Save To Sent).
+        if let Err(err) = self
+            .db()
+            .call(move |s| s.sweep_sent_copies_now(account))
+            .await
+        {
+            tracing::warn!(owner = %self.owner, error = %err, "dropping old kept sent messages failed");
+        }
         let rows = match self
             .db()
             .read(move |s| s.pending_draft_removals(account, REMOVALS_PER_SYNC))
@@ -2034,7 +2089,8 @@ impl Scope {
             .db()
             .call(move |s| {
                 if sent {
-                    s.set_draft_copy_sent(r, Some(DraftSentState::KeptHere))
+                    // Already in Sent (Save To Sent): it stays so marked.
+                    s.mark_draft_copy_kept(r)
                 } else {
                     s.supersede_draft_copy(r)
                 }

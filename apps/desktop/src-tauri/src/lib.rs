@@ -276,6 +276,8 @@ pub fn run() -> ExitCode {
             commands::mail_set_drafts_folder,
             commands::mail_save_draft,
             commands::mail_open_draft,
+            commands::mail_choose_draft_copy,
+            commands::mail_save_draft_to_sent,
             commands::account_list,
             commands::account_detect,
             commands::account_add,

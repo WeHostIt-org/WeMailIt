@@ -931,6 +931,118 @@
   margin-top: var(--space-8);
 }
 
+/* ---------- Compare Copies (drafts round two, drafts.html view 8) ---------- */
+.composer .dialog.compare-dialog {
+  width: var(--compare-w);
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.composer .dialog.compare-dialog .acts {
+  flex-wrap: wrap;
+}
+
+.compare-dialog .acts .spacer {
+  flex: 1;
+}
+
+/* While a choice runs the buttons are greyed as disabled ones, but keep the focus
+   (`aria-disabled`): the dialog's keys keep working. */
+.changed-elsewhere [aria-disabled="true"],
+.compare-dialog [aria-disabled="true"],
+.sheet--compare [aria-disabled="true"] {
+  cursor: progress;
+  color: var(--color-text-faint);
+}
+
+/* The phone's sheet: one copy above the other, the buttons stacked. */
+.sheet--compare .sheet-acts .spacer {
+  display: none;
+}
+
+.sheet--compare .versions,
+.sheet--compare .callout,
+.sheet--compare .error,
+.sheet--compare .compare-wait {
+  margin-inline: var(--gutter-touch);
+}
+
+.sheet--compare .versions {
+  margin-bottom: var(--space-6);
+}
+
+.compare-dialog .callout,
+.sheet--compare .callout {
+  margin-top: var(--space-5);
+}
+
+.compare-wait {
+  margin-top: var(--space-6);
+}
+
+.versions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(var(--ver-col-min), 1fr));
+  gap: var(--space-5);
+  margin-top: var(--space-6);
+}
+
+.ver {
+  padding: var(--space-5) var(--space-6);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.ver h4 {
+  margin: var(--space-0);
+  font-size: var(--font-size-2xs);
+  font-weight: var(--font-weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: var(--letter-spacing-caps);
+  color: var(--color-text-faint);
+}
+
+.composer .ver .when {
+  margin-top: var(--space-1);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.ver dl {
+  margin: var(--space-4) var(--space-0) var(--space-0);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-2) var(--space-5);
+}
+
+.ver dt {
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.ver dd {
+  margin: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
+.ver-line {
+  display: block;
+}
+
+/* Marked by more than colour: an underline as well (and words for screen readers). */
+.ver ins {
+  text-decoration: underline;
+  text-decoration-thickness: var(--border-width);
+  text-underline-offset: var(--space-1);
+  background: var(--color-success-soft);
+  color: var(--color-success);
+  border-radius: var(--radius-xs);
+  padding: var(--space-0) var(--space-1);
+}
+
 .dialog-field {
   display: grid;
   gap: var(--space-2);

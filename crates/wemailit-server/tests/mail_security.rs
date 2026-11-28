@@ -147,6 +147,15 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/accounts/{accountId}/drafts" {
         return Some(json!({ "savedCopyId": ids["messageId"], "text": "Spy" }));
     }
+    // Drafts, round two: keeping a copy (the other one named by the same
+    // message), Save To Sent.
+    if path == "/mail/messages/{messageId}/draft/choose" {
+        return Some(json!({ "draftId": "0123456789abcdef0123456789abcdef",
+            "otherCopyId": ids["messageId"], "keep": "mine" }));
+    }
+    if path == "/mail/messages/{messageId}/draft/save-to-sent" {
+        return Some(json!({ "idempotencyKey": "spy-1" }));
+    }
     let targets = json!({
         "messageIds": [ids["messageId"]],
         "conversationIds": [ids["conversationId"]],
@@ -310,6 +319,32 @@ async fn body_ids_not_found(c: &mut Client<'_>, ids: &HashMap<&'static str, Stri
             assert_eq!(foreign.status, StatusCode::CONFLICT, "{}", foreign.body);
             assert_eq!(foreign.body, absent.body);
         }
+        // Keeping a copy of one's own draft over another's message as "the
+        // other copy": answered exactly like one that does not exist (no
+        // other copy to choose against, `changed_again`), and nothing is
+        // moved.
+        if foreign.status == StatusCode::OK {
+            let mine = foreign.json();
+            let choose = format!(
+                "/api/v1/mail/messages/{}/draft/choose",
+                mine["messageId"].as_str().unwrap()
+            );
+            for keep in ["mine", "other"] {
+                let body = |id: &str| json!({ "draftId": mine["draftId"], "otherCopyId": id, "keep": keep });
+                let foreign = c.post(&choose, &body(&ids["messageId"])).await;
+                let absent = c.post(&choose, &body("987654321")).await;
+                assert_eq!(foreign.status, StatusCode::OK, "{}", foreign.body);
+                assert_eq!(
+                    foreign.json()["outcome"],
+                    "changed_again",
+                    "{}",
+                    foreign.body
+                );
+                assert_eq!(foreign.json()["trashed"], json!([]));
+                assert_eq!(foreign.json()["otherCopyId"], Value::Null);
+                assert_eq!(foreign.body, absent.body);
+            }
+        }
         let cases: Vec<(String, BodyWith<'_>)> = vec![
             (
                 format!("/api/v1/mail/accounts/{own}/drafts"),
@@ -472,6 +507,8 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "/mail/accounts/{accountId}/drafts-folder",
         "/mail/accounts/{accountId}/drafts",
         "/mail/messages/{messageId}/draft",
+        "/mail/messages/{messageId}/draft/choose",
+        "/mail/messages/{messageId}/draft/save-to-sent",
     ] {
         assert!(checked.contains(&path), "{path} is a mail route");
     }

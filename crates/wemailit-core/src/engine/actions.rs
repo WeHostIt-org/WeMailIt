@@ -235,6 +235,21 @@ impl Batch {
     }
 }
 
+/// A move to Trash, checked ([`Scope::trash_plan`]).
+pub(super) struct TrashPlan(MovePlan);
+
+impl TrashPlan {
+    /// The messages to move, with the UID the store has for each.
+    pub(super) fn targets(&self) -> Vec<(MessageId, u32)> {
+        self.0.targets.iter().map(|t| (t.id, t.uid)).collect()
+    }
+
+    /// The Trash folder.
+    pub(super) fn trash(&self) -> FolderId {
+        self.0.target_folder.id
+    }
+}
+
 /// A move, checked: where from, what, where to.
 struct MovePlan {
     source: Source,
@@ -660,9 +675,70 @@ impl Scope {
         .await
     }
 
+    /// Checks and prepares a move of the stored messages `messages` of
+    /// `folder` to the account's Trash, with the checks of
+    /// [`Self::move_to_trash`] (this owner's, in that folder, a Trash folder
+    /// to move to). For a caller that checks more in the same IMAP session
+    /// right before the move ([`Self::trash_in`]).
+    pub(super) async fn trash_plan(
+        &self,
+        folder: FolderId,
+        messages: Vec<MessageId>,
+    ) -> Result<TrashPlan> {
+        let selection = ActionSelection {
+            folder,
+            messages,
+            conversations: Vec::new(),
+        };
+        let (source, targets) = self.action_source(&selection).await?;
+        // No Trash to move to (or none that can hold these): nothing can be
+        // moved safely, which the caller answers as a refusal, not as a
+        // problem with its request.
+        let (target_folder, target_path) = self
+            .move_target(&source, MoveTarget::Trash)
+            .await
+            .map_err(|err| match err {
+                Error::InvalidAction {
+                    field: "target",
+                    reason,
+                } => Error::Refused(reason),
+                other => other,
+            })?;
+        Ok(TrashPlan(MovePlan {
+            source,
+            targets,
+            target_folder,
+            target_path,
+        }))
+    }
+
+    /// The move of `plan`, under the sync lock the caller holds, in `session`
+    /// (logged in, the source folder selected read-write with the stored
+    /// UIDVALIDITY checked by the caller; logged out at the end): exactly a
+    /// move to Trash, repaired once if it was cut off, then the store.
+    pub(super) async fn trash_in(
+        &self,
+        account: &Account,
+        plan: &TrashPlan,
+        session: Session,
+    ) -> Result<ActionReport> {
+        self.move_locked_with(account, &plan.0, Some(session)).await
+    }
+
     /// The move, under the sync lock: the server conversation (repaired once if
     /// it was cut off), then the store.
     async fn move_locked(&self, account: &Account, plan: &MovePlan) -> Result<ActionReport> {
+        self.move_locked_with(account, plan, None).await
+    }
+
+    /// [`Self::move_locked`], in `session` when given (logged in, the source
+    /// selected).
+    async fn move_locked_with(
+        &self,
+        account: &Account,
+        plan: &MovePlan,
+        session: Option<Session>,
+    ) -> Result<ActionReport> {
         let mut uids: Vec<u32> = plan.targets.iter().map(|t| t.uid).collect();
         uids.sort_unstable();
         let mut batches: Vec<Batch> = uid_batches(&uids, MAX_UID_SET_LEN)
@@ -675,8 +751,11 @@ impl Scope {
             })
             .collect();
         let timeout = self.inner().limits.action_timeout;
-        let result =
-            tokio::time::timeout(timeout, self.move_on_server(account, plan, &mut batches)).await;
+        let result = tokio::time::timeout(
+            timeout,
+            self.move_on_server(account, plan, &mut batches, session),
+        )
+        .await;
         let cut = match result {
             Ok(Ok(())) => None,
             Ok(Err(e)) => Some(e),
@@ -737,8 +816,12 @@ impl Scope {
         account: &Account,
         plan: &MovePlan,
         batches: &mut [Batch],
+        session: Option<Session>,
     ) -> Result<()> {
-        let (mut session, _) = self.open_source(account, &plan.source).await?;
+        let mut session = match session {
+            Some(session) => session,
+            None => self.open_source(account, &plan.source).await?.0,
+        };
         // Decided before anything is changed: without MOVE and UIDPLUS a move
         // would need a plain EXPUNGE, which could also remove messages another
         // client marked \Deleted. Refuse instead.

@@ -1,25 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { Sheet } from "../ui/Sheet.tsx";
+import { trap } from "./dialogTrap.ts";
 import { safeHref } from "./editorModel.ts";
-
-/** Keeps Tab inside the dialog and closes it with Escape. */
-function trap(e: KeyboardEvent<HTMLElement>, onCancel: () => void) {
-  if (e.key === "Escape") {
-    e.preventDefault();
-    e.stopPropagation();
-    onCancel();
-    return;
-  }
-  if (e.key !== "Tab") return;
-  const focusable = Array.from(
-    e.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)"),
-  );
-  if (focusable.length === 0) return;
-  const i = focusable.indexOf(document.activeElement as HTMLElement);
-  e.preventDefault();
-  focusable[(i + (e.shiftKey ? -1 : 1) + focusable.length) % focusable.length]?.focus();
-}
 
 /**
  * A confirmation inside the composer (the mockup's validation and discard dialogs). On a

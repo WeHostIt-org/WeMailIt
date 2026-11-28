@@ -130,6 +130,8 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_set_drafts_folder",
     "mail_save_draft",
     "mail_open_draft",
+    "mail_choose_draft_copy",
+    "mail_save_draft_to_sent",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the

@@ -2746,7 +2746,7 @@ The design is `design/mockups/drafts.html`; what a person sees is in
 removal fence), `store/drafts.rs` (migration 19: `draft_copies`, the chosen Drafts
 folder per account; migration 20: each copy's `state` (live, superseded, being
 written), its `size` (the `RFC822.SIZE` the server reported right after the save), and
-`sent` (`kept_here` / `removing`); migration 21: `alone`, a From change's copy whose
+`sent` (`kept_here` / `removing` / `in_sent`); migration 21: `alone`, a From change's copy whose
 removal is retried with the "only live copy there" check),
 `compose` (`compose_draft`, the `X-WeMailIt-Draft-Id` /
 `X-WeMailIt-Draft-Rev` headers, `In-Reply-To` / `References` /
@@ -2759,6 +2759,8 @@ which gets its own new Message-ID).
 | `set_drafts_folder(account, Create \| Choose(folder))` | `POST /mail/accounts/{accountId}/drafts-folder`, `mail_set_drafts_folder` |
 | `save_draft(account, draft_id, Draft, manual)` | `POST /mail/accounts/{accountId}/drafts`, `mail_save_draft` |
 | `open_draft(message)` | `GET /mail/messages/{messageId}/draft`, `mail_open_draft` |
+| `choose_draft_copy(DraftChoice)` (round two) | `POST /mail/messages/{messageId}/draft/choose`, `mail_choose_draft_copy` |
+| `save_draft_to_sent(copy, key)` (round two) | `POST /mail/messages/{messageId}/draft/save-to-sent`, `mail_save_draft_to_sent` |
 | `send(.., Draft { saved_copy, kept_attachments, .. })` | `POST /mail/accounts/{accountId}/send` with `draft` |
 
 - **Only the direct predecessor.** A save names the copy it continues (`savedCopyId`,
@@ -2820,9 +2822,10 @@ which gets its own new Message-ID).
   store that was reset) keep their own `draft_copies`. A draft one of them saved carries
   a WeMailIt draft id but has no row in the other, so the other always treats it as
   changed elsewhere: opening and saving it there keeps the old copy, gives the save a
-  new draft id and shows "A Newer Copy Was Found". Nothing is lost; the person deletes
-  the old copy by hand. Removing it would need a row, and only the engine that wrote a
-  copy may remove it for good.
+  new draft id and shows the conflict banner. Nothing is lost; Keep My Copy moves the
+  old copy to Trash (round two: that copy is "the other copy", and a foreign base with
+  the same UID and `Message-ID` is not counted as changed elsewhere). Removing it for
+  good would need a row, and only the engine that wrote a copy may remove it for good.
 - **After a send.** The send names the draft by its copy and its draft id
   (`draft.messageId` and the required `draft.draftId`, `Draft::saved_draft_id`): a copy
   this engine wrote is used, and removed after the send, only when its recorded draft id
@@ -2834,7 +2837,7 @@ which gets its own new Message-ID).
   the message was sent: nothing is removed then, and `removing` is answered only when
   the copy really is marked for the next sync); the server and desktop answer it as
   `sentCopy.draftRemoval`. A sent draft still in Drafts is listed with `draft.sent`
-  (`kept_here`, `removing`).
+  (`kept_here`, `removing`, or `in_sent` after a Save To Sent that left the draft).
 - **The Drafts list** has one row per draft message (`Store::drafts_listing`), not per
   conversation; superseded copies and replaced copies still being removed are left out.
 - **Drafts folder roles.** A folder with another special use (Inbox, Sent, Trash, Junk,
@@ -2845,10 +2848,7 @@ which gets its own new Message-ID).
   server accepts: selectable ones whose `role` is `null` or `drafts`. A mark WeMailIt
   does not know (such as Gmail's `\Important`) gives no role, and such a folder can be
   chosen; the `422 not_allowed` answer stays as the server's check.
-- **Left for a later round.** Save To Sent (the After Send view's button on a draft
-  "Sent · Kept Here", putting the kept draft into Sent and then removing it): no route
-  saves a Sent copy again yet, and the rounds table does not name it for round one. The
-  draft stays in Drafts, tagged, until the person sends or deletes it.
+- **Round two** (below) adds choosing a copy and Save To Sent.
 - **Errors.** No Drafts folder: `409 drafts_folder_missing` (engine `Refused` with field
   `drafts_folder`). Mailbox full (`NO [OVERQUOTA]`): `507 mailbox_full` (engine
   `ServerRejected` with field `mailbox_full`). A save already running for the draft:
@@ -2970,6 +2970,129 @@ Inbox watching (IMAP IDLE) was also tried only against the fake server:
 - How often WeMailIt's own changes (marking read, moving) cost an extra sync 30 s
   later in daily use (`mail watcher reported a change` and `background sync` at
   `debug`).
+
+### Drafts On The Server (Round Two)
+
+"Conflicts" and "Copy In Sent Failed" (`design/mockups/drafts.html`): choosing which
+copy of a draft to keep, and Save To Sent. The engine is
+`crates/wemailit-core/src/engine/drafts/round_two.rs`; the server routes are in
+`api/drafts.rs`, the desktop commands in `commands/drafts.rs`, the web parts in
+`compose/DraftParts.tsx` (`ChangedElsewhereBanner`, `CompareCopiesDialog`),
+`compose/ComposeContext.tsx` (`chooseCopy`, `saveToSent`) and `mail/DraftPreview.tsx`
+(`SaveToSentCallout`). No new permanent removal: the copy not kept goes to Trash, and
+Save To Sent reuses the second exception (a draft goes only after its copy is in Sent).
+
+- **The conflict, as round one leaves it.** A save that finds another live copy of its
+  draft id saves under a NEW draft id (my copy, `M`) and keeps everything else: the
+  other copy `O` (named in `otherCopyId`) and, when this composer saved the draft
+  before, its older copies `P` (draft id of `O`, rows of this store, same folder, a
+  lower UID than `O`). Keep Both therefore needs no request: the web only closes the
+  banner.
+- **Choosing** (`POST /mail/messages/{M}/draft/choose`, body `{draftId, otherCopyId,
+  keep: "mine" | "other"}`; desktop `mail_choose_draft_copy` with `otherCopyId` as a
+  number). `M` must be the person's own copy in Drafts saved here as `draftId` (else
+  `404`). `keep: "mine"` moves `O` and `P` to Trash; `keep: "other"` moves `M` and `P`.
+  The answer is ids only: `{outcome: "done" | "changed_again", keptId, draftsFolderId,
+  trashFolderId, trashed: [{messageId, trashMessageId}], otherCopyId}`; `trashed` lists
+  the copy not kept first, `trashMessageId` is its id in Trash when the server named it
+  (`COPYUID`), which the web uses for Undo (an ordinary move back to `draftsFolderId`).
+- **The fence** (`Scope::choice_fence`), under the account's sync lock, in the IMAP
+  session that then moves, right before the move: `SELECT` Drafts (refused if
+  read-only); `UIDVALIDITY` equals the stored one; `UID FETCH` of `M` and `O` (sorted)
+  with their `Message-ID`, `X-WeMailIt-Draft-Id` and `RFC822.SIZE`, each equal to the
+  stored values (and `M` carries its draft id); `UID SEARCH HEADER X-WeMailIt-Draft-Id`
+  for both draft ids finds no UID above `M` (for `M`'s draft) or above `O` (for `O`'s),
+  rows being removed or superseded aside; the UIDs to move are exactly those checked.
+  The folder selected is the one both copies were checked in: when the account's
+  Drafts folder changed between the lookups, the answer is `changed_again` with
+  `otherCopyId: null`. Any difference: nothing is moved, `changed_again`, and the
+  engine syncs Drafts and answers the other draft's newest copy as `otherCopyId` (null
+  when none is left, and when that reading runs out of the action's time limit). An
+  `O` not stored in this Drafts folder (gone, or another person's or account's message)
+  answers the same `changed_again` with `otherCopyId: null`, so a foreign id tells
+  nothing about the message.
+- **The move** is the mail actions' move to Trash (`trash_plan`, `trash_in`, in the
+  same session): `UID MOVE`, or with UIDPLUS and no MOVE `UID COPY` + `UID STORE
+  +FLAGS.SILENT (\Deleted)` + `UID EXPUNGE` of exactly those UIDs. With neither MOVE
+  nor UIDPLUS, or when the account has no Trash folder (`trash_plan` turns the move's
+  `target` problem into `Refused`), it is refused (`422 mail_action_refused`) and
+  nothing changes. A Drafts folder gone meanwhile answers as a save's: `409
+  drafts_folder_missing`. A plain `EXPUNGE` is never sent; the tests count it.
+- **Claims.** The draft's `SaveClaim` (against an autosave or a second choice, `429
+  mail_busy`) is taken before the work and moved into the detached task
+  (`run_detached`), so it is held until the move and its store update end, whatever
+  the caller does with its future. Save To Sent holds its claim the same way.
+- **The web.** Before choosing, the composer's latest text is saved (`saveFirst`); if it
+  cannot be, nothing is chosen. While the choice runs the draft is `choosing`: the
+  saver does not save it and the composer is read-only, so the copy chosen is the one
+  compared. Use The Other Copy reads `O` (`openDraft`) before choosing, then loads it
+  into the composer (a new `uid`, so the editor starts fresh) and saves on as `O`'s
+  draft. `changed_again` with a copy reopens Compare Copies with "The Other Copy Changed
+  Again"; without one the banner closes and a note says nothing was moved.
+- **Save To Sent** (`POST /mail/messages/{messageId}/draft/save-to-sent`, body
+  `{idempotencyKey}`; desktop `mail_save_draft_to_sent`). When a send's Sent copy is not
+  saved, the engine keeps the message as it was sent (`keep_sent_message`, migration 22,
+  table `draft_sent_copies`), and the Drafts listing says `sentCopyMissing: true` on the
+  `kept_here` row. Save To Sent: `UID SEARCH HEADER Message-ID` in Sent (checked exactly
+  on the fetched header; a match marked `\Deleted` does not count, since another client
+  may expunge it at any time) and, when absent, `APPEND Sent (\Seen)` of the kept bytes;
+  then the Sent folder is read again, the kept message forgotten and the draft retired
+  as after a send (the second exception, with its fence). A draft copy sent twice
+  without a Sent copy keeps both messages (one row each, key `(account, draft
+  Message-ID, sent Message-ID)`); Save To Sent saves each, oldest first, dropping each
+  one's bytes as soon as it is in Sent, and the draft goes only when all are there (a
+  failure part-way leaves the draft and the rest, and a retry does not save the first
+  again). All under one action time limit. The answer: `{sentFolderId,
+  sentMessageId, alreadySaved, draft: "removed" | "removing" | "not_removed",
+  replayed}`. A draft that stays (`not_removed`: it changed elsewhere, or the server
+  can neither remove nor move it) is marked `in_sent`, so the listing says `sent:
+  "in_sent"` with `sentCopyMissing: false` ("Sent · Now In Sent"), never `kept_here`
+  again; a later sync that keeps it does not turn it back (`mark_draft_copy_kept`).
+  The key is recorded in `send_keys` as `save-to-sent/{copy}/{key}` (with
+  the in-flight set of sends): a repeat answers the stored answer with `replayed:
+  true`, also after the draft is gone; a failure forgets the key, so Try Again with the
+  same key really tries again. The web makes one key per press and keeps it for its
+  retries. Errors: `507 mailbox_full`, `422 mail_action_refused` (nothing waiting, no
+  Sent folder, read-only), `429 mail_busy` (this draft is being saved) or `429
+  rate_limited` (the draft requests' window; the web client tells them apart by
+  `throttled`); the draft stays.
+- **Kept sent messages are bounded** (`store/drafts.rs`). A row of `draft_sent_copies`
+  (a whole message, Bcc and files included) goes when: its copy in Sent is saved; its
+  draft copy leaves its Drafts folder by any path (`remove_uids`, which covers a sync
+  that sees it gone, a removal or replacement by this engine and another client's
+  delete; `apply_move`, which covers a move to Trash, also by a choice; Undo does not
+  bring the row back); the draft copy's `draft_copies` row is forgotten
+  (`forget_draft_copy`, or pushed out by `MAX_DRAFT_COPIES`); it is older than
+  `MAX_SENT_COPY_AGE` (30 days); or it is beyond `MAX_SENT_COPIES` (20) or
+  `MAX_SENT_COPY_BYTES` (64 MiB) per account, the oldest first. The sweep
+  (`sweep_sent_copies`) runs when a message is kept, when a draft copy is recorded, at
+  each account sync (`retire_pending`) and when the store opens (all accounts). Stored
+  copies dropped only to be fetched again at once (they did not match the server's,
+  `remove_uids_to_fetch_again`) and a folder reset (`UIDVALIDITY` changed) keep their
+  rows. When a row goes, its draft stays as the person's copy ("Sent · Kept Here")
+  without Save To Sent; nothing on the mail server is touched.
+- **Limits and logs.** Both routes count against the person's `mail_drafts` window
+  (`429 rate_limited`) and take a mail-action slot (`429 mail_busy`, also for a draft
+  being saved or saved to Sent); authorization is the owner lookup of the other drafts
+  routes, which runs before the body is read on both the server and the desktop (for
+  Save To Sent, an unknown draft with a bad key is `404`, as a bad body is), and the
+  body's other id gets the same answer whether it is missing or not the person's. Any
+  message stored in this Drafts folder can be the other copy, another program's draft
+  too (the web fake follows the same rule and order, and can answer `mail_busy`).
+  Nothing of a message's content is logged or audited: the `error = %err` log lines of
+  round two print store (SQLite) errors, which carry no bound values.
+- **Fixed on the way.** A foreign WeMailIt base (no row here, the same UID and
+  `Message-ID`) is no longer counted as a copy changed elsewhere in round one's save.
+
+#### Needs A Real Dovecot Test (Round Two)
+
+- `UID MOVE` from Drafts to Trash and the `COPYUID` it answers (Undo needs the Trash
+  UID); the `UID COPY` + `UID EXPUNGE` path on a server without MOVE.
+- `UID SEARCH HEADER Message-ID` in Sent on Dovecot (substring match; WeMailIt checks the
+  fetched header exactly) and its speed on a large Sent folder.
+- `APPEND` to Sent with `(\Seen)` and the stored size; what SOGo shows for a message
+  appended later than it was sent (its `Date` is the sending time).
+- `NO [OVERQUOTA]` for the APPEND to Sent, mapped to `507 mailbox_full`.
 
 ### Mail Actions
 

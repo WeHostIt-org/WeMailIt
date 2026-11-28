@@ -749,6 +749,83 @@ describe("TauriMailClient", () => {
     ]);
   });
 
+  it("drafts round two: choosing a copy and Save To Sent, integer ids, bodies under request", async () => {
+    const chosen = {
+      outcome: "done",
+      keptId: "41",
+      draftsFolderId: "4",
+      trashFolderId: "6",
+      trashed: [{ messageId: "40", trashMessageId: "70" }],
+      otherCopyId: null,
+    };
+    const toSent = {
+      sentFolderId: "5",
+      sentMessageId: "80",
+      alreadySaved: false,
+      draft: "removed",
+      replayed: false,
+    };
+    const answers: Record<string, unknown> = {
+      mail_choose_draft_copy: chosen,
+      mail_save_draft_to_sent: toSent,
+    };
+    const { invoke, calls } = fakeInvoke(answers);
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.chooseDraftCopy("41", {
+        draftId: saved.draftId,
+        otherCopyId: "40",
+        keep: "mine",
+      }),
+    ).toEqual(chosen);
+    expect(
+      await mail.chooseDraftCopy("41", { draftId: "x", otherCopyId: "?", keep: "other" }),
+    ).toMatchObject({ outcome: "done" });
+    expect(await mail.saveDraftToSent("41", "sts-1")).toEqual({ kind: "saved", saved: toSent });
+    expect(calls).toEqual([
+      {
+        command: "mail_choose_draft_copy",
+        args: { messageId: 41, request: { draftId: saved.draftId, otherCopyId: 40, keep: "mine" } },
+      },
+      {
+        command: "mail_choose_draft_copy",
+        args: { messageId: 41, request: { draftId: "x", otherCopyId: 0, keep: "other" } },
+      },
+      {
+        command: "mail_save_draft_to_sent",
+        args: { messageId: 41, request: { idempotencyKey: "sts-1" } },
+      },
+    ]);
+    // Failures: the draft stays, each told apart.
+    const cases: [unknown, unknown][] = [
+      [commandError(507, "mailbox_full"), { kind: "mailboxFull" }],
+      [commandError(429, "mail_busy"), { kind: "busy", throttled: false }],
+      [commandError(429, "rate_limited"), { kind: "busy", throttled: true }],
+      [commandError(422, "mail_action_refused"), { kind: "failed", status: 422 }],
+      ["the app is closing", { kind: "network" }],
+    ];
+    for (const [error, expected] of cases) {
+      answers.mail_save_draft_to_sent = reject(error);
+      expect(await mail.saveDraftToSent("41", "sts-1")).toMatchObject(expected as object);
+    }
+    answers.mail_choose_draft_copy = reject(commandError(404, "not_found"));
+    await expect(
+      mail.chooseDraftCopy("41", { draftId: "x", otherCopyId: "40", keep: "mine" }),
+    ).rejects.toThrow(/Both copies were kept/);
+    // Busy and too many are told apart; a Drafts folder gone answers as a save's.
+    const choiceCases: [unknown, RegExp][] = [
+      [commandError(429, "mail_busy"), /being saved/],
+      [commandError(429, "rate_limited"), /Too many/],
+      [commandError(409, "drafts_folder_missing"), /no longer has a Drafts folder/],
+    ];
+    for (const [error, text] of choiceCases) {
+      answers.mail_choose_draft_copy = reject(error);
+      await expect(
+        mail.chooseDraftCopy("41", { draftId: "x", otherCopyId: "40", keep: "mine" }),
+      ).rejects.toThrow(text);
+    }
+  });
+
   it("drafts: an unreadable id is sent as 0 (the engine's not found), or answered 404", async () => {
     const answers: Record<string, unknown> = {
       mail_save_draft: reject(commandError(422, "validation_failed")),

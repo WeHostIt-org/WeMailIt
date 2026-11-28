@@ -157,6 +157,7 @@ export class DraftSaver {
     return (
       this.enabled &&
       draft.status === "editing" &&
+      draft.choosing !== true &&
       !draft.server.folderMissing &&
       (draft.opened?.editable ?? true) &&
       hasContent(draft) &&
@@ -556,9 +557,10 @@ export class DraftSaver {
             waitOnce();
             return;
           }
-          // Save Draft on close never waits on its own for long: it says so.
+          // Save Draft on close never waits on its own for long: it says so, and why
+          // (WeMailIt's own limit, `rate_limited`, or the mail being busy, `mail_busy`).
           fail(
-            `The server is busy. WeMailIt saves this draft by itself in ${String(seconds)} ${seconds === 1 ? "second" : "seconds"}, or press Try Again.`,
+            `${result.throttled ? "Too many drafts were saved in a short time." : "The mail server is busy."} WeMailIt saves this draft by itself in ${String(seconds)} ${seconds === 1 ? "second" : "seconds"}, or press Try Again.`,
           );
           run.failures = 0;
           run.failedAt = null;

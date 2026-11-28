@@ -1044,14 +1044,21 @@ export interface DraftEntryWire {
   to: MailAddressWire[];
   /**
    * Its message was sent: `kept_here` (the copy in Sent was not saved, so the draft stays
-   * as the copy: "Sent · Kept Here") or `removing` (not removed yet; the next sync tries
-   * again: "Sent · Removing"). null for a draft not sent.
+   * as the copy: "Sent · Kept Here"), `removing` (not removed yet; the next sync tries
+   * again: "Sent · Removing") or `in_sent` (Save To Sent put the message in Sent, but the
+   * draft stays because it changed elsewhere; never retried, no Save To Sent: "Sent · Now
+   * In Sent"). null for a draft not sent.
    */
   sent?: DraftSentWire | null;
+  /**
+   * With `kept_here`: the message as it was sent is kept, so Save To Sent can still put it
+   * in Sent (`POST /mail/messages/{messageId}/draft/save-to-sent`). false otherwise.
+   */
+  sentCopyMissing?: boolean;
 }
 
 /** Wire: `DraftSentView`. */
-export type DraftSentWire = "kept_here" | "removing";
+export type DraftSentWire = "kept_here" | "removing" | "in_sent";
 
 /** Wire: `DraftsFolderView`. */
 export interface DraftsFolderWire {
@@ -1142,7 +1149,72 @@ export interface OpenedDraftWire {
   link?: { kind: "reply" | "forward"; messageId?: string | null } | null;
   /** false: an encrypted or signed draft WeMailIt cannot rebuild; it opens to read only. */
   editable: boolean;
+  /** When it was saved, as its date says (Unix seconds); null when it has none. */
+  savedAt?: number | null;
 }
+
+// ------------------------------------------------- drafts saved on the server (round two)
+
+/** Wire: `DraftKeepView`: Keep My Copy (`mine`) or Use The Other Copy (`other`). */
+export type DraftKeepWire = "mine" | "other";
+
+/** Wire: `ChooseDraftCopyRequest`, the body of `POST /mail/messages/{messageId}/draft/choose`. */
+export interface ChooseDraftCopyRequestWire {
+  /** This copy's draft id (the save that answered `newer_copy_elsewhere`). */
+  draftId: string;
+  /** The other copy, as compared (`otherCopyId` of that save). */
+  otherCopyId: string;
+  keep: DraftKeepWire;
+}
+
+/** Wire: `TrashedCopyView`. */
+export interface TrashedCopyWire {
+  /** The copy, as it was in Drafts. */
+  messageId: string;
+  /** The copy in Trash, when the server named it: move it back to Drafts for Undo. */
+  trashMessageId?: string | null;
+}
+
+/** Wire: `DraftChosenView`. */
+export interface DraftChosenWire {
+  /** `changed_again`: a copy changed (or is gone) while choosing; nothing was moved. */
+  outcome: "done" | "changed_again";
+  keptId?: string | null;
+  draftsFolderId: string;
+  trashFolderId?: string | null;
+  /** What went to Trash, the copy not kept first. */
+  trashed: TrashedCopyWire[];
+  /** With `changed_again`: the other draft's newest copy now; null: none is left. */
+  otherCopyId?: string | null;
+}
+
+/** Wire: `SavedToSentView`. */
+export interface SavedToSentWire {
+  sentFolderId: string;
+  sentMessageId?: string | null;
+  /** Sent held it already (an earlier try got there): nothing was added. */
+  alreadySaved: boolean;
+  /** What became of the draft. */
+  draft: "removed" | "removing" | "not_removed";
+  /** A repeat with the same key: this is the first answer. */
+  replayed: boolean;
+}
+
+/** What one Save To Sent came to. Never throws. */
+export type SaveToSentResult =
+  | { kind: "saved"; saved: SavedToSentWire }
+  /** `507 mailbox_full`: the draft stays. */
+  | { kind: "mailboxFull" }
+  /**
+   * `429`: try again in a moment (same key). `throttled`: `rate_limited` (too many draft
+   * requests of WeMailIt's own in a short time), else `mail_busy` (this draft is being saved
+   * or saved to Sent, or other changes are running).
+   */
+  | { kind: "busy"; retryAfterSeconds: number; throttled: boolean }
+  /** The server could not be reached: try again with the same key. */
+  | { kind: "network" }
+  /** Anything else (refused, not found…); `message` can be shown as it is. The draft stays. */
+  | { kind: "failed"; message: string; status: number };
 
 /** What one save of a draft came to. Never throws. */
 export type SaveDraftResult =
@@ -1175,6 +1247,16 @@ export interface DraftMethods {
   saveDraft?(accountId: string, request: SaveDraftRequestWire): Promise<SaveDraftResult>;
   /** Opens a saved draft. Throws an `ApiError` that can be shown (404 for no such draft). */
   openDraft?(messageId: string): Promise<OpenedDraftWire>;
+  /**
+   * Keeps one copy of a draft changed elsewhere; the other goes to Trash. Throws an
+   * `ApiError` that can be shown (nothing was moved).
+   */
+  chooseDraftCopy?(
+    messageId: string,
+    request: ChooseDraftCopyRequestWire,
+  ): Promise<DraftChosenWire>;
+  /** Save To Sent for a draft kept as the copy of a sent message. Never throws. */
+  saveDraftToSent?(messageId: string, idempotencyKey: string): Promise<SaveToSentResult>;
 }
 
 /** Wire: `SentCopyStatus`. */

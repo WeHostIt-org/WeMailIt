@@ -1146,6 +1146,39 @@ impl Session {
         self.run(&cmd, |_| {}).await
     }
 
+    /// `APPEND <path> (\Seen) <message>`: a sent message kept back for Save
+    /// To Sent. Returns the completion, not yet checked (a full mailbox is
+    /// told apart by its code).
+    pub async fn append_sent(&mut self, path: &str, message: &[u8]) -> Result<Tagged> {
+        let cmd = Command::new("APPEND ")
+            .astring(path)
+            .text(" (\\Seen) ")
+            .literal(message);
+        self.run(&cmd, |_| {}).await
+    }
+
+    /// The UIDs in the selected mailbox whose `Message-ID` header holds
+    /// `message_id` (without angle brackets; `UID SEARCH HEADER`, which
+    /// matches a substring: the caller checks each found message exactly with
+    /// [`Self::draft_marks`]). Only a value of letters, digits and
+    /// `. _ - + = @ $ %` is searched for (WeMailIt's own Message-IDs are);
+    /// any other is an error.
+    pub async fn search_message_id(&mut self, message_id: &str) -> Result<Vec<u32>> {
+        let plain = !message_id.is_empty()
+            && message_id.len() <= 250
+            && message_id.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'.' | b'_' | b'-' | b'+' | b'=' | b'@' | b'$' | b'%')
+            });
+        if !plain {
+            return Err(Error::Internal(
+                "a Message-ID that cannot be searched for plainly".into(),
+            ));
+        }
+        self.uid_search(&format!("HEADER Message-ID \"{message_id}\""))
+            .await
+    }
+
     /// `UID REPLACE <uid> <path> (\Draft \Seen) <message>` (RFC 8508) in the
     /// selected mailbox: stores the new copy and removes exactly the message
     /// `uid` in one step. Returns the completion (not yet checked) and, in

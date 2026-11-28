@@ -200,6 +200,14 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/accounts/{accountId}/drafts-folder"),
     ("POST", "/mail/accounts/{accountId}/drafts"),
     ("GET", "/mail/messages/{messageId}/draft"),
+    // Drafts, round two. Keeping one copy of a draft changed elsewhere moves
+    // the other to Trash (UID MOVE, or UID COPY + UID EXPUNGE of exactly
+    // those UIDs; refused without MOVE and UIDPLUS), never removing it for
+    // good, fenced right before the move. Save To Sent appends the message
+    // as it was sent to Sent, then removes the draft as after a send (the
+    // same second permanent removal, not a new one).
+    ("POST", "/mail/messages/{messageId}/draft/choose"),
+    ("POST", "/mail/messages/{messageId}/draft/save-to-sent"),
 ];
 
 /// The reviewed list of routes a pending sign-in (password accepted, second

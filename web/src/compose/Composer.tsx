@@ -18,7 +18,7 @@ import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { Sheet, SheetItem } from "../ui/Sheet.tsx";
 import type { Recipient } from "./addresses.ts";
-import { useCompose } from "./composeApi.ts";
+import { type ChooseResult, type OtherCopy, useCompose } from "./composeApi.ts";
 import {
   type Banner,
   composerTitle,
@@ -36,8 +36,13 @@ import {
 } from "./composeState.ts";
 import { ConfirmDialog, LinkDialog } from "./Dialogs.tsx";
 import {
+  ChangedElsewhereBanner,
+  CompareCopiesDialog,
+  type CompareState,
+  type CopyChoice,
   DraftAnnouncer,
   DraftIndicator,
+  DraftToastView,
   ElsewhereNote,
   FolderMissingNote,
   LinkLine,
@@ -195,6 +200,82 @@ export function Composer({
   const [writing, setWriting] = useState(false);
   const moreRef = useRef<HTMLButtonElement>(null);
   const online = useOnline();
+  /** Round two: Compare Copies, the choice running, and why the last one moved nothing. */
+  const [compare, setCompare] = useState<CompareState | null>(null);
+  const [choosing, setChoosing] = useState<CopyChoice>(null);
+  const [choiceError, setChoiceError] = useState<string | null>(null);
+  const compareRef = useRef<HTMLButtonElement>(null);
+  /** Counts Compare Copies reads, so an older read never replaces a newer one. */
+  const compareRead = useRef(0);
+  /** Bumped when a choice is done: the banner is gone, so the focus goes to the text. */
+  const [refocus, setRefocus] = useState(0);
+  useEffect(() => {
+    if (refocus > 0) root.current?.querySelector<HTMLElement>(".editor")?.focus();
+  }, [refocus]);
+
+  const openCompare = useCallback(
+    async (again: boolean) => {
+      const n = ++compareRead.current;
+      setCompare({ status: "loading", again });
+      try {
+        const other = await compose.loadOtherCopy(draftKey);
+        if (compareRead.current === n) setCompare({ status: "ready", other, again });
+      } catch (err) {
+        if (compareRead.current === n)
+          setCompare({
+            status: "error",
+            message: err instanceof Error ? err.message : String(err),
+            again,
+          });
+      }
+    },
+    [compose, draftKey],
+  );
+
+  /** A choice runs (set in the handler itself, so a second press at once does nothing). */
+  const choosingRef = useRef(false);
+  /** Bumped to put the focus on Compare Copies' title again (the copies changed again). */
+  const [compareFocus, setCompareFocus] = useState(0);
+  const chooseCopy = useCallback(
+    async (keep: "mine" | "other", other: OtherCopy | undefined) => {
+      if (choosingRef.current) return;
+      choosingRef.current = true;
+      setChoosing(keep);
+      setChoiceError(null);
+      let result: ChooseResult;
+      try {
+        result = await compose.chooseCopy(draftKey, keep, other);
+      } finally {
+        choosingRef.current = false;
+      }
+      // Another press is running this choice already (this one did nothing).
+      if (result.kind === "running") return;
+      setChoosing(null);
+      switch (result.kind) {
+        case "done":
+          compareRead.current += 1;
+          setCompare(null);
+          setRefocus((n) => n + 1);
+          break;
+        case "changedAgain":
+          if (result.otherCopyId !== null) {
+            // Compared again from the top: the title has the focus, inside the dialog.
+            setCompareFocus((n) => n + 1);
+            void openCompare(true);
+          } else {
+            // No other copy is left: there is nothing to choose (a note says so).
+            compareRead.current += 1;
+            setCompare(null);
+            setRefocus((n) => n + 1);
+          }
+          break;
+        case "failed":
+          setChoiceError(result.message);
+          break;
+      }
+    },
+    [compose, draftKey, openCompare],
+  );
 
   const change = useCallback(
     (fn: (d: Draft) => Draft) => {
@@ -290,7 +371,7 @@ export function Composer({
   const now = source.now();
   /** A draft WeMailIt cannot rebuild (encrypted or signed): shown to read only. */
   const readOnly = draft.opened?.editable === false;
-  const busy = draft.status !== "editing" || readOnly;
+  const busy = draft.status !== "editing" || readOnly || draft.choosing === true;
   const saves = compose.savesDrafts;
   /** Files of a draft opened from Drafts: kept on the server, sent from the saved copy. */
   const remoteFiles = draft.server.files.filter((f) => f.origin === "remote");
@@ -1015,7 +1096,30 @@ export function Composer({
                 onTryAgain={tryAgain}
               />
             )}
-            {draft.server.note && (
+            {draft.server.note === "newer" &&
+            draft.server.otherCopyId !== null &&
+            compose.choosesCopies ? (
+              <ChangedElsewhereBanner
+                choosing={choosing}
+                error={compare === null ? choiceError : null}
+                compareRef={compareRef}
+                onKeepBoth={() => {
+                  setChoiceError(null);
+                  compose.keepBoth(draftKey);
+                  setRefocus((n) => n + 1);
+                }}
+                onKeepMine={() => {
+                  void chooseCopy("mine", undefined);
+                }}
+                onUseOther={() => {
+                  void chooseCopy("other", undefined);
+                }}
+                onCompare={() => {
+                  setChoiceError(null);
+                  void openCompare(false);
+                }}
+              />
+            ) : draft.server.note ? (
               <ElsewhereNote
                 note={draft.server.note}
                 onOpenOther={
@@ -1036,9 +1140,40 @@ export function Composer({
                   }));
                 }}
               />
-            )}
+            ) : null}
           </div>
         )}
+      {compare !== null && draft.server.otherCopyId !== null && (
+        <CompareCopiesDialog
+          draft={draft}
+          state={compare}
+          choosing={choosing}
+          error={choiceError}
+          sheet={phone}
+          focusTitle={compareFocus}
+          onKeepBoth={() => {
+            compareRead.current += 1;
+            setCompare(null);
+            setChoiceError(null);
+            compose.keepBoth(draftKey);
+            setRefocus((n) => n + 1);
+          }}
+          onKeepMine={() => {
+            void chooseCopy("mine", compare.status === "ready" ? compare.other : undefined);
+          }}
+          onUseOther={() => {
+            if (compare.status === "ready") void chooseCopy("other", compare.other);
+          }}
+          onCancel={() => {
+            if (choosing !== null) return;
+            compareRead.current += 1;
+            setCompare(null);
+            setChoiceError(null);
+            // Not Now: back to Compare Copies in the banner.
+            compareRef.current?.focus();
+          }}
+        />
+      )}
 
       <fieldset className="cmp-fields" disabled={busy}>
         <legend className="visually-hidden">Sender, Recipients And Subject</legend>
@@ -1280,6 +1415,8 @@ export function Composer({
           Message Body
         </span>
         <Editor
+          // A new draft in this composer (Use The Other Copy) starts a new editor.
+          key={draft.uid}
           ref={editor}
           id={`${id}-body`}
           labelId={`${id}-bodylbl`}
@@ -1700,6 +1837,8 @@ export function Composer({
         </div>
       )}
 
+      {/* What Keep My Copy or Use The Other Copy came to, with Undo (round two). */}
+      <DraftToastView draftKey={draftKey} />
       {dialog === "subject" && (
         <ConfirmDialog
           sheet={phone}
