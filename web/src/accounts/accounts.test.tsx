@@ -674,7 +674,10 @@ describe("the sending password", () => {
     expect(await within(dialog).findByText(message)).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Use A Different Password For Sending")).toBeChecked();
     expect(within(dialog).queryByText(/Only if your mail server uses/)).toBeNull();
-    expect(screen.getByLabelText("Outgoing Password")).toHaveFocus();
+    // The focus moves in an effect after the message is shown; on a slow machine that is later.
+    await waitFor(() => {
+      expect(screen.getByLabelText("Outgoing Password")).toHaveFocus();
+    });
     expect(within(dialog).getByText(/Nothing was changed/)).toBeInTheDocument();
   });
 });
