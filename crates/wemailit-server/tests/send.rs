@@ -760,7 +760,12 @@ async fn a_reply_and_a_forward_mark_the_original() {
     let r = send(&mut a, &account, &body).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["sentCopy"]["status"], "saved", "{}", r.body);
-    let (item, flags) = marks_when(&mut a, &account, |_, f| f["answered"] == true).await;
+    // The list row and the flags come from two requests, so the mark can land
+    // between them: wait until both show it.
+    let (item, flags) = marks_when(&mut a, &account, |i, f| {
+        i["answered"] == true && f["answered"] == true
+    })
+    .await;
     let uid = fakes.imap.uids("INBOX")[0];
     let server = fakes.imap.flags("INBOX", uid).unwrap();
     assert!(server.iter().any(|f| f == "\\Answered"), "{server:?}");
@@ -772,7 +777,10 @@ async fn a_reply_and_a_forward_mark_the_original() {
     body["link"] = json!({ "kind": "forward", "messageId": own });
     let r = send(&mut a, &account, &body).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let (item, flags) = marks_when(&mut a, &account, |_, f| f["forwarded"] == true).await;
+    let (item, flags) = marks_when(&mut a, &account, |i, f| {
+        i["forwarded"] == true && f["forwarded"] == true
+    })
+    .await;
     let server = fakes.imap.flags("INBOX", uid).unwrap();
     assert!(server.iter().any(|f| f == "$Forwarded"), "{server:?}");
     assert_eq!(
