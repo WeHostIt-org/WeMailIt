@@ -701,7 +701,7 @@ describe("Settings → Filters: navigation", () => {
       within(nav)
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Mail", "Filters", "Vacation ReplyLater"]);
+    ).toEqual(["Mail", "Filters"]);
     fireEvent.click(within(nav).getByRole("button", { name: "Filters" }));
     expect(within(nav).getByRole("button", { name: "Filters" })).toHaveAttribute(
       "aria-current",

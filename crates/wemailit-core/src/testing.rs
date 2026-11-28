@@ -321,6 +321,14 @@ impl FakeManageSieve {
         let reply = reply.map(str::to_owned);
         self.server.with(|s| s.auth_reply = reply);
     }
+
+    /// Waits `wait` before answering (and carrying out) each command named
+    /// `command` (for example `SETACTIVE`, upper case); `None` answers at
+    /// once again.
+    pub fn stall(&self, command: Option<(&str, std::time::Duration)>) {
+        let stall = command.map(|(c, wait)| (c.to_owned(), wait));
+        self.server.with(|s| s.stall = stall);
+    }
 }
 
 /// What a [`FakeSmtp`] does besides accepting mail.

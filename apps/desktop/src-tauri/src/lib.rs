@@ -233,6 +233,8 @@ pub fn run() -> ExitCode {
             commands::mail_filters,
             commands::mail_save_filters,
             commands::mail_apply_filter,
+            commands::mail_vacation,
+            commands::mail_save_vacation,
             commands::mail_address_books,
             commands::mail_contacts_sync,
             commands::mail_contacts_sync_status,

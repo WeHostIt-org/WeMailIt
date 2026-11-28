@@ -87,6 +87,7 @@ mod store;
 mod sync;
 pub mod thread;
 mod tls;
+pub mod vacation;
 pub mod watch;
 
 pub use compose::{
@@ -181,6 +182,8 @@ mod owner_tests;
 mod send_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vacation_tests;
 #[cfg(test)]
 mod watch_engine_tests;
 

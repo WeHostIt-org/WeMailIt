@@ -1,0 +1,359 @@
+{
+  "description": "What PUT /mail/accounts/{accountId}/vacation answers before anything is saved, for the account ada@example.org. Each case is a request (version and timeZone as sent; storedZone: the time zone of the reply already saved, with other days, or null for none) and the field problems of the 422 validation_failed answer, in order ([] means the fields are accepted). A string written as {\"repeat\": text, \"times\": n} is text repeated n times. Checked against the server (crates/wemailit-server/src/api/vacation.rs) and the web fake (web/src/api/fakeVacation.test.ts).",
+  "main": "ada@example.org",
+  "cases": [
+    {
+      "name": "too long and days out of range",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": { "repeat": "x", "times": 151 },
+        "message": { "repeat": "m", "times": 4001 },
+        "days": 31,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "vacation.subject", "code": "too_long", "message": "Keep the subject to 150 characters or fewer." },
+        { "field": "vacation.message", "code": "too_long", "message": "Keep the message to 4,000 characters or fewer." },
+        { "field": "vacation.days", "code": "bad_days", "message": "Choose a whole number of days from 1 to 30." }
+      ]
+    },
+    {
+      "name": "the longest subject and message, counted in characters",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": { "repeat": "ü", "times": 150 },
+        "message": { "repeat": "m\r\n", "times": 2000 },
+        "days": 1,
+        "addresses": []
+      },
+      "fields": []
+    },
+    {
+      "name": "a tab in the subject, a C1 control character in the message",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": "Away\tnow",
+        "message": "Hello\u0085there",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "vacation.subject", "code": "control_character", "message": "Line breaks, tabs and other control characters are not allowed in the subject." },
+        { "field": "vacation.message", "code": "control_character", "message": "Tabs and other control characters are not allowed in the message; line breaks are fine." }
+      ]
+    },
+    {
+      "name": "a C1 control character in the subject, a lone CR in the message",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": "Away\u009bnow",
+        "message": "Hello\rthere",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "vacation.subject", "code": "control_character", "message": "Line breaks, tabs and other control characters are not allowed in the subject." },
+        { "field": "vacation.message", "code": "control_character", "message": "Tabs and other control characters are not allowed in the message; line breaks are fine." }
+      ]
+    },
+    {
+      "name": "empty while on",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": " ",
+        "message": "\n\n",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "vacation.subject", "code": "empty_subject", "message": "Write a subject for the reply." },
+        { "field": "vacation.message", "code": "empty_message", "message": "Write the message people get. An empty reply is never sent." }
+      ]
+    },
+    {
+      "name": "a zero width no-break space is not white space",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": "﻿",
+        "message": "﻿",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": []
+    },
+    {
+      "name": "empty while off is kept",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": false,
+        "startDate": null,
+        "endDate": null,
+        "subject": "",
+        "message": "",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": []
+    },
+    {
+      "name": "only the first day while on",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": "2026-12-21",
+        "endDate": null,
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "vacation.endDate", "code": "no_day", "message": "Choose the last day, or untick Only Between These Dates." }
+      ]
+    },
+    {
+      "name": "only the last day while on (a blank first day counts as none)",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": " ",
+        "endDate": "2027-01-03",
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "vacation.startDate", "code": "no_day", "message": "Choose the first day, or untick Only Between These Dates." }
+      ]
+    },
+    {
+      "name": "every date problem at once, after the days",
+      "timeZone": "Mars/Olympus",
+      "vacation": {
+        "enabled": true,
+        "startDate": "2026-02-30",
+        "endDate": "0999-01-01",
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 0,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "vacation.days", "code": "bad_days", "message": "Choose a whole number of days from 1 to 30." },
+        { "field": "vacation.startDate", "code": "bad_date", "message": "This is not a day WeMailIt can use." },
+        { "field": "vacation.endDate", "code": "bad_date", "message": "This is not a day WeMailIt can use." },
+        { "field": "timeZone", "code": "unknown_zone", "message": "Choose a time zone WeMailIt knows, such as Europe/Berlin." }
+      ]
+    },
+    {
+      "name": "a bad first day and an unknown zone",
+      "timeZone": "Mars/Olympus",
+      "vacation": {
+        "enabled": true,
+        "startDate": "2026-1-01",
+        "endDate": "2027-01-03",
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "vacation.startDate", "code": "bad_date", "message": "This is not a day WeMailIt can use." },
+        { "field": "timeZone", "code": "unknown_zone", "message": "Choose a time zone WeMailIt knows, such as Europe/Berlin." }
+      ]
+    },
+    {
+      "name": "the last day before the first while on",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": "2027-01-03",
+        "endDate": "2026-12-21",
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "vacation.endDate", "code": "last_before_first", "message": "The last day is before the first day." }
+      ]
+    },
+    {
+      "name": "off: days in the wrong order are kept",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": false,
+        "startDate": "2027-01-03",
+        "endDate": "2026-12-21",
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": []
+    },
+    {
+      "name": "off: one day only is dropped",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": false,
+        "startDate": "2026-12-21",
+        "endDate": null,
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": []
+    },
+    {
+      "name": "off: days that are not days of the calendar, in an unknown zone, are dropped",
+      "timeZone": "Mars/Olympus",
+      "vacation": {
+        "enabled": false,
+        "startDate": "2026-02-30",
+        "endDate": "never",
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": []
+    },
+    {
+      "name": "days without a zone and none stored",
+      "timeZone": null,
+      "vacation": {
+        "enabled": true,
+        "startDate": "2026-12-21",
+        "endDate": "2027-01-03",
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "timeZone", "code": "unknown_zone", "message": "Choose a time zone WeMailIt knows, such as Europe/Berlin." }
+      ]
+    },
+    {
+      "name": "days without a zone keep the stored one",
+      "timeZone": null,
+      "storedZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": "2026-12-21",
+        "endDate": "2027-01-03",
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": []
+    },
+    {
+      "name": "the main address in another case, with spaces",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": [" ADA@example.org "]
+      },
+      "fields": []
+    },
+    {
+      "name": "an address that is not the account's",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": "Away",
+        "message": "I am away.",
+        "days": 7,
+        "addresses": ["boss@example.org"]
+      },
+      "fields": [
+        { "field": "vacation.addresses", "code": "unknown_address", "message": "WeMailIt only answers for this account's own addresses." }
+      ]
+    },
+    {
+      "name": "too many addresses is answered alone",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": "",
+        "message": "",
+        "days": 7,
+        "addresses": [
+          "a1@example.org", "a2@example.org", "a3@example.org", "a4@example.org", "a5@example.org",
+          "a6@example.org", "a7@example.org", "a8@example.org", "a9@example.org", "a10@example.org",
+          "a11@example.org", "a12@example.org", "a13@example.org", "a14@example.org", "a15@example.org",
+          "a16@example.org", "a17@example.org", "a18@example.org", "a19@example.org", "a20@example.org",
+          "a21@example.org"
+        ]
+      },
+      "fields": [
+        { "field": "vacation.addresses", "code": "too_many_addresses", "message": "Answer for at most 20 addresses." }
+      ]
+    },
+    {
+      "name": "a time zone name that is too long is answered alone",
+      "timeZone": { "repeat": "Z", "times": 65 },
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": "",
+        "message": "",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "timeZone", "code": "unknown_zone", "message": "Choose a time zone WeMailIt knows, such as Europe/Berlin." }
+      ]
+    },
+    {
+      "name": "an empty version is answered alone",
+      "version": "",
+      "timeZone": "Europe/Berlin",
+      "vacation": {
+        "enabled": true,
+        "startDate": null,
+        "endDate": null,
+        "subject": "",
+        "message": "",
+        "days": 7,
+        "addresses": []
+      },
+      "fields": [
+        { "field": "version", "code": "invalid", "message": "Load the vacation reply again, then save." }
+      ]
+    }
+  ]
+}

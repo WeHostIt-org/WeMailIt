@@ -48,6 +48,7 @@ import {
   type SaveDraftRequestWire,
   type FilterApplyRequestWire,
   type FiltersSaveRequestWire,
+  type VacationSaveRequestWire,
   type FlagsRequestWire,
   type MoveRequestWire,
   type SaveOutcome,
@@ -332,6 +333,29 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_save_filters", () => ({
       accountId: id(accountId),
       request: { version: request.version, rules: request.rules },
+    }));
+  }
+
+  vacation(accountId: string): Promise<Reply> {
+    return this.call("mail_vacation", () => ({ accountId: id(accountId) }));
+  }
+
+  saveVacation(accountId: string, request: VacationSaveRequestWire): Promise<Reply> {
+    return this.call("mail_save_vacation", () => ({
+      accountId: id(accountId),
+      request: {
+        version: request.version,
+        timeZone: request.timeZone,
+        vacation: {
+          enabled: request.vacation.enabled,
+          startDate: request.vacation.startDate,
+          endDate: request.vacation.endDate,
+          subject: request.vacation.subject,
+          message: request.vacation.message,
+          days: request.vacation.days,
+          addresses: request.vacation.addresses,
+        },
+      },
     }));
   }
 

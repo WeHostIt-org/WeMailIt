@@ -26,11 +26,23 @@ interface StatusBarProps {
   nextSync?: Date | null | undefined;
   /** Calendar is shown: its own items in place of the mail ones. */
   calendar?: CalendarStatusInfo | null | undefined;
+  /**
+   * "Vacation Reply On", "Vacation Reply On For 2 Accounts", "Vacation Reply Not Checked",
+   * "Vacation Reply Ended".
+   */
+  vacation?: string | null | undefined;
 }
 
 const SERVER_LABEL = { mailcow: "Mailcow", imap: "IMAP" } as const;
 
-export function StatusBar({ overview, listInfo, engine, nextSync, calendar }: StatusBarProps) {
+export function StatusBar({
+  overview,
+  listInfo,
+  engine,
+  nextSync,
+  calendar,
+  vacation,
+}: StatusBarProps) {
   if (calendar)
     return (
       <footer className="statusbar" aria-label="Status">
@@ -105,6 +117,12 @@ export function StatusBar({ overview, listInfo, engine, nextSync, calendar }: St
         </>
       )}
       <span className="spacer" />
+      {vacation && (
+        <span className="item vac">
+          <Icon name={vacation === "Vacation Reply Not Checked" ? "alert" : "away"} size="sm" />
+          {vacation}
+        </span>
+      )}
       {status && status.storageQuotaBytes > 0 && (
         <span className="item">
           Storage {storageSize(status.storageUsedBytes)} of {storageSize(status.storageQuotaBytes)}

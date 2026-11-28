@@ -1957,6 +1957,8 @@ for one route of the server and returns that route's result shape:
 | `mail_filters` | `{accountId}` | `FiltersView` (Filters; `unavailable` and `sign_in_refused` are results, not errors) | `GET /mail/accounts/{id}/filters` |
 | `mail_save_filters` | `{accountId, request: {version, rules}}` | `FiltersSaveResult` | `PUT /mail/accounts/{id}/filters` |
 | `mail_apply_filter` | `{accountId, request: {mode, rule}}` | `FilterApplyResult` (Apply To Mail Already Here) | `POST /mail/accounts/{id}/filters/apply` |
+| `mail_vacation` | `{accountId}` | `VacationView` (Vacation Reply; `unavailable` and `sign_in_refused` are results; its own 60 a minute window) | `GET /mail/accounts/{id}/vacation` |
+| `mail_save_vacation` | `{accountId, request: {version, timeZone, vacation}}` | `VacationSaveResult` (the filters' 30 a minute window) | `PUT /mail/accounts/{id}/vacation` |
 | `mail_address_books` | `{}` | `AddressBooksView` | `GET /mail/address-books` |
 | `mail_contacts_sync` | `{accountId}` | `ContactsSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/contacts/sync` |
 | `mail_contacts_sync_status` | `{accountId}` | `ContactsSyncView` | `GET /mail/accounts/{id}/contacts/sync` |
@@ -3475,8 +3477,8 @@ engine's Sieve rules and ManageSieve client, the filters service built on them
 (`api/filters.rs`), the desktop commands `mail_filters`, `mail_save_filters`,
 `mail_apply_filter` and `account_set_filter_server`, and Settings → Filters in the web
 client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx`,
-`ApplyRuleDialog.tsx`, `CreateRuleDialog.tsx`, `VacationLaterPage.tsx`,
-`filtersModel.ts`).
+`ApplyRuleDialog.tsx`, `CreateRuleDialog.tsx`, `filtersModel.ts`). The vacation reply
+shares the script and the version; see [Vacation Reply](#vacation-reply).
 
 | File | What it does |
 | --- | --- |
@@ -3686,7 +3688,11 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
     `MailAccess::audit_filter_forwards` in one transaction). Each entry has the actor
     (person id and address), the client address and `details` `{account, method
     (local_accounts or mailbox_login), rule, address, change}`. An unchanged save or one
-    that wrote nothing records nothing. A failure to write the entries is logged as an
+    that wrote nothing records nothing. The save and these entries run in a task of
+    their own that the handler awaits, so a client that goes away cannot leave a
+    forward saved but not recorded; a save that timed out in the engine (it may have
+    reached the mail server) records each forward that is on as
+    `mail.filter_forward_unknown` (change `outcome_unknown`). A failure to write the entries is logged as an
     error; the answer stays `saved`, since the rules are already live. The desktop app
     has no audit log.
   - **Error wording.** `Error::ManageSieve` wraps the session's error. Its log text and
@@ -3752,7 +3758,8 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
   (`password_rejected`).
 
   Every request counts towards `Policies::mail_filters`, 30 a minute per person, before
-  the account is looked at. A save sends the whole list, at most 500 rules. A bad rule is
+  the account is looked at (with the vacation reply's saves; its reads have their own
+  window, see [Vacation Reply](#vacation-reply)). A save sends the whole list, at most 500 rules. A bad rule is
   `422 validation_failed` with one field error per problem (`rules[2].conditions[0]`,
   `rules[0].actions[1]`, code such as `bad_address`), before any connection; a missing
   or over-long `version` is `422` on `version`. Refusals by the mail server are
@@ -3772,8 +3779,8 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
   filters client from `FiltersClientContext` (`App.tsx`; none for sample data), reads
   the filters and folders, and on Create reads them again and saves
   `[...rules, newRule]` on top of that version. Apply To Mail Already Here
-  (`ApplyRuleDialog.tsx`) counts, then applies on confirmation. Vacation Reply is a
-  "Later" page only (`VacationLaterPage.tsx`).
+  (`ApplyRuleDialog.tsx`) counts, then applies on confirmation. Vacation Reply has its
+  own page (below).
 - **Tests.** `cargo test -p wemailit-core sieve` runs the writer and reader tests
   (golden output for the mockup's rules, validation, injection attempts, generated
   round trips checked with a small Sieve lexer) and the client tests (hostile servers
@@ -3794,6 +3801,156 @@ client (`web/src/settings/FiltersPage.tsx`, `RuleEditor.tsx`, `FilterDialogs.tsx
   other check applying. The server's shared mail fake points it at a closed port, so
   other tests see "no filter service". Not yet tried against a real Dovecot/Mailcow
   server, nor the attachment test (`mime`) on Pigeonhole.
+
+### Vacation Reply
+
+The out-of-office reply (`design/mockups/vacation-reply.html`, user page
+[Vacation Reply](vacation-reply.md)) is a block in WeMailIt's own filter script, so it
+uses the filters' ManageSieve client, script names (`wemailit`, `wemailit-previous`),
+save flow and version (one SHA-256 of the script: saving the filters or the reply
+changes it for both).
+
+| File | What it does |
+| --- | --- |
+| `crates/wemailit-core/src/sieve/vacation.rs` | `Vacation`, the limits, `prepare` / `prepare_keeping` / `precheck` / `check_fields` / `validate_vacation`, `day_offsets`, `write_vacation`, and `read_foreign` (a best-effort reading of a reply in a script made elsewhere). |
+| `crates/wemailit-core/src/vacation.rs` | The service: `OwnerHandle::vacation` and `save_vacation`, read, compare, write on top of the filters' script. |
+| `crates/wemailit-server/src/api/vacation.rs` | `GET` / `PUT /mail/accounts/{accountId}/vacation`, the views, the audit events. |
+| `apps/desktop/src-tauri/src/commands/vacation.rs` | `mail_vacation {accountId}` and `mail_save_vacation {accountId, request}`. |
+| `web/src/settings/VacationPage.tsx`, `vacationModel.ts` | Settings → Vacation Reply and its pure functions (checks, dates, words). |
+| `web/src/settings/vacationSummary.ts`, `VacationBars.tsx` | The mail window's bar, the status bar line, the Settings tag, Turn Off with a 10 s Undo. |
+
+- **The script.** The block is written first in WeMailIt's section, before every rule,
+  so a rule that moves or stops a message cannot hide it from the reply. It is a
+  comment line `# wemailit:vacation {json}` (the reply as JSON, which escapes every
+  control character) and one `if allof (…) { vacation :days N :subject "…" :addresses
+  […] text: … . ; }`. `require` gains `vacation`, and `date` and `relational` only when
+  there are dates. A script with a vacation block is format 2 (`# WeMailIt filters,
+  format 2.`), so an older WeMailIt shows it read-only as newer and never drops it.
+- **Never answered.** The tests, in order: `false` when switched off (the text stays and
+  never runs), `currentdate :zone "+HHMM" :value "ge"/"le" "date" "YYYY-MM-DD"` for the
+  first and last day, then one test per header, so that **any one** of them stops the
+  reply (RFC 5228: `exists` with a list is true only when *all* the headers exist, so
+  `not exists ["list-id", "list-unsubscribe"]` would answer a message with only one of
+  them): `not exists "list-id"`, `not exists "list-unsubscribe"`, `not header :is
+  "precedence" ["bulk", "list", "junk"]`, `Auto-Submitted` absent or `no`, `not header
+  :contains "x-auto-response-suppress" ["all", "oof", "autoreply"]` (Exchange's), `not
+  header :is ["x-spam-flag", "x-spam"] "yes"`, `not header :matches "x-spam-status"
+  "yes*"` (SpamAssassin's `Yes, score=…`), `not header :contains "content-type"
+  "multipart/report"` (bounces and receipts), and `not address :localpart :is "from"`
+  the never-answered local parts (`no-reply`, `noreply`, `do-not-reply`, `donotreply`,
+  `mailer-daemon`, `postmaster`). The header and list tests match any of their keys, so
+  one list per test is right there. A bounce with the empty envelope sender (`<>`) is
+  never answered by the `vacation` extension itself (RFC 5230 §4.6), so the script does
+  not need `envelope`; a bounce whose envelope sender is not empty but whose `From` is a
+  daemon is caught by the local parts and `multipart/report`. `vacation_tests.rs` checks
+  each test alone with a small RFC 5228 evaluator (`one_header_alone_stops_the_reply`).
+- **Older scripts.** The first format 2 scripts had the five tests of before
+  (`not exists ["list-id", "list-unsubscribe"]`, …): the reader still recognises that
+  form as WeMailIt's (`Guards::Legacy`, tried after the current form), never as made
+  elsewhere, and the next save of the reply or the filters writes it in the current
+  form (the script bytes differ, so it is always written).
+- **Long lines.** A message line over 998 bytes (RFC 5322's limit for a line of the
+  reply) is folded when the script is written: broken after its last space within the
+  limit, else at a character boundary, each piece at most 998 bytes. The stored JSON
+  keeps the line as typed, and folding is deterministic, so the reader still
+  recognises the block.
+- **Time zone.** Days are whole days in an IANA zone. The stored zone is the truth: the
+  `GET` returns it (with `timeZoneKnown`, whether this machine's database knows it), and
+  a `PUT` with `timeZone: null` keeps it (the engine reads the script before checking
+  the days); a `PUT` names a zone only when the person changes the days or the zone.
+  Days with `timeZone: null` and no stored zone are `timeZone` `unknown_zone`. A stored
+  zone this machine does not know is still accepted with the same days (the stored
+  offsets are kept) or switched off. Sieve `currentdate :zone` takes a fixed offset X,
+  and its date turns over at midnight of X, so `day_offsets` (jiff) gives each edge the
+  X for which the day's first instant in the zone is exactly midnight: X = that day
+  00:00 read as UTC minus the day's first instant. On an ordinary day that is the
+  offset in force; on a day whose midnight is skipped (America/Santiago on 2026-09-06:
+  00:00 -0400 becomes 01:00 -0300) the day starts at its first instant (04:00 UTC,
+  X = -0400), not an hour early. The first edge is the first day's start and the last
+  edge is the start of the day after the last day, each exact; in between the reply
+  runs whatever the offset (a change of offset does not move either edge).
+- **No injection.** The subject and addresses are Sieve quoted strings (`"` and `\`
+  escaped) and may hold no control character (C0, DEL or C1); the message is a `text:`
+  string, dot-stuffed (a line starting with `.` gets a second one), with LF allowed and
+  no other control character (no lone CR, NUL, tab, C1). The script never requires
+  `variables` or `encoded-character`, so `${…}` stays plain text. Dates, offsets and the
+  zone are checked to their exact shapes before they are written.
+- **Recognition.** The reader accepts WeMailIt's section only if writing back what it
+  parsed (the JSON comment line) gives the same lines (in the current or the older
+  form); a hand-edited block makes the script "made elsewhere", shown read-only. The
+  stored zone is checked for its shape only, never against this machine's database, so
+  a reply saved by a WeMailIt with a newer database still reads as WeMailIt's. For a
+  script made elsewhere (SOGo's, a hand written one) `read_foreign` reports what it can
+  of a `vacation` command (subject up to 1,000 characters, days or seconds rounded up,
+  at most 50 addresses of at most 254 characters, message up to 10,000 characters,
+  dates), shown read-only, never written; over the script size limit it only says
+  whether there is one.
+- **Limits** (checked by the server and the desktop whatever the client checked, before
+  any connection): subject at most 150 characters, message at most 4,000 (both Unicode
+  scalar values, CRLF counted as one), days 1 to 30 (7 by default), at most 20
+  addresses of at most 254 bytes, a known zone, only the account's own address (always
+  included in `:addresses`), a body of at most 64 KiB, and the whole script within the
+  filters' size limit (`vacation`, `script_too_large`). The days are checked only while
+  the reply is on: both days or none (`YYYY-MM-DD`, years 1000 to 9999, a blank day is
+  none), last not before first; off, days that cannot be used are dropped and days in
+  the wrong order kept. Every problem is reported, in field order. `422
+  validation_failed` with paths such as `vacation.subject` and codes such as
+  `too_long`, `control_character`, `bad_days`, `no_day`, `bad_date`,
+  `last_before_first`, `unknown_zone`, `unknown_address`, `too_many_addresses`, `version`
+  `invalid`; nothing typed is echoed. `api/vacation-validation-vectors.json` holds the
+  server's exact answers (fields, codes and texts) to a set of requests; the server
+  (`the_validation_vectors_are_the_servers_answers`) and the web fake
+  (`web/src/api/fakeVacation.test.ts`) are both tested against it.
+- **Routes.** As the filters: the mail access class, the person's own accounts only
+  (another's is `404`), `403 forbidden` for a recovery or single sign-on session, CSRF
+  on the `PUT`, and each request is counted before the account is looked at: a `GET`
+  in its own window `Policies::mail_vacation_read` (60 a minute), so the reads of the
+  bar, the status bar and the page cannot use up the saves, and a `PUT` in
+  `Policies::mail_filters` (30 a minute, shared with the filters). Over either is `429
+  rate_limited` with `Retry-After`. Refusals by the mail server are `200` outcomes
+  (`changed_elsewhere`, `read_only`, `missing_extensions`, `not_accepted`, `no_space`,
+  `name_taken`, `unavailable`, `sign_in_refused`), never its text. The desktop
+  commands have the same shapes and windows (`Policy::vacation_reads`, 60 a minute, and
+  `Policy::filters`).
+- **Audit.** A save that switched the reply on is `mail.vacation_on`, off
+  `mail.vacation_off`, and a change to a reply that stays on `mail.vacation_changed`
+  (with the names of the fields changed): the person, the account, `method`, the
+  client's address, the days and the zone. Never the subject, the message or the
+  addresses, and none of them is logged. The save and its audit event run in a task
+  of their own (`tokio::spawn`, awaited by the handler), so a client that goes away or
+  the request's time limit cannot leave a reply saved but not recorded. A save that
+  timed out in the engine (the script may have reached the mail server after all) is
+  `mail.vacation_unknown` (`outcome: "unknown"`, on or off, the days, the zone and
+  `days` as asked). The filters save records its forwards the same way, and a timed
+  out one records each forward that is on as `mail.filter_forward_unknown` (change
+  `outcome_unknown`).
+- **Web client.** One Save for the page; leaving with changes asks first
+  (`leaveGuard.tsx`). `useVacationSummary` (`AppShell.tsx`) reads each account's reply
+  for the bar above the list, the status bar and the Settings tag; it never writes on
+  its own (an ended reply only offers Turn Off). Turn Off saves `enabled: false` with the
+  kept text and offers Undo for 10 s, which saves it on again over the new version. The
+  fake server (`web/src/api/fake.ts`) checks the fields exactly as the server (same
+  order: the sizes, every field with a placeholder zone, the version, then the days in
+  the stored zone; the vectors file above), and `nextVacationReads` makes its next
+  reads fail (`throttled` `429 rate_limited`, `busy`, `failed`, `timeout`);
+  `contract.test.ts` checks its traffic against `api/openapi.json`.
+- **Tests.** `cargo test -p wemailit-core vacation` (writer golden output, each
+  never-answered test alone, the older form, folding, injection attempts,
+  dot-stuffing, the offsets with a real midnight gap, recognition, foreign scripts and
+  their caps, the service against the fake ManageSieve server: the rules' order, the
+  stored zone, a script too large), `cargo test -p wemailit-server --test vacation`
+  (access, CSRF, validation and the vectors, the two rate windows, outcomes, audit
+  without text, a client that goes away, a time-out recorded as unknown, the stored
+  zone, a script too large) and `--test filters` (the same for the forwards), the
+  desktop `commands::vacation` tests and `contract_tests.rs`, and in `web/`
+  `src/settings/vacation.test.tsx`, `src/api/fakeVacation.test.ts` and
+  `src/api/contract.test.ts`.
+- **Needs a real Mailcow/Dovecot test.** None of this has run against Pigeonhole yet:
+  that it accepts the script (`currentdate :zone` with an offset, `:addresses`,
+  `relational` with `:value`), that the reply is sent once per sender per `:days`, that
+  `X-Spam-Flag` or `X-Spam` is the header Mailcow's Rspamd adds, that lists and
+  automatic senders are skipped, which extensions `SIEVE` advertises, and how SOGo's
+  own vacation script looks to `read_foreign`.
 
 ### DAV (Calendar And Contacts) Base
 

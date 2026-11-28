@@ -65,6 +65,7 @@ pub mod setup;
 pub mod sso_admin;
 pub mod sync_settings;
 pub mod two_step;
+pub mod vacation;
 
 use std::collections::BTreeMap;
 
@@ -680,6 +681,17 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/accounts/{accountId}/filters/apply",
             filters::apply_filter,
         )
+        // Vacation Reply (see `vacation`): kept in the same filter script.
+        .mail(
+            Method::GET,
+            "/mail/accounts/{accountId}/vacation",
+            vacation::get_vacation,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/accounts/{accountId}/vacation",
+            vacation::put_vacation,
+        )
         // Contacts (see `contacts`): read-only address books found and synced
         // through the DAV base, completion and the sender check.
         .mail_read("/mail/address-books", contacts::address_books)
@@ -1235,6 +1247,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         filters::get_filters,
         filters::put_filters,
         filters::apply_filter,
+        vacation::get_vacation,
+        vacation::put_vacation,
         contacts::address_books,
         contacts::start_sync,
         contacts::sync_status,

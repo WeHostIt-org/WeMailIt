@@ -30,7 +30,16 @@ From left to right:
 | Message list    | Conversations in the chosen folder, grouped by date (Today, Yesterday, Earlier This Week, Last Week, then by month). A coloured stripe on the left of each row shows which account it belongs to. Filter with **All**, **Unread**, **Flagged** and **Files** (has attachments); switch between newest and oldest first with the sort button. |
 | Reading pane    | The open conversation: its messages, attachments and a quick reply box. Click a message header to expand or collapse it. The two newest messages start expanded. A new message is written here too, and a reply below the conversation.                                                                                                      |
 | Contact sidebar | The main person in the conversation: details, upcoming events with them and recent conversations. Collapse it with the panel button at its top; it starts collapsed in windows narrower than 1280 pixels.                                                                                                                                    |
-| Status bar      | Connection and storage, how many conversations are listed and the engine version.                                                                                                                                                                                                                                                            |
+| Status bar      | Connection and storage, how many conversations are listed, the engine version, and the vacation reply when it is on, has ended or could not be checked.                                                                                                                                                                                      |
+
+### The Vacation Reply Bar
+
+While a [vacation reply](vacation-reply.md) is on, a bar across the top of the message
+list and the reading pane says so, with **Edit** (opens Settings → Vacation Reply for
+that account) and **Turn Off**. It cannot be closed while the reply is on. On a phone
+the bar sits above the list, with **Turn Off** and then **Edit**. The bar also shows
+when a reply has ended, when one is set in another program, and when WeMailIt could not
+check the reply (**Vacation Reply Could Not Be Checked**, with **Retry**).
 
 ## Your Mail in the Web Client
 

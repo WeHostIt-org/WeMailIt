@@ -648,9 +648,11 @@ fn format_versions_are_classified() {
     let ours = write_script(&mockup_rules()).unwrap();
     let with = |header: &str| ours.replacen("format 1.", header, 1);
     assert_eq!(
-        reason(with("format 2.").as_bytes()),
-        Elsewhere::NewerFormat(2)
+        reason(with("format 3.").as_bytes()),
+        Elsewhere::NewerFormat(3)
     );
+    // Format 2 is known (a script with a vacation reply), but always has one.
+    assert_eq!(reason(with("format 2.").as_bytes()), Elsewhere::Changed);
     assert_eq!(
         reason(with("format 0.").as_bytes()),
         Elsewhere::OlderFormat(0)
@@ -666,7 +668,8 @@ fn format_versions_are_classified() {
         lines[0] = &header;
         reason(lines.join("\r\n").as_bytes())
     };
-    assert_eq!(digits_only("2"), Elsewhere::NewerFormat(2));
+    assert_eq!(digits_only("3"), Elsewhere::NewerFormat(3));
+    assert_eq!(digits_only("2"), Elsewhere::Changed);
     assert_eq!(digits_only("0"), Elsewhere::OlderFormat(0));
     assert_eq!(digits_only("1"), Elsewhere::Changed);
     for not_a_version in ["format 01.", "format .", "format 1234567890.", "format -1."] {

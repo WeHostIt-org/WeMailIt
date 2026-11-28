@@ -139,10 +139,16 @@ pub struct Policies {
     /// so this is lower than the other mail limits.
     pub mail_images: WindowLimit,
     /// Reading and saving filter rules (`/mail/accounts/{accountId}/filters`)
+    /// and saving the vacation reply (`PUT /mail/accounts/{accountId}/vacation`)
     /// per signed-in user. Each request signs in to the mail server's filter
     /// service (ManageSieve), so this is low: a page load and a few saves a
     /// minute are far below it.
     pub mail_filters: WindowLimit,
+    /// Reading the vacation reply (`GET /mail/accounts/{accountId}/vacation`)
+    /// per signed-in user: a window of its own, so the mail window's reads
+    /// of every account's reply (at each opening) never use up the saves,
+    /// and Turn Off still works while reads are refused.
+    pub mail_vacation_read: WindowLimit,
     /// Apply To Mail Already Here (`POST /mail/accounts/{accountId}/filters/apply`,
     /// counting and applying) per signed-in user. Each request may look at
     /// up to 50 000 stored messages and change up to 1000.
@@ -285,6 +291,7 @@ impl Default for Policies {
             },
             mail_images: WindowLimit::per_minute(30),
             mail_filters: WindowLimit::per_minute(30),
+            mail_vacation_read: WindowLimit::per_minute(60),
             mail_filter_apply: WindowLimit::per_minute(20),
             mail_contacts: WindowLimit::per_minute(300),
             mail_contacts_complete: WindowLimit::per_minute(300),
@@ -362,8 +369,10 @@ pub enum Scope {
     MailDraftsRead,
     /// Load Images requests per signed-in user.
     MailImages,
-    /// Filter reads and saves per signed-in user.
+    /// Filter reads and saves, and vacation reply saves, per signed-in user.
     MailFilters,
+    /// Vacation reply reads per signed-in user.
+    MailVacationRead,
     /// Apply To Mail Already Here requests per signed-in user.
     MailFilterApply,
     /// Contacts reads per signed-in user.

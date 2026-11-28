@@ -87,6 +87,8 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_filters",
     "mail_save_filters",
     "mail_apply_filter",
+    "mail_vacation",
+    "mail_save_vacation",
     "mail_address_books",
     "mail_contacts_sync",
     "mail_contacts_sync_status",
@@ -188,6 +190,7 @@ struct State {
     downloads: Window,
     image_loads: Window,
     filters: Window,
+    vacation_reads: Window,
     filter_apply: Window,
     contacts: Window,
     contacts_complete: Window,
@@ -421,10 +424,17 @@ impl MailHost {
         self.hit(|s| &mut s.image_loads, |p| p.image_loads)
     }
 
-    /// Counts one filter request (`mail_filters`, `mail_save_filters`), before
-    /// anything is looked at.
+    /// Counts one filter request (`mail_filters`, `mail_save_filters`) or
+    /// vacation reply save (`mail_save_vacation`), before anything is looked
+    /// at.
     pub(super) fn hit_filters(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.filters, |p| p.filters)
+    }
+
+    /// Counts one vacation reply read (`mail_vacation`), before anything is
+    /// looked at (a window apart from the saves).
+    pub(super) fn hit_vacation_reads(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.vacation_reads, |p| p.vacation_reads)
     }
 
     /// Counts one Apply To Mail Already Here request.
@@ -696,6 +706,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_send" | "mail_save_draft" => max_request_bytes(host.engine()?.limits()),
         "mail_save_filters" => super::filters::MAX_FILTERS_ARGS_BYTES,
         "mail_apply_filter" => super::filters::MAX_APPLY_ARGS_BYTES,
+        "mail_save_vacation" => super::vacation::MAX_VACATION_ARGS_BYTES,
         "mail_contact_create" | "mail_contact_update" => {
             super::contacts_write::MAX_CONTACT_ARGS_BYTES
         }
@@ -727,6 +738,8 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_filters" => to_json(super::filters::filters(host, parse(args)?).await),
         "mail_save_filters" => to_json(super::filters::save_filters(host, args).await),
         "mail_apply_filter" => to_json(super::filters::apply_filter(host, args).await),
+        "mail_vacation" => to_json(super::vacation::vacation(host, parse(args)?).await),
+        "mail_save_vacation" => to_json(super::vacation::save_vacation(host, args).await),
         name if super::contacts::CONTACTS_COMMANDS.contains(&name) => {
             super::contacts::dispatch(host, name, args).await
         }

@@ -8,6 +8,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use axum::http::{Method, StatusCode};
 use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
 use common::{Client, TestServer};
@@ -936,4 +938,96 @@ async fn applies_are_audited_and_count_as_mail_actions() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(apply_entries(&s).await.len(), 2);
     assert_eq!(f.imap.uids("Secret Projects").len(), 0);
+}
+
+/// Fakes as [`start`], with the engine's time limit for a filter service
+/// request.
+async fn start_timed(limit: Duration) -> (Fakes, TestServer) {
+    let imap = FakeImap::start().await;
+    imap.add_user(ADA, ADA_PASSWORD);
+    let sieve = FakeManageSieve::start(ADA, ADA_PASSWORD, None).await;
+    let options = MailOptions {
+        test_hooks: TestHooks::trust_roots(&[
+            imap.certificate_der().to_vec(),
+            sieve.certificate_der().to_vec(),
+        ])
+        .unwrap()
+        .with_sieve_port(sieve.port())
+        .with_filters_time(limit),
+        ..MailOptions::default()
+    };
+    let s = TestServer::builder().mail(options).build();
+    s.set_up().await;
+    mailfake::point_mail_server(&s, imap.port()).await;
+    (Fakes { imap, sieve }, s)
+}
+
+fn forward_rule(address: &str) -> Value {
+    let mut r = receipts_rule();
+    r["actions"] = json!([{ "action": "forward_to", "address": address }]);
+    r
+}
+
+/// Waits up to 10 s for a forward entry `action`.
+async fn wait_for_forward(s: &TestServer, action: &str) -> Value {
+    for _ in 0..200 {
+        if let Some((_, _, _, d)) = forward_entries(s)
+            .await
+            .into_iter()
+            .find(|(a, _, _, _)| a == action)
+        {
+            return d;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no {action} entry: {:?}", forward_entries(s).await);
+}
+
+#[tokio::test]
+async fn a_forward_is_recorded_when_the_client_goes_away() {
+    let (f, s) = start(None, None).await;
+    let (mut c, id) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    f.sieve
+        .stall(Some(("PUTSCRIPT", Duration::from_millis(1500))));
+    let gone = tokio::time::timeout(
+        Duration::from_millis(300),
+        c.put(
+            &path(&id),
+            &json!({ "version": "none", "rules": [forward_rule("a@x.example")] }),
+        ),
+    )
+    .await;
+    assert!(gone.is_err(), "the save answered before the stall ended");
+    let details = wait_for_forward(&s, "mail.filter_forward_added").await;
+    assert_eq!(details["address"], "a@x.example");
+    f.sieve.stall(None);
+}
+
+#[tokio::test]
+async fn a_forward_save_that_times_out_is_recorded_as_unknown() {
+    let (f, s) = start_timed(Duration::from_secs(1)).await;
+    let (mut c, id) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    f.sieve.stall(Some(("PUTSCRIPT", Duration::from_secs(3))));
+    let mut off = forward_rule("off@x.example");
+    off["id"] = json!("r2");
+    off["enabled"] = json!(false);
+    let r = c
+        .put(
+            &path(&id),
+            &json!({ "version": "none", "rules": [forward_rule("a@x.example"), off] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::GATEWAY_TIMEOUT, "{}", r.body);
+    let details = wait_for_forward(&s, "mail.filter_forward_unknown").await;
+    assert_eq!(details["change"], "outcome_unknown");
+    assert_eq!(details["address"], "a@x.example");
+    assert_eq!(details["rule"], "r1");
+    // Only the forwards that are on.
+    let unknown: Vec<_> = forward_entries(&s)
+        .await
+        .into_iter()
+        .filter(|(a, _, _, _)| a == "mail.filter_forward_unknown")
+        .collect();
+    assert_eq!(unknown.len(), 1, "{unknown:?}");
+    f.sieve.stall(None);
 }

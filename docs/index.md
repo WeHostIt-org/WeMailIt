@@ -77,7 +77,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Drafts saved on the server, forwarding the original's attachments | Planned |
 | Writing and sending in the desktop app | Available |
 | Filters: rules kept on the mail server over ManageSieve, in Settings → Filters (see [Filters](filters.md)) | Available when the mail server offers ManageSieve on port 4190; rules made elsewhere are shown read only |
-| Vacation replies | Planned |
+| Vacation replies (out of office), kept on the mail server with the filters, in Settings → Vacation Reply (see [Vacation Reply](vacation-reply.md)) | Available when the mail server offers ManageSieve with Sieve `vacation`; dates need `date` and `relational`; replies made elsewhere are shown read only |
 | Contacts (SOGo CardDAV): the Contacts window, suggestions from contacts and Recently Written To, the sender's card, saved names and the look-alike check (see [Contacts](contacts.md)) | Available: synced when you open Contacts or press Sync; adding, editing, deleting (kept 30 days under Recently Deleted), Add To Contacts, Copy To My Contacts and export; lists and the directory planned |
 | Calendars (SOGo CalDAV): the Calendar window with Day, Work Week, Week, Month and Agenda, show and hide, event details (see [Calendar](calendar.md)) | Available after Find Calendars: new events, editing and deleting (one day or the whole series, kept 30 days under Recently Deleted), reminders while WeMailIt is open and Settings → Calendar; meetings and answering invitations planned |
 | Account setup from an email address (Mailcow autoconfig) | Planned |

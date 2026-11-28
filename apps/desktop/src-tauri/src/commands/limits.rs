@@ -73,10 +73,16 @@ pub struct Policy {
     /// Load Images requests (`mail_load_images`), counted before anything is
     /// looked at. Server: 30 per minute (`mail_images`).
     pub image_loads: WindowLimit,
-    /// Filter requests (`mail_filters`, `mail_save_filters`), counted before
-    /// anything is looked at; each connects to the account's filter service.
-    /// Server: 30 per minute (`mail_filters`).
+    /// Filter requests and vacation reply saves (`mail_filters`,
+    /// `mail_save_filters`, `mail_save_vacation`), counted before anything is
+    /// looked at; each connects to the account's filter service. Server: 30
+    /// per minute (`mail_filters`).
     pub filters: WindowLimit,
+    /// Vacation reply reads (`mail_vacation`), counted before anything is
+    /// looked at, apart from the saves (the mail window reads every
+    /// account's reply when it opens). Server: 60 per minute
+    /// (`mail_vacation_read`).
+    pub vacation_reads: WindowLimit,
     /// Apply To Mail Already Here requests (`mail_apply_filter`, counting and
     /// applying), counted before anything is looked at. Server: 20 per minute
     /// (`mail_filter_apply`).
@@ -177,6 +183,10 @@ impl Policy {
             },
             filters: WindowLimit {
                 max: 30,
+                window: Duration::from_secs(60),
+            },
+            vacation_reads: WindowLimit {
+                max: 60,
                 window: Duration::from_secs(60),
             },
             filter_apply: WindowLimit {

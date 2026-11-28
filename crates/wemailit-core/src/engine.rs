@@ -909,6 +909,10 @@ pub struct TestHooks {
     /// account's mail host instead of 443 (a test's local listener).
     #[cfg(feature = "test-support")]
     dav_port: Option<u16>,
+    /// The time limit of a filters or vacation reply read or save instead of
+    /// [`FILTERS_TIME`] (a test of what a time-out leaves behind).
+    #[cfg(feature = "test-support")]
+    filters_time: Option<Duration>,
 }
 
 impl fmt::Debug for TestHooks {
@@ -956,7 +960,16 @@ impl TestHooks {
             picture_loopback_port: None,
             sieve_port: None,
             dav_port: None,
+            filters_time: None,
         })
+    }
+
+    /// Gives a filters or vacation reply read or save at most `limit`
+    /// instead of the usual two minutes.
+    #[must_use]
+    pub fn with_filters_time(mut self, limit: Duration) -> Self {
+        self.filters_time = Some(limit);
+        self
     }
 
     /// Lets Load Images fetch pictures from loopback addresses on exactly
@@ -2135,6 +2148,8 @@ impl Engine {
         #[cfg(feature = "test-support")]
         let dav_hooks = (options.test_hooks.tls.clone(), options.test_hooks.dav_port);
         #[cfg(feature = "test-support")]
+        let filters_time = options.test_hooks.filters_time;
+        #[cfg(feature = "test-support")]
         let (connector, smtp, sieve) = match options.test_hooks.tls {
             Some(tls) => (
                 connector.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
@@ -2170,6 +2185,9 @@ impl Engine {
                 dav = dav.with_tls(crate::tls::TlsSource::Fixed(tls));
             }
             inner.dav = dav;
+            if let Some(limit) = filters_time {
+                inner.filters_time = limit;
+            }
         }
         Ok(engine)
     }
@@ -3075,6 +3093,86 @@ impl Scope {
         tokio::time::timeout(self.inner().filters_time, work)
             .await
             .map_err(|_| Error::sieve(Error::Timeout("saving the filters")))?
+    }
+
+    /// [`OwnerHandle::vacation`].
+    pub(crate) async fn vacation(&self, id: AccountId) -> Result<crate::vacation::VacationInfo> {
+        use crate::vacation::{VacationInfo, VacationState};
+        let access = self.access(id, Access::Shared).await?;
+        let account = &access.account;
+        let (server, custom_server) = account.config.filter_server();
+        let work = async {
+            Ok::<_, Error>(match self.open_sieve(account).await? {
+                SieveOpen::Unavailable => VacationState::Unavailable,
+                SieveOpen::SignInRefused => VacationState::SignInRefused,
+                SieveOpen::Ready(mut session, _permit) => {
+                    let set = crate::vacation::read(&mut session)
+                        .await
+                        .map_err(Error::sieve)?;
+                    session.logout().await;
+                    VacationState::Ready(Box::new(set))
+                }
+            })
+        };
+        let state = tokio::time::timeout(self.inner().filters_time, work)
+            .await
+            .map_err(|_| Error::sieve(Error::Timeout("reading the vacation reply")))??;
+        Ok(VacationInfo {
+            host: server.host,
+            port: server.port,
+            custom_server,
+            main_address: account.config.email.clone(),
+            addresses: vec![account.config.email.clone()],
+            state,
+        })
+    }
+
+    /// [`OwnerHandle::save_vacation`].
+    pub(crate) async fn save_vacation(
+        &self,
+        id: AccountId,
+        request: crate::vacation::VacationSave,
+    ) -> Result<crate::vacation::VacationSaveOutcome> {
+        use crate::vacation::VacationSaveOutcome;
+        let access = self.access(id, Access::Shared).await?;
+        if request.version.is_empty()
+            || request.version.chars().count() > crate::filters::MAX_VERSION_CHARS
+        {
+            return Err(Error::invalid_config(
+                "vacation.version",
+                "not a version WeMailIt gave",
+            ));
+        }
+        let account = &access.account;
+        let main = account.config.email.clone();
+        let known = vec![main.clone()];
+        // Every field before connecting (a request without a zone keeps the
+        // stored one: decided once the script is read).
+        if let Err(issues) = crate::sieve::precheck_vacation(
+            &request.vacation,
+            request.time_zone.as_deref(),
+            &main,
+            &known,
+        ) {
+            return Ok(VacationSaveOutcome::Invalid(issues));
+        }
+        let _claim = FilterSaveClaim::take(&self.engine.inner, id)?;
+        let work = async {
+            Ok::<_, Error>(match self.open_sieve(account).await? {
+                SieveOpen::Unavailable => VacationSaveOutcome::Unavailable,
+                SieveOpen::SignInRefused => VacationSaveOutcome::SignInRefused,
+                SieveOpen::Ready(mut session, _permit) => {
+                    let outcome = crate::vacation::save(&mut session, &request, &main, &known)
+                        .await
+                        .map_err(Error::sieve)?;
+                    session.logout().await;
+                    outcome
+                }
+            })
+        };
+        tokio::time::timeout(self.inner().filters_time, work)
+            .await
+            .map_err(|_| Error::sieve(Error::Timeout("saving the vacation reply")))?
     }
 
     /// [`OwnerHandle::apply_filter_rule`].
@@ -6092,6 +6190,27 @@ owner_operations! {
     /// `SETACTIVE`, a lost connection, the time limit) may leave the save
     /// half done: load the filters again.
     SaveFilters => fn save_filters(account: AccountId, request: crate::filters::FiltersSave) -> crate::filters::SaveOutcome;
+
+    /// The vacation reply of account `account`, read from WeMailIt's filter
+    /// script on its mail server ([`crate::vacation`]), over the same
+    /// connection as [`OwnerHandle::filters`]. A vacation reply in a script
+    /// made elsewhere comes back read-only.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::filters`].
+    ReadVacation => fn vacation(account: AccountId) -> crate::vacation::VacationInfo;
+
+    /// Saves the vacation reply of account `account` (on or off; off keeps
+    /// the text) into WeMailIt's filter script, keeping its rules (read,
+    /// compare, write as [`OwnerHandle::save_filters`]). Invalid fields are
+    /// an outcome, found before connecting. Never deletes a script.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::save_filters`]; [`ErrorCode::InvalidInput`] for a
+    /// version WeMailIt never gave.
+    SaveVacation => fn save_vacation(account: AccountId, request: crate::vacation::VacationSave) -> crate::vacation::VacationSaveOutcome;
 
     /// Apply To Mail Already Here: checks `rule`'s conditions on the messages
     /// stored for the account's Inbox (at most

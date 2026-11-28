@@ -16,7 +16,8 @@
 //! are read-only until then.
 
 use super::model::Rule;
-use super::writer::{header_line, write_script_with, WriteOptions};
+use super::vacation::{starts_text, Guards, Vacation, VACATION_FORMAT, VACATION_PREFIX};
+use super::writer::{header_line, write_script_guarded, WriteOptions};
 use super::{FORMAT_VERSION, HEADER_PREFIX, MAX_RULES, MAX_SCRIPT_BYTES, RULE_PREFIX};
 
 /// What a script is, for WeMailIt.
@@ -79,9 +80,53 @@ pub enum Elsewhere {
     Changed,
 }
 
+/// Everything WeMailIt keeps in its own script.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OurScript {
+    /// The filter rules, in order.
+    pub rules: Vec<Rule>,
+    /// The vacation reply, when one was saved (on or off).
+    pub vacation: Option<Vacation>,
+}
+
 /// Reads `script` (as stored on the server).
 pub fn read_script(script: &[u8]) -> ScriptReading<'_> {
-    let elsewhere = |reason| ScriptReading::MadeElsewhere { script, reason };
+    read(script).0
+}
+
+/// Reads `script` with its vacation reply: `Some` exactly when
+/// [`read_script`] gives [`ScriptReading::Ours`].
+pub fn read_ours(script: &[u8]) -> Option<OurScript> {
+    match read(script) {
+        (ScriptReading::Ours(rules), vacation) => Some(OurScript { rules, vacation }),
+        _ => None,
+    }
+}
+
+/// The lines of `text` (without line breaks) with whether each is code
+/// (`true`) or a line of WeMailIt's multi-line vacation text, including its
+/// closing `.` (`false`). So a line of a message can never pass for a rule
+/// or vacation comment line.
+fn scan(text: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let mut in_text = false;
+    for line in text.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if in_text {
+            out.push((line, false));
+            if line == "." {
+                in_text = false;
+            }
+        } else {
+            out.push((line, true));
+            in_text = starts_text(line);
+        }
+    }
+    out
+}
+
+fn read(script: &[u8]) -> (ScriptReading<'_>, Option<Vacation>) {
+    let elsewhere = |reason| (ScriptReading::MadeElsewhere { script, reason }, None);
     if script.len() > MAX_SCRIPT_BYTES {
         return elsewhere(Elsewhere::TooLarge);
     }
@@ -89,21 +134,31 @@ pub fn read_script(script: &[u8]) -> ScriptReading<'_> {
         return elsewhere(Elsewhere::NotUtf8);
     };
     if text.trim().is_empty() {
-        return ScriptReading::Nothing { script };
+        return (ScriptReading::Nothing { script }, None);
     }
     let first = text.split('\n').next().unwrap_or_default();
     let first = first.strip_suffix('\r').unwrap_or(first);
-    match header(first) {
+    let version = match header(first) {
         None => return elsewhere(Elsewhere::NotWeMailIt),
         Some(v) if v < FORMAT_VERSION => return elsewhere(Elsewhere::OlderFormat(v)),
-        Some(v) if v > FORMAT_VERSION => return elsewhere(Elsewhere::NewerFormat(v)),
-        // This version's header, but not exactly as written.
-        Some(_) if first != header_line(FORMAT_VERSION) => return elsewhere(Elsewhere::Changed),
-        Some(_) => {}
-    }
+        Some(v) if v > VACATION_FORMAT => return elsewhere(Elsewhere::NewerFormat(v)),
+        // A known header, but not exactly as written.
+        Some(v) if first != header_line(v) => return elsewhere(Elsewhere::Changed),
+        Some(v) => v,
+    };
     let mut rules = Vec::new();
-    for line in text.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+    let mut vacations = Vec::new();
+    for (line, code) in scan(text) {
+        if !code {
+            continue;
+        }
+        if let Some(json) = line.strip_prefix(VACATION_PREFIX) {
+            match serde_json::from_str::<Vacation>(json) {
+                Ok(v) if vacations.is_empty() => vacations.push(v),
+                _ => return elsewhere(Elsewhere::Changed),
+            }
+            continue;
+        }
         let Some(json) = line.strip_prefix(RULE_PREFIX) else {
             continue;
         };
@@ -115,24 +170,63 @@ pub fn read_script(script: &[u8]) -> ScriptReading<'_> {
             Err(_) => return elsewhere(Elsewhere::Changed),
         }
     }
+    // Format 1 never has a vacation reply; format 2 always has one.
+    let vacation = vacations.pop();
+    if vacation.is_some() != (version == VACATION_FORMAT) {
+        return elsewhere(Elsewhere::Changed);
+    }
     // The only proof that the rest of the script is WeMailIt's: writing these
-    // rules again, in one of the writer's shapes, gives the same text. Which
-    // shape was used is recorded in the script itself (the Unicode
-    // comparator's `require` and `:comparator` tags), so at most one matches.
-    let shapes = [
+    // rules (and the vacation) again, in one of the writer's shapes, gives
+    // the same text. Which shape was used is recorded in the script itself
+    // (the Unicode comparator's `require` and `:comparator` tags, and the
+    // vacation's never-answer tests), so at most one matches. The vacation's
+    // first tests (`Guards::Legacy`) are still read as WeMailIt's; the next
+    // save writes the current ones.
+    let options = [
         WriteOptions::default(),
         WriteOptions {
             unicode_casemap: true,
         },
     ];
-    for options in shapes {
-        if let Ok(expected) = write_script_with(&rules, options) {
-            if same_lines(&expected, text) {
-                return ScriptReading::Ours(rules);
+    let guards: &[Guards] = if vacation.is_some() {
+        &[Guards::Current, Guards::Legacy]
+    } else {
+        &[Guards::Current]
+    };
+    for options in options {
+        for &shape in guards {
+            if let Ok(expected) = write_script_guarded(&rules, vacation.as_ref(), options, shape) {
+                if same_lines(&expected, text) {
+                    return (ScriptReading::Ours(rules), vacation);
+                }
             }
         }
     }
     elsewhere(Elsewhere::Changed)
+}
+
+/// The code blocks of `script` that start with a line beginning with
+/// `prefix` and end with a code line `}`.
+fn blocks(script: &[u8], prefix: &str) -> Vec<String> {
+    let Ok(text) = std::str::from_utf8(script) else {
+        return Vec::new();
+    };
+    let mut blocks = Vec::new();
+    let mut current: Option<Vec<&str>> = None;
+    for (line, code) in scan(text) {
+        if code && line.starts_with(prefix) {
+            current = Some(vec![line]);
+            continue;
+        }
+        if let Some(block) = current.as_mut() {
+            block.push(line);
+            if code && line == "}" {
+                blocks.push(block.join("\n"));
+                current = None;
+            }
+        }
+    }
+    blocks
 }
 
 /// The stored Sieve text of each rule of `script`, in order, when it reads
@@ -143,25 +237,15 @@ pub fn rule_code(script: &[u8]) -> Vec<String> {
     if !matches!(read_script(script), ScriptReading::Ours(_)) {
         return Vec::new();
     }
-    let Ok(text) = std::str::from_utf8(script) else {
-        return Vec::new();
-    };
-    let mut blocks = Vec::new();
-    let mut current: Option<Vec<&str>> = None;
-    for line in text.lines() {
-        if line.starts_with(RULE_PREFIX) {
-            current = Some(vec![line]);
-            continue;
-        }
-        if let Some(block) = current.as_mut() {
-            block.push(line);
-            if line == "}" {
-                blocks.push(block.join("\n"));
-                current = None;
-            }
-        }
-    }
-    blocks
+    blocks(script, RULE_PREFIX)
+}
+
+/// The stored Sieve text of the vacation reply of `script`, when it reads as
+/// WeMailIt's and has one: from the `# wemailit:vacation` line to the
+/// closing `}`, with LF line endings.
+pub fn vacation_code(script: &[u8]) -> Option<String> {
+    read_ours(script)?.vacation?;
+    blocks(script, VACATION_PREFIX).into_iter().next()
 }
 
 /// The format version in a first line that starts with WeMailIt's header

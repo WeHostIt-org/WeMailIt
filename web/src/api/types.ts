@@ -1405,6 +1405,118 @@ export interface FilterApplyResultWire {
   missingFolder?: string | null;
 }
 
+/** Wire: `VacationReplyView`. A vacation reply as WeMailIt keeps it (on or off). */
+export interface VacationReplyWire {
+  enabled: boolean;
+  /** The first day, `YYYY-MM-DD`; null: from saving. */
+  startDate?: string | null;
+  /** The last day, `YYYY-MM-DD` (replies stop at its end); null: until turned off. */
+  endDate?: string | null;
+  /**
+   * The IANA time zone of the days. It is the truth: a save with `timeZone: null` keeps it
+   * (send a zone only when the person changes the days or the zone).
+   */
+  timeZone?: string | null;
+  /**
+   * Whether the server's time zone database knows `timeZone` (true without days; absent
+   * from an older server: true). When not, the reply can be saved with the same days (send
+   * `timeZone: null`) or switched off; other days need a zone it knows.
+   */
+  timeZoneKnown?: boolean;
+  subject: string;
+  /** Plain text, LF line breaks. */
+  message: string;
+  /** One reply to the same sender every this many days. */
+  days: number;
+  /** The addresses answered for, the main one first. */
+  addresses: string[];
+}
+
+/** Wire: `ForeignVacationView`. A vacation reply in a script made elsewhere (a best guess). */
+export interface ForeignVacationWire {
+  /** Its arguments could be read (else only that there is one). */
+  readable: boolean;
+  subject?: string | null;
+  days?: number | null;
+  addresses: string[];
+  message?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+}
+
+/** Wire: `VacationLimitsView`. The limits the server checks. */
+export interface VacationLimitsWire {
+  maxSubjectChars: number;
+  maxMessageChars: number;
+  minDays: number;
+  maxDays: number;
+  defaultDays: number;
+}
+
+/** Wire: `VacationView`. One account's vacation reply. */
+export interface VacationWire {
+  accountId: string;
+  host: string;
+  port: number;
+  customServer: boolean;
+  /** As the filters' status. */
+  status: FiltersStatus;
+  /** `ready`: to send back when saving (the filters' version: one script). */
+  version?: string | null;
+  /** The mail server can send vacation replies (Sieve `vacation`). */
+  supported: boolean;
+  /** The mail server can check dates (Sieve `date` and `relational`). */
+  dates: boolean;
+  /** WeMailIt's own script (or none): it can be edited. */
+  editable: boolean;
+  /** The reply as saved; null when none was ever saved. */
+  vacation?: VacationReplyWire | null;
+  /** Show Sieve Code: the stored text, shown as text only. */
+  code?: string | null;
+  madeElsewhere?: MadeElsewhereWire | null;
+  /** A vacation reply found in that script; null when none was found. */
+  found?: ForeignVacationWire | null;
+  /** Always answered for. */
+  mainAddress: string;
+  /** The addresses that may be ticked, the main one first. */
+  addresses: string[];
+  limits: VacationLimitsWire;
+}
+
+/** Wire: `VacationInputView`. */
+export interface VacationInputWire {
+  enabled: boolean;
+  startDate: string | null;
+  endDate: string | null;
+  subject: string;
+  message: string;
+  days: number;
+  /** The ticked addresses (the main one is always included). */
+  addresses: string[];
+}
+
+/** Wire: `VacationSaveRequest`. */
+export interface VacationSaveRequestWire {
+  version: string;
+  /** The person's IANA time zone; the days are whole days in it. */
+  timeZone: string | null;
+  vacation: VacationInputWire;
+}
+
+/** Wire: `VacationSaveOutcomeView`. Only `saved` changed anything on the mail server. */
+export type VacationSaveOutcome = FiltersSaveOutcome;
+
+/** Wire: `VacationSaveResult`. */
+export interface VacationSaveResultWire {
+  outcome: VacationSaveOutcome;
+  /** `saved`: the reply now. */
+  vacation?: VacationWire | null;
+  warnings: boolean;
+  missingExtensions: string[];
+  overQuota: boolean;
+  scriptName?: string | null;
+}
+
 /**
  * An `ApiError` with the server's field problems (`422 validation_failed`): the saving of
  * filters maps them onto the rule editor by their paths (`rules[2].conditions[0]` …).
@@ -1526,6 +1638,21 @@ export interface MailClient
    * (paths `rule.conditions[0]` …).
    */
   applyFilter?(accountId: string, request: FilterApplyRequestWire): Promise<FilterApplyResultWire>;
+  /**
+   * The account's vacation reply, read from its mail server (the same script and service
+   * as the filters). Throws like `filters`. Clients without it have no Settings →
+   * Vacation Reply page.
+   */
+  vacation?(accountId: string): Promise<VacationWire>;
+  /**
+   * Saves the vacation reply (on or off; off keeps the text) on top of `version`, keeping
+   * the filter rules. Refusals by the mail server are outcomes; throws like `filters`, and
+   * a `FieldsError` for `422 validation_failed` (paths `vacation.subject` …).
+   */
+  saveVacation?(
+    accountId: string,
+    request: VacationSaveRequestWire,
+  ): Promise<VacationSaveResultWire>;
 }
 
 // ---------------------------------------------------------------------------

@@ -331,6 +331,12 @@ END:VCARD
                 "actions": [{ "action": "mark_read" }], "stop": false } }))
         } else if path.ends_with("/filters") {
             (method == Method::PUT).then(|| json!({ "version": "none", "rules": [] }))
+        } else if path.ends_with("/vacation") {
+            (method == Method::PUT).then(|| {
+                json!({ "version": "none", "timeZone": null, "vacation": {
+                    "enabled": false, "startDate": null, "endDate": null,
+                    "subject": "", "message": "", "days": 7, "addresses": [] } })
+            })
         } else if path.ends_with("/drafts-folder") {
             // B has a Drafts folder: nothing is made.
             (method == Method::POST).then(|| json!({ "action": "create" }))

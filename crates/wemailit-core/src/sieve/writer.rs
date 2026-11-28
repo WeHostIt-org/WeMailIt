@@ -25,6 +25,10 @@ use std::fmt::Write as _;
 use super::model::{
     required_extensions, Action, Condition, MatchKind, Rule, SizeOp, SizeUnit, TextOp,
 };
+use super::vacation::{
+    has_expansion_text as vacation_expansion, vacation_requires, validate_vacation, write_vacation,
+    Guards, Vacation, VacationIssue,
+};
 use super::{
     FORMAT_VERSION, MAX_ACTIONS, MAX_ADDRESS_BYTES, MAX_CONDITIONS, MAX_FOLDER_BYTES, MAX_FORWARDS,
     MAX_HEADER_NAME_BYTES, MAX_NAME_CHARS, MAX_RULES, MAX_SCRIPT_BYTES, MAX_VALUE_BYTES,
@@ -157,6 +161,9 @@ pub enum WriteError {
         /// The limit.
         limit: usize,
     },
+    /// The vacation reply is invalid; nothing was written.
+    #[error("{} vacation reply problem(s), the first: {}", .0.len(), .0.first().map_or(String::new(), VacationIssue::message))]
+    InvalidVacation(Vec<VacationIssue>),
 }
 
 impl From<WriteError> for crate::Error {
@@ -169,6 +176,12 @@ impl From<WriteError> for crate::Error {
                     .map_or_else(String::new, |p| p.problem.to_string()),
             ),
             would @ WriteError::WouldExpand { .. } => crate::Error::Refused(would.to_string()),
+            WriteError::InvalidVacation(issues) => crate::Error::invalid_config(
+                "vacation",
+                issues
+                    .first()
+                    .map_or_else(String::new, VacationIssue::message),
+            ),
             // Its own field, so a client can tell it from too many rules.
             large @ WriteError::TooLarge { .. } => crate::Error::InvalidConfig {
                 field: SCRIPT_FIELD,
@@ -484,9 +497,42 @@ pub fn write_script(rules: &[Rule]) -> Result<String, WriteError> {
 /// [`WriteError`] when a rule is invalid ([`validate_rules`]), there are too
 /// many, or the script would be too large. Nothing is written then.
 pub fn write_script_with(rules: &[Rule], options: WriteOptions) -> Result<String, WriteError> {
-    let section = write_section_with(rules, options)?;
+    write_script_full(rules, None, options)
+}
+
+/// Writes the whole script with the rules and, when given, the vacation
+/// reply (first in the section). Without a vacation the output is exactly
+/// [`write_script_with`]'s (format [`FORMAT_VERSION`]); with one, the
+/// header says format [`VACATION_FORMAT`](super::vacation::VACATION_FORMAT).
+///
+/// # Errors
+///
+/// As [`write_script_with`], and [`WriteError::InvalidVacation`] when the
+/// vacation is invalid ([`validate_vacation`](super::vacation::validate_vacation)).
+pub fn write_script_full(
+    rules: &[Rule],
+    vacation: Option<&Vacation>,
+    options: WriteOptions,
+) -> Result<String, WriteError> {
+    write_script_guarded(rules, vacation, options, Guards::Current)
+}
+
+/// [`write_script_full`] with the vacation's never-answer tests in the shape
+/// `guards` (the reader also tries [`Guards::Legacy`]).
+pub(crate) fn write_script_guarded(
+    rules: &[Rule],
+    vacation: Option<&Vacation>,
+    options: WriteOptions,
+    guards: Guards,
+) -> Result<String, WriteError> {
+    let section = write_section_guarded(rules, vacation, options, guards)?;
+    let version = if vacation.is_some() {
+        super::vacation::VACATION_FORMAT
+    } else {
+        FORMAT_VERSION
+    };
     let mut out = String::with_capacity(section.body.len() + 200);
-    out.push_str(&header_line(FORMAT_VERSION));
+    out.push_str(&header_line(version));
     out.push_str(CRLF);
     if !section.requires.is_empty() {
         out.push_str(&require_line(&section.requires));
@@ -523,13 +569,45 @@ pub fn write_section_with(
     rules: &[Rule],
     options: WriteOptions,
 ) -> Result<SieveSection, WriteError> {
+    write_section_full(rules, None, options)
+}
+
+/// [`write_section_with`] with the vacation reply, when given, as the
+/// section's first block.
+///
+/// # Errors
+///
+/// As [`write_script_full`].
+pub fn write_section_full(
+    rules: &[Rule],
+    vacation: Option<&Vacation>,
+    options: WriteOptions,
+) -> Result<SieveSection, WriteError> {
+    write_section_guarded(rules, vacation, options, Guards::Current)
+}
+
+fn write_section_guarded(
+    rules: &[Rule],
+    vacation: Option<&Vacation>,
+    options: WriteOptions,
+    guards: Guards,
+) -> Result<SieveSection, WriteError> {
     if rules.len() > MAX_RULES {
         return Err(WriteError::TooManyRules);
     }
     validate_rules(rules).map_err(WriteError::Invalid)?;
+    if let Some(v) = vacation {
+        validate_vacation(v).map_err(WriteError::InvalidVacation)?;
+    }
     let mut body = String::new();
     body.push_str(SECTION_BEGIN);
     body.push_str(CRLF);
+    if let Some(v) = vacation {
+        write_vacation(&mut body, v, guards).ok_or(WriteError::InvalidVacation(Vec::new()))?;
+        if !rules.is_empty() {
+            body.push_str(CRLF);
+        }
+    }
     for (i, rule) in rules.iter().enumerate() {
         if i > 0 {
             body.push_str(CRLF);
@@ -544,14 +622,25 @@ pub fn write_section_with(
     }
     body.push_str(SECTION_END);
     body.push_str(CRLF);
-    let mut requires = required_extensions(rules);
+    if body.len() > MAX_SCRIPT_BYTES {
+        return Err(WriteError::TooLarge {
+            size: body.len(),
+            limit: MAX_SCRIPT_BYTES,
+        });
+    }
+    let mut requires = vacation.map_or_else(Vec::new, vacation_requires);
+    for r in required_extensions(rules) {
+        if !requires.contains(&r) {
+            requires.push(r);
+        }
+    }
     if options.unicode_casemap && rules.iter().any(|r| r.conditions.iter().any(is_text_test)) {
         requires.push(UNICODE_CASEMAP);
     }
     Ok(SieveSection {
         requires,
         body,
-        expansion_text: has_expansion_text(rules),
+        expansion_text: has_expansion_text(rules) || vacation.is_some_and(vacation_expansion),
     })
 }
 

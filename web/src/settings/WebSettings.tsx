@@ -7,7 +7,7 @@
 
 import { useState } from "react";
 
-import type { SessionMethod } from "../api/types.ts";
+import type { SessionMethod, VacationWire } from "../api/types.ts";
 import { AccountMenu } from "../shell/AccountMenu.tsx";
 import type { AccountProps } from "../shell/TopBar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
@@ -16,17 +16,17 @@ import { FiltersPage } from "./FiltersPage.tsx";
 import type { FiltersClient } from "./filtersModel.ts";
 import { useLeaveGuard } from "./leaveGuard.tsx";
 import { MailSettingsPage } from "./MailSettingsPage.tsx";
-import { VacationLaterPage } from "./VacationLaterPage.tsx";
 import type { SyncSettingsClient } from "./syncSettings.ts";
+import type { VacationClient } from "./vacationModel.ts";
+import { VacationPage } from "./VacationPage.tsx";
 
 type Page = "mail" | "filters" | "calendar" | "vacation";
 
-const NAV: { page: Page; icon: IconName; label: string; later?: boolean }[] = [
+const NAV: { page: Page; icon: IconName; label: string }[] = [
   { page: "mail", icon: "refresh", label: "Mail" },
   { page: "filters", icon: "filter", label: "Filters" },
   { page: "calendar", icon: "calendar", label: "Calendar" },
-  // Not part of this round: a page that says so (design/mockups/filters.html, view 7).
-  { page: "vacation", icon: "away", label: "Vacation Reply", later: true },
+  { page: "vacation", icon: "away", label: "Vacation Reply" },
 ];
 
 export interface WebSettingsProps {
@@ -45,6 +45,15 @@ export interface WebSettingsProps {
   calendar?: CalendarSettingsPageProps["client"] | null | undefined;
   /** After Settings → Calendar was saved. */
   onCalendarSaved?: (() => void) | undefined;
+  /** Settings → Vacation Reply; without it there is no Vacation Reply page. */
+  vacation?: VacationClient | null | undefined;
+  /** The tag beside Vacation Reply in the menu ("On", "Ended"). */
+  vacationTag?: "On" | "Ended" | null | undefined;
+  /** After the vacation reply was saved: the reply now (the bar in the mail window shows it). */
+  onVacationSaved?: ((view: VacationWire) => void) | undefined;
+  /** Opened with this page (Edit in the mail window's vacation bar), for this account. */
+  startPage?: "vacation" | null | undefined;
+  startAccountId?: string | null | undefined;
 }
 
 export function WebSettings({
@@ -56,14 +65,19 @@ export function WebSettings({
   onSaved,
   calendar,
   onCalendarSaved,
+  vacation,
+  vacationTag,
+  onVacationSaved,
+  startPage,
+  startAccountId,
 }: WebSettingsProps) {
-  const [page, setPage] = useState<Page>("mail");
+  const [page, setPage] = useState<Page>(startPage ?? "mail");
   const shown =
     page === "filters" && filters
       ? "filters"
       : page === "calendar" && calendar
         ? "calendar"
-        : page === "vacation"
+        : page === "vacation" && vacation
           ? "vacation"
           : "mail";
   // Unsaved changes in the rule editor: every way out of the page asks first.
@@ -104,7 +118,10 @@ export function WebSettings({
             <p className="sub-head">Settings</p>
             <ul>
               {NAV.filter(
-                (n) => (n.page !== "filters" || filters) && (n.page !== "calendar" || calendar),
+                (n) =>
+                  (n.page !== "filters" || filters) &&
+                  (n.page !== "calendar" || calendar) &&
+                  (n.page !== "vacation" || vacation),
               ).map((n) => (
                 <li key={n.page}>
                   <button
@@ -120,7 +137,9 @@ export function WebSettings({
                   >
                     <Icon name={n.icon} size="sm" />
                     {n.label}
-                    {n.later && <span className="tag tag-neutral nav-later">Later</span>}
+                    {n.page === "vacation" && vacationTag && (
+                      <span className="tag tag-on nav-tag">{vacationTag}</span>
+                    )}
                   </button>
                 </li>
               ))}
@@ -136,8 +155,25 @@ export function WebSettings({
               />
             ) : shown === "calendar" && calendar ? (
               <CalendarSettingsPage client={calendar} app="web" onSaved={onCalendarSaved} />
-            ) : shown === "vacation" ? (
-              <VacationLaterPage />
+            ) : shown === "vacation" && vacation ? (
+              <VacationPage
+                client={vacation}
+                session={session}
+                onDirtyChange={leave.onDirtyChange}
+                guardUnload
+                initialAccountId={startAccountId}
+                onSaved={onVacationSaved}
+                onBackToMail={() => {
+                  leave.guard(onBack);
+                }}
+                onSignInWithMail={
+                  account
+                    ? () => {
+                        void account.onSignOut();
+                      }
+                    : undefined
+                }
+              />
             ) : (
               <MailSettingsPage client={client} app="web" onSaved={onSaved} />
             )}

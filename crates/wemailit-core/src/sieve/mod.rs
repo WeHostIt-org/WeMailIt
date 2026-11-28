@@ -5,6 +5,8 @@
 //! - [`model`]: [`Rule`], its [`Condition`]s and [`Action`]s.
 //! - [`writer`]: [`validate_rules`], [`write_script`] and [`write_section`].
 //! - [`reader`]: [`read_script`], which recognises only what the writer wrote.
+//! - [`vacation`]: the vacation reply (out-of-office), written first in
+//!   WeMailIt's section; a script with one is format 2 (see that module).
 //!
 //! The scripts are stored on the mail server over ManageSieve
 //! ([`crate::managesieve`]).
@@ -49,19 +51,31 @@
 
 pub mod model;
 pub mod reader;
+pub mod vacation;
 pub mod writer;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vacation_tests;
 
 pub use model::{
     required_extensions, Action, Condition, MatchKind, Rule, SizeOp, SizeUnit, TextOp,
 };
-pub use reader::{read_script, rule_code, Elsewhere, ScriptReading};
+pub use reader::{
+    read_ours, read_script, rule_code, vacation_code, Elsewhere, OurScript, ScriptReading,
+};
+pub use vacation::{
+    precheck as precheck_vacation, prepare as prepare_vacation,
+    prepare_keeping as prepare_vacation_keeping, read_foreign as read_foreign_vacation,
+    validate_vacation, Foreign as ForeignReading, ForeignVacation, Vacation, VacationDates,
+    VacationField, VacationInput, VacationIssue, VacationProblem,
+};
 pub use writer::{
-    forward_limit_warning, forward_problems, validate_rules, write_script, write_script_with,
-    write_section, write_section_with, ForwardLimitWarning, Problem, RuleField, RuleProblem,
-    SieveSection, WriteError, WriteOptions, SCRIPT_FIELD, UNICODE_CASEMAP,
+    forward_limit_warning, forward_problems, validate_rules, write_script, write_script_full,
+    write_script_with, write_section, write_section_full, write_section_with, ForwardLimitWarning,
+    Problem, RuleField, RuleProblem, SieveSection, WriteError, WriteOptions, SCRIPT_FIELD,
+    UNICODE_CASEMAP,
 };
 
 /// The script format this version writes and reads.
