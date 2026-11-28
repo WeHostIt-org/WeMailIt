@@ -3701,6 +3701,129 @@ Notes:
   uniform `401`, with the cause in the server log. There is no switch to relax this;
   `tests/mail.rs` covers the successful path against the engine's fake server instead.
 
+### Testing With PostgreSQL
+
+The server is moving to PostgreSQL 18 (the desktop app keeps SQLite). Both go
+through the adapter crate `crates/wemailit-sql`: one rusqlite-shaped API (`Conn`,
+`Tx`, `Row`, `params!`) over rusqlite, and over the synchronous `postgres` client
+behind the cargo feature `postgres`. SQL is written once with SQLite placeholders
+(`?`, `?N`); on PostgreSQL a small lexer rewrites them to `$N`, skipping strings,
+quoted identifiers, dollar quotes and comments, and refusing mixed styles and the
+jsonb `?` operators. PostgreSQL errors are shown as SQLSTATE plus constraint, table
+and column names only, never the server's message, `DETAIL`, `HINT` or `WHERE`
+(they repeat key values) and never parameter values; SQLite errors likewise show
+the result code (plus the message of a constraint failure, which names columns
+only), never the SQL text or SQLite's message. A PostgreSQL `Conn` runs its own
+small Tokio runtime, so connecting and running statements must not happen on an
+async worker thread: use it inside `spawn_blocking`, a plain thread or
+`std::thread::scope` (on a worker it panics with "Cannot start a runtime from
+within a runtime"). Dropping a `Conn` and `CancelHandle::cancel` are safe anywhere.
+
+Rules the adapter applies the same way on both back ends:
+
+- **A failed statement ends the transaction.** PostgreSQL refuses everything after
+  a failed statement in a transaction and turns `COMMIT` into a silent rollback, so
+  `Tx::commit` rolls back and returns `Error::TransactionAborted` after any database
+  error inside the transaction, on SQLite as well. A statement that may fail (an
+  insert that may hit a unique constraint) goes inside `tx.savepoint(|sp| ...)`,
+  which undoes only that part.
+- **`read()` refuses writes** (`ErrorClass::ReadOnly`; SQLite via `PRAGMA
+  query_only`). **`write()` does not exclude other writers** on PostgreSQL; code
+  that reads, decides and then writes uses `write_immediate(lock_key("..."))`, and
+  only transactions with the same key exclude each other. Its wait is bounded by the
+  lock timeout (`PgConfig::with_lock_timeout`, default 60 s; then `Busy`).
+- **Text with a NUL character is refused** as a parameter (`Error::Param`,
+  `ErrorClass::InvalidInput`): PostgreSQL cannot store it.
+- **Placeholders:** in debug builds SQLite runs every statement through the same
+  rewriter, so mixed `?`/`?N`, gaps in `?N` and `??` fail in the SQLite tests too.
+  Parameter lists are `params![..]`, arrays and slices of one type (`[id]`), `[]`,
+  or a `Vec<Value>`.
+- **Early stops:** `query_until` (the closure returns `ControlFlow`) stops reading;
+  on PostgreSQL inside a transaction it reads through a cursor 256 rows at a time.
+  `query_opt` keeps one row in memory. Bind `LIMIT`/`OFFSET` and id lists
+  (`Value::IntList`) as parameters: a SQL text is only cached the second time it
+  runs, so text built at run time does not push the hot statements out of the
+  cache, but it costs a prepare every time. Named prepared statements mean a direct
+  connection or a session-mode pooler (not PgBouncer transaction pooling).
+
+Connections: with TLS (`require`, `verify-full`) channel binding is required, so a
+server, or someone answering in its place, that asks for a clear-text or MD5
+password, plain SCRAM or no password is refused before the password is sent; the
+server certificate must be RSA or ECDSA (an Ed25519 certificate has no channel
+binding). Only `sslmode=disable` allows the other methods. TCP keepalives start
+after 30 s of silence (10 s apart, 3 probes; the count is fixed by Windows there),
+`TCP_USER_TIMEOUT` is 60 s on Linux, and `statement_timeout` / `lock_timeout`
+defaults go to the server at connect (`PgConfig::with_statement_timeout`,
+`with_lock_timeout`; per connection `Conn::set_statement_timeout`,
+`set_lock_timeout`).
+
+Tests that need PostgreSQL use `wemailit_sql::testing::TestDb` (feature
+`test-support`, dev-dependencies only; it refuses to build optimised, so `cargo
+test --release -p wemailit-sql` does not build). Each `TestDb` is a fresh schema
+named `t<unix time>_<pid>_<n>_<label>`, dropped when the `TestDb` drops (after ending
+any session still connected to it, with a 10 s lock timeout); the first one in a
+process also drops test schemas older than six hours. The crate enables
+`test-support` for its own tests (a dev-dependency on itself), so a plain `cargo
+test --workspace` builds and runs the PostgreSQL half too; dev-dependencies never
+reach the crates that depend on it, and the desktop build has no PostgreSQL
+(`cargo tree -p wemailit-desktop -i postgres` finds nothing).
+
+Start a local server (Windows; the portable PostgreSQL 18 in `G:\pg18\pgsql`):
+
+```powershell
+.\scripts\pg-test.ps1 start                 # first run creates the cluster
+.\scripts\pg-test.ps1 env | Invoke-Expression
+$env:WEMAILIT_REQUIRE_PG = '1'
+cargo test -p wemailit-sql --all-features
+.\scripts\pg-test.ps1 stop
+```
+
+On Linux, `scripts/pg-test.sh` does the same (`eval "$(scripts/pg-test.sh env)"`).
+`start` creates the data directory on first use (`initdb` with `scram-sha-256`, UTF-8
+and the builtin `C.UTF-8` locale), with a generated password in a file beside it
+that the scripts never print, and starts the server on `127.0.0.1` only with
+`fsync`, `synchronous_commit` and `full_page_writes` off (test data only). The data
+directory and the password file are for the current user only: on Windows `start`
+sets their ACL to the current user every time (and fails if `icacls` fails); on
+Linux the default directory is under `$XDG_RUNTIME_DIR` (or `~/.cache`), mode 700,
+and the password file is created new and checked to be the user's own. `start`
+refuses a port another program already uses. `env` and `reset` read the port from
+the running server's `postmaster.pid` and refuse when this cluster is not running,
+so they never point at another server. `status` shows whether it runs, `stop` stops
+it, `reset` drops every leftover test schema.
+
+| Variable | Meaning |
+|---|---|
+| `WEMAILIT_TEST_DATABASE_URL` | `postgres://user@host:port/db?sslmode=disable`; unset: PostgreSQL tests print `SKIPPED` and pass |
+| `WEMAILIT_TEST_DATABASE_PASSWORD_FILE` | File holding the password (preferred) |
+| `WEMAILIT_TEST_DATABASE_PASSWORD` | The password itself (CI's throwaway service only) |
+| `WEMAILIT_REQUIRE_PG` | `1`: a missing URL fails the PostgreSQL tests instead of skipping them (CI) |
+| `WEMAILIT_PG_BIN` | Scripts: PostgreSQL's `bin` directory (default `G:\pg18\pgsql\bin`; Linux `/usr/lib/postgresql/18/bin`) |
+| `WEMAILIT_PG_DATA` | Scripts: data directory (default `G:\wmi-tmp\pg18-test`; Linux `${XDG_RUNTIME_DIR:-~/.cache}/wemailit-pg18-test`) |
+| `WEMAILIT_PG_PORT` | Scripts: port for `start` (default `55432`) |
+
+The database URL accepts `sslmode=disable`, `require` (encrypted, certificate not
+checked) or `verify-full` (the default when unset: system trust store, or the PEM
+file in `sslrootcert`, plus the host name), `application_name` and
+`connect_timeout` (seconds). `sslrootcert` needs `verify-full`. Other parameters are
+refused (named in the error only when the name is a short lowercase word, since it
+may be the tail of a password with an unencoded `@`, `?` or `#`), and so are libpq's
+`prefer`, `allow` and `verify-ca`. A password file may hold at most 4 KiB; a UTF-8
+byte order mark at its start is dropped.
+
+In CI, job `rust:test` runs a `postgres:18-alpine` service with
+`WEMAILIT_REQUIRE_PG=1`, so a green job means the PostgreSQL tests ran.
+
+Without the URL, `cargo test` still runs everything that needs no server: the
+placeholder rewriter, conversions, error rendering, configuration parsing, TLS
+connector construction, and the shared suite in `tests/both.rs` on SQLite. Its
+PostgreSQL half, and the spikes in `tests/pg_spikes.rs` (the client inside
+`spawn_blocking` and `thread::scope`, dropping and cancelling on a runtime thread,
+`u32` binding, `SUM` types, cancel and statement timeout, reconnect after
+`pg_terminate_backend`, TLS never downgraded, advisory locks and the lock timeout,
+the statement cache bound, a silent `COMMIT` of an aborted transaction), print
+`SKIPPED` (visible with `--nocapture`).
+
 ### Mail Filters: Sieve And ManageSieve
 
 Mail filters (`design/mockups/filters.html`, user page [Filters](filters.md)): the

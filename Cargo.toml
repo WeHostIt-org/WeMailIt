@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/wemailit-core",
     "crates/wemailit-server",
+    "crates/wemailit-sql",
     "apps/desktop/src-tauri",
 ]
 
