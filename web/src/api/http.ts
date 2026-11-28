@@ -36,6 +36,11 @@ import {
   type ChangePasswordResult,
   type CheckResult,
   type CodeProblem,
+  type DetectedService,
+  type DetectFinding,
+  type DetectOutcome,
+  type DetectResult,
+  type MailDetection,
   type ConfirmResult,
   type PendingCodeResult,
   type PendingResult,
@@ -368,8 +373,10 @@ class Transport {
         credentials: "same-origin",
         cache: "no-store",
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch {
+      if (options?.signal?.aborted === true) throw new ApiError("Aborted", 0, "aborted");
       throw new ApiError("Cannot reach the server", 0);
     }
     let parsed: unknown = null;
@@ -529,6 +536,46 @@ export function parseSignInMethods(body: unknown): SignInMethods {
 
 // ---------------------------------------------------------------- clients
 
+const DETECT_OUTCOMES: readonly DetectOutcome[] = [
+  "checked",
+  "name_not_found",
+  "private_network_needed",
+  "address_not_allowed",
+  "too_many_addresses",
+  "not_allowed_by_policy",
+];
+const DETECT_FINDINGS: readonly DetectFinding[] = [
+  "found",
+  "not_reachable",
+  "not_offered",
+  "certificate_problem",
+  "not_encrypted",
+  "tls_failed",
+  "trust_store_unavailable",
+  "not_checked",
+];
+const DETECT_SECURITY: readonly DetectedService["security"][] = ["tls", "starttls", "https"];
+
+function parseDetectedService(value: unknown): DetectedService | null {
+  if (!isObject(value) || typeof value.port !== "number") return null;
+  const security = DETECT_SECURITY.find((s) => s === value.security);
+  const result = DETECT_FINDINGS.find((f) => f === value.result);
+  return security && result ? { port: value.port, security, result } : null;
+}
+
+/** `DetectMailServerResponse`; null when it is not one. */
+function parseDetection(body: unknown): MailDetection | null {
+  if (!isObject(body)) return null;
+  const host = str(body.host);
+  const outcome = DETECT_OUTCOMES.find((o) => o === body.outcome);
+  const imap = parseDetectedService(body.imap);
+  const smtp = parseDetectedService(body.smtp);
+  const sieve = parseDetectedService(body.sieve);
+  const dav = parseDetectedService(body.dav);
+  if (!host || !outcome || !imap || !smtp || !sieve || !dav) return null;
+  return { host, outcome, imap, smtp, sieve, dav };
+}
+
 /** 501 → not available yet; 422 → the server's message for the field. */
 function checkResult(reply: Reply, what: string): CheckResult {
   if (reply.status === 501) return { kind: "notAvailable", message: errorMessage(reply.body) };
@@ -578,10 +625,43 @@ class HttpSetupClient implements SetupClient {
     throw unexpected(reply, "Checking the Setup Code");
   }
 
-  /** POST /setup/mail-server/detect { host } → 501 `not_available_yet` or 422 (`host`). */
-  async detectMailServer(host: string): Promise<CheckResult> {
-    const reply = await this.http.request("POST", "/setup/mail-server/detect", "setup", { host });
-    return checkResult(reply, "Detecting the mail server");
+  /**
+   * POST /setup/mail-server/detect { host, privateNetwork } → 200 `DetectMailServerResponse`;
+   * 422 (`host`); 429 `rate_limited` (busy or too many); 401 / 403 (enter the code again);
+   * 409 `setup_completed`. `signal` aborts the request; the server then stops the detection.
+   */
+  async detectMailServer(
+    host: string,
+    privateNetwork: boolean,
+    signal?: AbortSignal,
+  ): Promise<DetectResult> {
+    const reply = await this.http.request(
+      "POST",
+      "/setup/mail-server/detect",
+      "setup",
+      { host, privateNetwork },
+      signal ? { signal } : undefined,
+    );
+    if (reply.status === 200) {
+      const detection = parseDetection(reply.body);
+      if (detection) return { kind: "done", detection };
+    }
+    if (reply.status === 400 || reply.status === 422) {
+      const field = errorFields(reply.body)[0];
+      return { kind: "invalid", message: field?.message ?? errorMessage(reply.body) };
+    }
+    if (reply.status === 429)
+      return {
+        kind: "throttled",
+        retryAfterSeconds: retryAfter(reply),
+        message: errorMessage(reply.body),
+      };
+    if (reply.status === 401 || reply.status === 403) {
+      this.http.forget("setup");
+      return { kind: "sessionExpired" };
+    }
+    if (reply.status === 409) return { kind: "alreadyComplete" };
+    throw unexpected(reply, "Detecting the mail server");
   }
 
   /** POST /setup/sso/test { type, issuer? } → 501 `not_available_yet` or 422 (`issuer`). */

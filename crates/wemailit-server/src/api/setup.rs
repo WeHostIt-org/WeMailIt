@@ -383,16 +383,142 @@ pub async fn get_session(setup: SetupSession) -> Json<SetupSessionResponse> {
 }
 
 // ---------------------------------------------------------------------------
-// Detection and connection tests (not available yet)
+// Detect Settings (Mailcow) and connection tests
 // ---------------------------------------------------------------------------
 
 /// A Mailcow host name to detect settings for.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DetectMailServerRequest {
-    /// Host name, without `https://`.
+    /// Host name or IP address, without `https://`, a port or a path.
     #[schema(example = "mail.example.com")]
     pub host: String,
+    /// The administrator states that the mail server is on a private network
+    /// (the same checkbox as when saving). Without it, a host that resolves to
+    /// a private address is not contacted (`private_network_needed`).
+    #[serde(default)]
+    pub private_network: bool,
+}
+
+/// The outcome of a detection as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectOutcome {
+    /// The host was looked up and each service was asked; see each one.
+    Checked,
+    /// The name could not be looked up (no such name, or no answer in time).
+    NameNotFound,
+    /// The host resolves to a private address and `privateNetwork` was not
+    /// set. Nothing was contacted.
+    PrivateNetworkNeeded,
+    /// The host resolves to an address that detection never contacts
+    /// (loopback, link-local, cloud metadata, shared or reserved ranges).
+    /// Nothing was contacted.
+    AddressNotAllowed,
+    /// The name resolves to more than 16 addresses. Nothing was contacted.
+    TooManyAddresses,
+    /// The server's connection rules refused the host. Nothing was contacted.
+    NotAllowedByPolicy,
+}
+
+impl From<wemailit_core::Detection> for DetectOutcome {
+    fn from(d: wemailit_core::Detection) -> Self {
+        use wemailit_core::Detection as D;
+        match d {
+            D::Checked(_) => Self::Checked,
+            D::NameNotFound => Self::NameNotFound,
+            D::PrivateNetworkNeeded => Self::PrivateNetworkNeeded,
+            D::AddressNotAllowed => Self::AddressNotAllowed,
+            D::TooManyAddresses => Self::TooManyAddresses,
+            D::NotAllowedByPolicy => Self::NotAllowedByPolicy,
+        }
+    }
+}
+
+/// What one service gave. Never anything the server said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectFinding {
+    /// It answered as this service over a verified encrypted connection.
+    Found,
+    /// Nothing answered there in time (or the connection broke before
+    /// anything was said).
+    NotReachable,
+    /// Something answered, but not this service (another protocol, no
+    /// `STARTTLS` offered, not a DAV address, a redirect).
+    NotOffered,
+    /// Something answered in plain text on a port that needs TLS.
+    NotEncrypted,
+    /// The certificate could not be verified (untrusted, expired, for another
+    /// name, or none).
+    CertificateProblem,
+    /// The secure connection broke off while it was set up, or no TLS version
+    /// or cipher was in common.
+    TlsFailed,
+    /// The WeMailIt server could not load its trust store, so it can check no
+    /// certificate (for example a container image without CA certificates).
+    TrustStoreUnavailable,
+    /// Not asked, because the host itself was refused or not found.
+    NotChecked,
+}
+
+impl From<wemailit_core::Finding> for DetectFinding {
+    fn from(f: wemailit_core::Finding) -> Self {
+        use wemailit_core::Finding as F;
+        match f {
+            F::Found => Self::Found,
+            F::NotReachable => Self::NotReachable,
+            F::NotOffered => Self::NotOffered,
+            F::NotEncrypted => Self::NotEncrypted,
+            F::CertificateProblem => Self::CertificateProblem,
+            F::TlsFailed => Self::TlsFailed,
+            F::TrustStoreUnavailable => Self::TrustStoreUnavailable,
+            F::NotChecked => Self::NotChecked,
+        }
+    }
+}
+
+/// How a service is reached. Never unencrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DetectSecurity {
+    /// TLS from the first byte.
+    Tls,
+    /// A plain connection upgraded with `STARTTLS` before anything else.
+    Starttls,
+    /// HTTPS.
+    Https,
+}
+
+/// One Mailcow service: where it is looked for and what was found.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedService {
+    /// The fixed Mailcow port.
+    pub port: u16,
+    /// The fixed security.
+    pub security: DetectSecurity,
+    /// What was found.
+    pub result: DetectFinding,
+}
+
+/// The answer of Detect Settings: a fixed outcome per service, nothing the
+/// server said (no banners, certificate details, errors, addresses or timings).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectMailServerResponse {
+    /// The host, normalised (lower case, no trailing dot).
+    pub host: String,
+    /// The outcome as a whole.
+    pub outcome: DetectOutcome,
+    /// IMAP, port 993, TLS.
+    pub imap: DetectedService,
+    /// SMTP submission, port 587, `STARTTLS`.
+    pub smtp: DetectedService,
+    /// ManageSieve (filters), port 4190, `STARTTLS`.
+    pub sieve: DetectedService,
+    /// `SOGo` contacts and calendars, `https://{host}/SOGo/dav/` (port 443).
+    pub dav: DetectedService,
 }
 
 fn not_available(what: &str) -> AppError {
@@ -403,8 +529,127 @@ fn not_available(what: &str) -> AppError {
     )
 }
 
-/// Detect Mailcow settings for a host. **Not available yet**: validates the host
-/// name, then answers `501 not_available_yet`. Makes no network connection.
+fn invalid_detect_host() -> AppError {
+    let mut e = Errors::default();
+    e.add(
+        "host",
+        "invalid",
+        "Enter a host name such as mail.example.com, without https:// or a path.",
+    );
+    AppError::validation(e.into_vec())
+}
+
+/// The key of a setup session in the detection limits.
+fn session_key(token_hash: &[u8; 32]) -> String {
+    use std::fmt::Write as _;
+    token_hash
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+/// Checks the three detection limits (setup session, client address,
+/// server-wide) and counts one detection against each only when all three
+/// allow it: a refusal by one uses up none of the others.
+fn hit_detection_limits(state: &AppState, session: &str, ip: std::net::IpAddr) -> ApiResult<()> {
+    let now = state.clock().now();
+    let t = state.throttle();
+    let p = t.policies;
+    t.check(
+        Scope::SetupDetectSession,
+        session,
+        p.setup_detect_session,
+        now,
+    )
+    .and_then(|()| t.check_ip(Scope::SetupDetectIp, ip, p.setup_detect_ip, now))
+    .and_then(|()| t.check(Scope::SetupDetectGlobal, "all", p.setup_detect_global, now))
+    .map_err(|r| AppError::rate_limited(r.0))?;
+    // Only one detection per setup session runs at a time (the claim), so
+    // these counts cannot race past a limit by more than the server-wide
+    // number of running detections.
+    t.count_n(
+        Scope::SetupDetectSession,
+        session,
+        p.setup_detect_session,
+        1,
+        now,
+    );
+    t.count_ip(Scope::SetupDetectIp, ip, p.setup_detect_ip, now);
+    t.count_n(
+        Scope::SetupDetectGlobal,
+        "all",
+        p.setup_detect_global,
+        1,
+        now,
+    );
+    Ok(())
+}
+
+/// Writes the audit row of one detection.
+async fn record_detection(
+    state: &AppState,
+    ip: std::net::IpAddr,
+    details: serde_json::Value,
+) -> ApiResult<()> {
+    let ip_text = ip.to_string();
+    let done = state.clock().now();
+    state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            store::audit(
+                &tx,
+                &NewAudit {
+                    actor_user_id: None,
+                    actor: "setup",
+                    action: "setup.mail_server_detected",
+                    client_ip: Some(&ip_text),
+                    details,
+                },
+                done,
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+fn detection_busy() -> AppError {
+    AppError::Api {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        body: ApiError {
+            code: ErrorCode::RateLimited,
+            message: "A detection is already running. Wait for it to finish.".to_owned(),
+            fields: None,
+            retry_after_seconds: Some(5),
+        },
+    }
+}
+
+/// Detect Mailcow settings for a host, without credentials.
+///
+/// Looks the host up once and refuses addresses the server never contacts
+/// (loopback, link-local, cloud metadata, shared and reserved ranges; private
+/// ranges unless `privateNetwork`; a name with more than 16 addresses). Then
+/// asks, at no more than two of the looked-up addresses (the first, and the
+/// first of the other address family), Mailcow's fixed services: IMAP `993`
+/// (TLS), SMTP submission `587` (`STARTTLS`), ManageSieve `4190`
+/// (`STARTTLS`) and exactly one anonymous `PROPFIND` to
+/// `https://{host}/SOGo/dav/`; no redirect is followed (a redirect is
+/// `not_offered`). Certificates are verified; nothing is sent unencrypted; no
+/// password or API key is sent.
+///
+/// One detection at a time per setup session, at most two server-wide; ten
+/// per setup session, ten per client address and a hundred server-wide per
+/// 15 minutes, a detection refused by one of these limits counting against
+/// none of them (`429 rate_limited`). Takes at most about 17 seconds (5 to
+/// look the name up, 10 for the services, asked together, up to 2 for their
+/// goodbyes). Each detection that starts is recorded in the audit log
+/// (`setup.mail_server_detected`), also when the client goes away before the
+/// answer: the detection then stops and is recorded as `cancelled`.
 #[utoipa::path(
     post,
     path = "/setup/mail-server/detect",
@@ -412,27 +657,105 @@ fn not_available(what: &str) -> AppError {
     security(("setupSession" = [], "csrf" = [])),
     request_body = DetectMailServerRequest,
     responses(
+        (status = 200, description = "What was found (also when nothing was, or the host was refused)", body = DetectMailServerResponse),
+        (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 401, description = "`setup_session_required`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
         (status = 409, description = "`setup_completed`", body = ApiError),
         (status = 422, description = "`validation_failed` (field `host`)", body = ApiError),
-        (status = 501, description = "`not_available_yet`", body = ApiError),
+        (status = 429, description = "`rate_limited`: a detection is already running for this setup session or on the server, or too many detections (`Retry-After` says when to try again)", body = ApiError),
     )
 )]
 pub async fn detect_mail_server(
-    _setup: SetupSession,
+    State(state): State<AppState>,
+    ClientIp(ip): ClientIp,
+    setup: SetupSession,
     ApiJson(body): ApiJson<DetectMailServerRequest>,
-) -> ApiResult<Response> {
-    if parse_host(&body.host).is_none() {
-        let mut e = Errors::default();
-        e.add(
-            "host",
-            "invalid",
-            "Enter a host name such as mail.example.com, without https:// or a path.",
-        );
-        return Err(AppError::validation(e.into_vec()));
-    }
-    Err(not_available("Detecting mail server settings"))
+) -> ApiResult<Json<DetectMailServerResponse>> {
+    let host = parse_host(&body.host).ok_or_else(invalid_detect_host)?;
+    // One at a time per setup session (and a small server-wide cap). Busy
+    // attempts do not use up the limits below.
+    let Some(claim) = state.claim_setup_detection(setup.token_hash) else {
+        return Err(detection_busy());
+    };
+    hit_detection_limits(&state, &session_key(&setup.token_hash), ip)?;
+
+    // The detection runs in a task of its own that always ends with its
+    // audit row and releases the claim. When the client goes away (this
+    // future is dropped, and with it `stop`), the task stops the detection,
+    // which closes its connections, and records it as cancelled.
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let task_state = state.clone();
+    let private_network = body.private_network;
+    let task_host = host.clone();
+    tokio::spawn(async move {
+        let _claim = claim;
+        let engine = task_state.engine().clone();
+        let run = engine.detect_mailcow(&task_host, private_network);
+        let result = tokio::select! {
+            r = run => Some(r),
+            _ = stopped => None,
+        };
+        let details = match &result {
+            Some(Ok(detection)) => {
+                let services = detection.services();
+                Some(serde_json::json!({
+                    "host": task_host,
+                    "privateNetwork": private_network,
+                    "outcome": detection.as_str(),
+                    "imap": services.imap.as_str(),
+                    "smtp": services.smtp.as_str(),
+                    "sieve": services.sieve.as_str(),
+                    "dav": services.dav.as_str(),
+                }))
+            }
+            // Nothing was contacted: busy, or not a host name.
+            Some(Err(_)) => None,
+            None => Some(serde_json::json!({
+                "host": task_host,
+                "privateNetwork": private_network,
+                "outcome": "cancelled",
+            })),
+        };
+        let recorded = match details {
+            Some(details) => record_detection(&task_state, ip, details).await,
+            None => Ok(()),
+        };
+        let _ = answer.send((result, recorded));
+    });
+    let (result, recorded) = answered.await.map_err(|_| {
+        AppError::Internal(anyhow::anyhow!(
+            "the detection task ended without an answer"
+        ))
+    })?;
+    drop(stop);
+    recorded?;
+    let detection = match result {
+        Some(Ok(d)) => d,
+        Some(Err(e)) if e.code == wemailit_core::ErrorCode::Busy => return Err(detection_busy()),
+        Some(Err(_)) => return Err(invalid_detect_host()),
+        None => {
+            return Err(AppError::Internal(anyhow::anyhow!(
+                "the detection was stopped"
+            )))
+        }
+    };
+
+    let services = detection.services();
+    let service = |port, security, finding: wemailit_core::Finding| DetectedService {
+        port,
+        security,
+        result: finding.into(),
+    };
+    Ok(Json(DetectMailServerResponse {
+        host,
+        outcome: detection.into(),
+        imap: service(993, DetectSecurity::Tls, services.imap),
+        smtp: service(587, DetectSecurity::Starttls, services.smtp),
+        sieve: service(4190, DetectSecurity::Starttls, services.sieve),
+        dav: service(443, DetectSecurity::Https, services.dav),
+    }))
 }
 
 /// An identity provider to test.

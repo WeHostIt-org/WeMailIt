@@ -261,6 +261,20 @@ default `false`). The statement applies to all configured mail endpoints
 (including Mailbox Login's custom IMAP server), and only to those (host, port) pairs;
 cloud metadata addresses (such as `169.254.169.254`) stay refused even then.
 
+**Detect Settings during setup.** The Mailcow step's **Detect Settings** is the one
+setup action that connects out: from the server, to the host typed, on TCP 993 (IMAP,
+TLS), 587 (SMTP, STARTTLS), 4190 (ManageSieve, STARTTLS) and 443 (one HTTPS `PROPFIND`
+to `/SOGo/dav/`, no redirect followed), after one DNS lookup, at no more than two of
+the name's addresses. It is stricter than saving: a private IP address also needs
+**This Mail Server Is On A Private Network** ticked, and loopback, link-local,
+metadata, shared and reserved addresses are never contacted. Your firewall needs no
+rule for it beyond what mail itself uses. It needs the setup session, ends when setup
+is complete, and is limited (one at a time per setup session and two on the server;
+ten per setup session, ten per client address and a hundred per server every 15
+minutes). Ticking **Private Network** is the caller's own statement: anyone holding
+the Setup Code can use Detect Settings to see whether those four ports answer on hosts
+of your private network, so keep the Setup Code to yourself and finish setup promptly.
+
 #### Data and Backups
 
 The data volume holds `server.db` (people, settings, encrypted secrets including

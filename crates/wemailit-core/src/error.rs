@@ -47,6 +47,17 @@ pub enum Error {
     #[error("TLS error: {0}")]
     Tls(String),
 
+    /// Setting up TLS failed, with the reason told apart. Only connectors made
+    /// for Detect Settings report this (`with_typed_tls_failures`); every
+    /// other connection reports [`Error::Tls`].
+    #[error("TLS error: {message}")]
+    TlsSetup {
+        /// Why it failed.
+        problem: TlsProblem,
+        /// What the TLS library said (for logs only).
+        message: String,
+    },
+
     /// The engine refused a connection because it would not be secure, e.g. a server
     /// that does not offer STARTTLS, or an unencrypted transport.
     #[error("insecure connection refused: {0}")]
@@ -384,9 +395,30 @@ impl Error {
     pub(crate) fn breaks_connection(&self) -> bool {
         matches!(
             self,
-            Self::Io { .. } | Self::Timeout(_) | Self::Tls(_) | Self::Connect { .. }
+            Self::Io { .. }
+                | Self::Timeout(_)
+                | Self::Tls(_)
+                | Self::TlsSetup { .. }
+                | Self::Connect { .. }
         )
     }
+}
+
+/// Why setting up TLS failed ([`Error::TlsSetup`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TlsProblem {
+    /// The server's certificate could not be verified: untrusted, expired, for
+    /// another name, or none sent.
+    Certificate,
+    /// The server answered, but not with TLS (plain text on a TLS port).
+    NotTls,
+    /// The connection broke off during the handshake, or the two sides agreed
+    /// on no TLS version or cipher.
+    Failed,
+    /// The trust store of this machine could not be loaded, so no certificate
+    /// can be checked.
+    TrustStore,
 }
 
 impl From<rusqlite::Error> for Error {
@@ -707,12 +739,14 @@ impl MailError {
                     format!("Could not connect to {service}.{hint}"),
                 )
             }
-            Error::Io { .. } | Error::Tls(_) | Error::PolicyDenied(_) | Error::Insecure(_) => {
-                Self::new(
-                    C::ConnectionFailed,
-                    format!("The connection to {service} failed."),
-                )
-            }
+            Error::Io { .. }
+            | Error::Tls(_)
+            | Error::TlsSetup { .. }
+            | Error::PolicyDenied(_)
+            | Error::Insecure(_) => Self::new(
+                C::ConnectionFailed,
+                format!("The connection to {service} failed."),
+            ),
             Error::Timeout(_) => Self::new(
                 C::Timeout,
                 format!("{} did not answer in time.", capital(service)),
@@ -835,14 +869,22 @@ impl MailError {
             Error::Connect { source, .. } => {
                 let hint = if detailed_connect {
                     let problem = match source.as_ref() {
-                        Error::Tls(_) => ConnectProblem::Certificate,
-                        Error::Insecure(_) => ConnectProblem::NotEncrypted,
+                        Error::Tls(_)
+                        | Error::TlsSetup {
+                            problem: TlsProblem::Certificate,
+                            ..
+                        } => ConnectProblem::Certificate,
+                        Error::TlsSetup {
+                            problem: TlsProblem::NotTls,
+                            ..
+                        }
+                        | Error::Insecure(_) => ConnectProblem::NotEncrypted,
                         Error::PolicyDenied(_) => ConnectProblem::NotAllowed,
                         Error::Timeout(_) => ConnectProblem::NoAnswer,
                         Error::Io { context, .. } if *context == RESOLVING => {
                             ConnectProblem::NameNotFound
                         }
-                        Error::Io { .. } => ConnectProblem::Unreachable,
+                        Error::TlsSetup { .. } | Error::Io { .. } => ConnectProblem::Unreachable,
                         _ => ConnectProblem::NotMailServer,
                     };
                     CONNECT_HINTS
@@ -857,10 +899,12 @@ impl MailError {
                     format!("Could not connect to the mail server.{hint}"),
                 )
             }
-            Error::Io { .. } | Error::Tls(_) | Error::PolicyDenied(_) => Self::new(
-                C::ConnectionFailed,
-                "The connection to the mail server failed.",
-            ),
+            Error::Io { .. } | Error::Tls(_) | Error::TlsSetup { .. } | Error::PolicyDenied(_) => {
+                Self::new(
+                    C::ConnectionFailed,
+                    "The connection to the mail server failed.",
+                )
+            }
             Error::Insecure(_) => Self::new(
                 C::InvalidInput,
                 "The mail server must be reached over TLS or STARTTLS.",

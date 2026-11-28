@@ -147,8 +147,46 @@ impl DavConnector {
         permit: Option<ConnectionPermit>,
         deadline: Instant,
     ) -> Result<DavSession> {
-        let endpoint = Endpoint::for_account(config, self.port)?;
         let auth = basic_auth(user, password)?;
+        self.open_with(config, Some(auth), permit, deadline).await
+    }
+
+    /// TLS failures are told apart ([`Error::TlsSetup`]): Detect Settings.
+    #[must_use]
+    pub(crate) fn with_typed_tls_failures(mut self) -> Self {
+        self.tls = Arc::new(self.tls.typed_copy());
+        self
+    }
+
+    /// Opens a session to `config`'s mail host that **sends no credentials**
+    /// (no `Authorization` header), for Detect Settings ([`crate::detect`]):
+    /// exactly [`ANONYMOUS_REQUESTS`] request, **no redirect followed** (a
+    /// redirect comes back with [`DavResponse::redirect_refused`]), at most
+    /// [`ANONYMOUS_BYTES`] bytes.
+    ///
+    /// # Errors
+    ///
+    /// As [`DavConnector::open`].
+    pub(crate) async fn open_anonymous(
+        &self,
+        config: &AccountConfig,
+        deadline: Instant,
+    ) -> Result<DavSession> {
+        let mut session = self.open_with(config, None, None, deadline).await?;
+        session.bytes_left = ANONYMOUS_BYTES;
+        session.requests_left = ANONYMOUS_REQUESTS;
+        session.follow_redirects = false;
+        Ok(session)
+    }
+
+    async fn open_with(
+        &self,
+        config: &AccountConfig,
+        auth: Option<HeaderValue>,
+        permit: Option<ConnectionPermit>,
+        deadline: Instant,
+    ) -> Result<DavSession> {
+        let endpoint = Endpoint::for_account(config, self.port)?;
         let mut session = DavSession {
             connector: self.clone(),
             endpoint,
@@ -159,6 +197,7 @@ impl DavConnector {
             deadline,
             bytes_left: super::MAX_OPERATION_BYTES,
             requests_left: super::MAX_OPERATION_REQUESTS,
+            follow_redirects: true,
             _permit: permit,
         };
         let limit = session.request_deadline();
@@ -166,6 +205,13 @@ impl DavConnector {
         Ok(session)
     }
 }
+
+/// Requests of a session without credentials
+/// ([`DavConnector::open_anonymous`]): one; it follows no redirect.
+pub(crate) const ANONYMOUS_REQUESTS: u32 = 1;
+
+/// Most bytes received in a session without credentials.
+pub(crate) const ANONYMOUS_BYTES: u64 = 128 * 1024;
 
 /// The `Authorization` value for Basic: `user:password` in base64, built in
 /// zeroized buffers and marked sensitive.
@@ -405,11 +451,15 @@ pub(crate) struct DavSession {
     endpoint: Endpoint,
     mail_host: String,
     mail_port: u16,
-    auth: HeaderValue,
+    /// HTTP Basic; `None` for a session that sends no credentials.
+    auth: Option<HeaderValue>,
     conn: Option<Conn>,
     deadline: Instant,
     bytes_left: u64,
     requests_left: u32,
+    /// Whether same-host redirects are followed (not by a session without
+    /// credentials).
+    follow_redirects: bool,
     _permit: Option<ConnectionPermit>,
 }
 
@@ -525,7 +575,9 @@ impl DavSession {
     /// over HTTPS; the same method and body go to the new address. A
     /// redirect anywhere else (another host, port or scheme, a user name in
     /// it), or one too many, is not followed: the answer comes back with
-    /// [`DavResponse::redirect_refused`], and nothing was sent there.
+    /// [`DavResponse::redirect_refused`], and nothing was sent there. A
+    /// session without credentials ([`DavConnector::open_anonymous`]) follows
+    /// no redirect at all.
     ///
     /// Only reads are ever redirected (`GET`, `HEAD`, `OPTIONS`, `PROPFIND`,
     /// `REPORT`): a redirect answering any other method (`PUT`, `DELETE`) is
@@ -551,7 +603,7 @@ impl DavSession {
                 .and_then(|l| url.join(&l).ok())
                 .filter(|n| self.endpoint.allows(n));
             match next {
-                Some(next) if hop < MAX_REDIRECTS => {
+                Some(next) if hop < MAX_REDIRECTS && self.follow_redirects => {
                     tracing::debug!(status = response.status, "DAV: redirect followed");
                     url = next;
                 }
@@ -733,8 +785,11 @@ impl DavSession {
         let mut builder = Request::builder()
             .method(method)
             .uri(if target.is_empty() { "/" } else { target })
-            .header(header::HOST, self.endpoint.authority())
-            .header(header::AUTHORIZATION, self.auth.clone())
+            .header(header::HOST, self.endpoint.authority());
+        if let Some(auth) = &self.auth {
+            builder = builder.header(header::AUTHORIZATION, auth.clone());
+        }
+        builder = builder
             .header(header::USER_AGENT, USER_AGENT)
             .header(header::ACCEPT, request.accept)
             .header(header::ACCEPT_ENCODING, "identity");
@@ -986,6 +1041,7 @@ async fn handshake(
     match tokio::time::timeout(limit, connecting).await {
         Err(_) => Err(Error::Timeout("negotiating TLS")),
         Ok(Ok(stream)) => Ok(stream),
+        Ok(Err(e)) if tls.typed => Err(crate::tls::typed_failure(&e)),
         Ok(Err(e)) => {
             let inner = e
                 .get_ref()

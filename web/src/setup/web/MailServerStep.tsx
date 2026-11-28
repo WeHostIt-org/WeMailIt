@@ -1,10 +1,22 @@
 import { useSetupClient } from "../../api/clientsContext.ts";
-import type { CheckResult } from "../../api/types.ts";
+import {
+  ApiError,
+  type DetectedService,
+  type DetectResult,
+  type MailDetection,
+} from "../../api/types.ts";
+import { formatWait } from "../../signin/signInText.ts";
 import { Icon } from "../../ui/Icon.tsx";
 import { describedBy } from "../aria.ts";
 import { Choice, FieldError, Result, SecretInput } from "../controls.tsx";
 import { PanelHead } from "../PanelHead.tsx";
-import { FIELD, normaliseHost, SECURITY_OPTIONS, type WebSetupState } from "./model.ts";
+import {
+  DETECT_SERVICES,
+  FIELD,
+  normaliseHost,
+  SECURITY_OPTIONS,
+  type WebSetupState,
+} from "./model.ts";
 import type { StepProps } from "./stepProps.ts";
 
 function DetectStatus({ state }: { state: WebSetupState["mail"] }) {
@@ -17,25 +29,213 @@ function DetectStatus({ state }: { state: WebSetupState["mail"] }) {
         <strong>Could Not Check.</strong> {detect.message}
       </Result>
     );
-  return <DetectOutcome host={detectedHost} result={detect.result} />;
+  return <DetectAnswer host={detectedHost} result={detect.result} />;
 }
 
-function DetectOutcome({ host, result }: { host: string; result: CheckResult }) {
+type ServiceKey = (typeof DETECT_SERVICES)[number]["key"];
+
+/** Where a service is looked for: the fixed Mailcow address (an IPv6 address in brackets). */
+function address(host: string, key: ServiceKey, service: DetectedService): string {
+  const h = host.includes(":") ? `[${host}]` : host;
+  return key === "dav" ? `https://${h}/SOGo/dav/` : `${h}:${String(service.port)}`;
+}
+
+const SECURITY_LABEL: Record<DetectedService["security"], string> = {
+  tls: "TLS",
+  starttls: "STARTTLS",
+  https: "HTTPS",
+};
+
+/** Why a service was not found, in plain words. */
+function missingReason(key: ServiceKey, service: DetectedService): string {
+  switch (service.result) {
+    case "not_reachable":
+      return key === "dav" ? "no answer over HTTPS" : `no answer on port ${String(service.port)}`;
+    case "not_offered":
+      return key === "dav"
+        ? "no contacts and calendars service at /SOGo/dav/"
+        : `port ${String(service.port)} answered, but not as this service with encryption`;
+    case "certificate_problem":
+      return "its certificate could not be verified";
+    case "not_encrypted":
+      return `port ${String(service.port)} answered without encryption`;
+    case "tls_failed":
+      return "the encrypted connection could not be set up";
+    case "trust_store_unavailable":
+      return "this WeMailIt server could not load the certificates it checks others against (see the server log)";
+    case "found":
+    case "not_checked":
+      return "not checked";
+  }
+}
+
+function DetectedTable({
+  detection,
+  caption,
+  found,
+}: {
+  detection: MailDetection;
+  caption: string;
+  found: readonly (typeof DETECT_SERVICES)[number][];
+}) {
+  return (
+    <div className="detected">
+      <div className="detected-head">
+        <Icon name="checkCircle" />
+        <strong>{caption}</strong>
+        <span className="detected-head__spacer" />
+        <span className="detected-head__src">Checked without signing in.</span>
+      </div>
+      <table className="endpoints">
+        <thead>
+          <tr>
+            <th scope="col">Service</th>
+            <th scope="col">Address</th>
+            <th scope="col">Security</th>
+          </tr>
+        </thead>
+        <tbody>
+          {found.map((s) => (
+            <tr key={s.key}>
+              <td className="svc">
+                <span className="ok-dot" aria-hidden="true" />
+                {s.name}
+              </td>
+              <td className="addr">{address(detection.host, s.key, detection[s.key])}</td>
+              <td className="sec">{SECURITY_LABEL[detection[s.key].security]}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DetectAnswer({ host, result }: { host: string; result: DetectResult }) {
   switch (result.kind) {
-    case "notAvailable":
-      return (
-        <Result tone="info">
-          <strong>Detection Is Not Available Yet.</strong> This server cannot look up mail settings
-          yet. The host name {host} is saved as you entered it; WeMailIt does not check it now.
-        </Result>
-      );
     case "invalid":
       return (
         <Result tone="bad">
           <strong>Check The Host Name.</strong> {result.message}
         </Result>
       );
+    case "throttled":
+      return (
+        <Result tone="info">
+          <strong>
+            {result.retryAfterSeconds < 60 ? "Try Again Shortly." : "Try Again Later."}
+          </strong>{" "}
+          {result.message} You can try again in {formatWait(result.retryAfterSeconds)}. Your
+          settings can still be saved.
+        </Result>
+      );
+    case "sessionExpired":
+      return (
+        <Result tone="bad">
+          <strong>The Setup Session Has Ended.</strong> Go back to Welcome and enter the Setup Code
+          again; your other choices are kept.
+        </Result>
+      );
+    case "alreadyComplete":
+      return (
+        <Result tone="info">
+          <strong>Setup Is Already Complete.</strong> Someone finished setting up this server.
+          Reload this page to sign in.
+        </Result>
+      );
+    case "done":
+      return <DetectionOutcome host={host} detection={result.detection} />;
   }
+}
+
+function DetectionOutcome({ host, detection }: { host: string; detection: MailDetection }) {
+  const shown = detection.host || host;
+  switch (detection.outcome) {
+    case "address_not_allowed":
+      return (
+        <Result tone="bad">
+          <strong>WeMailIt Does Not Connect To This Address.</strong> {shown} points to a local or
+          reserved address (such as this machine, a link-local or a cloud metadata address), so
+          nothing was contacted. Enter the mail server&apos;s own host name.
+        </Result>
+      );
+    case "private_network_needed":
+      return (
+        <Result tone="info">
+          <strong>{shown} Is On A Private Network.</strong> Nothing was contacted. If that is right,
+          tick This Mail Server Is On A Private Network below and detect again.
+        </Result>
+      );
+    case "too_many_addresses":
+      return (
+        <Result tone="bad">
+          <strong>Too Many Addresses.</strong> {shown} has more addresses than Detect Settings looks
+          at, so nothing was contacted. Enter the mail server&apos;s own host name, or enter the
+          settings by hand under Use A Different Mail Server.
+        </Result>
+      );
+    case "not_allowed_by_policy":
+      return (
+        <Result tone="bad">
+          <strong>Not Allowed By This Server&apos;s Connection Rules.</strong> WeMailIt&apos;s
+          connection settings do not allow connecting to {shown}, so nothing was contacted. The host
+          name is saved as you entered it.
+        </Result>
+      );
+    case "name_not_found":
+      return (
+        <Result tone="bad">
+          <strong>Host Not Found.</strong> No address was found for {shown}. Check the spelling. The
+          host name is saved as you entered it.
+        </Result>
+      );
+    case "checked":
+      break;
+  }
+  const found = DETECT_SERVICES.filter((s) => detection[s.key].result === "found");
+  const missing = DETECT_SERVICES.filter((s) => detection[s.key].result !== "found");
+  const reasons = missing
+    .map((s) => `${s.name}: ${missingReason(s.key, detection[s.key])}.`)
+    .join(" ");
+  if (found.length === 0)
+    return (
+      <Result tone="bad">
+        <strong>No Mailcow Services Found At {shown}.</strong> {reasons} The host name is saved as
+        you entered it; check it, and that this server can reach Mailcow.
+      </Result>
+    );
+  return (
+    <div className="stack">
+      <DetectedTable
+        detection={detection}
+        found={found}
+        caption={
+          missing.length === 0 ? `Mailcow Detected At ${shown}` : `Mailcow Found At ${shown}`
+        }
+      />
+      {missing.length > 0 ? (
+        <Result tone="info">
+          <strong>Not Found.</strong> {reasons} The host name is saved as you entered it; the
+          features that use these services stay off until they answer.
+        </Result>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The requests of running detections, by `detectRequest`. Kept outside the component so
+ * a detection can still be stopped after the step was left and opened again.
+ */
+const running = new Map<number, AbortController>();
+/** Detection numbers are unique in the page, so an old answer never matches a new one. */
+let lastDetectRequest = 0;
+
+/** Why Detect Settings could not ask the server, in plain words. */
+function requestFailure(error: unknown): string {
+  if (error instanceof ApiError && error.status > 0)
+    return `The WeMailIt server answered with an unexpected error (HTTP ${String(error.status)}). Try again; if it keeps happening, see the server log.`;
+  return "Cannot reach the WeMailIt server. Check the connection and try again.";
 }
 
 export function MailServerStep({ state, update, errors }: StepProps) {
@@ -43,6 +243,17 @@ export function MailServerStep({ state, update, errors }: StepProps) {
   const { mail } = state;
   const set = (patch: Partial<WebSetupState["mail"]>) => {
     update((s) => ({ ...s, mail: { ...s.mail, ...patch } }));
+  };
+
+  /**
+   * The host or the Private Network box changed: any detection running for the old
+   * values is stopped (the server stops it too), and its answer will not be shown.
+   */
+  const forgetDetection = (patch: Partial<WebSetupState["mail"]>) => {
+    running.get(mail.detectRequest)?.abort();
+    running.delete(mail.detectRequest);
+    lastDetectRequest += 1;
+    set({ ...patch, detect: { kind: "idle" }, detectRequest: lastDetectRequest });
   };
 
   const detect = async () => {
@@ -54,26 +265,39 @@ export function MailServerStep({ state, update, errors }: StepProps) {
       document.getElementById(FIELD.mailcowHost)?.focus();
       return;
     }
-    set({ detect: { kind: "busy" }, detectedHost: host });
+    running.get(mail.detectRequest)?.abort();
+    running.delete(mail.detectRequest);
+    lastDetectRequest += 1;
+    const id = lastDetectRequest;
+    const controller = new AbortController();
+    running.set(id, controller);
+    set({ detect: { kind: "busy" }, detectedHost: host, detectRequest: id });
+    // Only the answer of this very detection, still current, is shown.
+    const answer = (
+      next: (s: WebSetupState) => WebSetupState,
+    ): ((s: WebSetupState) => WebSetupState) => {
+      return (s) => (s.mail.detectRequest === id && s.mail.detect.kind === "busy" ? next(s) : s);
+    };
     try {
-      const result = await setup.detectMailServer(host);
-      update((s) =>
-        s.mail.detectedHost === host && s.mail.detect.kind === "busy"
-          ? { ...s, mail: { ...s.mail, detect: { kind: "done", result } } }
-          : s,
+      const result = await setup.detectMailServer(host, mail.privateNetwork, controller.signal);
+      update(
+        answer((s) => ({
+          ...s,
+          // As at Finish Setup: back to Welcome for the code, everything else kept.
+          ...(result.kind === "sessionExpired" ? { codeVerified: false } : {}),
+          mail: { ...s.mail, detect: { kind: "done", result } },
+        })),
       );
-    } catch {
-      update((s) =>
-        s.mail.detectedHost === host
-          ? {
-              ...s,
-              mail: {
-                ...s.mail,
-                detect: { kind: "error", message: "Cannot reach the WeMailIt server. Try again." },
-              },
-            }
-          : s,
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      update(
+        answer((s) => ({
+          ...s,
+          mail: { ...s.mail, detect: { kind: "error", message: requestFailure(error) } },
+        })),
       );
+    } finally {
+      running.delete(id);
     }
   };
 
@@ -134,7 +358,7 @@ export function MailServerStep({ state, update, errors }: StepProps) {
                     "mailcow-host-help",
                   )}
                   onChange={(e) => {
-                    set({ mailcowHost: e.target.value, detect: { kind: "idle" } });
+                    forgetDetection({ mailcowHost: e.target.value });
                   }}
                 />
                 <button
@@ -329,7 +553,8 @@ export function MailServerStep({ state, update, errors }: StepProps) {
             checked={mail.privateNetwork}
             aria-describedby="mail-private-network-help"
             onChange={(e) => {
-              set({ privateNetwork: e.target.checked });
+              // A detection ran (or runs) with the other answer: it no longer applies.
+              forgetDetection({ privateNetwork: e.target.checked });
             }}
           />
           <label htmlFor={FIELD.mailPrivateNetwork}>This Mail Server Is On A Private Network</label>

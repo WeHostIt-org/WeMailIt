@@ -108,6 +108,15 @@ pub struct Policies {
     pub unauthenticated_verifications: WindowLimit,
     /// `POST /setup/session`: all attempts per client address.
     pub setup_ip_attempts: WindowLimit,
+    /// `POST /setup/mail-server/detect` (Detect Settings): detections per
+    /// setup session. Each one connects to four services of the host typed.
+    pub setup_detect_session: WindowLimit,
+    /// `POST /setup/mail-server/detect`: detections per client address.
+    pub setup_detect_ip: WindowLimit,
+    /// `POST /setup/mail-server/detect`: detections server-wide. Ten times the
+    /// per-session and per-address limits, so one setup session or address
+    /// cannot use it up for everyone.
+    pub setup_detect_global: WindowLimit,
     /// `POST /mail/.../sync`: sync requests per signed-in user.
     pub mail_sync: WindowLimit,
     /// `POST /mail/accounts/{accountId}/send`: messages sent per signed-in user.
@@ -257,6 +266,18 @@ impl Default for Policies {
                 max: 10,
                 window: 15 * 60,
             },
+            setup_detect_session: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            setup_detect_ip: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
+            setup_detect_global: WindowLimit {
+                max: 100,
+                window: 15 * 60,
+            },
             mail_sync: WindowLimit {
                 max: 20,
                 window: 5 * 60,
@@ -351,6 +372,12 @@ pub enum Scope {
     UnauthenticatedVerifications,
     /// Setup code attempts per address.
     SetupIpAttempts,
+    /// Detect Settings runs per setup session.
+    SetupDetectSession,
+    /// Detect Settings runs per address.
+    SetupDetectIp,
+    /// Detect Settings runs server-wide (one key).
+    SetupDetectGlobal,
     /// Mail sync requests per signed-in user.
     MailSync,
     /// Messages sent per signed-in user.

@@ -10489,7 +10489,8 @@
         "tags": [
           "setup"
         ],
-        "summary": "Detect Mailcow settings for a host. **Not available yet**: validates the host\nname, then answers `501 not_available_yet`. Makes no network connection.",
+        "summary": "Detect Mailcow settings for a host, without credentials.",
+        "description": "Looks the host up once and refuses addresses the server never contacts\n(loopback, link-local, cloud metadata, shared and reserved ranges; private\nranges unless `privateNetwork`; a name with more than 16 addresses). Then\nasks, at no more than two of the looked-up addresses (the first, and the\nfirst of the other address family), Mailcow's fixed services: IMAP `993`\n(TLS), SMTP submission `587` (`STARTTLS`), ManageSieve `4190`\n(`STARTTLS`) and exactly one anonymous `PROPFIND` to\n`https://{host}/SOGo/dav/`; no redirect is followed (a redirect is\n`not_offered`). Certificates are verified; nothing is sent unencrypted; no\npassword or API key is sent.\n\nOne detection at a time per setup session, at most two server-wide; ten\nper setup session, ten per client address and a hundred server-wide per\n15 minutes, a detection refused by one of these limits counting against\nnone of them (`429 rate_limited`). Takes at most about 17 seconds (5 to\nlook the name up, 10 for the services, asked together, up to 2 for their\ngoodbyes). Each detection that starts is recorded in the audit log\n(`setup.mail_server_detected`), also when the client goes away before the\nanswer: the detection then stops and is recorded as `cancelled`.",
         "operationId": "detect_mail_server",
         "requestBody": {
           "content": {
@@ -10502,6 +10503,26 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "description": "What was found (also when nothing was, or the host was refused)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectMailServerResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
           "401": {
             "description": "`setup_session_required`",
             "content": {
@@ -10542,8 +10563,8 @@
               }
             }
           },
-          "501": {
-            "description": "`not_available_yet`",
+          "429": {
+            "description": "`rate_limited`: a detection is already running for this setup session or on the server, or too many detections (`Retry-After` says when to try again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13350,6 +13371,20 @@
         },
         "additionalProperties": false
       },
+      "DetectFinding": {
+        "type": "string",
+        "description": "What one service gave. Never anything the server said.",
+        "enum": [
+          "found",
+          "not_reachable",
+          "not_offered",
+          "not_encrypted",
+          "certificate_problem",
+          "tls_failed",
+          "trust_store_unavailable",
+          "not_checked"
+        ]
+      },
       "DetectMailServerRequest": {
         "type": "object",
         "description": "A Mailcow host name to detect settings for.",
@@ -13359,11 +13394,99 @@
         "properties": {
           "host": {
             "type": "string",
-            "description": "Host name, without `https://`.",
+            "description": "Host name or IP address, without `https://`, a port or a path.",
             "example": "mail.example.com"
+          },
+          "privateNetwork": {
+            "type": "boolean",
+            "description": "The administrator states that the mail server is on a private network\n(the same checkbox as when saving). Without it, a host that resolves to\na private address is not contacted (`private_network_needed`)."
           }
         },
         "additionalProperties": false
+      },
+      "DetectMailServerResponse": {
+        "type": "object",
+        "description": "The answer of Detect Settings: a fixed outcome per service, nothing the\nserver said (no banners, certificate details, errors, addresses or timings).",
+        "required": [
+          "host",
+          "outcome",
+          "imap",
+          "smtp",
+          "sieve",
+          "dav"
+        ],
+        "properties": {
+          "dav": {
+            "$ref": "#/components/schemas/DetectedService",
+            "description": "`SOGo` contacts and calendars, `https://{host}/SOGo/dav/` (port 443)."
+          },
+          "host": {
+            "type": "string",
+            "description": "The host, normalised (lower case, no trailing dot)."
+          },
+          "imap": {
+            "$ref": "#/components/schemas/DetectedService",
+            "description": "IMAP, port 993, TLS."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/DetectOutcome",
+            "description": "The outcome as a whole."
+          },
+          "sieve": {
+            "$ref": "#/components/schemas/DetectedService",
+            "description": "ManageSieve (filters), port 4190, `STARTTLS`."
+          },
+          "smtp": {
+            "$ref": "#/components/schemas/DetectedService",
+            "description": "SMTP submission, port 587, `STARTTLS`."
+          }
+        }
+      },
+      "DetectOutcome": {
+        "type": "string",
+        "description": "The outcome of a detection as a whole.",
+        "enum": [
+          "checked",
+          "name_not_found",
+          "private_network_needed",
+          "address_not_allowed",
+          "too_many_addresses",
+          "not_allowed_by_policy"
+        ]
+      },
+      "DetectSecurity": {
+        "type": "string",
+        "description": "How a service is reached. Never unencrypted.",
+        "enum": [
+          "tls",
+          "starttls",
+          "https"
+        ]
+      },
+      "DetectedService": {
+        "type": "object",
+        "description": "One Mailcow service: where it is looked for and what was found.",
+        "required": [
+          "port",
+          "security",
+          "result"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The fixed Mailcow port.",
+            "minimum": 0
+          },
+          "result": {
+            "$ref": "#/components/schemas/DetectFinding",
+            "description": "What was found."
+          },
+          "security": {
+            "$ref": "#/components/schemas/DetectSecurity",
+            "description": "The fixed security."
+          }
+        }
       },
       "DraftEntryView": {
         "type": "object",

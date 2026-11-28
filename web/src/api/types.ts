@@ -57,7 +57,67 @@ export type SetupSessionResult =
   /** Setup was finished by someone else in the meantime. */
   | { kind: "alreadyComplete" };
 
-/** Answer of a check (detect settings, test a provider) the server cannot do yet. */
+/** Wire: `DetectOutcome`. The outcome of Detect Settings as a whole. */
+export type DetectOutcome =
+  /** The host was looked up and each service was asked. */
+  | "checked"
+  /** The name could not be looked up. */
+  | "name_not_found"
+  /** The host resolves to a private address and `privateNetwork` was not set. */
+  | "private_network_needed"
+  /** The host resolves to an address that is never contacted (loopback, link-local, …). */
+  | "address_not_allowed"
+  /** The name resolves to more addresses than a detection looks at; nothing was contacted. */
+  | "too_many_addresses"
+  /** This server's own connection rules refused the address; nothing was contacted. */
+  | "not_allowed_by_policy";
+
+/** Wire: `DetectFinding`. What one service gave; never anything the server said. */
+export type DetectFinding =
+  | "found"
+  | "not_reachable"
+  | "not_offered"
+  | "certificate_problem"
+  /** The port answered, but not with encryption (plain text where TLS was expected). */
+  | "not_encrypted"
+  /** The encrypted connection could not be set up (broken off or refused mid-way). */
+  | "tls_failed"
+  /** This server could not load the certificates it checks others against. */
+  | "trust_store_unavailable"
+  | "not_checked";
+
+/** Wire: `DetectedService`. A Mailcow service at its fixed port and security. */
+export interface DetectedService {
+  port: number;
+  security: "tls" | "starttls" | "https";
+  result: DetectFinding;
+}
+
+/** Wire: `DetectMailServerResponse`. */
+export interface MailDetection {
+  /** The host, normalised. */
+  host: string;
+  outcome: DetectOutcome;
+  imap: DetectedService;
+  smtp: DetectedService;
+  sieve: DetectedService;
+  dav: DetectedService;
+}
+
+/** Answer of Detect Settings. */
+export type DetectResult =
+  /** The server ran the detection (it may have found nothing, or refused the host). */
+  | { kind: "done"; detection: MailDetection }
+  /** The server refused the host name; `message` says what is wrong. */
+  | { kind: "invalid"; message: string }
+  /** A detection is already running, or too many were run; wait before trying again. */
+  | { kind: "throttled"; retryAfterSeconds: number; message: string }
+  /** The setup session ended: enter the Setup Code again. */
+  | { kind: "sessionExpired" }
+  /** Someone else finished setup in the meantime. */
+  | { kind: "alreadyComplete" };
+
+/** Answer of a check (test a provider) the server cannot do yet. */
 export type CheckResult =
   /** The server cannot do this yet; `message` is its explanation. */
   | { kind: "notAvailable"; message: string }
@@ -179,7 +239,17 @@ export interface SetupClient {
   getStatus(): Promise<SetupStatus>;
   /** Exchanges the Setup Code for a setup session (a cookie plus a CSRF token in memory). */
   startSession(setupCode: string): Promise<SetupSessionResult>;
-  detectMailServer(host: string): Promise<CheckResult>;
+  /**
+   * Detect Settings for a Mailcow host, without credentials. `privateNetwork`: the
+   * administrator states the server is on a private network (private addresses allowed).
+   * `signal` aborts it (the server then stops the detection); the call rejects with an
+   * `ApiError` of status 0 and code `aborted`.
+   */
+  detectMailServer(
+    host: string,
+    privateNetwork: boolean,
+    signal?: AbortSignal,
+  ): Promise<DetectResult>;
   testSso(request: SsoTestRequest): Promise<CheckResult>;
   complete(request: SetupCompleteRequest): Promise<CompleteSetupResult>;
   /** The redirect URL to register at an identity provider for a provider slug. */
@@ -1544,6 +1614,11 @@ export type SaveOutcome = "saved" | "cancelled";
  */
 export interface ReadOptions {
   byItself?: boolean;
+  /**
+   * Aborts the request: the connection is closed and the call rejects with an `ApiError`
+   * of status 0 and code `aborted`. Used by Detect Settings when the host changes.
+   */
+  signal?: AbortSignal;
 }
 
 /**

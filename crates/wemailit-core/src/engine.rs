@@ -913,6 +913,11 @@ pub struct TestHooks {
     /// [`FILTERS_TIME`] (a test of what a time-out leaves behind).
     #[cfg(feature = "test-support")]
     filters_time: Option<Duration>,
+    /// Detect Settings ([`Engine::detect_mailcow`]) asks IMAP and SMTP on
+    /// these ports (and the filter and DAV services on the ports above) and
+    /// may use loopback addresses (a test's local listeners).
+    #[cfg(feature = "test-support")]
+    detect_ports: Option<(u16, u16)>,
 }
 
 impl fmt::Debug for TestHooks {
@@ -961,7 +966,19 @@ impl TestHooks {
             sieve_port: None,
             dav_port: None,
             filters_time: None,
+            detect_ports: None,
         })
+    }
+
+    /// Detect Settings looks for IMAP on `imap` and SMTP on `smtp` instead of
+    /// 993 and 587 (the filter and DAV services on the ports of
+    /// [`TestHooks::with_sieve_port`] and [`TestHooks::with_dav_port`], if
+    /// set), and may use loopback addresses: a test's local listeners. Every
+    /// other check still applies.
+    #[must_use]
+    pub fn with_detect_ports(mut self, imap: u16, smtp: u16) -> Self {
+        self.detect_ports = Some((imap, smtp));
+        self
     }
 
     /// Gives a filters or vacation reply read or save at most `limit`
@@ -1662,6 +1679,12 @@ struct Inner {
     /// The longest a filters read or save may take ([`FILTERS_TIME`];
     /// shorter in tests).
     filters_time: Duration,
+    /// How Detect Settings connects ([`Engine::detect_mailcow`]); test
+    /// listeners only with `test-support`.
+    detect: crate::detect::DetectSetup,
+    /// Detect Settings running now, at most
+    /// [`crate::detect::MAX_RUNNING_DETECTIONS`], whoever asks.
+    detect_slots: Arc<Semaphore>,
     limits: EngineLimits,
     /// Whether client errors may say why a connection failed (desktop policy).
     detailed_connect_errors: bool,
@@ -2150,6 +2173,24 @@ impl Engine {
         #[cfg(feature = "test-support")]
         let filters_time = options.test_hooks.filters_time;
         #[cfg(feature = "test-support")]
+        let detect_setup = options.test_hooks.detect_ports.map(|(imap, smtp)| {
+            crate::detect::DetectSetup::for_tests(
+                options.test_hooks.tls.clone(),
+                crate::detect::Ports {
+                    imap,
+                    smtp,
+                    sieve: options
+                        .test_hooks
+                        .sieve_port
+                        .unwrap_or(crate::detect::Ports::MAILCOW.sieve),
+                    dav: options
+                        .test_hooks
+                        .dav_port
+                        .unwrap_or(crate::detect::Ports::MAILCOW.dav),
+                },
+            )
+        });
+        #[cfg(feature = "test-support")]
         let (connector, smtp, sieve) = match options.test_hooks.tls {
             Some(tls) => (
                 connector.with_tls(crate::tls::TlsSource::Fixed(tls.clone())),
@@ -2187,6 +2228,9 @@ impl Engine {
             inner.dav = dav;
             if let Some(limit) = filters_time {
                 inner.filters_time = limit;
+            }
+            if let Some(setup) = detect_setup {
+                inner.detect = setup;
             }
         }
         Ok(engine)
@@ -2265,6 +2309,8 @@ impl Engine {
                 filter_applies: Mutex::new(HashSet::new()),
                 apply_slots: Arc::new(Semaphore::new(crate::filter_apply::SCANS_ENGINE_WIDE)),
                 filters_time: FILTERS_TIME,
+                detect: crate::detect::DetectSetup::default(),
+                detect_slots: Arc::new(Semaphore::new(crate::detect::MAX_RUNNING_DETECTIONS)),
                 limits,
                 detailed_connect_errors,
                 gates: Mutex::new(HashMap::new()),
@@ -2480,15 +2526,7 @@ impl Engine {
             self.inner.connector.check_transport(imap)?;
             let owner = OwnerId::new(VERIFY_OWNER)?;
             let permit = self.inner.verify_connections.acquire(&owner).await?;
-            let mut session = self
-                .inner
-                .connector
-                .connect(imap)
-                .await
-                .map_err(Error::connect("IMAP"))?;
-            session.hold(permit);
-            session.logout().await;
-            Ok(())
+            crate::detect::probe_imap(&self.inner.connector, imap, Some(permit)).await
         };
         let result = tokio::time::timeout(limit, probe)
             .await
@@ -2502,6 +2540,41 @@ impl Engine {
             );
             error
         })
+    }
+
+    /// Detect Settings for a Mailcow server at `host` (a host name or IP
+    /// address the administrator typed): looks the name up **once**, vets
+    /// every address, then asks IMAP (993, TLS), SMTP submission (587,
+    /// STARTTLS), ManageSieve (4190, STARTTLS) and the `SOGo` DAV address
+    /// (`https://host/SOGo/dav/`) on exactly those addresses, at the same time,
+    /// within fixed time limits. **No credentials are sent anywhere.** See
+    /// [`crate::detect`] for the address rules and what each answer means.
+    ///
+    /// The answer is a fixed outcome per service; nothing the servers said, no
+    /// address and no error text is in it.
+    ///
+    /// At most [`crate::detect::MAX_RUNNING_DETECTIONS`] run at once in this
+    /// engine, whoever calls; the caller still bounds how often (the server's
+    /// setup route counts per setup session, client address and server-wide).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] when `host` is not a host name or IP
+    /// address; [`ErrorCode::Busy`] while the maximum already runs.
+    pub async fn detect_mailcow(
+        &self,
+        host: &str,
+        private_network: bool,
+    ) -> Result<crate::detect::Detection, MailError> {
+        let Ok(_slot) = self.inner.detect_slots.clone().try_acquire_owned() else {
+            return Err(MailError::from_internal(
+                &Error::Busy("Detect Settings is already running; try again shortly".into()),
+                false,
+            ));
+        };
+        crate::detect::detect(&self.inner.detect, host, private_network)
+            .await
+            .map_err(|err| MailError::from_internal(&err, false))
     }
 
     /// Checks a sending password by signing in to the SMTP submission server

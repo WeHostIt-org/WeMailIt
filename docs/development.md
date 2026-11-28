@@ -81,7 +81,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `lib.rs` | `AppState` (opens the data directory and database, re-encrypts secrets after a key change, issues the setup code, notices untrusted proxies) and `app()` (router, classification check, request timeout, security headers, tracing) |
 | `serve.rs` | Accepting connections: header read timeout, write timeout (`WriteTimeout`), connection cap, graceful shutdown (`axum::serve` sets no header timeout, so it is not used) |
 | `api/mod.rs` | Route table: every route is registered with an access class (`Public`, `SetupSession`, `PendingSignIn`, `SignedIn`, `Administrator`, `Mail`), wrapped in the matching guard and marked as classified; `require_classified` refuses anything else under `/api/v1`; the same-origin check; the OpenAPI document |
-| `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), the not-yet-available detect/test endpoints, `complete` |
+| `api/setup.rs` | `/setup/*`: status, setup code → setup session (pause after a replacement), Detect Settings for Mailcow (see [Detect Settings](#detect-settings-mailcow)), the not-yet-available SSO test endpoint, `complete` |
 | `api/auth.rs` | `/auth/*`: methods, login (dispatches `method: mailbox_login`), recovery, session, logout, password change; the sign-in throttle order; session cookies and the session guard |
 | `api/mailbox_login.rs` | Mailbox Login: order of checks, uniform failure, precedence with Local Accounts, auto-adding the mailbox, the password-change rule (module docs) |
 | `api/oidc.rs` | Single sign-on routes outside `/api/v1`: `GET /auth/oidc/{slug}/start` and `/callback` (both `Public`, in their own classified table `api::sso_routes`, throttled per address), the flow cookie, the order of checks, the linking rule, uniform refusals to `/?sso=failed` (module docs) |
@@ -2115,7 +2115,7 @@ server's error body and codes, a per-command `allow-` permission in `build.rs`,
 | Command | Arguments | Result | Does |
 |---|---|---|---|
 | `account_list` | `{}` | `AccountView[]` | The accounts with their servers, last sync and status. |
-| `account_detect` | `{email}` | `{found, imap, smtp}` | Connects to `mail.<domain>` port 993 with TLS, without signing in. |
+| `account_detect` | `{email}` | `{found, imap, smtp}` | Runs the engine's Detect Settings on `mail.<domain>` (one lookup, addresses vetted and pinned, private addresses allowed, loopback/link-local/metadata never), without signing in; `found` is whether IMAP on 993 with TLS answered. |
 | `account_add` | `{displayName, email, password, smtpPassword?, imap?, smtp?}` | `AccountView` | Signs in to the incoming server, then to the outgoing server (nothing is sent); only then adds the account and saves the password(s). |
 | `account_add_cancel` | `{}` | `null` | Stops the sign-in checks of a running `account_add`. |
 | `account_change_password` | `{accountId, password, smtpPassword?}` | `AccountView` | Signs in to both servers with the new password(s); only then saves them. |
@@ -2489,7 +2489,7 @@ the Sent copy.
 
 | Preset | Addresses | Ports |
 |---|---|---|
-| `ConnectPolicy::server()` (default) | Public unicast only. Refused: loopback, private (RFC 1918, ULA `fc00::/7`, site-local), link-local, shared/CGNAT `100.64.0.0/10`, multicast, broadcast, unspecified, documentation/benchmark/reserved ranges, IPv6 outside `2000::/3`, cloud metadata (`169.254.169.254`, `169.254.170.2`, `169.254.169.253`, `100.100.100.200`, `192.0.0.192`, `fd00:ec2::254`), and IPv6 forms embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`; local-use NAT64 `64:ff9b:1::/48` is private). | 993, 143, 465, 587 (`STANDARD_MAIL_PORTS`) |
+| `ConnectPolicy::server()` (default) | Public unicast only. Refused: loopback, private (RFC 1918, ULA `fc00::/7`, site-local), link-local, shared/CGNAT `100.64.0.0/10`, multicast, broadcast, unspecified, documentation/benchmark/reserved ranges, IPv6 outside `2000::/3`, cloud metadata (`169.254.169.254`, `169.254.170.2`, `169.254.169.253`, `100.100.100.200`, `192.0.0.192`, `fd00:ec2::254`), and IPv6 forms embedding a refused IPv4 address (IPv4-mapped, IPv4-compatible, NAT64 `64:ff9b::/96`, 6to4 `2002::/16`; local-use NAT64 `64:ff9b:1::/48` takes the strictest class its embedded IPv4 address may have under any RFC 6052 prefix length, by the same full table, and is private only when every reading is private or public). | 993, 143, 465, 587 (`STANDARD_MAIL_PORTS`) |
 | `ConnectPolicy::desktop()` | Everything except unspecified, multicast and broadcast. | any but 0 |
 
 An administrator overrides the `server` rules with `allow_host(entry)` and
@@ -2504,6 +2504,115 @@ host and no other. An IP-address host allows exactly that address. A host name i
 still vetted like any other unless `private_network` is set, in which case it may
 resolve to non-public addresses other than cloud metadata (the administrator's
 explicit `privateNetwork` statement). There is no other switch.
+
+### Detect Settings (Mailcow)
+
+`Engine::detect_mailcow(host, private_network)` (`crates/wemailit-core/src/detect.rs`)
+is the one detection the server runs for `POST /setup/mail-server/detect`. It never
+signs in: no password, no Mailcow API key, no `AUTH`/`AUTHENTICATE`, no
+`Authorization` header. The desktop app's `account_detect` runs the same detection
+(`engine.detect_mailcow(mail.<domain>, true)` within the check time-out) and shows
+whether IMAP was found; its view (`{found, imap, smtp}`) is unchanged. Follow-up:
+showing the SMTP, Sieve and DAV findings there needs new desktop screens.
+
+1. **Host.** Normalised like the server's `parse_host` (`detect::normalise`: trimmed,
+   brackets around IPv6 removed, lower case, trailing dot dropped, IP literals
+   canonical; a name resolvers would read as a number, such as `127.1`, `0x7f` or
+   `2130706433`, is refused: `looks_numeric`, the same rule as the server). The
+   caller gives no ports, paths or schemes: the ports are Mailcow's fixed 993 (TLS),
+   587 (STARTTLS), 4190 (STARTTLS) and 443 (`/SOGo/dav/`).
+2. **One lookup** (5 s). No answer, or an empty one: `name_not_found`. More than 16
+   addresses (`MAX_ADDRESSES`): `too_many_addresses`, nothing contacted.
+3. **Every address** is classed; one refused address refuses the host, whatever the
+   others are. Never contacted: loopback, link-local, cloud metadata, shared,
+   documentation, reserved, multicast, unspecified and the embedded forms
+   (`address_not_allowed`), including the local-use NAT64 prefix `64:ff9b:1::/48`,
+   whose embedded IPv4 address is classed by the full table in `net.rs` (the
+   strictest class over the RFC 6052 layouts), the same rule every mail connection
+   uses. Private ranges, **including private IP literals** (stricter than saving,
+   where a private literal is allowed as typed), only with `private_network`
+   (`private_network_needed` otherwise). A never-allowed address wins over a private
+   one.
+4. **The policy** is `ConnectPolicy::server()` plus `allow_endpoint` for the host on
+   the IMAP and SMTP ports, and `check_connect` must accept every address; when it
+   does not, the outcome is `not_allowed_by_policy` (nothing contacted).
+5. **Pinned, at most two addresses.** The dialer's resolver is `Resolver::Pinned`
+   with the first looked-up address and the first of the other address family
+   (`MAX_CONTACTED`, 2); any other name fails, nothing is looked up again, and the
+   dialer still vets each address and checks the connected peer (DNS rebinding).
+6. **Probes**, all four at once, together bounded by 10 s (and the 15 s overall
+   deadline): IMAP greeting then `LOGOUT`; SMTP `EHLO`, `STARTTLS`, `EHLO`, `QUIT`;
+   ManageSieve greeting, `STARTTLS`, `LOGOUT` (on the mail host only, as for
+   filters); exactly one anonymous `PROPFIND` (depth 0, `resourcetype`) to
+   `https://host/SOGo/dav/` through the DAV client on its anonymous budget
+   (1 request, 128 KiB; the answer is read up to 64 KiB). The anonymous DAV session
+   follows **no redirect at all**: `207` or `401` is found; anything else, or any
+   redirect (also to the same host), is `not_offered`. The finding is decided before
+   `LOGOUT`/`QUIT`, which have their own 2 s bound and never change it.
+
+Every certificate is verified. The connectors used here report TLS failures typed
+(`Error::TlsSetup { problem: TlsProblem, .. }`, `with_typed_tls_failures`):
+`certificate_problem` only when certificate verification failed; `not_encrypted`
+when the port answered with something that is not TLS (plain text); `tls_failed` when
+the handshake broke off or failed otherwise; `trust_store_unavailable` when the
+platform certificates could not be loaded. A closed port, broken connection or
+time-out is `not_reachable`, a server without `STARTTLS` or something that is not the
+service `not_offered`. The engine logs only the outcome and the four findings (no
+host, address, banner, certificate or error text); a detection dropped before it ends
+logs `Detect Settings cancelled before it ended` (outcome `cancelled`). The answer
+carries the outcome and findings, plus the fixed port and security per service.
+`Engine::detect_mailcow` has its own bound: `MAX_RUNNING_DETECTIONS` (2) at once in
+the engine, more get `Busy`.
+
+**Server route.** `SetupSession` access (setup session cookie and CSRF, `409
+setup_completed` afterwards). In order: `parse_host` (422 `host`); one run per setup
+session and two server-wide (`AppState::claim_setup_detection`, 429 with
+`retryAfterSeconds: 5`, not counted below); the limits `setup_detect_session` (10 per
+15 minutes per setup session), `setup_detect_ip` (10) and `setup_detect_global` (100),
+429 `rate_limited`, all three checked before any is counted (a refusal by one uses up
+none of the others); the detection, in a task of its own that holds the claim; the
+audit entry `setup.mail_server_detected` (`actor: setup`, the client address, the
+host, `privateNetwork`, the outcome and the four findings). When the client goes away
+(the browser aborts the request, the page closes), the handler is dropped, the task
+stops the detection, still writes the audit row with outcome `cancelled`, then
+releases the claim. There is no Administration mail-server page yet, so there is no
+administrator route.
+
+**Web client.** `detectMailServer(host, privateNetwork, signal)` passes the signal to
+`fetch` (`ReadOptions.signal`; an abort rejects with `ApiError` status 0, code
+`aborted`). The Mail Server step aborts a running detection when the host or the
+Private Network box changes, and numbers each detection (`mail.detectRequest`) so an
+answer for an old one is never shown. It keeps the host field as typed and shows the
+server's normalised host in the answer. A failed request says either that the WeMailIt
+server cannot be reached or that it answered with an unexpected status. A session that
+ended clears the accepted Setup Code and sends the administrator back to Welcome, as at
+Finish Setup. The fake (`fake.ts`) reads hosts like `parse_host` (canonical IPv6,
+`looks_numeric`) and keeps the three limits.
+
+**Tests.** `detect/tests.rs` runs the engine's fakes (IMAP, SMTP, ManageSieve, DAV)
+on `127.0.0.1` with a test certificate for a fixed name and a fixed resolver: found
+with no credentials sent and one lookup, a second detection vetting the new answer
+(rebinding to metadata refused), DAV redirects (other host and same host) not
+followed, each service on its own, nothing listening (a bound socket that does not
+listen, so the port cannot be taken meanwhile), untrusted certificates, plain text on a
+TLS port, a handshake broken off, a trust store that cannot be loaded, SMTP and Sieve
+without `STARTTLS`, a slow goodbye not changing the finding, servers that never answer
+and a slow or unknown name (both on paused time), refused DNS answers (NAT64 included,
+too many addresses), the policy refusing, only two addresses contacted, refused IP
+literals and numeric names, and a dropped detection closing every connection.
+`crates/wemailit-server/tests/setup_detect.rs` covers the route: every refusal with
+production rules (no connection), validation and unknown fields, setup session, CSRF
+and `409` after setup, the audit entry, the three rate limits (a refusal using up none
+of the others) and the defaults, the busy answer, a client going away mid-probe (audit
+row `cancelled`, claim released), the newer outcomes and findings, and
+found/partial/nothing/certificate cases through `TestHooks::with_detect_ports` (the
+only way detection may use loopback; test builds only).
+
+**Needs a real Mailcow.** That a real Mailcow answers each probe as expected (SOGo's
+`PROPFIND` answer at `/SOGo/dav/` without credentials, Postfix's `STARTTLS` on 587,
+Dovecot's ManageSieve on 4190), behaviour behind a reverse proxy or with
+`SKIP_SOGO=y` (DAV `not_offered`), a real public certificate chain, IPv6-only hosts,
+and timings over a slow network. See [Tests Against a Real Server](#tests-against-a-real-server).
 
 ### Client Errors
 
