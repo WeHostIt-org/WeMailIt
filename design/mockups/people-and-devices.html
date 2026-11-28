@@ -1,0 +1,1706 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · People And Devices Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as vacation-reply.html, drafts.html and
+   single-sign-on-people.html (web/src/styles/tokens.css, WeManageIt
+   "Graphite"). Tokens added for these screens are grouped under
+   "People And Devices (new)"; "Mockup-only" ones belong to the review
+   strip, the notes and the drawn phones and browser, not to the product.
+   ===================================================================== */
+:root {
+  /* Surfaces: light (Graphite light) */
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-surface-selected-strong: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  /* Text */
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  /* Accent */
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  /* Status */
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  /* Module rail = Graphite sidebar, charcoal in every theme */
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  /* Account identity stripes */
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  /* Tags */
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  /* Avatars (tag pairs; 6 is the neutral raised tone) */
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  /* Typography */
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  /* Spacing scale */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 16px;
+  --space-8: 20px;
+  --space-9: 24px;
+  --space-10: 32px;
+
+  /* Density-sensitive spacing (Comfortable) */
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+
+  /* Radii, borders (Graphite: tag 6, control 7, inset 8, panel 12; flat) */
+  --radius-xs: 6px;
+  --radius-sm: 7px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  /* Sizes (shared) */
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 360px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --z-menu: 10;
+  --z-dialog: 30;
+  --z-toast: 6;
+  --toast-w: 460px;
+
+  /* Desktop accounts (as desktop-accounts.html) */
+  --app-min-w: 800px;
+  --app-min-h: 560px;
+  --settings-nav-w: 184px;
+  --dialog-w: 440px;
+  --dialog-wide-w: 580px;
+  --spin-duration: 900ms;
+
+  /* Administration (as single-sign-on-people.html) */
+  --admin-nav-w: 200px;
+  --kv-label-w: 150px;
+
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --avatar-touch: 40px;
+  --gutter-touch: 16px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+
+  /* People And Devices (new) */
+  --pd-content-wide: 1060px;             /* People and Devices tables */
+  --pd-panel-w: 420px;                   /* a person's detail panel */
+  --pd-control-sm-h: 26px;               /* small row buttons */
+  --pd-pair-size: 28px;                  /* pairing code */
+  --pd-pair-spacing: 0.18em;
+  --pd-lock-w: 520px;                    /* desktop lock screen card */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-new-mark: var(--color-brand);   /* dashed outline on controls this mockup adds */
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+  --mock-browser-w: 640px;
+
+  --transition-fast: 120ms ease;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-surface-selected-strong: #183e4a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, pre, figure { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin-duration) linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: calc(-1 * var(--border-width)); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; }
+
+/* ---------- Buttons ---------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled, .btn-danger:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled { border-color: var(--color-border); }
+.btn-secondary.danger { color: var(--color-danger); border-color: var(--color-danger); }
+.btn-danger { background: var(--color-danger); color: var(--color-surface); font-weight: var(--font-weight-bold); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn.sm { height: var(--pd-control-sm-h); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { min-height: calc(var(--control-h) - var(--space-3)); padding: var(--space-1) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.tags { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
+
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.avatar.lg { width: var(--avatar-lg); height: var(--avatar-lg); font-size: var(--font-size-lg); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+
+/* ---------- Form fields ---------- */
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; max-width: var(--field-max); }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.input { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input::placeholder { color: var(--color-text-faint); }
+.input:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.input:disabled, .input[readonly] { background: var(--color-surface-sunken); color: var(--color-text-muted); border-color: var(--color-border); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); box-shadow: 0 0 0 var(--border-width) var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.error .icon { margin-top: var(--space-1); }
+.check { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-4); align-items: start; }
+.check input { margin: var(--space-1) var(--space-0) var(--space-0); width: var(--icon-sm); height: var(--icon-sm); accent-color: var(--color-accent); }
+.check label { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); line-height: var(--line-height-body); }
+.check .help, .check .error, .check .why { grid-column: 2; margin-top: var(--space-1); }
+.check input:disabled + label { color: var(--color-text-faint); }
+.check .why { font-size: var(--font-size-sm); color: var(--color-warning-text); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+
+/* Callouts */
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p, .callout p + ul, .callout ul + p { margin-top: var(--space-3); }
+.callout ul { list-style: disc; padding-left: var(--space-8); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); color: var(--color-warning-text); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.warn b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon, .callout.bad strong { color: var(--color-danger); }
+.callout.ok { background: var(--color-success-soft); border-color: var(--color-success-soft); }
+.callout.ok > .icon { color: var(--color-success); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as vacation-reply.html)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); }
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions .settled { display: block; margin-top: var(--space-2); }
+.decisions .settled::before { content: "Settled By The Owner: "; font-weight: var(--font-weight-semibold); color: var(--color-success); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.mock-note { font-size: var(--font-size-sm); color: var(--color-text-muted); font-style: italic; line-height: var(--line-height-body); margin-top: var(--space-5); }
+.mock-note:empty { display: none; }
+
+/* =====================================================================
+   APP SHELL (web client and desktop app share it, as filters.html)
+   ===================================================================== */
+.shell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--app-min-h); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr); grid-template-areas: "rail top" "rail page"; overflow: hidden; }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn:focus-visible { outline-color: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: var(--space-0); }
+.topbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-6) var(--space-0); }
+.topbar .title { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.topbar .spacer { flex: 1; }
+.account-btn { border-radius: var(--radius-pill); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+
+.page { grid-area: page; overflow-y: auto; min-height: 0; padding: var(--space-9) var(--space-10) var(--space-10); position: relative; container: page / inline-size; }
+.page-inner { max-width: var(--content-max); min-width: 0; }
+.page-inner.wide { max-width: var(--pd-content-wide); }
+.crumbs { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-bottom: var(--space-2); }
+.page-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-6); }
+.page-head > div { flex: 1; min-width: 0; }
+.page-title { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lede { margin-top: var(--space-3); font-size: var(--font-size-md); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.page-sections { margin-top: var(--space-8); display: grid; gap: var(--space-7); }
+
+.side-layout { display: grid; grid-template-columns: var(--admin-nav-w) minmax(0, 1fr); gap: var(--space-10); align-items: start; }
+.side-nav { position: sticky; top: var(--space-0); }
+.side-nav .sub-head { padding: var(--space-0) var(--space-4); }
+.side-nav ul { display: grid; gap: var(--space-1); }
+.side-nav ul + .sub-head { margin-top: var(--space-8); }
+.nav-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.nav-item:hover { background: var(--color-surface-hover); }
+.nav-item .nav-l { flex: 1; }
+.nav-item[aria-current="page"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+@container page (max-width: 760px) {
+  .side-layout { grid-template-columns: minmax(0, 1fr); gap: var(--space-7); }
+  .side-nav { position: static; }
+  .side-nav .sub-head { display: none; }
+  .side-nav ul { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .side-nav .nav-item { width: auto; border: var(--border-width) solid var(--color-border); }
+}
+
+/* Cards */
+.set-card { container: card / inline-size; background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.set-head { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-6); row-gap: var(--space-5); align-items: center; padding: var(--space-7); }
+.set-icon { width: var(--avatar-md); height: var(--avatar-md); display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.set-icon.on { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.set-icon.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.set-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.set-desc { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); line-height: var(--line-height-body); }
+.head-act { display: flex; flex-wrap: wrap; gap: var(--space-4); justify-content: flex-end; }
+.set-body { padding: var(--space-0) var(--space-7) var(--space-7) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); display: grid; gap: var(--space-6); }
+.set-body.flush { padding-left: var(--space-7); }
+.set-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.set-foot .spacer { flex: 1; }
+.kv-row { display: grid; grid-template-columns: var(--kv-label-w) minmax(0, 1fr); column-gap: var(--space-6); row-gap: var(--space-1); align-items: center; padding: var(--space-5) var(--space-7) var(--space-5) calc(var(--space-7) + var(--avatar-md) + var(--space-6)); border-top: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.kv-row dt { color: var(--color-text-muted); }
+.kv-row dd { min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-4); overflow-wrap: anywhere; }
+.kv-row dd .help { flex-basis: 100%; }
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); padding: var(--space-10) var(--space-8); }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.empty-icon.bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.empty-icon.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.empty h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.empty p { max-width: var(--field-max); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.empty .acts-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4); margin-top: var(--space-4); }
+.busy-line { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.saved { display: inline-flex; align-items: center; gap: var(--space-2); font-weight: var(--font-weight-medium); }
+.saved .icon { color: var(--color-success); }
+.uses { list-style: disc; padding-left: var(--space-8); display: grid; gap: var(--space-2); font-size: var(--font-size-sm); line-height: var(--line-height-body); color: var(--color-text-muted); }
+.uses b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+
+/* People and Devices tables (as single-sign-on-people.html) */
+.toolbar-row { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-6); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.toolbar-row .spacer { flex: 1; }
+.search-box { display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); flex: 0 1 var(--search-w); min-width: 0; }
+.search-box input { flex: 1; min-width: 0; border: var(--space-0); background: none; font-size: var(--font-size-sm); color: var(--color-text); outline: none; }
+.search-box:focus-within { border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.count-line { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.tbl-wrap { overflow-x: auto; }
+table.people { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); }
+.people th, .people td { text-align: left; padding: var(--space-5) var(--space-6); border-top: var(--border-width) solid var(--color-divider); vertical-align: middle; }
+.people th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); background: var(--color-surface-sunken); white-space: nowrap; }
+.people th:first-child, .people td:first-child { padding-left: var(--space-7); }
+.people td:last-child, .people th:last-child { padding-right: var(--space-7); }
+.people tbody tr[data-go] { cursor: pointer; }
+.people tbody tr[data-go]:hover { background: var(--color-surface-hover); }
+.people tr[aria-selected="true"] { background: var(--color-surface-selected); }
+.people .person { display: flex; gap: var(--space-4); align-items: center; min-width: 0; }
+.people .person b { display: block; font-weight: var(--font-weight-semibold); }
+.people .person .pm { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); overflow-wrap: anywhere; }
+.people .sub { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-1); }
+.people .num { font-variant-numeric: tabular-nums; }
+.people .act { text-align: right; white-space: nowrap; }
+.people .act .btn + .btn { margin-left: var(--space-3); }
+.people .act-why { display: block; white-space: normal; color: var(--color-text-muted); font-size: var(--font-size-xs); margin-top: var(--space-2); }
+.no-rows { padding: var(--space-8) var(--space-7); text-align: center; color: var(--color-text-muted); font-size: var(--font-size-sm); border-top: var(--border-width) solid var(--color-divider); }
+@container card (max-width: 620px) {
+  .set-head { grid-template-columns: var(--avatar-md) minmax(0, 1fr); }
+  .set-head > .head-act { grid-column: 2; justify-content: flex-start; }
+  .set-body { padding-left: var(--space-7); }
+  .kv-row { grid-template-columns: minmax(0, 1fr); padding-left: var(--space-7); }
+  .people thead { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); }
+  table.people, .people tbody, .people td { display: block; }
+  .people tr { display: grid; gap: var(--space-4); padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+  .people td, .people td:first-child, .people td:last-child { padding: var(--space-0); border: var(--space-0); }
+  .people .act { text-align: left; }
+  .people td[data-label]::before { content: attr(data-label); display: block; font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); margin-bottom: var(--space-1); }
+}
+
+/* A person's detail panel (new) */
+.panel { position: absolute; top: var(--topbar-h); right: var(--space-0); bottom: var(--space-0); z-index: var(--z-menu); width: var(--pd-panel-w); max-width: 100%; display: flex; flex-direction: column; background: var(--color-surface); border-left: var(--border-width) solid var(--color-border-strong); overflow-y: auto; }
+.panel-head { display: grid; grid-template-columns: var(--avatar-lg) minmax(0, 1fr) auto; gap: var(--space-6); align-items: center; padding: var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.panel-head h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.panel-head .pm { font-size: var(--font-size-sm); color: var(--color-text-muted); margin-top: var(--space-1); overflow-wrap: anywhere; }
+.panel-head .tags { margin-top: var(--space-3); }
+.panel-sec { padding: var(--space-6) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); display: grid; gap: var(--space-4); }
+.panel-sec > h3 { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-muted); }
+.panel-sec .help { font-size: var(--font-size-xs); }
+.kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-3) var(--space-6); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.kv dt { color: var(--color-text-muted); }
+.kv dd { min-width: 0; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
+.item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-5); padding: var(--space-4) var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.item > .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.item b { font-weight: var(--font-weight-semibold); }
+.item .sub { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.item .row-acts { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-3); }
+.audit { display: grid; gap: var(--space-3); font-size: var(--font-size-xs); line-height: var(--line-height-body); }
+.audit li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-5); }
+.audit .when { color: var(--color-text-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.panel-foot { margin-top: auto; display: flex; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-6) var(--space-7); border-top: var(--border-width) solid var(--color-divider); background: var(--color-surface); position: sticky; bottom: var(--space-0); }
+.panel-foot .why { flex-basis: 100%; font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+/* Dialog and toast (as single-sign-on-people.html) */
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; place-items: center; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.dlg-list { margin-top: var(--space-5); display: grid; gap: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
+.dlg-list .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.dlg-list .icon.ok { color: var(--color-success); }
+.dlg-body { margin-top: var(--space-7); display: grid; gap: var(--space-6); }
+.dlg-who { margin-top: var(--space-5); display: flex; align-items: center; gap: var(--space-4); padding: var(--space-5) var(--space-6); background: var(--color-surface-sunken); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); font-size: var(--font-size-sm); }
+.dlg-who b { font-weight: var(--font-weight-semibold); }
+.dlg-who .pm { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); overflow-wrap: anywhere; }
+.not-done { padding-top: var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
+.acts { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.toast { position: absolute; z-index: var(--z-toast); left: var(--space-0); right: var(--space-0); bottom: var(--space-8); margin: var(--space-0) auto; width: var(--toast-w); max-width: calc(100% - 2 * var(--space-7)); display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); align-items: start; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast > .icon { margin-top: var(--space-1); color: var(--color-success); }
+
+/* Desktop: pairing code, lock screen, browser page (new) */
+.pair { display: grid; justify-items: start; gap: var(--space-4); }
+.pair-code { font-family: var(--font-mono); font-size: var(--pd-pair-size); font-weight: var(--font-weight-semibold); letter-spacing: var(--pd-pair-spacing); padding: var(--space-5) var(--space-8); background: var(--color-surface-sunken); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); }
+.lock-screen { height: 100%; min-height: var(--app-min-h); display: grid; place-items: center; padding: var(--space-9); background: var(--color-bg-app); }
+.lock-card { width: var(--pd-lock-w); max-width: 100%; display: grid; justify-items: center; gap: var(--space-5); padding: var(--space-10) var(--space-9); text-align: center; background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.lock-card h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.lock-card p { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.lock-card .kv { text-align: left; margin-top: var(--space-3); }
+.lock-card .acts-row { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-4); margin-top: var(--space-4); }
+.win-cap { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.browser-stage { padding: var(--space-9); display: grid; justify-items: center; gap: var(--space-5); }
+.browser { width: var(--mock-browser-w); max-width: 100%; border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); overflow: hidden; background: var(--color-bg-app); }
+.browser-bar { display: flex; align-items: center; gap: var(--space-5); padding: var(--space-4) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.browser-url { flex: 1; min-width: 0; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-pill); font-family: var(--font-mono); overflow: hidden; white-space: nowrap; }
+.browser-page { padding: var(--space-10) var(--space-9); display: grid; place-items: center; }
+.signin-card { width: 100%; max-width: var(--field-max); display: grid; gap: var(--space-6); padding: var(--space-9); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.signin-card h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.signin-card .field { max-width: none; }
+
+/* =====================================================================
+   PHONE (pieces as vacation-reply.html view 5)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); background: var(--color-bg-chrome); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-touch.danger { background: var(--color-danger); color: var(--color-surface); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: var(--space-0); padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.ph-body { display: grid; gap: var(--space-7); padding: var(--gutter-touch); }
+.ph-body .input { height: var(--touch-min); font-size: var(--font-size-touch-input); }
+.ph-body .help, .ph-body .callout, .ph-body .kv, .ph-body .item { font-size: var(--font-size-touch-xs); }
+.ph-body .check label { font-size: var(--font-size-touch-sm); }
+.ph-body .check input { width: var(--icon-lg); height: var(--icon-lg); margin-top: var(--space-0); }
+.ph-search { padding: var(--space-5) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); }
+.ph-search .search-box { height: var(--touch-min); }
+.ph-search .search-box input { font-size: var(--font-size-touch-input); }
+.pcard { width: 100%; display: grid; grid-template-columns: var(--avatar-touch) minmax(0, 1fr); column-gap: var(--space-6); row-gap: var(--space-3); padding: var(--space-6) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); background: var(--color-surface); text-align: left; }
+.pcard .avatar { width: var(--avatar-touch); height: var(--avatar-touch); }
+.pcard .nm { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.pcard .sub { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); overflow-wrap: anywhere; }
+.pcard .tags { grid-column: 2; }
+.ph-sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); max-height: 92%; overflow-y: auto; background: var(--color-surface-raised); border-top-left-radius: var(--radius-lg); border-top-right-radius: var(--radius-lg); border-top: var(--border-width) solid var(--color-border-strong); }
+.ph-scrim { position: absolute; inset: var(--space-0); background: var(--color-scrim); }
+.ph-foot { flex: none; display: grid; gap: var(--space-4); padding: var(--space-5) var(--gutter-touch); background: var(--color-surface); border-top: var(--border-width) solid var(--color-divider); }
+
+/* =====================================================================
+   REFERENCE PAGE (last view)
+   ===================================================================== */
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref-block > p { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); margin-bottom: var(--space-4); }
+.ref { counter-reset: d; }
+.ref .decisions { counter-reset: none; }
+.ref .decisions li { font-size: var(--font-size-sm); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.9-2.9 3-4.4 5.5-4.4s4.6 1.5 5.5 4.4"/><circle cx="16.5" cy="8.5" r="2.6"/><path d="M15.5 13.6c2.4-.3 4.3 1.1 5 3.9"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.2 0 1.8-.8 1.8-1.7 0-1.3-1.1-1.6-1.1-2.7 0-.9.7-1.6 1.6-1.6h2.1a4.1 4.1 0 0 0 4.1-4.1c0-3.8-3.8-6.9-8.5-6.9z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8.5-8.5M16.5 6.5l2.5 2.5M14 9l2 2"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M7.5 7.5h.1M7.5 16.5h.1M11 7.5h5.5M11 16.5h5.5"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="1.5"/><path d="M3 18.5h18"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></symbol>
+    <symbol id="i-ban" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13M18 14v4.5a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1H10"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-cloud-off" viewBox="0 0 24 24"><path d="M7.5 18.5h9.5a3.5 3.5 0 0 0 1.4-6.7A5.5 5.5 0 0 0 8.6 9"/><path d="M5.8 10.3A4 4 0 0 0 7.5 18.5M4 4l16 16"/></symbol>
+    <symbol id="i-log" viewBox="0 0 24 24"><rect x="5" y="3.5" width="14" height="17" rx="2"/><path d="M8.5 8h7M8.5 12h7M8.5 16h4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="mailbox" aria-pressed="true">1 Link Mailbox</button>
+    <button type="button" data-view="sso" aria-pressed="false">2 Link Single Sign-On</button>
+    <button type="button" data-view="mailcow" aria-pressed="false">3 Mailcow Status</button>
+    <button type="button" data-view="people" aria-pressed="false">4 People</button>
+    <button type="button" data-view="block" aria-pressed="false">5 Block Person</button>
+    <button type="button" data-view="devices" aria-pressed="false">6 Devices</button>
+    <button type="button" data-view="desktop" aria-pressed="false">7 Desktop App</button>
+    <button type="button" data-view="phone" aria-pressed="false">8 Phone</button>
+    <button type="button" data-view="decisions" aria-pressed="false">9 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent anywhere; all names are fictional. "Today" is Saturday 28 November 2026.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme">
+    <svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>
+  </button>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- ===================== 1. Link Mailbox (A) ===================== -->
+  <section class="view fill" data-view="mailbox" aria-label="Link A Mailcow Mailbox" hidden>
+    <div class="view-main" data-host="mailbox"></div>
+    <aside class="notes" aria-labelledby="n-mb-h">
+      <h2 class="notes-h" id="n-mb-h">About This View</h2>
+      <p class="notes-p">Area A. Settings → Mail Accounts in the web client, for a person who signs in with a WeMailIt password. Today such a person can open every mail account they have, but has no way to add one: a mailbox only arrives through Mailbox Login. This page adds the missing way in.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-mb">Mail Accounts</span>
+        <div class="segmented" role="group" aria-labelledby="c-mb" data-ctl="mailbox">
+          <button type="button" data-v="none">No Mailbox Linked</button>
+          <button type="button" data-v="form">Link Form</button>
+          <button type="button" data-v="checking">Checking</button>
+          <button type="button" data-v="linked">Linked</button>
+          <button type="button" data-v="replace">Replace Password</button>
+          <button type="button" data-v="wrong">Wrong Password</button>
+          <button type="button" data-v="unreach">Mail Server Unreachable</button>
+          <button type="button" data-v="domain">Address Not Allowed</button>
+          <button type="button" data-v="admin">Administrator, Same Address</button>
+          <button type="button" data-v="unlink">Unlink</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>One main mailbox, matched by address.</b> The address is prefilled with the WeMailIt address; the mailbox with that address is the account's main mailbox. More mailboxes later, with the same form (Add Another Mailbox, greyed in this round).</li>
+          <li><b>The mail server is fixed.</b> It is the administrator's Mail Server, shown read-only. A person can never point WeMailIt at another server, so the password is only ever sent there.</li>
+          <li><b>The password is checked first.</b> WeMailIt signs in over IMAP (as Mailbox Login does) and stores the password encrypted only when the server accepts it. It is never shown again: "Password Saved" with Replace Password.</li>
+          <li><b>Errors say what to fix</b> and that nothing was saved. Unlike the sign-in page, the person is already signed in, so a precise message reveals nothing new.</li>
+          <li><b>Administrators may link here.</b> Mailbox Login stays refused for administrators; linking from a WeMailIt password session is safe because the mail password never signs anyone in.</li>
+          <li><b>Unlink</b> removes the link and the stored password. Mail on the mail server is untouched; WeMailIt's own copy is hidden, kept, and shown again on a new link.</li>
+          <li>Linking, replacing and unlinking are in the audit log (<code>mail.mailbox_linked</code>, <code>mail.password_replaced</code>, <code>mail.mailbox_unlinked</code>), never the password.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 9: <b>1</b> what "synced" means, <b>2</b> one main mailbox, <b>3</b> administrators linking, <b>4</b> Unlink and WeMailIt's copy.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 2. Link Single Sign-On (E) ===================== -->
+  <section class="view fill" data-view="sso" aria-label="Link A Single Sign-On Account" hidden>
+    <div class="view-main" data-host="sso"></div>
+    <aside class="notes" aria-labelledby="n-ss-h">
+      <h2 class="notes-h" id="n-ss-h">About This View</h2>
+      <p class="notes-p">Area E. Settings → Sign-In Methods, shown only when the administrator has set up a single sign-on provider (here "Authentik"). It lists every way into the account; after linking, both ways reach the same account, the same linked mailbox (view 1) and the same devices (view 6).</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-ss">Single Sign-On</span>
+        <div class="segmented" role="group" aria-labelledby="c-ss" data-ctl="sso">
+          <button type="button" data-v="notlinked">Not Linked</button>
+          <button type="button" data-v="confirm">Confirm It Is You</button>
+          <button type="button" data-v="linking">Linking</button>
+          <button type="button" data-v="linked">Linked</button>
+          <button type="button" data-v="mismatch">Address Differs</button>
+          <button type="button" data-v="taken">Already Linked Elsewhere</button>
+          <button type="button" data-v="adminoff">Administrator, Not Allowed</button>
+          <button type="button" data-v="unlink">Unlink</button>
+          <button type="button" data-v="lastway">Unlink Refused</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">What Works Today, What Is New</h3>
+        <ul class="notes-list">
+          <li><b>Today</b> single sign-on finds people only by the provider's subject, never by address. A provider account whose address belongs to an existing person is refused (<code>account_exists</code>). The only link to an existing account is an administrator's <b>Allow Re-Link</b>, for people created by single sign-on whose link was removed.</li>
+          <li><b>Today</b> an administrator's identity is refused unless <b>Allow Administrators</b> is on; single sign-on sessions cannot open mail (<code>403</code>).</li>
+          <li><b>New</b>: the person links their own provider account here, only while signed in with their WeMailIt password, after "Confirm It Is You" (password, and the code when two-step is on). Nothing is ever linked silently at sign-in.</li>
+          <li><b>New</b>: the provider's verified <code>email</code> must equal the WeMailIt address (the re-link rule). Refusals are shown here; the provider account already linked to someone else gets a neutral message that does not say so.</li>
+          <li><b>New</b>: Unlink, refused when it would leave no way to sign in.</li>
+          <li>Audit: <code>sso.self_linked</code>, <code>sso.self_link_refused</code> (with the reason class), <code>sso.self_unlinked</code>.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 9: <b>20</b> who may link, <b>21</b> addresses must match, <b>22</b> mail in a single sign-on session, <b>23</b> administrators.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 3. Mailcow Status (B, short) ===================== -->
+  <section class="view fill" data-view="mailcow" aria-label="Mailcow Connection Status" hidden>
+    <div class="view-main" data-host="mailcow"></div>
+    <aside class="notes" aria-labelledby="n-mc-h">
+      <h2 class="notes-h" id="n-mc-h">About This View</h2>
+      <p class="notes-p">Area B, shortened. The full Mailcow area (the API key, the switch "Let WeMailIt Change Things In Mailcow", mailboxes, aliases) is drawn in <code>mailcow-control.html</code>, Administration → Mailcow. Here only the short status card that the People page carries at its top, so an administrator sees at a glance what Block In Mailcow and the mailbox list can do.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-mc">Mailcow</span>
+        <div class="segmented" role="group" aria-labelledby="c-mc" data-ctl="mailcow">
+          <button type="button" data-v="notsetup">Not Set Up</button>
+          <button type="button" data-v="readonly">Read-Only</button>
+          <button type="button" data-v="changes">Changes Allowed</button>
+          <button type="button" data-v="unreach">Not Answering</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Not Set Up</b>: everything in WeMailIt works; the Mailcow column on People says Unknown where only Mailcow knows, and Block In Mailcow is greyed.</li>
+          <li><b>Read-Only</b>: an API key is saved but changes are off (or the key is Mailcow's read-only key). The mailbox list and the Mailcow column work; Block In Mailcow is greyed with the reason.</li>
+          <li><b>Changes Allowed</b>: the read-write key is saved and the switch is on. Block In Mailcow is offered, ticked.</li>
+          <li><b>The API key is never shown</b>; the card does not even say "Saved". Set Up and Open Mailcow go to Administration → Mailcow.</li>
+          <li><b>Today</b> the key can already be saved in First Time Setup (Mail Server, optional) and through the settings API (<code>apiKeySet</code>), but nothing uses it yet.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 9: <b>5</b> Mailcow optional, <b>8</b> what Block In Mailcow does.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 4. People (C) ===================== -->
+  <section class="view fill" data-view="people" aria-label="Administration People" hidden>
+    <div class="view-main" data-host="people"></div>
+    <aside class="notes" aria-labelledby="n-pp-h">
+      <h2 class="notes-h" id="n-pp-h">About This View</h2>
+      <p class="notes-p">Area C. Administration → People, the new main administration page. Search and the filter buttons work; a row opens the person's panel.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-pp">People</span>
+        <div class="segmented" role="group" aria-labelledby="c-pp" data-ctl="people">
+          <button type="button" data-v="list">List</button>
+          <button type="button" data-v="panel">Person Panel</button>
+          <button type="button" data-v="panelsso">Panel, Two Sign-In Methods</button>
+          <button type="button" data-v="sync">Sync With Mailcow</button>
+          <button type="button" data-v="add">Add Person From Mailbox</button>
+          <button type="button" data-v="nomc">Mailcow Not Set Up</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Signs In With</b> lists every method a person has: WeMailIt Password, Mail Account, Single Sign-On (after view 2's link, a person shows two).</li>
+          <li><b>Mailcow Mailbox</b>: Linked (a mailbox with their address is linked in WeMailIt and exists in Mailcow), Not Linked, No Such Mailbox, Sign-In Blocked In Mailcow, or Unknown where only Mailcow could say and Mailcow is not set up.</li>
+          <li><b>"Synced" means matched by address and kept in step on status</b>: WeMailIt reads the mailbox list every 15 minutes and on Sync Now. It never copies a password either way and never deletes mail. Creating or changing mailboxes belongs to Administration → Mailcow, with changes allowed.</li>
+          <li><b>Add Person</b> on a Mailcow mailbox creates only the WeMailIt account (role User, no password). The person links by signing in with Mail Account the first time.</li>
+          <li><b>Open In Mailcow Control</b> on a person's mailbox goes to that mailbox in Administration → Mailcow.</li>
+          <li><b>Devices</b> counts linked desktop apps; web sessions are listed in the panel.</li>
+          <li>Phone: rows become cards (view 8).</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 9: <b>1</b> "synced", <b>5</b> Mailcow optional, <b>6</b> Add Person.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 5. Block Person (C) ===================== -->
+  <section class="view fill" data-view="block" aria-label="Block Person" hidden>
+    <div class="view-main" data-host="block"></div>
+    <aside class="notes" aria-labelledby="n-bk-h">
+      <h2 class="notes-h" id="n-bk-h">About This View</h2>
+      <p class="notes-p">The "revoke" the owner asked for: one dialog with separate effects, each a tick box with its default. The tick boxes work; with none ticked, Block Person is greyed.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-bk">Block Person</span>
+        <div class="segmented" role="group" aria-labelledby="c-bk" data-ctl="block">
+          <button type="button" data-v="dialog">Dialog</button>
+          <button type="button" data-v="readonly">Mailcow Read-Only</button>
+          <button type="button" data-v="nomc">Mailcow Not Set Up</button>
+          <button type="button" data-v="confirm">Confirm It Is You</button>
+          <button type="button" data-v="done">Blocked</button>
+          <button type="button" data-v="partial">Partly Done</button>
+          <button type="button" data-v="unblock">Unblock</button>
+          <button type="button" data-v="self">Own Account</button>
+          <button type="button" data-v="signin">What They See</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Block WeMailIt Sign-In</b> is today's "disabled person" (it exists in the database, with no page): sessions end, the stored mail password is deleted by the existing trigger. New: single sign-on sessions end too, linked desktop apps lock, and the page.</li>
+          <li><b>Block Sign-In In Mailcow</b> needs Mailcow with changes allowed. It sets the mailbox to "sign-in not allowed, mail still arrives".</li>
+          <li><b>What is not done</b> is said in the dialog: no mail deleted anywhere; a desktop app's mail stays on that computer, locked.</li>
+          <li><b>Partly done</b> is shown, never hidden: the panel says which part failed, with Try Again.</li>
+          <li><b>Unblock</b> restores WeMailIt sign-in; Allow Sign-In In Mailcow Again is a separate button, so one can be undone without the other.</li>
+          <li><b>Not yourself, not the last administrator</b>: Block Person is greyed with the reason.</li>
+          <li><b>Confirm It Is You</b> (password and code) when two-step verification is on for the administrator; otherwise the dialog's own Block Person is the confirmation.</li>
+          <li>Every action is in the audit log; an example is under the table in "Blocked".</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 9: <b>7</b> default ticks, <b>8</b> Mailcow block, <b>9</b> Confirm It Is You, <b>10</b> what a blocked person sees, <b>11</b> lock not wipe.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 6. Devices (D, server side) ===================== -->
+  <section class="view fill" data-view="devices" aria-label="Linked Devices On The Server" hidden>
+    <div class="view-main" data-host="devices"></div>
+    <aside class="notes" aria-labelledby="n-dv-h">
+      <h2 class="notes-h" id="n-dv-h">About This View</h2>
+      <p class="notes-p">Area D, server side. Administration → Devices lists every linked desktop app; the same rows are in a person's panel (view 4). A person sees their own devices in Settings → Linked Devices, without Unlink or Lock.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-dv">Devices</span>
+        <div class="segmented" role="group" aria-labelledby="c-dv" data-ctl="devices">
+          <button type="button" data-v="list">List</button>
+          <button type="button" data-v="lock">Lock Device</button>
+          <button type="button" data-v="unlink">Unlink Device</button>
+          <button type="button" data-v="after">After Both</button>
+          <button type="button" data-v="pair">Browser: Link This App</button>
+          <button type="button" data-v="own">Person: Linked Devices</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Lock Device</b>: that app locks at its next check-in (within 5 minutes when online). Mail on that computer is locked, not deleted. Unlock Device undoes it.</li>
+          <li><b>Unlink Device</b>: that app returns to standalone use at its next check-in, keeping its mail and mail accounts. It is the only way to unlink: the app itself has no Unlink.</li>
+          <li><b>Block Person</b> locks all that person's devices at once (view 5).</li>
+          <li><b>The honest limit</b> is on the page: someone with full control of the computer can remove the app and its data and install it again as standalone, so only Block In Mailcow stops access to the mailbox.</li>
+          <li><b>What the server administers</b> in this first version: sign-in status, lock, unlink, and the device facts shown. Settings policies later.</li>
+          <li><b>Mail Accounts</b> on a device is a count only; the administrator does not see which.</li>
+          <li>Audit: <code>device.linked</code>, <code>device.locked</code>, <code>device.unlocked</code>, <code>device.unlinked</code>, <code>device.checked_in_after_lock</code>.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 9: <b>11</b> lock not wipe, <b>12</b> blocked account, <b>14</b> what is administered, <b>15</b> mail accounts on a linked app, <b>16</b> the honest limit.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 7. Desktop App (D, app side) ===================== -->
+  <section class="view fill" data-view="desktop" aria-label="Desktop App And A WeMailIt Server" hidden>
+    <div class="view-main" data-host="desktop"></div>
+    <aside class="notes" aria-labelledby="n-dk-h">
+      <h2 class="notes-h" id="n-dk-h">About This View</h2>
+      <p class="notes-p">Area D, desktop side: Settings → WeMailIt Server in the desktop app (First Time Setup step 3 shows the same form). The app is always a normal mail client with its own engine; it never acts as a server for anyone. It is either Standalone or Linked to a WeMailIt server, which administers it.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Mockup States</h3>
+        <span class="ctl-l" id="c-dk">Desktop App</span>
+        <div class="segmented" role="group" aria-labelledby="c-dk" data-ctl="desktop">
+          <button type="button" data-v="standalone">Standalone</button>
+          <button type="button" data-v="form">Server Address</button>
+          <button type="button" data-v="warn">Cannot Be Undone</button>
+          <button type="button" data-v="waiting">Sign In In Browser</button>
+          <button type="button" data-v="linked">Linked</button>
+          <button type="button" data-v="offline">Server Unreachable</button>
+          <button type="button" data-v="toolong">Offline Too Long</button>
+          <button type="button" data-v="locked">Locked By Administrator</button>
+          <button type="button" data-v="unlinked">Unlinked By Administrator</button>
+        </div>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>Linking cannot be undone from this computer.</b> The warning step says so and asks for a tick before Link And Sign In.</li>
+          <li><b>Sign-in happens in the system browser</b>, on the WeMailIt server's own pages (password, two-step, single sign-on as usual). The app never sees the WeMailIt password. The browser and the app show the same short code; the person compares them before Link This App.</li>
+          <li><b>Linked</b> shows the server, who it is signed in as, the last check-in and one line: "Only your administrator can unlink this app." There is no Unlink, Disconnect or "use without server" anywhere.</li>
+          <li><b>Mail still goes directly</b> between the app and the mail server; the WeMailIt server only answers the check-in (allowed, locked, unlinked).</li>
+          <li><b>Offline</b>: the app keeps working for 7 days without reaching the server, then locks until it does.</li>
+          <li><b>Locked</b>: the whole app locks, all its accounts. Mail on this computer is locked, not deleted.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">See view 9: <b>11</b>–<b>18</b>.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 8. Phone ===================== -->
+  <section class="view" data-view="phone" aria-label="Phone Layout" hidden>
+    <div class="view-main" data-host="phone"></div>
+    <aside class="notes" aria-labelledby="n-ph-h">
+      <h2 class="notes-h" id="n-ph-h">About This View</h2>
+      <p class="notes-p">The web client on a phone, on the frame of phone-layout.html. Drawings only.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Behaviour</h3>
+        <ul class="notes-list">
+          <li><b>People</b> become cards: name, address, then tags for role, sign-in methods, Mailcow and status. Search stays at the top; the filters move into a Filter button.</li>
+          <li><b>A person</b> opens as a full screen with the panel's sections; Block Person sits at the bottom.</li>
+          <li><b>Block Person</b> is a bottom sheet with the same tick boxes and the same "Not Done" list.</li>
+          <li><b>Settings</b> pages are one column; fields use 16 px text so the phone does not zoom; touch targets are at least 44 px.</li>
+        </ul>
+      </div>
+      <div class="notes-group">
+        <h3 class="sub-head">Decisions</h3>
+        <p class="see-d">No decisions of its own.</p>
+      </div>
+    </aside>
+  </section>
+
+  <!-- ===================== 9. Decisions ===================== -->
+  <section class="view" data-view="decisions" aria-label="Decisions" hidden>
+    <div class="view-main">
+      <div class="ref">
+        <h1>Decisions For Approval</h1>
+        <p class="lede">Each decision has the question, the options and a recommendation with a one-line reason. Approve by number ("all as recommended", or "all except 13: 14 days"). Items marked Security change who could reach mail. Items the owner already settled are shown as settled, for the record.</p>
+
+        <div class="ref-block">
+          <h2>Mailcow Mailboxes And People</h2>
+          <ol class="decisions">
+            <li><b>What "synced with Mailcow" means.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: matched by address and kept in step on status (WeMailIt reads Mailcow's list, shows who matches, who has no account and whose mailbox is gone, and blocks sign-in when asked); also create a WeMailIt account automatically for every Mailcow mailbox; or also copy passwords so one password signs in to both.</span><span class="rec">Matched by address and kept in step on status. Accounts are created only by Add Person, by Mailbox Login, or by single sign-on. Passwords are never copied either way: WeMailIt cannot read Mailcow's, and writing a WeMailIt password into Mailcow would let a WeMailIt administrator open anyone's mail. Creating or changing mailboxes is Administration → Mailcow's job, with changes allowed (mailcow-control.html).</span></li>
+            <li><b>One main mailbox per account.</b><span class="opts">Options: one linked Mailcow mailbox is the account's main mailbox, matched by address, more added later with the same form; any number from the start; or only the mailbox with the same address.</span><span class="rec">One main mailbox matched by address now, more later with the same form. It keeps the People table's Mailcow column one clear fact per person, and Block In Mailcow knows which mailbox to block.</span></li>
+            <li><b>Whether an administrator may link a mailbox with the same address.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: yes, from a WeMailIt password session (view 1), with Mailbox Login still refused for administrators; no, administrators read mail elsewhere; or allow Mailbox Login for administrators.</span><span class="rec">Yes, from a WeMailIt password session only. The mail password then only opens mail; it never signs anyone in, so whoever controls the mail server still cannot become an administrator. Today an administrator whose address is their mailbox cannot reach their mail at all.</span></li>
+            <li><b>Unlink Mailbox and WeMailIt's own copy of the mail.</b><span class="opts">Options: remove the link and the stored password, keep WeMailIt's cached copy hidden and show it again on a new link; also remove the cached copy; or keep the link and only remove the password.</span><span class="rec">Remove the link and the password; keep the cached copy hidden. Mail on the mail server is never touched, and nothing in WeMailIt permanently deletes mail. The cache is hidden as today for accounts at an earlier Mail Server.</span></li>
+            <li><b>Whether the Mailcow connection is optional.</b><span class="opts">Options: optional, everything else works without it; required for People; or required at setup.</span><span class="rec">Optional. Without it only the mailbox list, the Mailcow column's Mailcow-only facts and Block In Mailcow are unavailable, and the page says so. Many installs will not want to hand WeMailIt a Mailcow key.</span></li>
+            <li><b>Add Person from a Mailcow mailbox.</b><span class="opts">Options: creates only the WeMailIt account (role User, no password), the person links by signing in with Mail Account; also sends an invitation email; or no Add Person, people appear when they first sign in.</span><span class="rec">Create the account only. No password is ever set by an administrator, nothing is sent on anyone's behalf, and the first Mail Account sign-in links the mailbox. It lets an administrator see and block people before their first sign-in.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Block Person</h2>
+          <ol class="decisions" start="7">
+            <li><b>Default ticks in Block Person.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: both ticked (WeMailIt sign-in, and sign-in to the mailbox in Mailcow when changes are allowed); only WeMailIt ticked; or none ticked, the administrator chooses.</span><span class="rec">Both ticked. A "revoke" that leaves the mail password working in every other mail app is not what an administrator expects; either can be unticked.</span></li>
+            <li><b>What blocking in Mailcow blocks.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: sign-in only, mail still arrives (Mailcow's "do not allow login, receive mail"); also stop incoming mail (mailbox inactive); or a choice in the dialog.</span><span class="rec">Sign-in only. Mail keeps arriving and nothing bounces, so unblocking loses nothing, and nobody outside notices. Stopping mail is a Mailcow decision for Administration → Mailcow.</span><span class="unsure">Unsure: whether that Mailcow state also refuses app passwords and SOGo, and which Mailcow version added it. Not tried against a Mailcow server.</span></li>
+            <li><b>Whether Block needs "Confirm It Is You" again.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: when two-step verification is on for the administrator, ask for the password and the code; always ask; or never ask.</span><span class="rec">Ask when two-step is on. Blocking takes access away, which is the safe direction, but a stolen administrator session blocking every person is a real outage; the same check as Remove Link on the Single Sign-On page.</span></li>
+            <li><b>What a blocked person sees at sign-in.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the same message as a wrong password; "Your account is blocked, ask your administrator"; or that message only after a right password.</span><span class="rec">The same message as a wrong password on the web, as Mailbox Login does today for a disabled person. A linked desktop app, already known, shows its lock screen (view 7).</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Linked Desktop Apps</h2>
+          <ol class="decisions" start="11">
+            <li><b>Lock or wipe the mail on a locked desktop app.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: lock (the app will not open its mail until unlocked or unlinked); wipe the downloaded mail; or wipe after a time.</span><span class="rec">Lock, never wipe, as the rule that nothing in WeMailIt permanently deletes mail. The screen says so plainly.</span><span class="unsure">The honest consequence: lock is done by the app. The files stay on the disk and are readable to someone with full control of the computer, because the local mail store is not encrypted today.</span></li>
+            <li><b>What a linked app does when its WeMailIt account is blocked.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: lock the whole app, all its accounts; lock only the mailbox linked to the account; or nothing, the app keeps working.</span><span class="rec">Lock the whole app, not wipe. The server cannot tell which other accounts are private; an administrator who wants the person to keep a private mail app uses Unlink Device instead.</span></li>
+            <li><b>How long a linked app works without reaching the server.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: 7 days, then lock until it reaches the server; 1 day; 30 days; or for ever.</span><span class="rec">7 days, with a check-in at start and every 5 minutes. Long enough for a trip with no connection, short enough that a laptop kept offline does not dodge a lock for long. The app counts days down in its status bar for the last 3.</span></li>
+            <li><b>What the server administers on a linked app.</b><span class="opts">Options: for this first version, sign-in status, lock, unlink, and showing device name, platform, app version and last check-in; also settings policies (for example image loading, which accounts may be added); or remote wipe.</span><span class="rec">The first set only. Settings policies later, once people use it. No remote wipe (decision 11).</span></li>
+            <li><b>Mail accounts on a linked app.</b><span class="opts">Options: free, any account, shown to the administrator as a count only; limited to the mailbox linked to the person's WeMailIt account; or limited to the organisation's domains.</span><span class="rec">Free for now, a count only. A limit is easy to get around on a computer the person controls, and the count lets an administrator ask.</span></li>
+            <li><b>Stating the honest limit to administrators.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: on the Devices page and in the Lock, Unlink and Block dialogs; only in the documentation; or not at all.</span><span class="rec">On the page and in the dialogs: "Someone with full control of the computer can remove the app and its data and install it again as standalone. To stop access to the mailbox itself, block sign-in in Mailcow."</span></li>
+            <li><b>Mail goes directly between the app and Mailcow, or through the WeMailIt server.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: directly, the server only answers check-ins (allowed, locked, unlinked); or all mail through the WeMailIt server.</span><span class="rec">Directly. It is fast, works offline and keeps the server small. The honest consequence: a determined person who kept their mail password can read mail with any mail app, so only the Mailcow block stops them.</span></li>
+            <li><b>How a desktop app signs in to link.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: in the system browser on the server's own pages, then compare a short code shown in both; type the WeMailIt password into the app; or a link code made by the administrator.</span><span class="rec">The system browser with a code to compare. Two-step and single sign-on work as on the web, the app never handles the WeMailIt password, and the code stops a link started by someone else.</span></li>
+            <li class="settled-li"><b>Standalone desktop use, and Unlink from the app.</b><span class="settled">Standalone use stays allowed. Once linked, the app has no Unlink, Disconnect or "use without server"; only the server unlinks it (Unlink Device). People see their own linked devices but cannot unlink them. The desktop app never acts as a server.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>Linking Single Sign-On</h2>
+          <ol class="decisions" start="20">
+            <li><b>Who may link a single sign-on account to an existing account.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the person only, signed in with their WeMailIt password, after Confirm It Is You; the administrator (a "Link" next to today's Allow Re-Link); or both.</span><span class="rec">The person only. Only they can prove both sides at once (their WeMailIt password and their provider sign-in); an administrator linking by hand could hand an account to the wrong provider identity. Today's Allow Re-Link stays for people created by single sign-on.</span></li>
+            <li><b>Whether the addresses must match.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: the provider's verified <code>email</code> must equal the WeMailIt address; any provider account the person signs in with; or a match on the domain only.</span><span class="rec">Must match, with <code>email_verified</code> exactly true, as for re-linking. It keeps one address meaning one person in the People table and in Mailcow.</span></li>
+            <li><b>Whether a single sign-on session of a linked account may open mail.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: yes once a mailbox is linked, because the account then has its own stored mail password; no, single sign-on sessions stay without mail (today's <code>403</code>); or only after the second step.</span><span class="rec">Yes once a mailbox is linked. The mail password was given by the person, not by the provider, so whoever controls the provider can at most reach a mailbox its own identity was linked to by that person.</span></li>
+            <li><b>Whether administrators may link.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: only while Allow Administrators is on (today's rule), otherwise explained with no button; always; or never.</span><span class="rec">Only while Allow Administrators is on, checked when linking and again at every single sign-on sign-in.</span></li>
+          </ol>
+        </div>
+
+        <div class="ref-block">
+          <h2>What I Could Not Check</h2>
+          <ul class="notes-list">
+            <li>No Mailcow server was available: the read-only and read-write API keys, the "do not allow login, receive mail" mailbox state, whether it also stops app passwords and SOGo, and the version numbers are what I expect from Mailcow's documentation, not tried.</li>
+            <li>How the desktop app would hand the browser sign-in back (a local address the app listens on, or a code the person types) is a technical choice for the build; the screens work with either.</li>
+            <li>Whether the local mail store of the desktop app can be encrypted so that a lock is more than the app refusing to open it.</li>
+          </ul>
+        </div>
+
+        <div class="ref-block">
+          <h2>Today's Product Against This Design</h2>
+          <div class="tbl-wrap">
+          <table class="ref-t">
+            <thead><tr><th scope="col">Today</th><th scope="col">This Design</th></tr></thead>
+            <tbody>
+              <tr><td>No way to add a mail account in the web client ("Not Available Yet").</td><td>Settings → Mail Accounts, Link Your Mailbox (view 1).</td></tr>
+              <tr><td>Administrators refused at Mailbox Login, so one whose address is their mailbox cannot reach their mail.</td><td>Mailbox Login still refused; linking from a WeMailIt password session allowed.</td></tr>
+              <tr><td>Single sign-on never links to an existing account by address; only Allow Re-Link, by an administrator.</td><td>The person links their own provider account; still never by address at sign-in.</td></tr>
+              <tr><td>Single sign-on sessions cannot open mail.</td><td>They can once a mailbox is linked (decision 22).</td></tr>
+              <tr><td>People can be disabled in the database, but no page does it; Remove Link is the only per-person action.</td><td>Block Person and Unblock on Administration → People.</td></tr>
+              <tr><td>Disabling keeps synced mail in <code>mail.db</code>.</td><td>The same: nothing deleted.</td></tr>
+              <tr><td>The Mailcow API key can be saved but is not used.</td><td>Used for the mailbox list and, with changes allowed, Block In Mailcow.</td></tr>
+              <tr><td>The desktop app is standalone; First Time Setup's step "WeMailIt Server (Optional)" is not working yet.</td><td>Link To A WeMailIt Server, administered by the server.</td></tr>
+              <tr><td>The desktop app's Remove Account deletes that account's downloaded mail from the computer.</td><td>Unchanged and allowed on a linked app (it is the person's own computer copy); Lock and Unlink never delete.</td></tr>
+            </tbody>
+          </table>
+          </div>
+        </div>
+      </div>
+    </div>
+    <aside class="notes" aria-labelledby="n-dc-h">
+      <h2 class="notes-h" id="n-dc-h">About This View</h2>
+      <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+      <div class="notes-group">
+        <h3 class="sub-head">Rules Followed</h3>
+        <ul class="notes-list">
+          <li>Nothing permanently deletes mail: Unlink, Block, Lock and Unlink Device all keep it.</li>
+          <li>No secrets on any screen: mail passwords and API keys are typed once, then "Password Saved" with Replace.</li>
+          <li>Passwords are never copied between WeMailIt and Mailcow.</li>
+          <li>Title Case for titles and buttons; meaning is never carried by colour alone.</li>
+        </ul>
+      </div>
+    </aside>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+  var stage = $('#stage');
+
+  /* ---------- Theme: follow the OS until a choice is made (as the other mockups) ---------- */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), themeMode = 'system';
+  var themeBtn = $('#themeToggle');
+  function applyTheme() {
+    var dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeBtn.setAttribute('aria-pressed', String(dark));
+    themeBtn.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    themeBtn.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    themeBtn.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (themeMode === 'system') applyTheme(); });
+  themeBtn.addEventListener('click', function () { themeMode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* =====================================================================
+     SAMPLE DATA (invented)
+     ===================================================================== */
+  var WEB = 'webmail.example.com', MC = 'mail.example.com', PROV = 'Authentik';
+  var PEOPLE = [
+    { id: 'dana', n: 'Dana Reyes', a: 'dana.reyes@example.com', av: 1, ini: 'DR', admin: true, how: ['WeMailIt Password'], mc: 'linked', dev: 1, last: 'Now', st: 'active' },
+    { id: 'ines', n: 'Ines Duarte', a: 'ines.duarte@example.com', av: 4, ini: 'ID', admin: true, how: ['WeMailIt Password'], mc: 'notlinked', dev: 0, last: 'Yesterday', st: 'active' },
+    { id: 'sam', n: 'Sam Ortiz', a: 'sam.ortiz@example.com', av: 2, ini: 'SO', admin: false, how: ['Mail Account'], mc: 'linked', dev: 1, last: 'Today 10:05', st: 'active' },
+    { id: 'priya', n: 'Priya Natarajan', a: 'priya@example.com', av: 3, ini: 'PN', admin: false, how: ['WeMailIt Password', 'Single Sign-On'], mc: 'linked', dev: 2, last: 'Today 09:12', st: 'active' },
+    { id: 'leo', n: 'Leo Brandt', a: 'leo.brandt@example.com', av: 5, ini: 'LB', admin: false, how: ['Single Sign-On'], mc: 'notlinked', dev: 0, last: 'Monday', st: 'active' },
+    { id: 'mara', n: 'Mara Kowalski', a: 'mara.kowalski@example.com', av: 0, ini: 'MK', admin: false, how: ['Mail Account'], mc: 'blockedmc', dev: 1, last: '12 November', st: 'blocked' },
+    { id: 'tom', n: 'Tom Fischer', a: 'tom.fischer@example.com', av: 1, ini: 'TF', admin: false, how: ['WeMailIt Password'], mc: 'nosuch', dev: 0, last: '2 October', st: 'active' }
+  ];
+  var ORPHANS = [
+    { a: 'jonas.weber@example.com', n: 'Jonas Weber', made: '19 November 2026' },
+    { a: 'reception@example.com', n: 'Reception', made: '4 March 2025' },
+    { a: 'invoices@example.com', n: 'Invoices', made: '4 March 2025' }
+  ];
+  var DEVICES = [
+    { n: 'SAM-LAPTOP', p: 'sam', plat: 'Windows 11', ver: '0.9.0', since: '2 November 2026', chk: 'Today 10:05', accts: 1, st: 'active' },
+    { n: 'PRIYA-DESK', p: 'priya', plat: 'Windows 11', ver: '0.9.0', since: '14 October 2026', chk: 'Today 09:58', accts: 2, st: 'active' },
+    { n: 'PRIYA-TRAVEL', p: 'priya', plat: 'Windows 11', ver: '0.8.2', since: '3 September 2026', chk: 'Tuesday 24 November', accts: 1, st: 'offline' },
+    { n: 'DANA-WORK', p: 'dana', plat: 'Windows 11', ver: '0.9.0', since: '1 September 2026', chk: 'Today 10:07', accts: 1, st: 'active' },
+    { n: 'MARA-PC', p: 'mara', plat: 'Windows 10', ver: '0.9.0', since: '1 September 2026', chk: '12 November', accts: 1, st: 'locked' }
+  ];
+  function person(id) { return PEOPLE.filter(function (p) { return p.id === id; })[0]; }
+  function clone(o) { return JSON.parse(JSON.stringify(o)); }
+
+  /* =====================================================================
+     SHARED PIECES
+     ===================================================================== */
+  function tag(t, k, cls) { return '<span class="tag' + (k ? ' tag-' + k : '') + (cls ? ' ' + cls : '') + '">' + t + '</span>'; }
+  function btn(label, cls, attrs, ic) { return '<button type="button" class="' + (cls.indexOf('link-btn') === 0 ? '' : 'btn ') + cls + '"' + (attrs || '') + '>' + (ic ? icon(ic, 'sm') : '') + label + '</button>'; }
+  function go(s) { return ' data-go="' + s + '"'; }
+  var NOOP = ' data-act="noop"';
+  function av(p, cls) { return '<span class="avatar' + (p.av ? ' av-' + p.av : '') + (cls ? ' ' + cls : '') + '" aria-hidden="true">' + p.ini + '</span>'; }
+
+  function railHtml(settings) {
+    var mods = [['Mail', 'i-mail'], ['Calendar', 'i-calendar'], ['Contacts', 'i-contacts'], ['Tasks', 'i-tasks'], ['Notes', 'i-notes']];
+    return '<aside class="rail" aria-label="Modules"><div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      mods.map(function (m, i) { return '<li><button type="button" class="rail-btn"' + (!settings && i === 0 ? ' aria-current="page"' : '') + ' aria-label="' + m[0] + '" title="' + m[0] + '"' + NOOP + '>' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn"' + (settings ? ' aria-current="page"' : '') + ' aria-label="Settings" title="Settings"' + NOOP + '>' + icon('i-settings', 'lg') + '</button></aside>';
+  }
+  var NAV = {
+    settings: [['Settings', [['mail', 'i-mail', 'Mail Accounts', 1], ['methods', 'i-key', 'Sign-In Methods', 1], ['devices', 'i-laptop', 'Linked Devices', 1], ['security', 'i-shield', 'Account Security'], ['appearance', 'i-palette', 'Appearance']]]],
+    admin: [['People', [['people', 'i-people', 'People', 1], ['devices', 'i-laptop', 'Devices', 1]]], ['Sign-In', [['twostep', 'i-shield', 'Two-Step Verification'], ['sso', 'i-key', 'Single Sign-On']]], ['Mail Server', [['mailcow', 'i-server', 'Mailcow']]]],
+    desktop: [['Settings', [['accounts', 'i-mail', 'Accounts'], ['server', 'i-link', 'WeMailIt Server', 1], ['appearance', 'i-palette', 'Appearance']]]]
+  };
+  function navHtml(kind, current) {
+    return '<nav class="side-nav" aria-label="' + (kind === 'admin' ? 'Administration' : 'Settings') + '">' + NAV[kind].map(function (g) {
+      return '<p class="sub-head">' + g[0] + '</p><ul>' + g[1].map(function (it) {
+        return '<li><button type="button" class="nav-item' + (it[3] ? ' is-new' : '') + '"' + NOOP + (it[0] === current ? ' aria-current="page"' : '') + '>' + icon(it[1], 'sm') + '<span class="nav-l">' + it[2] + '</span></button></li>';
+      }).join('') + '</ul>';
+    }).join('') + '</nav>';
+  }
+  /* o: { kind, current, title, content, wide, overlay, panel, toast, who, desktop } */
+  function shell(o) {
+    var who = o.who || person('dana');
+    return '<div class="shell">' + railHtml(true) +
+      '<header class="topbar">' + btn('Back To Mail', 'btn-ghost', NOOP, 'i-chevron-left') +
+        '<span class="sep" aria-hidden="true"></span><span class="title">' + o.title + '</span>' +
+        (o.desktop ? '<span class="win-cap">' + icon('i-laptop', 'sm') + 'Desktop App' + '</span>' : '') +
+        '<span class="spacer"></span><button type="button" class="account-btn" aria-label="Account: ' + who.n + '" title="' + who.n + '"' + NOOP + '>' + av(who) + '</button></header>' +
+      '<div class="page"><div class="side-layout">' + navHtml(o.kind, o.current) +
+        '<div class="page-inner' + (o.wide ? ' wide' : '') + '">' + o.content + '<p class="mock-note" data-note></p></div></div></div>' +
+      (o.panel || '') +
+      (o.toast ? '<div class="toast" role="status">' + icon('i-check-circle') + '<div>' + o.toast + '</div></div>' : '') +
+      (o.overlay ? '<div class="scrim">' + o.overlay + '</div>' : '') +
+      '</div>';
+  }
+  function head(crumb, title, lede, acts) {
+    return '<p class="crumbs">' + crumb + '</p><div class="page-head"><div><h1 class="page-title" tabindex="-1">' + title + '</h1>' + (lede ? '<p class="lede">' + lede + '</p>' : '') + '</div>' + (acts || '') + '</div>';
+  }
+  function setHead(ic, icCls, title, desc, act) {
+    return '<div class="set-head"><span class="set-icon ' + (icCls || '') + '">' + icon(ic) + '</span><div><h2 class="set-title">' + title + '</h2>' + (desc ? '<p class="set-desc">' + desc + '</p>' : '') + '</div><div class="head-act">' + (act || '') + '</div></div>';
+  }
+  function kvRows(rows) { return '<dl>' + rows.map(function (r) { return '<div class="kv-row"><dt>' + r[0] + '</dt><dd>' + r[1] + '</dd></div>'; }).join('') + '</dl>'; }
+  function kv(rows) { return '<dl class="kv">' + rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>'; }
+  function callout(kind, ic, html) { return '<div class="callout ' + (kind || '') + '"' + (kind === 'bad' ? ' role="alert"' : '') + '>' + icon(ic) + '<div>' + html + '</div></div>'; }
+  function errText(id, msg) { return '<p class="error" id="' + id + '">' + icon('i-alert', 'sm') + '<span>' + msg + '</span></p>'; }
+  function dialog(title, inner, acts, wide) {
+    return '<div class="dialog' + (wide ? ' wide' : '') + '" role="dialog" aria-modal="true" aria-labelledby="dlg-t"><h2 class="dlg-title" id="dlg-t" tabindex="-1">' + title + '</h2>' + inner + '<div class="acts">' + acts + '</div></div>';
+  }
+  function saved(t) { return '<span class="saved">' + icon('i-check-circle', 'sm') + t + '</span>'; }
+  function confirmDialog(what, back, next) {
+    return dialog('Confirm It Is You', '<p class="dlg-text">' + what + ' Enter your WeMailIt password and a code from your authenticator app.</p>' +
+      '<div class="dlg-body"><div class="field"><label for="cf-pw">WeMailIt Password</label><input class="input" id="cf-pw" type="password" autocomplete="current-password"></div>' +
+      '<div class="field"><label for="cf-code">Code From Your Authenticator App</label><input class="input" id="cf-code" inputmode="numeric" autocomplete="one-time-code" placeholder="6 Digits"></div></div>',
+      btn('Cancel', 'btn-secondary', go(back)) + btn('Confirm', 'btn-primary', go(next)));
+  }
+
+  /* =====================================================================
+     1. LINK MAILBOX (A)
+     ===================================================================== */
+  function mailboxView(s) {
+    var admin = s === 'admin';
+    var me = admin ? person('dana') : person('priya');
+    var lede = 'The Mailcow mailbox you read and send from in WeMailIt. You keep signing in to WeMailIt the way you do now.';
+    var c = head('Settings', 'Mail Accounts', lede) + '<div class="page-sections">';
+    var overlay = '', toast = '';
+    function form(o) {
+      o = o || {};
+      var busy = s === 'checking';
+      return '<section class="set-card is-new" aria-labelledby="mb-h">' +
+        setHead('i-mail', 'on', '<span id="mb-h">' + (o.replace ? 'Replace Mail Password' : 'Link Your Mailbox') + '</span>', o.replace ? 'Enter the new password of ' + me.a + '. The saved one stays until the mail server accepts the new one.' : 'WeMailIt signs in to your mailbox once to check the password, then keeps it encrypted on this server to read and send your mail.') +
+        '<div class="set-body">' + (o.top || '') +
+          '<div class="field"><label for="mb-addr">Mailbox Address</label><input class="input" id="mb-addr" type="email" value="' + esc(o.addr || me.a) + '"' + (o.replace || busy ? ' readonly' : '') + (o.addrErr ? ' aria-invalid="true" aria-describedby="mb-addr-e"' : ' aria-describedby="mb-addr-h"') + '>' +
+            (o.addrErr ? errText('mb-addr-e', o.addrErr) : '<p class="help" id="mb-addr-h">' + (o.replace ? 'Linked mailbox.' : 'Your WeMailIt address. Change it only if your mailbox has another address.') + '</p>') + '</div>' +
+          '<div class="field"><label for="mb-pw">' + (o.replace ? 'New Mail Password' : 'Mail Password') + '</label><input class="input" id="mb-pw" type="password" autocomplete="off"' + (busy ? ' disabled value="xxxxxxxxxxxx"' : '') + (o.pwErr ? ' aria-invalid="true" aria-describedby="mb-pw-e"' : ' aria-describedby="mb-pw-h"') + '>' +
+            (o.pwErr ? errText('mb-pw-e', o.pwErr) : '<p class="help" id="mb-pw-h">The password of your mailbox (or an app password). It is never shown again.</p>') + '</div>' +
+          '<div class="field"><span class="field-l">Mail Server</span><p class="help"><span class="mono">' + MC + '</span> · Set by your administrator</p></div>' +
+        '</div>' +
+        '<div class="set-foot">' + (busy ? '<span class="busy-line" role="status">' + icon('i-loader', 'sm spin') + 'Checking With ' + MC + '…</span><span class="spacer"></span>' + btn('Cancel', 'btn-secondary', go('none'))
+          : btn(o.replace ? 'Save Password' : 'Link Mailbox', 'btn-primary', go(o.replace ? 'linked' : 'checking')) + btn('Cancel', 'btn-secondary', go(o.replace ? 'linked' : 'none'))) + '</div></section>';
+    }
+    function linkedCard() {
+      return '<section class="set-card" aria-labelledby="mb-l-h">' +
+        setHead('i-mail', 'on', '<span id="mb-l-h">' + me.a + '</span>' + tag('Linked', 'on') + tag('Main Mailbox', 'accent'), 'Mailcow mailbox at ' + MC + '. Your mail stays there; WeMailIt reads and sends it.', btn('Unlink', 'btn-secondary is-new', go('unlink'), 'i-x')) +
+        kvRows([
+          ['Mail Server', '<span class="mono">' + MC + '</span> · Set by your administrator'],
+          ['Password', saved('Password Saved') + btn('Replace Password', 'btn-secondary sm is-new', go('replace'))],
+          ['Last Sync', 'Today at 10:02 · All folders up to date'],
+          ['Used By', 'Every way you sign in to WeMailIt: WeMailIt Password' + (admin ? '' : ', Single Sign-On')]
+        ]) +
+        '<div class="set-foot">' + btn('Add Another Mailbox', 'btn-ghost is-new', ' disabled', 'i-plus') + '<span class="help">More mailboxes later, with the same form.</span></div></section>';
+    }
+    switch (s) {
+      case 'none':
+        c += '<section class="set-card"><div class="empty"><span class="empty-icon">' + icon('i-mail', 'lg') + '</span><h2>No Mailbox Linked</h2>' +
+          '<p>Link your Mailcow mailbox to read and send its mail here. You keep signing in to WeMailIt with your WeMailIt password; the mail password is used only to reach your mail.</p>' +
+          '<div class="acts-row">' + btn('Link Your Mailbox', 'btn-primary is-new', go('form'), 'i-link') + '</div></div></section>'; break;
+      case 'form': case 'checking': c += form(); break;
+      case 'wrong': c += form({ pwErr: 'The mail server did not accept this password. Check it and try again. Nothing was saved.' }); break;
+      case 'unreach': c += form({ top: callout('bad', 'i-cloud-off', '<p><strong>WeMailIt Could Not Reach ' + MC + '</strong></p><p>Nothing was saved. Try again in a few minutes; if it keeps happening, tell your administrator.</p>') }); break;
+      case 'domain': c += form({ addr: 'priya@example.org', addrErr: 'Mailboxes at example.org cannot be linked on this server. Your administrator allows example.com and example.net.' }); break;
+      case 'admin': c += form({ top: callout('', 'i-shield', '<p><strong>You Are An Administrator.</strong> Linking is safe here because you are signed in with your WeMailIt password: your mail password only opens your mail and never signs anyone in. Signing in with Mail Account stays off for administrators.</p>') }); break;
+      case 'linked': c += linkedCard(); toast = 'Mailbox Linked. Your mail is syncing now.'; break;
+      case 'replace': c += form({ replace: true }); break;
+      case 'unlink':
+        c += linkedCard();
+        overlay = dialog('Unlink ' + me.a + '?', '<ul class="dlg-list">' +
+          '<li>' + icon('i-check', 'sm') + '<span>WeMailIt removes the link and the stored mail password.</span></li>' +
+          '<li>' + icon('i-check', 'sm ok') + '<span><b>Your mail on ' + MC + ' is not touched.</b> Nothing is deleted there, and you can keep using it in any other mail app.</span></li>' +
+          '<li>' + icon('i-check', 'sm') + '<span>This mailbox no longer shows in WeMailIt. WeMailIt keeps its own copy hidden and shows it again if you link the mailbox again.</span></li>' +
+          '<li>' + icon('i-check', 'sm') + '<span>You stay signed in to WeMailIt.</span></li></ul>',
+          btn('Cancel', 'btn-secondary', go('linked')) + btn('Unlink Mailbox', 'btn-danger', go('none'))); break;
+    }
+    return shell({ kind: 'settings', current: 'mail', title: 'Settings', who: me, content: c + '</div>', overlay: overlay, toast: toast });
+  }
+
+  /* =====================================================================
+     2. SIGN-IN METHODS (E)
+     ===================================================================== */
+  function ssoView(s) {
+    var admin = s === 'adminoff';
+    var me = admin ? person('dana') : person('priya');
+    var noLocal = s === 'lastway';
+    var c = head('Settings', 'Sign-In Methods', 'Every way you can sign in to this account. Each one reaches the same account, the same linked mailbox and the same devices.') + '<div class="page-sections">';
+    c += '<section class="set-card">' + setHead('i-key', noLocal ? '' : 'on', 'WeMailIt Password' + (noLocal ? tag('Turned Off On This Server') : tag('Set', 'on')), noLocal ? 'Your administrator turned WeMailIt passwords off for everyone.' : 'Changed 3 March 2026 · Two-step verification on.', noLocal ? '' : btn('Change Password', 'btn-secondary', NOOP)) + '</section>';
+    c += '<section class="set-card">' + setHead('i-mail', '', 'Mail Account' + tag(admin ? 'Not For Administrators' : 'Not Used'), admin ? 'Administrators always sign in with their WeMailIt password.' : 'Sign in with ' + me.a + ' and its mail password. Your mailbox is linked, so this is possible if your administrator allows it.') + '</section>';
+    var linkedRows = kvRows([
+      ['Provider', PROV],
+      ['Provider Account', '<span class="mono">' + me.a + '</span>'],
+      ['Linked Since', 'Saturday 28 November 2026'],
+      ['Last Used', s === 'linked' ? 'Not yet' : 'Today at 08:51']
+    ]);
+    var ssoTitle = 'Single Sign-On · ' + PROV, overlay = '', toast = '';
+    switch (s) {
+      case 'notlinked': case 'confirm':
+        c += '<section class="set-card is-new">' + setHead('i-globe', '', ssoTitle + tag('Not Linked'), 'Link your ' + PROV + ' account to use Sign In With ' + PROV + ' as well as your password. Its address must be ' + me.a + '. You will be asked to confirm it is you first.', btn('Link ' + PROV, 'btn-primary', go('confirm'), 'i-link')) + '</section>';
+        if (s === 'confirm') overlay = confirmDialog('Linking adds a way into your account.', 'notlinked', 'linking');
+        break;
+      case 'linking':
+        c += '<section class="set-card is-new">' + setHead('i-globe', '', ssoTitle + tag('Linking', 'accent'), '') +
+          '<div class="set-body">' + callout('', 'i-external', '<p><strong>Finish Signing In With ' + PROV + '</strong></p><p>A ' + PROV + ' sign-in opened in this tab’s place. When you are done there, you come back here. If you close it, nothing is linked.</p><div class="acts-row"><span class="busy-line">' + icon('i-loader', 'sm spin') + 'Waiting For ' + PROV + '…</span>' + btn('Cancel', 'btn-secondary', go('notlinked')) + btn('Mockup: Came Back', 'btn-ghost', go('linked')) + '</div>') + '</div></section>'; break;
+      case 'linked': case 'unlink': case 'lastway':
+        c += '<section class="set-card is-new">' + setHead('i-globe', 'on', ssoTitle + tag('Linked', 'on'), 'You can sign in with your WeMailIt password or with ' + PROV + '.', btn('Unlink', 'btn-secondary', go(s === 'lastway' ? 'lastway' : 'unlink'), 'i-x')) + linkedRows +
+          (s === 'lastway' ? '<div class="set-body flush">' + callout('warn', 'i-alert', '<p><b>' + PROV + ' Cannot Be Unlinked.</b> It is your only way to sign in: WeMailIt passwords are turned off on this server, and Mail Account sign-in is not on for you. Ask your administrator if you need to change this.</p>') + '</div>' : '') + '</section>';
+        if (s === 'linked') toast = PROV + ' Linked. You can now use Sign In With ' + PROV + '.';
+        if (s === 'unlink') overlay = dialog('Unlink ' + PROV + '?', '<ul class="dlg-list">' +
+          '<li>' + icon('i-check', 'sm') + '<span>Sign In With ' + PROV + ' no longer opens this account.</span></li>' +
+          '<li>' + icon('i-check', 'sm') + '<span>Sessions signed in with ' + PROV + ' end now.</span></li>' +
+          '<li>' + icon('i-check', 'sm ok') + '<span>You keep signing in with your WeMailIt password. Your mailbox, mail and devices stay as they are.</span></li></ul>',
+          btn('Cancel', 'btn-secondary', go('linked')) + btn('Unlink ' + PROV, 'btn-danger', go('notlinked'))); break;
+      case 'mismatch':
+        c += '<section class="set-card is-new">' + setHead('i-globe', '', ssoTitle + tag('Not Linked'), '', btn('Try Again', 'btn-secondary', go('confirm'))) +
+          '<div class="set-body">' + callout('bad', 'i-alert', '<p><strong>' + PROV + ' Was Not Linked</strong></p><p>That ' + PROV + ' account’s address is <span class="mono">priya.n@contractor.example.org</span>; your WeMailIt address is <span class="mono">' + me.a + '</span>. They must be the same, and ' + PROV + ' must say the address is verified. Nothing was changed.</p>') + '</div></section>'; break;
+      case 'taken':
+        c += '<section class="set-card is-new">' + setHead('i-globe', '', ssoTitle + tag('Not Linked'), '', btn('Try Again', 'btn-secondary', go('confirm'))) +
+          '<div class="set-body">' + callout('bad', 'i-alert', '<p><strong>' + PROV + ' Was Not Linked</strong></p><p>This ' + PROV + ' account cannot be linked to your WeMailIt account. Nothing was changed. If you think this is wrong, ask your administrator.</p>') + '</div></section>'; break;
+      case 'adminoff':
+        c += '<section class="set-card is-new">' + setHead('i-globe', '', ssoTitle + tag('Not Available'), '') +
+          '<div class="set-body">' + callout('', 'i-info', '<p><strong>Administrators Do Not Use Single Sign-On On This Server.</strong> "Allow Administrators" is off on Administration → Single Sign-On, so ' + PROV + ' cannot be linked to an administrator account. You keep signing in with your WeMailIt password.</p>') + '</div></section>'; break;
+    }
+    return shell({ kind: 'settings', current: 'methods', title: 'Settings', who: me, content: c + '</div>', overlay: overlay, toast: toast });
+  }
+
+  /* =====================================================================
+     3. MAILCOW STATUS CARD (B, short)
+     ===================================================================== */
+  function mailcowCard(s) {
+    var t = { notsetup: ['Not Set Up', '', 'i-server', ''], readonly: ['Read-Only', 'warn', 'i-server', 'on'], changes: ['Changes Allowed', 'on', 'i-server', 'on'], unreach: ['Not Answering', 'bad', 'i-cloud-off', 'bad'] }[s];
+    var desc = {
+      notsetup: 'Optional. Everything in WeMailIt works without it. With it, People shows which mailboxes exist in Mailcow, and Block Person can also block sign-in to the mailbox.',
+      readonly: 'WeMailIt reads the mailbox list from ' + MC + '. Block In Mailcow is not available: changes are not allowed.',
+      changes: 'WeMailIt reads the mailbox list from ' + MC + ' and may block or allow sign-in to a mailbox when you choose it in Block Person.',
+      unreach: MC + ' did not answer the last check, at 10:00. The Mailcow column shows what was known at 09:45; Block In Mailcow will try and report if it fails.'
+    }[s];
+    return '<section class="set-card is-new" aria-labelledby="mc-h">' + setHead(t[2], t[3], '<span id="mc-h">Mailcow</span>' + tag(t[0], t[1]), desc,
+      s === 'notsetup' ? btn('Set Up Mailcow', 'btn-secondary', NOOP, 'i-chevron-right') : btn('Open Mailcow', 'btn-secondary', NOOP, 'i-chevron-right')) + '</section>';
+  }
+  function mailcowView(s) {
+    var c = head('Administration', 'People', 'Everyone who has a WeMailIt account, how they sign in, and their Mailcow mailbox.') + '<div class="page-sections">' + mailcowCard(s) +
+      '<section class="set-card"><div class="set-body flush"><p class="help">The People table follows below (view 4). Block Person’s Mailcow tick box is ' + (s === 'changes' || s === 'unreach' ? 'offered, ticked.' : 'greyed, with the reason.') + '</p></div></section></div>';
+    return shell({ kind: 'admin', current: 'people', title: 'Administration', content: c, wide: true });
+  }
+
+  /* =====================================================================
+     4. PEOPLE (C)
+     ===================================================================== */
+  var MCTAG = { linked: ['Linked', 'on'], notlinked: ['Not Linked', ''], nosuch: ['No Such Mailbox', 'warn'], blockedmc: ['Sign-In Blocked In Mailcow', 'bad'], unknown: ['Unknown', ''], failed: ['Mailcow Block Failed', 'warn'] };
+  function mcOf(p, noMc) { if (noMc && (p.mc === 'nosuch' || p.mc === 'blockedmc')) return 'unknown'; return p.mc; }
+  function peopleTable(list, opts) {
+    opts = opts || {};
+    var rows = list.map(function (p) {
+      var m = MCTAG[mcOf(p, opts.noMc)];
+      var f = [p.admin ? 'admin' : '', p.st === 'blocked' ? 'blocked' : '', p.mc !== 'linked' ? 'notlinked' : ''].join(' ');
+      return '<tr data-go="' + (p.id === 'priya' ? 'panelsso' : 'panel') + '" data-p="' + p.id + '" data-f="' + f + '" data-text="' + esc((p.n + ' ' + p.a).toLowerCase()) + '"' + (opts.sel === p.id ? ' aria-selected="true"' : '') + ' tabindex="0">' +
+        '<td><span class="person">' + av(p) + '<span><b>' + p.n + '</b><span class="pm">' + p.a + '</span></span></span></td>' +
+        '<td data-label="Role">' + (p.admin ? 'Administrator' : 'User') + '</td>' +
+        '<td data-label="Signs In With"><span class="tags">' + p.how.map(function (h) { return tag(h, h === 'Single Sign-On' ? 'accent' : ''); }).join('') + '</span></td>' +
+        '<td data-label="Mailcow Mailbox">' + tag(m[0], m[1]) + '</td>' +
+        '<td data-label="Devices" class="num">' + p.dev + '</td>' +
+        '<td data-label="Last Active">' + p.last + '</td>' +
+        '<td data-label="Status">' + (p.st === 'blocked' ? tag('Blocked', 'bad') : tag('Active', 'on')) + '</td></tr>';
+    }).join('');
+    return '<section class="set-card is-new" aria-labelledby="pp-h">' + setHead('i-people', 'on', '<span id="pp-h">People</span><span class="count-line">' + list.length + ' People</span>', '', btn('Sync With Mailcow', 'btn-secondary', opts.noMc ? ' disabled title="Mailcow is not set up"' : go('sync'), 'i-refresh')) +
+      '<div class="toolbar-row"><label class="search-box">' + icon('i-search', 'sm') + '<span class="visually-hidden">Search People</span><input type="search" placeholder="Search Name Or Address" data-search></label>' +
+        '<div class="segmented" role="group" aria-label="Show" data-filters><button type="button" data-filter="" aria-pressed="true">All</button><button type="button" data-filter="admin" aria-pressed="false">Administrators</button><button type="button" data-filter="blocked" aria-pressed="false">Blocked</button><button type="button" data-filter="notlinked" aria-pressed="false">No Linked Mailbox</button></div></div>' +
+      '<div class="tbl-wrap"><table class="people"><thead><tr><th scope="col">Person</th><th scope="col">Role</th><th scope="col">Signs In With</th><th scope="col">Mailcow Mailbox</th><th scope="col">Devices</th><th scope="col">Last Active</th><th scope="col">Status</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<p class="no-rows" data-norows hidden>Nobody matches. Clear the search or choose All.</p></div></section>';
+  }
+  function syncCard(open) {
+    var nosuch = PEOPLE.filter(function (p) { return p.mc === 'nosuch'; });
+    return '<section class="set-card is-new" aria-labelledby="sy-h">' + setHead('i-refresh', 'on', '<span id="sy-h">Sync With Mailcow</span>', 'Matched by address with ' + MC + ' · Last read today at 10:00 · 143 mailboxes. WeMailIt never copies passwords and never deletes mail.', btn('Sync Now', 'btn-secondary', NOOP)) +
+      (open ? '<div class="set-body flush"><p class="sub-head">Mailboxes In Mailcow Without A WeMailIt Account (' + ORPHANS.length + ')</p></div>' +
+        '<div class="tbl-wrap"><table class="people"><thead><tr><th scope="col">Mailbox</th><th scope="col">In Mailcow Since</th><th scope="col"><span class="visually-hidden">Action</span></th></tr></thead><tbody>' +
+        ORPHANS.map(function (o) { return '<tr><td><span class="person"><span class="avatar" aria-hidden="true">' + icon('i-mail', 'sm') + '</span><span><b>' + o.n + '</b><span class="pm">' + o.a + '</span></span></span></td><td data-label="In Mailcow Since">' + o.made + '</td><td class="act">' + btn('Add Person', 'btn-secondary sm', go('add'), 'i-plus') + '</td></tr>'; }).join('') +
+        '</tbody></table></div>' +
+        '<div class="set-body flush">' + callout('warn', 'i-alert', '<p><b>' + nosuch.length + ' WeMailIt Account Has No Mailbox In Mailcow:</b> ' + nosuch.map(function (p) { return p.n + ' (' + p.a + ')'; }).join(', ') + '. Their linked mailbox no longer exists, so their mail cannot sync. Nothing was removed in WeMailIt; open the person to decide.</p>') + '</div>'
+        : '<div class="set-body flush"><p class="help">' + ORPHANS.length + ' mailboxes have no WeMailIt account; 1 account has no mailbox. ' + btn('Show', 'link-btn', go('sync')) + '</p></div>') + '</section>';
+  }
+  function panelHtml(p, o) {
+    o = o || {};
+    var devs = DEVICES.filter(function (d) { return d.p === p.id; });
+    var blocked = o.blocked || p.st === 'blocked';
+    var mcState = o.mc || p.mc;
+    var m = MCTAG[mcState];
+    var meth = p.how.map(function (h) {
+      var sub = { 'WeMailIt Password': 'Set · two-step verification on', 'Mail Account': 'Checked by ' + MC, 'Single Sign-On': PROV + ' · linked by ' + p.n.split(' ')[0] + ' on 28 November 2026' }[h];
+      return '<div class="item">' + icon(h === 'Single Sign-On' ? 'i-globe' : h === 'Mail Account' ? 'i-mail' : 'i-key', 'sm') + '<div><b>' + h + '</b>' + (blocked ? ' ' + tag('Refused While Blocked', 'bad') : '') + '<div class="sub">' + sub + '</div></div></div>';
+    }).join('');
+    var devHtml = devs.map(function (d) {
+      var st = blocked || d.st === 'locked' ? tag('Locked', 'bad') : d.st === 'offline' ? tag('Not Seen For 4 Days', 'warn') : tag('Active', 'on');
+      return '<div class="item">' + icon('i-laptop', 'sm') + '<div><b>' + d.n + '</b> ' + st + '<div class="sub">' + d.plat + ' · WeMailIt ' + d.ver + ' · last check-in ' + d.chk + ' · ' + d.accts + ' mail account' + (d.accts > 1 ? 's' : '') + '</div>' +
+        '<div class="row-acts">' + (blocked || d.st === 'locked' ? btn('Unlock Device', 'btn-secondary sm', ' disabled title="Unblock the person first"') : btn('Lock Device', 'btn-secondary sm is-new', NOOP, 'i-lock')) + btn('Unlink Device', 'btn-secondary sm is-new', NOOP, 'i-x') + '</div></div></div>';
+    }).join('') || '<p class="help">No linked desktop apps.</p>';
+    var web = blocked ? '<p class="help">No web sessions: they ended when ' + p.n.split(' ')[0] + ' was blocked.</p>' :
+      '<div class="item">' + icon('i-globe', 'sm') + '<div><b>Firefox On Windows</b><div class="sub">' + (p.how[0]) + ' · last active ' + p.last + '</div></div></div>';
+    var dflt = devs.map(function (d) { return [d.chk, 'Desktop app ' + d.n + (d.st === 'locked' ? ' locked' : ' checked in')]; });
+    dflt.push([p.last === 'Now' ? 'Today 08:30' : p.last, 'Signed in with ' + p.how[0]]);
+    if (devs[0]) dflt.push([devs[0].since, 'Linked desktop app ' + devs[0].n]);
+    var audit = (o.audit || dflt).map(function (a) { return '<li><span class="when">' + a[0] + '</span><span>' + a[1] + '</span></li>'; }).join('');
+    var foot;
+    if (o.self) foot = btn('Block Person', 'btn-secondary danger', ' disabled aria-describedby="pf-why"', 'i-ban') + '<p class="why" id="pf-why">You cannot block yourself. Another administrator can.</p>';
+    else if (blocked) foot = btn('Unblock', 'btn-primary', go('unblock')) + (mcState === 'blockedmc' ? btn('Allow Sign-In In Mailcow Again', 'btn-secondary is-new', NOOP) : '');
+    else foot = btn('Block Person', 'btn-secondary danger is-new', go('dialog'), 'i-ban');
+    return '<aside class="panel" aria-labelledby="pn-h">' +
+      '<div class="panel-head">' + av(p, 'lg') + '<div><h2 id="pn-h" tabindex="-1">' + p.n + '</h2><p class="pm">' + p.a + '</p><span class="tags">' + tag(p.admin ? 'Administrator' : 'User') + (blocked ? tag('Blocked', 'bad') : tag('Active', 'on')) + '</span></div>' +
+        '<button type="button" class="icon-btn" aria-label="Close" title="Close"' + go('list') + '>' + icon('i-x') + '</button></div>' +
+      (o.top ? '<div class="panel-sec">' + o.top + '</div>' : '') +
+      '<div class="panel-sec"><h3>Sign-In Methods</h3>' + meth + '</div>' +
+      '<div class="panel-sec"><h3>Linked Mailbox</h3>' + kv([
+        ['Mailbox', '<span class="mono">' + p.a + '</span>'],
+        ['Mailcow', tag(m[0], m[1])],
+        ['Password', blocked ? 'Removed when blocked' : (p.mc === 'linked' ? saved('Password Saved') : 'None')]
+      ]) + '<p>' + btn('Open In Mailcow Control', 'link-btn is-new', NOOP, 'i-external') + '</p></div>' +
+      '<div class="panel-sec"><h3>Sessions And Devices</h3>' + web + devHtml + '</div>' +
+      '<div class="panel-sec"><h3>Recent Activity</h3><ul class="audit">' + audit + '</ul><p>' + btn('Open Audit Log', 'link-btn', NOOP, 'i-log') + '</p></div>' +
+      '<div class="panel-foot">' + foot + '</div></aside>';
+  }
+  function peopleView(s) {
+    var noMc = s === 'nomc';
+    var c = head('Administration', 'People', 'Everyone who has a WeMailIt account, how they sign in, and their Mailcow mailbox.') + '<div class="page-sections">' +
+      mailcowCard(noMc ? 'notsetup' : 'changes') + peopleTable(PEOPLE, { noMc: noMc, sel: s === 'panel' ? PSEL : s === 'panelsso' ? 'priya' : null }) + (noMc ? '' : syncCard(s === 'sync' || s === 'add')) + '</div>';
+    var panel = '', overlay = '';
+    if (s === 'panel') panel = panelHtml(person(PSEL), { self: PSEL === 'dana' });
+    if (s === 'panelsso') panel = panelHtml(person('priya'), { audit: [['Today 09:12', 'Signed in with Single Sign-On (' + PROV + ')'], ['28 November', 'Linked ' + PROV + ' to her account'], ['14 October', 'Linked desktop app PRIYA-DESK']] });
+    if (s === 'add') {
+      var o = ORPHANS[0];
+      overlay = dialog('Add ' + o.n + '?', '<div class="dlg-who"><span class="avatar" aria-hidden="true">' + icon('i-mail', 'sm') + '</span><span><b>' + o.n + '</b><span class="pm">' + o.a + ' · Mailcow mailbox</span></span></div>' +
+        '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>WeMailIt creates an account with this address, role User, with no password.</span></li>' +
+        '<li>' + icon('i-check', 'sm') + '<span>' + o.n.split(' ')[0] + ' links the mailbox by signing in with Mail Account the first time. Nothing is sent to them.</span></li>' +
+        '<li>' + icon('i-check', 'sm ok') + '<span>Nothing changes in Mailcow.</span></li></ul>' +
+        '<div class="dlg-body"><div class="field"><label for="ad-n">Name</label><input class="input" id="ad-n" value="' + o.n + '"></div></div>',
+        btn('Cancel', 'btn-secondary', go('sync')) + btn('Add Person', 'btn-primary', go('sync')));
+    }
+    return shell({ kind: 'admin', current: 'people', title: 'Administration', content: c, wide: true, panel: panel, overlay: overlay });
+  }
+
+  /* =====================================================================
+     5. BLOCK PERSON (C)
+     ===================================================================== */
+  function blockDialog(s) {
+    var p = person('sam');
+    var mcOk = s === 'dialog';
+    var why = s === 'readonly' ? 'Not available: Mailcow is set up read-only. An administrator can allow changes on Administration → Mailcow.' : s === 'nomc' ? 'Not available: Mailcow is not set up. Without it, someone who knows the mail password can still sign in to the mailbox from other mail apps.' : '';
+    return dialog('Block ' + p.n + '?', '<div class="dlg-who">' + av(p) + '<span><b>' + p.n + '</b><span class="pm">' + p.a + '</span></span></div>' +
+      '<div class="dlg-body">' +
+        '<div class="check"><input type="checkbox" id="bk-1" data-blk checked><label for="bk-1">Block WeMailIt Sign-In</label><p class="help">Ends every session now, on the web and with single sign-on. Linked desktop apps lock at their next check-in. Refuses new sign-ins by every method. Stops background sync and removes the stored mail password.</p></div>' +
+        '<div class="check"><input type="checkbox" id="bk-2" data-blk' + (mcOk ? ' checked' : ' disabled') + (why ? ' aria-describedby="bk-2-w"' : '') + '><label for="bk-2">Block Sign-In To The Mailbox In Mailcow</label>' +
+          (why ? '<p class="why" id="bk-2-w">' + why + '</p>' : '<p class="help">Nobody can sign in to ' + p.a + ' from any mail app or webmail. Mail still arrives in the mailbox.</p>') + '</div>' +
+        '<div class="not-done"><p class="sub-head">Not Done</p><ul class="dlg-list">' +
+          '<li>' + icon('i-check', 'sm ok') + '<span>No mail is deleted, in Mailcow or in WeMailIt.</span></li>' +
+          '<li>' + icon('i-check', 'sm ok') + '<span>Mail already downloaded to a desktop app stays on that computer; the app locks it.</span></li>' +
+          '<li>' + icon('i-check', 'sm ok') + '<span>The mailbox, its aliases and its password in Mailcow are not changed.</span></li></ul></div>' +
+        callout('', 'i-info', '<p>Someone with full control of a computer can remove the desktop app and install it again as standalone. To stop access to the mailbox itself, block sign-in in Mailcow.</p>') +
+      '</div>',
+      btn('Cancel', 'btn-secondary', go('dialog')) + btn('Block Person', 'btn-danger', go('confirm') + ' data-blk-go'), true);
+  }
+  function blockView(s) {
+    var list = clone(PEOPLE), sam = list.filter(function (p) { return p.id === 'sam'; })[0];
+    var panel = '', overlay = '', toast = '', extra = '';
+    var mcCard = s === 'readonly' ? 'readonly' : s === 'nomc' ? 'notsetup' : 'changes';
+    if (s === 'done') { sam.st = 'blocked'; sam.mc = 'blockedmc'; sam.last = 'Today 10:05'; }
+    if (s === 'partial') { sam.st = 'blocked'; sam.mc = 'failed'; }
+    var sel = s === 'self' ? 'dana' : 'sam';
+    if (s === 'signin') return signinPage();
+    if (s === 'self') panel = panelHtml(person('dana'), { self: true, audit: [['Today 10:07', 'Desktop app DANA-WORK checked in'], ['Today 08:30', 'Signed in with WeMailIt password']] });
+    else if (s === 'done') { panel = panelHtml(sam, { blocked: true, mc: 'blockedmc', audit: [['Today 10:14', 'Blocked by Dana Reyes: WeMailIt sign-in and Mailcow sign-in'], ['Today 10:05', 'Desktop app SAM-LAPTOP checked in'], ['Today 09:40', 'Signed in with Mail Account']] }); toast = 'Sam Ortiz Is Blocked. 2 sessions ended; SAM-LAPTOP locks at its next check-in.'; }
+    else if (s === 'partial') panel = panelHtml(sam, { blocked: true, mc: 'failed', top: callout('warn', 'i-alert', '<p><b>Partly Done.</b></p><p><b>Blocked In WeMailIt:</b> 2 sessions ended, SAM-LAPTOP locks at its next check-in, the stored mail password was removed.</p><p><b>Not Blocked In Mailcow:</b> ' + MC + ' did not answer. Sam can still sign in to the mailbox from other mail apps.</p><div class="acts-row">' + btn('Try Again: Block In Mailcow', 'btn-secondary', go('done'), 'i-refresh') + '</div>'), audit: [['Today 10:14', 'Blocked by Dana Reyes: WeMailIt sign-in. Mailcow block failed (not answering)'], ['Today 10:05', 'Desktop app SAM-LAPTOP checked in']] });
+    else if (s === 'unblock') {
+      sam.st = 'blocked'; sam.mc = 'blockedmc';
+      panel = panelHtml(sam, { blocked: true, mc: 'blockedmc' });
+      overlay = dialog('Unblock Sam Ortiz?', '<ul class="dlg-list">' +
+        '<li>' + icon('i-check', 'sm') + '<span>Sam can sign in to WeMailIt again, by every method they had.</span></li>' +
+        '<li>' + icon('i-check', 'sm') + '<span>SAM-LAPTOP unlocks after Sam signs in again in the app.</span></li>' +
+        '<li>' + icon('i-check', 'sm') + '<span>The mail password is not restored: it is stored again when Sam signs in with Mail Account or links the mailbox.</span></li>' +
+        '<li>' + icon('i-info', 'sm') + '<span>Sign-in to the mailbox stays blocked in Mailcow. Use <b>Allow Sign-In In Mailcow Again</b> for that.</span></li></ul>',
+        btn('Cancel', 'btn-secondary', go('done')) + btn('Unblock', 'btn-primary', go('done')));
+    }
+    else {
+      panel = panelHtml(person('sam'));
+      overlay = s === 'confirm' ? confirmDialog('Blocking Sam Ortiz ends their sessions and locks their devices.', 'dialog', 'done') : blockDialog(s);
+    }
+    if (s === 'done' || s === 'partial') extra = '<section class="set-card is-new" aria-labelledby="au-h">' + setHead('i-log', 'on', '<span id="au-h">Audit Log</span>', 'The entry this block wrote. Passwords and keys are never recorded.') +
+      '<div class="tbl-wrap"><table class="people"><thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">Event</th><th scope="col">Target</th><th scope="col">Details</th></tr></thead><tbody><tr>' +
+      '<td>28 Nov 2026 10:14</td><td data-label="Who">dana.reyes@example.com</td><td data-label="Event"><code>person.blocked</code></td><td data-label="Target">sam.ortiz@example.com</td>' +
+      '<td data-label="Details"><code>wemailit: blocked · sessionsEnded: 2 · devicesLocked: 1 · mailPasswordsDeleted: 1 · mailcow: ' + (s === 'done' ? 'blocked' : 'failed (not_answering)') + '</code></td></tr></tbody></table></div></section>';
+    var c = head('Administration', 'People', 'Everyone who has a WeMailIt account, how they sign in, and their Mailcow mailbox.') + '<div class="page-sections">' + mailcowCard(mcCard) + peopleTable(list, { sel: sel, noMc: s === 'nomc' }) + extra + '</div>';
+    return shell({ kind: 'admin', current: 'people', title: 'Administration', content: c, wide: true, panel: panel, overlay: overlay, toast: toast });
+  }
+  function signinPage() {
+    return '<div class="browser-stage"><figure class="browser" aria-label="Web Sign-In Page"><div class="browser-bar">' + icon('i-lock', 'sm') + '<span class="browser-url">https://' + WEB + '/</span></div>' +
+      '<div class="browser-page"><div class="signin-card"><h1>Sign In To WeMailIt</h1>' +
+      callout('bad', 'i-alert', '<p>The email address or WeMailIt password is not right.</p>') +
+      '<div class="field"><label for="si-a">Email Address</label><input class="input" id="si-a" value="sam.ortiz@example.com"></div>' +
+      '<div class="field"><label for="si-p">Password</label><input class="input" id="si-p" type="password"></div>' +
+      btn('Sign In', 'btn-primary', NOOP) + '</div></div></figure>' +
+      '<p class="help">A blocked person gets the same message as a wrong password, as Mailbox Login does today for a disabled person; single sign-on gets today’s "Single sign-on did not work". A linked desktop app shows its lock screen instead (view 7, Locked By Administrator).</p></div>';
+  }
+
+  /* =====================================================================
+     6. DEVICES (D, server)
+     ===================================================================== */
+  function devicesTable(list, opts) {
+    opts = opts || {};
+    var rows = list.map(function (d) {
+      var p = person(d.p);
+      var st = d.st === 'locked' ? tag(p.st === 'blocked' ? 'Locked · Person Blocked' : 'Locked', 'bad') : d.st === 'offline' ? tag('Not Seen For 4 Days', 'warn') : d.st === 'lockpending' ? tag('Lock At Next Check-In', 'warn') : d.st === 'unlinkpending' ? tag('Unlink At Next Check-In', 'warn') : tag('Active', 'on');
+      var acts = opts.own ? '' : (d.st === 'locked' || d.st === 'lockpending' ? btn('Unlock Device', 'btn-secondary sm', p.st === 'blocked' ? ' disabled title="Unblock the person first"' : NOOP) : btn('Lock Device', 'btn-secondary sm is-new', go('lock'), 'i-lock')) + (d.st === 'unlinkpending' ? '' : btn('Unlink Device', 'btn-secondary sm is-new', go('unlink'), 'i-x'));
+      return '<tr><td><span class="person"><span class="avatar" aria-hidden="true">' + icon('i-laptop', 'sm') + '</span><span><b>' + d.n + '</b><span class="pm">' + (opts.own ? 'This is one of your devices' : p.n + ' · ' + p.a) + '</span></span></span></td>' +
+        '<td data-label="Platform">' + d.plat + '<span class="sub">WeMailIt ' + d.ver + '</span></td>' +
+        '<td data-label="Linked Since">' + d.since + '</td><td data-label="Last Check-In">' + d.chk + '</td>' +
+        (opts.own ? '' : '<td data-label="Mail Accounts" class="num">' + d.accts + '</td>') +
+        '<td data-label="Status">' + st + '</td>' + (opts.own ? '' : '<td class="act">' + acts + '</td>') + '</tr>';
+    }).join('');
+    return '<div class="tbl-wrap"><table class="people"><thead><tr><th scope="col">Device</th><th scope="col">Platform</th><th scope="col">Linked Since</th><th scope="col">Last Check-In</th>' + (opts.own ? '' : '<th scope="col">Mail Accounts</th>') + '<th scope="col">Status</th>' + (opts.own ? '' : '<th scope="col"><span class="visually-hidden">Actions</span></th>') + '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+  }
+  var LIMIT = 'Someone with full control of a computer can remove the app and its data and install it again as standalone. To stop access to the mailbox itself, block sign-in in Mailcow (Block Person).';
+  function devicesView(s) {
+    if (s === 'pair') return pairPage();
+    if (s === 'own') {
+      var me = person('priya');
+      var c0 = head('Settings', 'Linked Devices', 'Desktop apps linked to your account on ' + WEB + '.') + '<div class="page-sections"><section class="set-card is-new">' +
+        setHead('i-laptop', 'on', 'Your Desktop Apps<span class="count-line">2 Devices</span>', 'Only your administrator can unlink or lock a device. If a computer is lost or no longer yours, tell them.') +
+        devicesTable(DEVICES.filter(function (d) { return d.p === 'priya'; }), { own: true }) + '</section></div>';
+      return shell({ kind: 'settings', current: 'devices', title: 'Settings', who: me, content: c0 });
+    }
+    var list = clone(DEVICES), overlay = '', toast = '';
+    if (s === 'after') { list[0].st = 'lockpending'; list[2].st = 'unlinkpending'; toast = 'PRIYA-TRAVEL Unlinks At Its Next Check-In. It keeps its mail and works on its own after that.'; }
+    var d0 = list[0], d2 = list[2];
+    if (s === 'lock') overlay = dialog('Lock ' + d0.n + '?', '<div class="dlg-who"><span class="avatar" aria-hidden="true">' + icon('i-laptop', 'sm') + '</span><span><b>' + d0.n + '</b><span class="pm">Sam Ortiz · ' + d0.plat + ' · last check-in ' + d0.chk + '</span></span></div>' +
+      '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>The app locks at its next check-in, within 5 minutes while it is online. If it is offline, it locks when it reaches the server, or after 7 days without reaching it.</span></li>' +
+      '<li>' + icon('i-check', 'sm ok') + '<span><b>The mail on that computer is locked, not deleted.</b> Unlock Device opens it again.</span></li>' +
+      '<li>' + icon('i-check', 'sm') + '<span>Sam can still sign in on the web and on other devices. To stop that too, use Block Person.</span></li></ul>' +
+      '<div class="dlg-body">' + callout('', 'i-info', '<p>' + LIMIT + '</p>') + '</div>',
+      btn('Cancel', 'btn-secondary', go('list')) + btn('Lock Device', 'btn-danger', go('after')), true);
+    if (s === 'unlink') overlay = dialog('Unlink ' + d2.n + '?', '<div class="dlg-who"><span class="avatar" aria-hidden="true">' + icon('i-laptop', 'sm') + '</span><span><b>' + d2.n + '</b><span class="pm">Priya Natarajan · ' + d2.plat + ' · last check-in ' + d2.chk + '</span></span></div>' +
+      '<ul class="dlg-list"><li>' + icon('i-check', 'sm') + '<span>At its next check-in the app stops being administered by this server and works on its own, as a standalone mail client.</span></li>' +
+      '<li>' + icon('i-check', 'sm ok') + '<span><b>Its mail and mail accounts stay on that computer</b> and keep working with the mail passwords saved there.</span></li>' +
+      '<li>' + icon('i-check', 'sm') + '<span>It leaves this list. It can be linked again later from the app.</span></li></ul>' +
+      '<div class="dlg-body">' + callout('warn', 'i-alert', '<p><b>To take the mail away from that computer, this is the wrong action.</b> Use Lock Device: Unlink hands the app back to the person.</p>') + '</div>',
+      btn('Cancel', 'btn-secondary', go('list')) + btn('Unlink Device', 'btn-danger', go('after')), true);
+    var c = head('Administration', 'Devices', 'Desktop apps linked to ' + WEB + '. Each one is a normal mail client that talks to ' + MC + ' directly and checks in here for its sign-in and its status.') + '<div class="page-sections">' +
+      '<section class="set-card is-new" aria-labelledby="dv-h">' + setHead('i-laptop', 'on', '<span id="dv-h">Linked Desktop Apps</span><span class="count-line">' + list.length + ' Devices</span>', '') +
+      '<div class="set-body flush">' + callout('', 'i-info', '<p><b>What Lock And Unlink Can Do.</b> Lock keeps the mail on the computer, locked. Unlink returns the app to standalone use with its mail. ' + LIMIT + '</p>') + '</div>' +
+      devicesTable(list) + '</section></div>';
+    return shell({ kind: 'admin', current: 'devices', title: 'Administration', content: c, wide: true, overlay: overlay, toast: toast });
+  }
+  function pairPage() {
+    return '<div class="browser-stage"><figure class="browser" aria-label="Browser: Link This Desktop App"><div class="browser-bar">' + icon('i-lock', 'sm') + '<span class="browser-url">https://' + WEB + '/link-device</span></div>' +
+      '<div class="browser-page"><div class="signin-card"><h1>Link This Desktop App?</h1>' +
+      '<p class="help">Signed in as <b>Priya Natarajan</b> (priya@example.com). A desktop app on <b>PRIYA-DESK</b> (Windows 11) asks to be linked to ' + WEB + '.</p>' +
+      '<div class="pair"><span class="field-l">The App Shows This Code</span><span class="pair-code" aria-label="Code K 7 F 2 9 Q">K7F-29Q</span><p class="help">Only continue if the desktop app shows the same code.</p></div>' +
+      callout('warn', 'i-alert', '<p><b>Linking cannot be undone from that computer.</b> Your administrator will see the device and can lock or unlink it.</p>') +
+      '<div class="acts-row">' + btn('Link This App', 'btn-primary is-new', NOOP) + ' ' + btn('Cancel', 'btn-secondary', NOOP) + '</div></div></div></figure>' +
+      '<p class="help">The browser page on the WeMailIt server, after the usual sign-in (password, two-step or single sign-on). The app never sees the WeMailIt password.</p></div>';
+  }
+
+  /* =====================================================================
+     7. DESKTOP APP (D, app side)
+     ===================================================================== */
+  function desktopView(s) {
+    var me = person('priya');
+    if (s === 'locked' || s === 'toolong') {
+      var lk = s === 'locked';
+      return '<div class="lock-screen"><div class="lock-card is-new" role="alert"><span class="empty-icon ' + (lk ? 'bad' : 'warn') + '">' + icon('i-lock', 'lg') + '</span>' +
+        '<h1 tabindex="-1">' + (lk ? 'This App Has Been Locked By Your Administrator' : 'This App Needs To Reach Your WeMailIt Server') + '</h1>' +
+        '<p>' + (lk ? 'Your administrator at ' + WEB + ' locked this app. The mail on this computer is locked, not deleted: it opens again if your administrator unlocks the app.' : 'This app has not reached ' + WEB + ' for 7 days, so it is locked until it does. The mail on this computer is locked, not deleted.') + '</p>' +
+        kv([['Server', WEB], ['Signed In As', me.n + ' (' + me.a + ')'], ['Last Check-In', lk ? 'Today at 10:20' : 'Saturday 21 November 2026']]) +
+        '<div class="acts-row">' + (lk ? btn('Sign In Again', 'btn-primary', NOOP) + btn('Contact Your Administrator', 'btn-secondary', NOOP) : btn('Try Again', 'btn-primary', NOOP, 'i-refresh') + btn('Contact Your Administrator', 'btn-secondary', NOOP)) + '</div>' +
+        '<p class="help">' + (lk ? 'Contact Your Administrator shows the administrator address the server gave: dana.reyes@example.com.' : 'Check this computer’s connection. If the server moved, ask your administrator.') + '</p>' +
+        '<p class="mock-note" data-note></p></div></div>';
+    }
+    var c = head('Settings', 'WeMailIt Server', 'This app is a mail client on its own. Linked to your organisation’s WeMailIt server, it is still a mail client, and the server can administer it.') + '<div class="page-sections">';
+    var linkedKv = kvRows([['Server', '<span class="mono">' + WEB + '</span> · Example Ltd'], ['Signed In As', me.n + ' (' + me.a + ')'], ['Linked Since', 'Saturday 28 November 2026'], ['Last Check-In', s === 'offline' ? 'Tuesday 24 November 2026' : 'Today at 10:20']]);
+    switch (s) {
+      case 'standalone':
+        c += '<section class="set-card is-new">' + setHead('i-link', '', 'Not Linked' + tag('Standalone'), 'This app works on its own with your mail accounts. Link it if your organisation asks you to: your administrator can then see it, lock it and unlink it.', btn('Link To A WeMailIt Server', 'btn-secondary', go('form'), 'i-link')) + '</section>'; break;
+      case 'form':
+        c += '<section class="set-card is-new">' + setHead('i-link', 'on', 'Link To A WeMailIt Server', 'Your administrator gives you the address.') +
+          '<div class="set-body"><div class="field"><label for="dk-a">Server Address</label><input class="input" id="dk-a" value="' + WEB + '" aria-describedby="dk-a-h"><p class="help" id="dk-a-h">For example webmail.example.com. Only https is used.</p></div></div>' +
+          '<div class="set-foot">' + btn('Continue', 'btn-primary', go('warn')) + btn('Cancel', 'btn-secondary', go('standalone')) + '</div></section>'; break;
+      case 'warn':
+        c += '<section class="set-card is-new">' + setHead('i-alert', 'bad', 'Linking Cannot Be Undone From This Computer', 'Read this before you link to <span class="mono">' + WEB + '</span>.') +
+          '<div class="set-body"><ul class="uses"><li><b>Only your administrator can unlink this app.</b> There is no Unlink here once it is linked.</li>' +
+          '<li>Your administrator sees this device: its name, Windows version, app version, last check-in and how many mail accounts it has (not which).</li>' +
+          '<li>Your administrator can <b>lock</b> this app. Its mail then stays on this computer, locked, not deleted.</li>' +
+          '<li>The app checks in with the server at start and every 5 minutes. Without the server for 7 days, it locks until it reaches it.</li>' +
+          '<li>Your mail still goes directly between this app and your mail server.</li></ul>' +
+          '<div class="check"><input type="checkbox" id="dk-ack" data-ack><label for="dk-ack">I Understand That Only My Administrator Can Unlink This App</label></div></div>' +
+          '<div class="set-foot">' + btn('Link And Sign In', 'btn-primary', go('waiting') + ' disabled data-ack-go') + btn('Cancel', 'btn-secondary', go('standalone')) + '</div></section>'; break;
+      case 'waiting':
+        c += '<section class="set-card is-new">' + setHead('i-external', 'on', 'Finish Signing In In Your Browser', 'Your browser opened ' + WEB + '. Sign in there as usual, then compare the code.') +
+          '<div class="set-body"><div class="pair"><span class="field-l">Your Browser Should Show This Code</span><span class="pair-code" aria-label="Code K 7 F 2 9 Q">K7F-29Q</span><p class="help">Press Link This App in the browser only if the codes are the same. The code works once, for 10 minutes.</p></div>' +
+          '<span class="busy-line" role="status">' + icon('i-loader', 'sm spin') + 'Waiting For The Browser…</span></div>' +
+          '<div class="set-foot">' + btn('Open The Browser Again', 'btn-secondary', NOOP, 'i-external') + btn('Cancel', 'btn-secondary', go('standalone')) + btn('Mockup: Linked', 'btn-ghost', go('linked')) + '</div></section>'; break;
+      case 'linked':
+        c += '<section class="set-card is-new">' + setHead('i-link', 'on', 'Linked' + tag('Linked', 'on'), 'Only your administrator can unlink this app.') + linkedKv + '</section>'; break;
+      case 'offline':
+        c += '<section class="set-card is-new">' + setHead('i-cloud-off', 'bad', 'Linked' + tag('Cannot Reach The Server', 'warn'), 'Only your administrator can unlink this app.') + linkedKv +
+          '<div class="set-body flush">' + callout('warn', 'i-alert', '<p><b>This app has not reached ' + WEB + ' since Tuesday 24 November.</b> It keeps working until <b>Tuesday 1 December</b> (7 days without the server), then locks until it reaches the server. Your mail is not affected meanwhile.</p><div class="acts-row">' + btn('Try Again', 'btn-secondary', NOOP, 'i-refresh') + '</div>') + '</div></section>'; break;
+      case 'unlinked':
+        c += '<section class="set-card is-new">' + setHead('i-link', '', 'Not Linked' + tag('Standalone'), 'This app works on its own with your mail accounts.', btn('Link To A WeMailIt Server', 'btn-secondary', go('form'), 'i-link')) +
+          '<div class="set-body">' + callout('', 'i-info', '<p><b>Your Administrator Unlinked This App</b> on Saturday 28 November 2026. Your mail and mail accounts stay on this computer and keep working.</p>') + '</div></section>'; break;
+    }
+    return shell({ kind: 'desktop', current: 'server', title: 'Settings', who: me, content: c + '</div>', desktop: true });
+  }
+
+  /* =====================================================================
+     8. PHONE
+     ===================================================================== */
+  function phoneView() {
+    function frame(cap, sub, inner) { return '<figure class="device"><figcaption class="device-cap"><b>' + cap + '</b><span>' + sub + '</span></figcaption><div class="phone" aria-hidden="true"><div class="sys-top"><span>10:14</span><span class="sys-batt"></span></div><div class="screen">' + inner + '</div><div class="sys-bottom"><span class="home-ind"></span></div></div></figure>'; }
+    function bar(back, title, sub, right) { return '<header class="appbar"><span class="tap">' + icon(back ? 'i-chevron-left' : 'i-search', 'lg') + '</span><div class="ab-title"><h2>' + title + '</h2>' + (sub ? '<p class="sub">' + sub + '</p>' : '') + '</div>' + (right || '') + '</header>'; }
+    var cards = PEOPLE.map(function (p) {
+      var m = MCTAG[p.mc];
+      return '<div class="pcard">' + av(p) + '<div><div class="nm">' + p.n + '</div><div class="sub">' + p.a + '</div></div><span class="tags">' + tag(p.admin ? 'Administrator' : 'User') + p.how.map(function (h) { return tag(h, h === 'Single Sign-On' ? 'accent' : ''); }).join('') + tag(m[0], m[1]) + (p.st === 'blocked' ? tag('Blocked', 'bad') : '') + '</span></div>';
+    }).join('');
+    var list = bar(true, 'People', '7 People · Mailcow: Changes Allowed', '<span class="tap">' + icon('i-refresh', 'lg') + '</span>') +
+      '<div class="ph-search"><span class="search-box">' + icon('i-search', 'sm') + '<input placeholder="Search Name Or Address"></span></div><div class="scroll">' + cards + '</div>';
+    var sam = person('sam');
+    var detail = bar(true, sam.n, sam.a) + '<div class="scroll"><div class="ph-body">' +
+      '<span class="tags">' + tag('User') + tag('Active', 'on') + '</span>' + '<p>' + btn('Open In Mailcow Control', 'link-btn', '', 'i-external') + '</p>' +
+      '<div><p class="sub-head">Sign-In Methods</p><div class="item">' + icon('i-mail', 'sm') + '<div><b>Mail Account</b><div class="sub">Checked by ' + MC + '</div></div></div></div>' +
+      '<div><p class="sub-head">Linked Mailbox</p>' + kv([['Mailbox', sam.a], ['Mailcow', tag('Linked', 'on')], ['Password', saved('Password Saved')]]) + '</div>' +
+      '<div><p class="sub-head">Sessions And Devices</p><div class="item">' + icon('i-laptop', 'sm') + '<div><b>SAM-LAPTOP</b> ' + tag('Active', 'on') + '<div class="sub">Windows 11 · last check-in Today 10:05</div></div></div></div>' +
+      '</div></div><div class="ph-foot"><button type="button" class="btn-touch secondary block">Lock Device</button><button type="button" class="btn-touch danger block">Block Person</button></div>';
+    var sheet = detail + '<div class="ph-scrim"></div><div class="ph-sheet"><div class="ph-body">' +
+      '<h2 class="dlg-title">Block Sam Ortiz?</h2><p class="help">sam.ortiz@example.com</p>' +
+      '<div class="check"><input type="checkbox" checked><label>Block WeMailIt Sign-In</label><p class="help">Ends every session now; desktop apps lock; removes the stored mail password.</p></div>' +
+      '<div class="check"><input type="checkbox" checked><label>Block Sign-In To The Mailbox In Mailcow</label><p class="help">Mail still arrives; nobody can sign in to it.</p></div>' +
+      '<div class="not-done"><p class="sub-head">Not Done</p><p class="help">No mail is deleted anywhere. A desktop app’s mail stays on that computer, locked.</p></div>' +
+      '<button type="button" class="btn-touch danger block">Block Person</button><button type="button" class="btn-touch secondary block">Cancel</button></div></div>';
+    var priya = person('priya');
+    var mailbox = bar(true, 'Mail Accounts', '') + '<div class="scroll"><div class="ph-body">' +
+      '<div class="item">' + icon('i-mail', 'sm') + '<div><b>' + priya.a + '</b> ' + tag('Linked', 'on') + '<div class="sub">' + MC + ' · Set by your administrator</div></div></div>' +
+      kv([['Password', saved('Password Saved')], ['Last Sync', 'Today at 10:02']]) +
+      '<button type="button" class="btn-touch secondary block">Replace Password</button><button type="button" class="btn-touch secondary block">Unlink</button></div></div>';
+    var methods = bar(true, 'Sign-In Methods', '') + '<div class="scroll"><div class="ph-body">' +
+      '<div class="item">' + icon('i-key', 'sm') + '<div><b>WeMailIt Password</b> ' + tag('Set', 'on') + '<div class="sub">Two-step verification on</div></div></div>' +
+      '<div class="item">' + icon('i-globe', 'sm') + '<div><b>Single Sign-On · ' + PROV + '</b> ' + tag('Not Linked') + '<div class="sub">Its address must be ' + priya.a + '.</div></div></div>' +
+      '<button type="button" class="btn-touch primary block">Link ' + PROV + '</button></div></div>';
+    var own = bar(true, 'Linked Devices', '') + '<div class="scroll"><div class="ph-body">' +
+      callout('', 'i-info', '<p>Only your administrator can unlink or lock a device.</p>') +
+      DEVICES.filter(function (d) { return d.p === 'priya'; }).map(function (d) { return '<div class="item">' + icon('i-laptop', 'sm') + '<div><b>' + d.n + '</b> ' + (d.st === 'offline' ? tag('Not Seen For 4 Days', 'warn') : tag('Active', 'on')) + '<div class="sub">' + d.plat + ' · last check-in ' + d.chk + '</div></div></div>'; }).join('') + '</div></div>';
+    return '<div class="devices">' + frame('People', 'Cards', list) + frame('Person', 'Full Screen', detail) + frame('Block Person', 'Bottom Sheet', sheet) + frame('Mail Accounts', 'Linked', mailbox) + frame('Sign-In Methods', 'Not Linked', methods) + frame('Linked Devices', 'A Person’s Own', own) + '</div>';
+  }
+
+  /* =====================================================================
+     RENDERING
+     ===================================================================== */
+  var PSEL = 'sam';
+  var CTL = { mailbox: 'none', sso: 'notlinked', mailcow: 'notsetup', people: 'list', block: 'dialog', devices: 'list', desktop: 'standalone' };
+  var RENDER = { mailbox: mailboxView, sso: ssoView, mailcow: mailcowView, people: peopleView, block: blockView, devices: devicesView, desktop: desktopView, phone: phoneView };
+  function hostOf(v) { return $('[data-host="' + v + '"]'); }
+  function render(v) {
+    var host = hostOf(v); if (!host || !RENDER[v]) return;
+    host.innerHTML = RENDER[v](CTL[v]);
+    var t = $('.scrim .dlg-title', host) || $('.panel h2', host);
+    if (t) t.focus({ preventScroll: true });
+  }
+  function note(v, text) { var n = $('[data-note]', hostOf(v)); if (n) n.textContent = text; }
+  function pressCtl(name) { var g = $('[data-ctl="' + name + '"]'); if (g) $$('[data-v]', g).forEach(function (x) { x.setAttribute('aria-pressed', String(x.getAttribute('data-v') === CTL[name])); }); }
+  function setState(v, s) { CTL[v] = s; pressCtl(v); render(v); }
+
+  /* ---------- People: search and filter ---------- */
+  function applyFilter(host) {
+    var q = (($('[data-search]', host) || {}).value || '').trim().toLowerCase();
+    var fb = $('[data-filters] [aria-pressed="true"]', host), f = fb ? fb.getAttribute('data-filter') : '';
+    var shown = 0;
+    $$('tr[data-text]', host).forEach(function (tr) {
+      var ok = (!q || tr.getAttribute('data-text').indexOf(q) >= 0) && (!f || (' ' + tr.getAttribute('data-f') + ' ').indexOf(' ' + f + ' ') >= 0);
+      tr.hidden = !ok; if (ok) shown++;
+    });
+    var nr = $('[data-norows]', host); if (nr) nr.hidden = shown > 0;
+  }
+
+  /* =====================================================================
+     EVENTS (delegated)
+     ===================================================================== */
+  function viewOf(el) { var h = el.closest('[data-host]'); return h ? h.getAttribute('data-host') : null; }
+  stage.addEventListener('click', function (e) {
+    var v = viewOf(e.target); if (!v) return;
+    var host = hostOf(v);
+    var fb = e.target.closest('[data-filter]');
+    if (fb) { $$('[data-filter]', host).forEach(function (b) { b.setAttribute('aria-pressed', String(b === fb)); }); applyFilter(host); return; }
+    var g = e.target.closest('[data-go]');
+    if (g && !g.disabled) {
+      var target = g.getAttribute('data-go');
+      if (g.hasAttribute('data-blk-go') && !$('#bk-1', host).checked && !($('#bk-2', host) || {}).checked) return;
+      if (v === 'people' && g.tagName === 'TR') { PSEL = g.getAttribute('data-p'); setState('people', PSEL === 'priya' ? 'panelsso' : 'panel'); return; }
+      if (v === 'people' && target === 'panel') PSEL = 'sam';
+      if (v === 'block' && g.tagName === 'TR') { note(v, 'In this view the panel stays on Sam Ortiz; view 4 opens any row.'); return; }
+      if (v === 'devices' && target === 'list' && CTL.devices === 'list') return;
+      setState(v, target); return;
+    }
+    var a = e.target.closest('[data-act="noop"]');
+    if (a && !a.disabled) note(v, 'Not part of this mockup.');
+  });
+  stage.addEventListener('keydown', function (e) {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('tr[data-go]')) { e.preventDefault(); e.target.click(); }
+    if (e.key === 'Escape') { var v = viewOf(e.target); if (!v) return; var c = $('.scrim .acts [data-go]', hostOf(v)) || $('.panel .panel-head [data-go]', hostOf(v)); if (c) c.click(); }
+  });
+  stage.addEventListener('input', function (e) { if (e.target.matches('[data-search]')) applyFilter(hostOf(viewOf(e.target))); });
+  stage.addEventListener('change', function (e) {
+    var v = viewOf(e.target); if (!v) return; var host = hostOf(v);
+    if (e.target.matches('[data-blk]')) { var b = $('[data-blk-go]', host); if (b) b.disabled = !$('#bk-1', host).checked && !$('#bk-2', host).checked; }
+    if (e.target.matches('[data-ack]')) { var k = $('[data-ack-go]', host); if (k) k.disabled = !e.target.checked; }
+  });
+
+  /* ---------- Mockup state controls in the notes ---------- */
+  $$('[data-ctl]').forEach(function (g) {
+    g.addEventListener('click', function (e) { var b = e.target.closest('[data-v]'); if (b) setState(g.getAttribute('data-ctl'), b.getAttribute('data-v')); });
+  });
+
+  /* ---------- View switch ---------- */
+  function setView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    stage.scrollTop = 0;
+    if (history.replaceState) history.replaceState(null, '', '#' + v);
+    pressCtl(v); render(v);
+  }
+  $('#viewSwitch').addEventListener('click', function (e) { var b = e.target.closest('[data-view]'); if (b) setView(b.getAttribute('data-view')); });
+  var start = (location.hash || '').slice(1);
+  setView($('.view[data-view="' + start + '"]') ? start : 'mailbox');
+})();
+</script>
+</body>
+</html>
