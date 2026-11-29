@@ -528,28 +528,32 @@ fn header_values(header: &[u8], name: &str) -> Vec<String> {
     out
 }
 
+/// The snippet text: whitespace runs made one space, U+0000 made U+FFFD
+/// ([`crate::nul_text`]).
 fn tidy_snippet(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    crate::nul_text::clean(s.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 /// Decodes RFC 2047 encoded words (`=?UTF-8?B?...?=`) in a header value from an IMAP
-/// `ENVELOPE`. Bytes that are not valid UTF-8 are replaced.
+/// `ENVELOPE`. Bytes that are not valid UTF-8 are replaced, and so is U+0000
+/// (raw or encoded, [`crate::nul_text`]).
 pub(crate) fn decode_header_text(raw: &[u8]) -> String {
     let cleaned: Vec<u8> = raw
         .iter()
         .map(|&b| if b == b'\r' || b == b'\n' { b' ' } else { b })
         .collect();
     if !cleaned.windows(2).any(|w| w == b"=?") {
-        return String::from_utf8_lossy(&cleaned).trim().to_owned();
+        return crate::nul_text::clean(String::from_utf8_lossy(&cleaned).trim().to_owned());
     }
     let mut header = Vec::with_capacity(cleaned.len() + 16);
     header.extend_from_slice(b"Subject: ");
     header.extend_from_slice(&cleaned);
     header.extend_from_slice(b"\r\n\r\n");
-    MessageParser::new()
+    let decoded = MessageParser::new()
         .parse_headers(&header)
         .and_then(|m| m.subject().map(str::to_owned))
-        .unwrap_or_else(|| String::from_utf8_lossy(&cleaned).trim().to_owned())
+        .unwrap_or_else(|| String::from_utf8_lossy(&cleaned).trim().to_owned());
+    crate::nul_text::clean(decoded)
 }
 
 /// Parses an RFC 5322 date (`Date` header) to Unix time.
@@ -652,6 +656,9 @@ PHA+YQAAAGI8L3A+\r\n";
             "Hallo ü"
         );
         assert_eq!(decode_header_text(b"plain"), "plain");
+        // U+0000, encoded or raw, cannot be stored (`crate::nul_text`).
+        assert_eq!(decode_header_text(b"=?UTF-8?B?QQBC?="), "A\u{FFFD}B");
+        assert_eq!(decode_header_text(b"A\0B"), "A\u{FFFD}B");
     }
 
     #[test]

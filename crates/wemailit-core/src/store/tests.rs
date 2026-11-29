@@ -163,16 +163,16 @@ fn migration_from_v1_keeps_data_and_stops_id_reuse() {
     let path = dir.join("v1.sqlite3");
     let _ = std::fs::remove_file(&path);
     {
-        let mut conn = Connection::open(&path).unwrap();
-        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
-        migrations::migrate_to(&mut conn, 1).unwrap();
+        let conn = Conn::open_sqlite(&path).unwrap();
+        conn.batch("PRAGMA foreign_keys = ON").unwrap();
+        migrations::migrate_to(&conn, 1).unwrap();
         let config = to_json(&AccountConfig::mailcow(
             "Ada",
             "ada@example.org",
             "mail.example.org",
         ))
         .unwrap();
-        conn.execute_batch(&format!(
+        conn.batch(&format!(
             "INSERT INTO accounts (id, config_json, created_at) VALUES (1, '{config}', 0), \
                (2, '{config}', 0);
              INSERT INTO folders (id, account_id, path, name, role, selectable, uidvalidity) \
@@ -806,6 +806,101 @@ fn store_body_is_guarded_by_the_message_location() {
     assert_eq!(store.cached_body_bytes(loc.account_id).unwrap(), 0);
 }
 
+/// The store's own guard (`crate::nul_text`): U+0000 in a new message's texts,
+/// its body's snippet and search text, or a folder's name never fails the
+/// write (the adapter refuses it in text); it is stored as U+FFFD. A folder
+/// path holding it is left out.
+#[test]
+fn nul_in_stored_text_becomes_a_replacement_character() {
+    let (mut store, account, inbox, _) = store_with_folders();
+    let mut m = msg(1, "a\0@x", "A\0B", &["r\0@x"], 100);
+    m.snippet = Some("s\0".into());
+    m.from[0].name = Some("N\0".into());
+    m.flags.keywords = vec!["$K\0".into()];
+    let batch = [m, msg(2, "b@x", "Two", &[], 100)];
+    assert_eq!(store.insert_messages(inbox, &batch).unwrap(), 2);
+    let (subject, snippet, message_id, from, refs): (String, String, String, String, String) =
+        store
+            .conn
+            .query_row(
+                "SELECT subject, snippet, message_id_header, from_json, references_json \
+                 FROM messages WHERE folder_id = ?1 AND uid = 1",
+                [inbox.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+    assert_eq!(subject, "A\u{FFFD}B");
+    assert_eq!(snippet, "s\u{FFFD}");
+    assert_eq!(message_id, "a\u{FFFD}@x");
+    assert!(
+        from.contains("N\u{FFFD}") && !from.contains("\\u0000"),
+        "{from}"
+    );
+    assert!(refs.contains("r\u{FFFD}@x"), "{refs}");
+
+    let id = message_id_of(&store, inbox, 1);
+    let loc = store.message_location(&l(), id).unwrap().unwrap();
+    assert!(store
+        .store_body(id, &loc, b"raw\0bytes", false, Some("p\0"), "t\0", u64::MAX)
+        .unwrap());
+    let (snippet, text, raw): (String, String, Vec<u8>) = store
+        .conn
+        .query_row(
+            "SELECT m.snippet, b.search_text, b.raw FROM messages m \
+             JOIN message_bodies b ON b.message_id = m.id WHERE m.id = ?1",
+            [id.0],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (snippet.as_str(), text.as_str()),
+        ("p\u{FFFD}", "t\u{FFFD}")
+    );
+    assert_eq!(raw, b"raw\0bytes", "the raw message is kept exactly");
+    store
+        .conn
+        .execute(
+            "UPDATE message_bodies SET search_text = NULL WHERE message_id = ?1",
+            [id.0],
+        )
+        .unwrap();
+    store.fill_search_text(id, "u\0").unwrap();
+    let text: String = store
+        .conn
+        .query_row(
+            "SELECT search_text FROM message_bodies WHERE message_id = ?1",
+            [id.0],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(text, "u\u{FFFD}");
+
+    let folder = |path: &str, name: &str| RemoteFolder {
+        path: path.into(),
+        name: name.into(),
+        delimiter: Some("/".into()),
+        role: None,
+        selectable: true,
+    };
+    store
+        .replace_folders(
+            account,
+            &[
+                folder("INBOX", "INBOX"),
+                folder("Shown", "S\0"),
+                folder("Bad\0Path", "Bad"),
+            ],
+        )
+        .unwrap();
+    let names: Vec<String> = store
+        .folders(&l(), account)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.name)
+        .collect();
+    assert_eq!(names, ["INBOX", "S\u{FFFD}"]);
+}
+
 /// Finding 6: the body cache keeps each account within its quota, evicting the
 /// least recently used bodies; a body above the quota is not cached.
 #[test]
@@ -863,15 +958,15 @@ fn migration_3_assigns_existing_accounts_to_the_local_owner() {
     let path = dir.join("v2.sqlite3");
     let _ = std::fs::remove_file(&path);
     {
-        let mut conn = Connection::open(&path).unwrap();
-        migrations::migrate_to(&mut conn, 2).unwrap();
+        let conn = Conn::open_sqlite(&path).unwrap();
+        migrations::migrate_to(&conn, 2).unwrap();
         let config = to_json(&AccountConfig::mailcow(
             "Ada",
             "ada@example.org",
             "mail.example.org",
         ))
         .unwrap();
-        conn.execute_batch(&format!(
+        conn.batch(&format!(
             "INSERT INTO accounts (id, config_json, created_at) VALUES (1, '{config}', 0), \
                (2, '{config}', 0);
              INSERT INTO folders (id, account_id, path, name, role, selectable) \
@@ -920,9 +1015,9 @@ fn migration_6_gives_every_database_a_lasting_random_id() {
     let path = dir.join("v5.sqlite3");
     let _ = std::fs::remove_file(&path);
     {
-        let mut conn = Connection::open(&path).unwrap();
-        migrations::migrate_to(&mut conn, 5).unwrap();
-        conn.execute_batch(
+        let conn = Conn::open_sqlite(&path).unwrap();
+        migrations::migrate_to(&conn, 5).unwrap();
+        conn.batch(
             "INSERT INTO accounts (id, config_json, created_at, owner) VALUES (1, '{}', 0, 'local');",
         )
         .unwrap();
@@ -960,15 +1055,15 @@ fn migration_7_leaves_existing_accounts_without_a_sync_outcome() {
     let path = dir.join("v6.sqlite3");
     let _ = std::fs::remove_file(&path);
     {
-        let mut conn = Connection::open(&path).unwrap();
-        migrations::migrate_to(&mut conn, 6).unwrap();
+        let conn = Conn::open_sqlite(&path).unwrap();
+        migrations::migrate_to(&conn, 6).unwrap();
         let config = to_json(&AccountConfig::mailcow(
             "Ada",
             "ada@example.org",
             "mail.example.org",
         ))
         .unwrap();
-        conn.execute_batch(&format!(
+        conn.batch(&format!(
             "INSERT INTO accounts (id, config_json, created_at, owner) \
                VALUES (1, '{config}', 0, 'local');"
         ))
@@ -1001,15 +1096,15 @@ fn v14_store_with_cards(path: &std::path::Path) {
     const TEAM: &str = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:team-1\r\nKIND:group\r\nFN:Team\r\nMEMBER:urn:uuid:ada-1\r\nMEMBER:mailto:guest@example.net\r\nEND:VCARD\r\n";
     const BOARD: &str = "BEGIN:VLIST\r\nUID:b.vlf\r\nVERSION:1.0\r\nFN:Board\r\nCARD;EMAIL=ada@byron.example;FN=Ada:ada.vcf\r\nEND:VLIST\r\n";
     let _ = std::fs::remove_file(path);
-    let mut conn = Connection::open(path).unwrap();
-    migrations::migrate_to(&mut conn, 14).unwrap();
+    let conn = Conn::open_sqlite(path).unwrap();
+    migrations::migrate_to(&conn, 14).unwrap();
     let config = to_json(&AccountConfig::mailcow(
         "Ada",
         "ada@example.org",
         "mail.example.org",
     ))
     .unwrap();
-    conn.execute_batch(&format!(
+    conn.batch(&format!(
         "INSERT INTO accounts (id, config_json, created_at, owner) \
            VALUES (1, '{config}', 0, 'local');
          INSERT INTO dav_collections (id, account_id, kind, host, href, href_key, home, \
@@ -1032,7 +1127,7 @@ fn v14_store_with_cards(path: &std::path::Path) {
         conn.execute(
             "INSERT INTO dav_items (id, collection_id, account_id, href, href_key, size, \
                  last_seen, raw) VALUES (?1, ?2, 1, ?3, ?3, ?4, 0, ?5)",
-            rusqlite::params![id, collection, href, i64::try_from(raw.len()).unwrap(), raw],
+            params![id, collection, href, i64::try_from(raw.len()).unwrap(), raw],
         )
         .unwrap();
         if collection == 1 {
@@ -1068,7 +1163,7 @@ fn migrations_15_and_16_index_the_stored_cards_again_in_place() {
     let path = dir.join("v14.sqlite3");
     v14_store_with_cards(&path);
     drop(Store::open(&path).unwrap());
-    let conn = Connection::open(&path).unwrap();
+    let conn = Conn::open_sqlite(&path).unwrap();
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
     // Every card kept and indexed again; the sync state kept.
     assert_eq!(count("SELECT COUNT(*) FROM dav_items"), 5);
@@ -1276,8 +1371,8 @@ fn events_are_indexed_again_keeping_their_ids() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("v16.sqlite3");
     let _ = std::fs::remove_file(&path);
-    let mut conn = Connection::open(&path).unwrap();
-    migrations::migrate_to(&mut conn, 16).unwrap();
+    let conn = Conn::open_sqlite(&path).unwrap();
+    migrations::migrate_to(&conn, 16).unwrap();
     let config = to_json(&AccountConfig::mailcow(
         "Ada",
         "ada@example.org",
@@ -1289,7 +1384,7 @@ fn events_are_indexed_again_keeping_their_ids() {
                    DTEND:20261125T150000Z\r\nORGANIZER;SCHEDULE-AGENT=CLIENT:mailto:Boss@Example.org\r\n\
                    ATTENDEE;PARTSTAT=DECLINED:mailto:ada@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
     let key = crate::calendar::event::event_key(Some("m-1"), None);
-    conn.execute_batch(&format!(
+    conn.batch(&format!(
         "INSERT INTO accounts (id, config_json, created_at, owner) VALUES (1, '{config}', 0, 'local');
          INSERT INTO dav_collections (id, account_id, kind, host, href, href_key, home, \
              discovered_at, sync_token, ctag, last_synced_at) \

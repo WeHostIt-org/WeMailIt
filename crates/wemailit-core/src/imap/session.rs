@@ -345,7 +345,9 @@ impl DraftMarks {
         let message_id = single("message-id").and_then(|v| {
             let v = v.trim();
             let inner = v.strip_prefix('<').and_then(|v| v.strip_suffix('>'))?;
-            (!inner.is_empty() && !inner.contains(['<', '>', ' '])).then(|| inner.to_owned())
+            // No U+0000 either: it cannot be stored ([`crate::nul_text`]), and
+            // WeMailIt's own ids never hold one.
+            (!inner.is_empty() && !inner.contains(['<', '>', ' ', '\0'])).then(|| inner.to_owned())
         });
         Self {
             draft_id,
@@ -1632,7 +1634,8 @@ fn remote_folder(
     }
     RemoteFolder {
         path: raw_name.to_owned(),
-        name: utf7::decode(raw_name),
+        // `&AAA-` decodes to U+0000 ([`crate::nul_text`]); the name is only shown.
+        name: crate::nul_text::clean(utf7::decode(raw_name)),
         delimiter: delimiter.map(str::to_owned),
         role,
         selectable,
@@ -1720,11 +1723,11 @@ fn addresses(list: Option<&Vec<imap_proto::Address<'_>>>) -> Vec<EmailAddress> {
             // Group start/end markers have no host.
             let mailbox = a.mailbox.as_deref()?;
             let host = a.host.as_deref()?;
-            let address = format!(
+            let address = crate::nul_text::clean(format!(
                 "{}@{}",
                 String::from_utf8_lossy(mailbox),
                 String::from_utf8_lossy(host)
-            );
+            ));
             let name = a
                 .name
                 .as_deref()
@@ -1738,7 +1741,7 @@ fn addresses(list: Option<&Vec<imap_proto::Address<'_>>>) -> Vec<EmailAddress> {
 fn envelope_data(env: &imap_proto::Envelope<'_>) -> EnvelopeData {
     let text = |v: &Option<std::borrow::Cow<'_, [u8]>>| {
         v.as_deref()
-            .map(|b| String::from_utf8_lossy(b).trim().to_owned())
+            .map(|b| crate::nul_text::clean(String::from_utf8_lossy(b).trim().to_owned()))
             .filter(|s| !s.is_empty())
     };
     EnvelopeData {
@@ -1970,6 +1973,11 @@ fn list_folder(raw: &[u8]) -> Option<RemoteFolder> {
         list.name.to_string()
     };
     let delimiter = list.delimiter.as_deref().map(unescape_quoted);
+    // A path with U+0000 cannot be stored ([`crate::nul_text`]), and a replaced
+    // one could name another, real folder: such a folder is left out.
+    if name.contains('\0') || delimiter.as_deref().is_some_and(|d| d.contains('\0')) {
+        return None;
+    }
     Some(remote_folder(
         &name,
         delimiter.as_deref(),
@@ -2136,6 +2144,16 @@ mod tests {
             list_folder(b"* LIST () \"\\\\\" \"X\\\\Y\"\r\n").unwrap();
         assert_eq!(quoted_after_escaped_delimiter.path, "X\\Y");
         assert!(list_folder(b"* SEARCH 1\r\n").is_none());
+    }
+
+    /// U+0000 cannot be stored: a path holding it is left out (a replaced
+    /// one could name another folder); a shown name decoded to it is cleaned.
+    #[test]
+    fn list_names_with_nul_are_left_out_or_cleaned() {
+        assert!(list_folder(b"* LIST () \"/\" {3}\r\nA\0B\r\n").is_none());
+        let encoded = list_folder(b"* LIST () \"/\" \"A&AAA-B\"\r\n").unwrap();
+        assert_eq!(encoded.path, "A&AAA-B");
+        assert_eq!(encoded.name, "A\u{FFFD}B");
     }
 
     #[test]

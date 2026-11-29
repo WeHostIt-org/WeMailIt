@@ -4,7 +4,7 @@
 //! [`MIGRATIONS`] runs once, in order, inside a transaction. Never edit an existing
 //! entry; append a new one.
 
-use rusqlite::Connection;
+use wemailit_sql::{params, Conn};
 
 use crate::error::{Error, Result};
 
@@ -831,7 +831,7 @@ pub(super) const STORE_ID_KEY: &str = "store_id";
 
 /// Brings the schema up to date, and gives the database its identifier if it
 /// has none yet.
-pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
+pub(super) fn migrate(conn: &Conn) -> Result<()> {
     migrate_to(conn, MIGRATIONS.len())?;
     ensure_store_id(conn)
 }
@@ -839,7 +839,7 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<()> {
 /// Stores a new random identifier under [`STORE_ID_KEY`] unless the database
 /// already has one: 128 bits from the operating system's random source, as 32
 /// lower-case hex digits. Once stored it never changes. It is not a secret.
-pub(super) fn ensure_store_id(conn: &Connection) -> Result<()> {
+pub(super) fn ensure_store_id(conn: &Conn) -> Result<()> {
     let exists: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM meta WHERE key = ?1)",
         [STORE_ID_KEY],
@@ -859,8 +859,8 @@ pub(super) fn ensure_store_id(conn: &Connection) -> Result<()> {
         .map(|n| char::from_digit(u32::from(n), 16).unwrap_or('0'))
         .collect();
     conn.execute(
-        "INSERT OR IGNORE INTO meta (key, value) VALUES (?1, ?2)",
-        rusqlite::params![STORE_ID_KEY, id],
+        "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+        params![STORE_ID_KEY, id],
     )?;
     Ok(())
 }
@@ -870,7 +870,7 @@ pub(super) fn ensure_store_id(conn: &Connection) -> Result<()> {
 /// Foreign keys are switched off while migrations run (a table rebuild drops and
 /// renames tables, which would otherwise cascade deletes), and every migration
 /// checks them with `PRAGMA foreign_key_check` before it commits.
-pub(super) fn migrate_to(conn: &mut Connection, target: usize) -> Result<()> {
+pub(super) fn migrate_to(conn: &Conn, target: usize) -> Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let current = usize::try_from(current)
         .map_err(|_| Error::Store(format!("invalid schema version {current}")))?;
@@ -883,16 +883,16 @@ pub(super) fn migrate_to(conn: &mut Connection, target: usize) -> Result<()> {
     if current >= target {
         return Ok(());
     }
-    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    conn.batch("PRAGMA foreign_keys = OFF")?;
     let result = apply(conn, current, target);
-    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.batch("PRAGMA foreign_keys = ON")?;
     result
 }
 
-fn apply(conn: &mut Connection, current: usize, target: usize) -> Result<()> {
+fn apply(conn: &Conn, current: usize, target: usize) -> Result<()> {
     for (index, sql) in MIGRATIONS.iter().enumerate().take(target).skip(current) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
+        let tx = conn.write()?;
+        tx.batch(sql)?;
         let violations: i64 =
             tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
                 r.get(0)
@@ -905,7 +905,8 @@ fn apply(conn: &mut Connection, current: usize, target: usize) -> Result<()> {
         }
         let version =
             i64::try_from(index + 1).map_err(|_| Error::Store("too many migrations".into()))?;
-        tx.pragma_update(None, "user_version", version)?;
+        // An integer formatted by Rust (a pragma takes no parameters).
+        tx.batch(&format!("PRAGMA user_version = {version}"))?;
         tx.commit()?;
         tracing::info!(version = index + 1, "applied store migration");
     }

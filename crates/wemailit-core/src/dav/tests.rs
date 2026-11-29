@@ -131,6 +131,16 @@ fn xml_keeps_item_data_byte_for_byte() {
         .starts_with(ical));
 }
 
+/// XML has no U+0000: a raw one becomes U+FFFD (the store cannot keep it,
+/// `crate::nul_text`), and `&#0;` is refused.
+#[test]
+fn xml_replaces_a_raw_nul_and_refuses_a_nul_reference() {
+    let root = xml::parse(b"<a x=\"1\0\">b\0c</a>").unwrap();
+    assert_eq!(root.text, "b\u{FFFD}c");
+    assert_eq!(root.attrs, [("x".to_owned(), "1\u{FFFD}".to_owned())]);
+    assert_eq!(xml::parse(b"<a>&#0;</a>"), Err(XmlProblem::Malformed));
+}
+
 #[test]
 fn request_bodies_escape_what_they_carry() {
     let body = String::from_utf8(xml::sync_collection("a<b>&\"c")).unwrap();
@@ -2628,6 +2638,76 @@ async fn a_calendar_sync_finds_stores_and_answers_ranges() {
     assert_eq!(range.occurrences.len(), 1, "{range:?}");
     let err = env.handle.calendar_event(series).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
+}
+
+/// U+0000 from the server (a calendar's name, an event's text and UID, a
+/// card's name and address) cannot be stored: it becomes U+FFFD, and the
+/// syncs still store everything (`crate::nul_text`).
+#[tokio::test]
+async fn nul_from_the_server_is_stored_as_a_replacement_character() {
+    use crate::calendar::CalendarOutcome;
+    use crate::contacts::ContactsOutcome;
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Wo\0rk");
+    env.dav.put_item(
+        &work,
+        "lunch.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:lu\0nch\r\n\
+          DTSTART:20250107T120000Z\r\nDTEND:20250107T130000Z\r\nSUMMARY:Lu\0nch\r\n\
+          LOCATION:Caf\0e\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
+    let book = env
+        .dav
+        .add_collection(DavKind::Contacts, "personal", "Personal");
+    env.dav.put_item(
+        &book,
+        "nul.vcf",
+        b"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:ca\0rd\r\nFN:Ma\0ria\r\n\
+          EMAIL:ma\0ria@example.org\r\nEND:VCARD\r\n",
+    );
+
+    assert_eq!(
+        sync_calendars_now(&env).await,
+        CalendarOutcome::Synced {
+            calendars: 1,
+            complete: true
+        }
+    );
+    let list = env.handle.calendars().await.unwrap();
+    assert_eq!(list.accounts[0].calendars[0].name, "Wo\u{FFFD}rk");
+    let range = env.handle.calendar_events(week()).await.unwrap();
+    assert_eq!(range.occurrences.len(), 1, "{range:?}");
+    assert_eq!(range.occurrences[0].summary, "Lu\u{FFFD}nch");
+    let details = env
+        .handle
+        .calendar_event(range.occurrences[0].event)
+        .await
+        .unwrap();
+    assert!(
+        format!("{details:?}").contains("Caf\u{FFFD}e"),
+        "{details:?}"
+    );
+
+    assert_eq!(
+        sync_contacts_now(&env).await,
+        ContactsOutcome::Synced {
+            books: 1,
+            complete: true
+        }
+    );
+    let page = env
+        .handle
+        .contacts(crate::contacts::ContactQuery {
+            limit: 10,
+            ..crate::contacts::ContactQuery::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.items.len(), 1, "{page:?}");
+    assert_eq!(page.items[0].name, "Ma\u{FFFD}ria");
+    // An address that is not one may be left out; it never holds U+0000.
+    let email = page.items[0].email.as_deref();
+    assert!(email.is_none_or(|e| !e.contains('\0')), "{email:?}");
 }
 
 #[tokio::test]

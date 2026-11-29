@@ -35,13 +35,18 @@ pub(crate) use dav::{Cap, DavCaps, ItemIndex, NewItem, StoredCollection, SyncEnd
 pub(crate) use drafts::{CopyState, DraftCopy, NewDraftCopy};
 
 use std::collections::{BTreeSet, HashSet};
+use std::ops::ControlFlow;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row, Transaction};
 use serde::de::DeserializeOwned;
+use wemailit_sql::rusqlite::{Connection, OpenFlags};
+use wemailit_sql::{params, Conn, OptionalExt, Row};
+
+/// The result of the adapter's calls (row closures and row helpers).
+type SqlResult<T> = wemailit_sql::Result<T>;
 use serde::Serialize;
 
 use crate::config::AccountConfig;
@@ -115,6 +120,62 @@ pub(crate) struct NewMessage {
     pub has_invitation: Option<bool>,
 }
 
+impl NewMessage {
+    /// Whether any of its texts holds U+0000 ([`crate::nul_text`]).
+    fn has_nul(&self) -> bool {
+        let addresses = || self.from.iter().chain(&self.to).chain(&self.cc);
+        let opt = |s: &Option<String>| s.as_deref().is_some_and(|s| s.contains('\0'));
+        let any = |list: &[String]| list.iter().any(|s| s.contains('\0'));
+        opt(&self.subject)
+            || opt(&self.snippet)
+            || opt(&self.message_id_header)
+            || any(&self.in_reply_to)
+            || any(&self.references)
+            || any(&self.flags.keywords)
+            || addresses().any(|a| a.address.contains('\0') || opt(&a.name))
+    }
+
+    /// Replaces U+0000 with U+FFFD in every text ([`crate::nul_text`]).
+    pub(crate) fn clean_nul(&mut self) {
+        if !self.has_nul() {
+            return;
+        }
+        let opt = |s: &mut Option<String>| {
+            if let Some(s) = s {
+                crate::nul_text::clean_in_place(s);
+            }
+        };
+        opt(&mut self.subject);
+        opt(&mut self.snippet);
+        opt(&mut self.message_id_header);
+        for s in self
+            .in_reply_to
+            .iter_mut()
+            .chain(&mut self.references)
+            .chain(&mut self.flags.keywords)
+        {
+            crate::nul_text::clean_in_place(s);
+        }
+        for a in self.from.iter_mut().chain(&mut self.to).chain(&mut self.cc) {
+            crate::nul_text::clean_in_place(&mut a.address);
+            opt(&mut a.name);
+        }
+    }
+
+    /// The message as the store writes it: U+0000 replaced (the sync does it
+    /// already; this is the store's own guard, so a NUL from a path that was
+    /// missed can never fail a batch of new mail).
+    pub(super) fn storable(&self) -> std::borrow::Cow<'_, Self> {
+        if self.has_nul() {
+            let mut clean = self.clone();
+            clean.clean_nul();
+            std::borrow::Cow::Owned(clean)
+        } else {
+            std::borrow::Cow::Borrowed(self)
+        }
+    }
+}
+
 /// What a folder's message lookup needs to fetch a body from the server. Also the
 /// guard for storing it: a body is only stored while the message still has this
 /// folder, UID and `UIDVALIDITY`.
@@ -181,54 +242,16 @@ pub(crate) fn search_match(accounts: &[AccountId], fts: &str) -> String {
 /// The error of a search stopped by its caller ([`StoreSearch::cancel`]).
 pub(crate) const SEARCH_CANCELLED: Error = Error::Timeout("searching the stored mail (cancelled)");
 
-/// Virtual-machine steps between two checks of a connection's deadline.
-const PROGRESS_STEPS: i32 = 1000;
-
-/// Nanoseconds since a fixed point in this process (never 0 after start-up).
-fn monotonic_nanos() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    let start = *START.get_or_init(Instant::now);
-    u64::try_from(start.elapsed().as_nanos())
-        .unwrap_or(u64::MAX)
-        .saturating_add(1)
-}
-
-/// Ends the deadline of a connection when dropped.
-struct DeadlineGuard<'a>(&'a AtomicU64);
-
-impl Drop for DeadlineGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(0, Ordering::Relaxed);
-    }
-}
-
-/// The SQLite-backed store.
+/// The store, on SQLite through the database adapter (`wemailit_sql`).
+///
+/// Deadlines and cancel flags of long reads (search, recipient lookups) are
+/// the adapter's [`Conn::watch`]: on SQLite a progress handler interrupts a
+/// statement past the deadline or once the flag is set.
 #[derive(Debug)]
 pub(crate) struct Store {
-    conn: Connection,
-    /// When the statement running now must stop ([`monotonic_nanos`]); 0: no
-    /// limit. A progress handler interrupts any statement past it.
-    deadline: Arc<AtomicU64>,
-    /// A flag that, once set, interrupts the statement running now (the
-    /// progress handler checks it); `None`: none. Set and cleared on the thread
-    /// that uses the connection.
-    interrupt: Interrupt,
+    conn: Conn,
 }
 
-/// See [`Store::interrupt`].
-type Interrupt = Arc<std::sync::Mutex<Option<Arc<AtomicBool>>>>;
-
-/// Clears a connection's interrupt flag when dropped.
-struct InterruptGuard<'a>(&'a Interrupt);
-
-impl Drop for InterruptGuard<'_> {
-    fn drop(&mut self) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    }
-}
 const MESSAGE_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.conversation_id, m.uid, \
      m.seen, m.answered, m.flagged, m.deleted, m.draft, m.keywords_json, \
      COALESCE(m.date, m.internal_date), m.subject, m.from_json, m.to_json, m.cc_json, \
@@ -241,58 +264,36 @@ fn now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// Installs the progress handler that interrupts a statement running past the
-/// connection's deadline or once its interrupt flag is set; returns the
-/// deadline and the flag's place.
-fn watch_deadline(conn: &mut Connection) -> Result<(Arc<AtomicU64>, Interrupt)> {
-    let deadline = Arc::new(AtomicU64::new(0));
-    let interrupt: Interrupt = Arc::default();
-    let watched = deadline.clone();
-    let flag = interrupt.clone();
-    conn.progress_handler(
-        PROGRESS_STEPS,
-        Some(move || {
-            let at = watched.load(Ordering::Relaxed);
-            (at != 0 && monotonic_nanos() >= at)
-                || flag
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .as_ref()
-                    .is_some_and(|f| f.load(Ordering::Relaxed))
-        }),
-    )?;
-    Ok((deadline, interrupt))
+/// Maps a rusqlite error of the SQLite-only calls (opening, pragmas) into the
+/// adapter's error, which renders without SQL text or values.
+fn sqlite<T>(result: wemailit_sql::rusqlite::Result<T>) -> SqlResult<T> {
+    result.map_err(wemailit_sql::Error::from)
 }
 
 fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|e| Error::Store(format!("encoding JSON: {e}")))
 }
 
-fn from_json<T: DeserializeOwned>(text: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(text).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
-    })
+/// A column-conversion error for stored JSON that does not parse. It names
+/// serde's error category only: serde's message can quote the stored text.
+fn json_error(e: &serde_json::Error) -> wemailit_sql::Error {
+    wemailit_sql::Error::Column {
+        index: 0,
+        reason: format!("stored JSON does not parse ({:?})", e.classify()),
+    }
 }
 
-fn u32_col(row: &Row<'_>, idx: usize) -> rusqlite::Result<u32> {
-    let v: i64 = row.get(idx)?;
-    u32::try_from(v).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Integer, Box::new(e))
-    })
+fn from_json<T: DeserializeOwned>(text: &str) -> SqlResult<T> {
+    serde_json::from_str(text).map_err(|e| json_error(&e))
 }
 
-fn opt_u32_col(row: &Row<'_>, idx: usize) -> rusqlite::Result<Option<u32>> {
-    let v: Option<i64> = row.get(idx)?;
-    v.map(|v| {
-        u32::try_from(v).map_err(|e| {
-            rusqlite::Error::FromSqlConversionFailure(
-                idx,
-                rusqlite::types::Type::Integer,
-                Box::new(e),
-            )
-        })
-    })
-    .transpose()
+/// An unsigned 32-bit column (the adapter range-checks it).
+fn u32_col(row: &Row<'_>, idx: usize) -> SqlResult<u32> {
+    row.get(idx)
+}
+
+fn opt_u32_col(row: &Row<'_>, idx: usize) -> SqlResult<Option<u32>> {
+    row.get(idx)
 }
 
 fn modseq_to_sql(v: Option<u64>) -> Result<Option<i64>> {
@@ -302,8 +303,8 @@ fn modseq_to_sql(v: Option<u64>) -> Result<Option<i64>> {
     .transpose()
 }
 
-fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
-    let keywords: Vec<String> = from_json(&row.get::<_, String>(10)?)?;
+fn message_from_row(row: &Row<'_>) -> SqlResult<MessageSummary> {
+    let keywords: Vec<String> = from_json(&row.get::<String>(10)?)?;
     Ok(MessageSummary {
         id: MessageId(row.get(0)?),
         account_id: AccountId(row.get(1)?),
@@ -320,12 +321,12 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
         },
         date: row.get(11)?,
         subject: row.get(12)?,
-        from: from_json(&row.get::<_, String>(13)?)?,
-        to: from_json(&row.get::<_, String>(14)?)?,
-        cc: from_json(&row.get::<_, String>(15)?)?,
+        from: from_json(&row.get::<String>(13)?)?,
+        to: from_json(&row.get::<String>(14)?)?,
+        cc: from_json(&row.get::<String>(15)?)?,
         message_id_header: row.get(16)?,
-        in_reply_to: from_json(&row.get::<_, String>(17)?)?,
-        references: from_json(&row.get::<_, String>(18)?)?,
+        in_reply_to: from_json(&row.get::<String>(17)?)?,
+        references: from_json(&row.get::<String>(18)?)?,
         size: u32_col(row, 19)?,
         has_attachments: row.get(20)?,
         snippet: row.get(21)?,
@@ -333,7 +334,7 @@ fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageSummary> {
     })
 }
 
-fn folder_from_row(row: &Row<'_>) -> rusqlite::Result<Folder> {
+fn folder_from_row(row: &Row<'_>) -> SqlResult<Folder> {
     let role: Option<String> = row.get(4)?;
     Ok(Folder {
         id: FolderId(row.get(0)?),
@@ -359,64 +360,60 @@ const FOLDER_SELECT: &str =
 impl Store {
     /// Opens (creating if needed) the database file at `path` and migrates it.
     pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        let conn = sqlite(Connection::open(path))?;
+        sqlite(conn.pragma_update(None, "journal_mode", "WAL"))?;
         Self::init(conn)
     }
 
     /// Opens an additional **read-only** connection to an already migrated
     /// database file (WAL mode: readers do not block the writer or each other).
     pub fn open_reader(path: &Path) -> Result<Self> {
-        let mut conn = Connection::open_with_flags(
+        let conn = sqlite(Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "query_only", "ON")?;
+        ))?;
+        sqlite(conn.busy_timeout(std::time::Duration::from_secs(5)))?;
+        sqlite(conn.pragma_update(None, "query_only", "ON"))?;
         // See `init`: temporary data must not need a writable directory.
-        conn.pragma_update(None, "temp_store", "MEMORY")?;
+        sqlite(conn.pragma_update(None, "temp_store", "MEMORY"))?;
+        // The progress handler behind search and recipient deadlines is
+        // required: without it the store does not open.
+        let conn = Conn::try_from_sqlite(conn)?;
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if usize::try_from(version).ok() != Some(migrations::MIGRATIONS.len()) {
             return Err(Error::Store(
                 "reader opened on an unmigrated database".into(),
             ));
         }
-        let (deadline, interrupt) = watch_deadline(&mut conn)?;
-        Ok(Self {
-            conn,
-            deadline,
-            interrupt,
-        })
+        Ok(Self { conn })
     }
 
-    /// Runs `f` in one read transaction, so multi-query reads see one snapshot.
+    /// Runs `f` in one read transaction, so multi-query reads see one snapshot
+    /// (and none of them writes).
     pub fn read<T>(&self, f: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.conn.read()?;
         let result = f(self);
         drop(tx); // read-only: roll back
         result
     }
 
     /// Rolls back a transaction a panic left open (the engine calls it when
-    /// it takes the writer back after a panic), and clears the deadline and
-    /// the interrupt flag.
+    /// it takes the writer back after a panic), and closes a deadline or
+    /// cancel flag left open.
     pub(crate) fn roll_back_open_transaction(&mut self) {
-        if !self.conn.is_autocommit() {
-            let _ = self.conn.execute_batch("ROLLBACK");
-        }
-        self.deadline.store(0, Ordering::Relaxed);
-        *self
-            .interrupt
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.conn.reset_after_panic();
     }
 
     /// Opens a transaction and leaves it open, as an operation that panics
-    /// mid-way would (tests).
+    /// mid-way would (tests). Behind the adapter's back on purpose.
     #[cfg(test)]
     pub(crate) fn begin_and_leave_open_for_tests(&mut self) -> Result<()> {
-        self.conn
-            .execute_batch("BEGIN IMMEDIATE; CREATE TABLE half_done (x INTEGER);")?;
+        sqlite(
+            self.conn
+                .as_sqlite()
+                .expect("a SQLite store")
+                .execute_batch("BEGIN IMMEDIATE; CREATE TABLE half_done (x INTEGER);"),
+        )?;
         Ok(())
     }
 
@@ -428,29 +425,26 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        Ok((self.conn.is_autocommit(), exists > 0))
+        Ok((!self.conn.in_transaction(), exists > 0))
     }
 
     /// Opens a private in-memory database.
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(sqlite(Connection::open_in_memory())?)
     }
 
-    fn init(mut conn: Connection) -> Result<Self> {
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    fn init(conn: Connection) -> Result<Self> {
+        sqlite(conn.pragma_update(None, "foreign_keys", "ON"))?;
+        sqlite(conn.pragma_update(None, "synchronous", "NORMAL"))?;
+        sqlite(conn.busy_timeout(std::time::Duration::from_secs(5)))?;
         // Sorts, temporary indexes and index rebuilds otherwise spill to files
         // in the temporary directory, which the container's read-only file
         // system does not have.
-        conn.pragma_update(None, "temp_store", "MEMORY")?;
-        migrations::migrate(&mut conn)?;
-        let (deadline, interrupt) = watch_deadline(&mut conn)?;
-        let mut store = Self {
-            conn,
-            deadline,
-            interrupt,
-        };
+        sqlite(conn.pragma_update(None, "temp_store", "MEMORY"))?;
+        // As in `open_reader`: the progress handler is required.
+        let conn = Conn::try_from_sqlite(conn)?;
+        migrations::migrate(&conn)?;
+        let mut store = Self { conn };
         // A failure leaves the request in place for the next open; the old
         // index still answers meanwhile.
         if let Err(err) = store.reindex_contacts(contacts::REINDEX_TIME) {
@@ -476,43 +470,39 @@ impl Store {
         )?)
     }
 
-    /// Sets a deadline for the statements run until the guard is dropped.
-    fn deadline_in(&self, timeout: Duration) -> (DeadlineGuard<'_>, u64) {
-        let nanos = u64::try_from(timeout.as_nanos()).unwrap_or(u64::MAX);
-        let at = monotonic_nanos().saturating_add(nanos);
-        self.deadline.store(at, Ordering::Relaxed);
-        (DeadlineGuard(&self.deadline), at)
-    }
-
     /// Every value in every table as text (tests check secrets never land here).
     #[cfg(test)]
     pub fn dump_all(&self) -> Result<String> {
         use std::fmt::Write as _;
+        use wemailit_sql::ValueRef;
         let mut out = String::new();
-        let tables: Vec<String> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
-            let rows = stmt.query_map([], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
+        let tables: Vec<String> = self.conn.query_map(
+            "SELECT name FROM sqlite_master WHERE type = 'table'",
+            [],
+            |r| r.get(0),
+        )?;
         for table in tables {
-            let mut stmt = self.conn.prepare(&format!("SELECT * FROM \"{table}\""))?;
-            let columns = stmt.column_count();
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                for i in 0..columns {
-                    match row.get_ref(i)? {
-                        rusqlite::types::ValueRef::Text(t) | rusqlite::types::ValueRef::Blob(t) => {
-                            out.push_str(&String::from_utf8_lossy(t));
+            self.conn
+                .prepare(&format!("SELECT * FROM \"{table}\""))?
+                .query_each([], |row| {
+                    for i in 0..row.len() {
+                        match row.get_ref(i)? {
+                            ValueRef::Text(t) => out.push_str(t),
+                            ValueRef::Blob(b) => out.push_str(&String::from_utf8_lossy(b)),
+                            ValueRef::Integer(n) => {
+                                let _ = write!(out, "Integer({n})");
+                            }
+                            ValueRef::Real(n) => {
+                                let _ = write!(out, "Real({n})");
+                            }
+                            other => {
+                                let _ = write!(out, "{other:?}");
+                            }
                         }
-                        other => {
-                            let _ = write!(out, "{other:?}");
-                        }
+                        out.push('\n');
                     }
-                    out.push('\n');
-                }
-            }
+                    Ok(())
+                })?;
         }
         Ok(out)
     }
@@ -542,7 +532,7 @@ impl Store {
         config: &AccountConfig,
         max: u32,
     ) -> Result<Option<AccountId>> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM accounts WHERE owner = ?1",
             [owner.as_str()],
@@ -551,11 +541,12 @@ impl Store {
         if count >= i64::from(max) {
             return Ok(None);
         }
-        tx.execute(
-            "INSERT INTO accounts (owner, config_json, created_at) VALUES (?1, ?2, ?3)",
+        let id = AccountId(tx.query_row(
+            "INSERT INTO accounts (owner, config_json, created_at) VALUES (?1, ?2, ?3) \
+             RETURNING id",
             params![owner.as_str(), to_json(config)?, now()],
-        )?;
-        let id = AccountId(tx.last_insert_rowid());
+            |r| r.get(0),
+        )?);
         tx.commit()?;
         Ok(Some(id))
     }
@@ -584,10 +575,10 @@ impl Store {
         let rows = stmt.query_map([owner.as_str()], |r| {
             Ok(Account {
                 id: AccountId(r.get(0)?),
-                config: from_json(&r.get::<_, String>(1)?)?,
+                config: from_json(&r.get::<String>(1)?)?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The owner of every account (tests check the migration).
@@ -596,7 +587,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare("SELECT id, owner FROM accounts ORDER BY id")?;
-        let rows = stmt.query_map([], |r| Ok((AccountId(r.get(0)?), r.get::<_, String>(1)?)))?;
+        let rows = stmt.query_map([], |r| Ok((AccountId(r.get(0)?), r.get::<String>(1)?)))?;
         rows.map(|r| {
             let (id, owner) = r?;
             Ok((id, OwnerId::from_stored(owner)?))
@@ -607,7 +598,7 @@ impl Store {
     /// Deletes an account of `owner` and everything stored for it. Returns whether
     /// it existed (and belonged to `owner`).
     pub fn delete_account(&mut self, owner: &OwnerId, id: AccountId) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let exists = tx
             .query_row(
                 "SELECT 1 FROM accounts WHERE id = ?1 AND owner = ?2",
@@ -697,7 +688,7 @@ impl Store {
         if fresh_folders.is_some_and(|f| f.len() > MAX_FOLDERS) {
             return Err(crate::imap::session::too_many_folders());
         }
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let old: Option<String> = tx
             .query_row(
                 "SELECT config_json FROM accounts WHERE id = ?1 AND owner = ?2",
@@ -773,7 +764,7 @@ impl Store {
         retention_secs: i64,
         max_keys: u32,
     ) -> Result<SendKeyState> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let at = now();
         tx.execute(
             "DELETE FROM send_keys WHERE created_at < ?1",
@@ -911,12 +902,22 @@ impl Store {
         if remote.len() > MAX_FOLDERS {
             return Err(crate::imap::session::too_many_folders());
         }
-        let wanted: HashSet<&str> = remote.iter().map(|f| f.path.as_str()).collect();
-        let tx = self.conn.transaction()?;
+        // The store's own guard ([`crate::nul_text`]; the IMAP client already
+        // leaves these out): a path with U+0000 cannot be stored, and a
+        // replaced one could name another folder.
+        let storable = |f: &&RemoteFolder| {
+            !f.path.contains('\0') && !f.delimiter.as_deref().is_some_and(|d| d.contains('\0'))
+        };
+        let wanted: HashSet<&str> = remote
+            .iter()
+            .filter(storable)
+            .map(|f| f.path.as_str())
+            .collect();
+        let tx = self.conn.write()?;
         let existing: Vec<(i64, String)> = {
             let mut stmt = tx.prepare("SELECT id, path FROM folders WHERE account_id = ?1")?;
             let rows = stmt.query_map([account.0], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            rows.collect::<rusqlite::Result<_>>()?
+            rows.collect::<SqlResult<_>>()?
         };
         let mut removed = 0u32;
         for (id, path) in &existing {
@@ -934,11 +935,11 @@ impl Store {
                    name = excluded.name, delimiter = excluded.delimiter, \
                    role = excluded.role, selectable = excluded.selectable",
             )?;
-            for f in remote {
+            for f in remote.iter().filter(storable) {
                 upsert.execute(params![
                     account.0,
                     f.path,
-                    f.name,
+                    &*crate::nul_text::clean_str(&f.name),
                     f.delimiter,
                     f.role.map(FolderRole::as_str),
                     f.selectable
@@ -961,7 +962,7 @@ impl Store {
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![account.0, owner.as_str()], folder_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The folder `id` if its account belongs to `owner`.
@@ -1026,7 +1027,7 @@ impl Store {
     /// Discards all messages of a folder and its sync state (after a `UIDVALIDITY`
     /// change). Returns the number of removed messages.
     pub fn reset_folder(&mut self, folder: FolderId, uidvalidity: u32) -> Result<u32> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let account: i64 = tx.query_row(
             "SELECT account_id FROM folders WHERE id = ?1",
             [folder.0],
@@ -1049,7 +1050,7 @@ impl Store {
             .conn
             .prepare_cached("SELECT uid FROM messages WHERE folder_id = ?1 ORDER BY uid")?;
         let rows = stmt.query_map([folder.0], |r| u32_col(r, 0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     // ---------------------------------------------------------------- messages
@@ -1070,7 +1071,7 @@ impl Store {
         messages: &[NewMessage],
         cap: u64,
     ) -> Result<(u32, Option<u32>)> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let (account, role): (i64, Option<String>) = tx.query_row(
             "SELECT account_id, role FROM folders WHERE id = ?1",
             [folder.0],
@@ -1090,6 +1091,8 @@ impl Store {
         let mut inserted = 0u32;
         let mut first_unstored = None;
         for m in ordered {
+            let storable = m.storable();
+            let m: &NewMessage = &storable;
             if update_flags_tx(&tx, folder, m.uid, &m.flags, m.modseq)? {
                 continue;
             }
@@ -1099,13 +1102,13 @@ impl Store {
             }
             room -= 1;
             let conversation = assign_conversation(&tx, account, scope, &own, m)?;
-            tx.execute(
+            let message_id: i64 = tx.query_row(
                 "INSERT INTO messages (account_id, folder_id, conversation_id, uid, modseq, \
                    seen, answered, flagged, deleted, draft, keywords_json, date, internal_date, \
                    subject, from_json, to_json, cc_json, message_id_header, in_reply_to_json, \
                    references_json, size, has_attachments, snippet, has_invitation) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                   ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+                   ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24) RETURNING id",
                 params![
                     account.0,
                     folder.0,
@@ -1132,8 +1135,8 @@ impl Store {
                     m.snippet,
                     m.has_invitation,
                 ],
+                |r| r.get(0),
             )?;
-            let message_id = tx.last_insert_rowid();
             let refs: BTreeSet<&str> = m
                 .references
                 .iter()
@@ -1159,7 +1162,7 @@ impl Store {
         folder: FolderId,
         updates: &[(u32, MessageFlags, Option<u64>)],
     ) -> Result<u32> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let mut changed = 0u32;
         for (uid, flags, modseq) in updates {
             let before: Option<(bool, bool, bool, bool, bool, String)> = tx
@@ -1219,7 +1222,7 @@ impl Store {
         if uids.is_empty() {
             return Ok(0);
         }
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let account: i64 = tx.query_row(
             "SELECT account_id FROM folders WHERE id = ?1",
             [folder.0],
@@ -1272,7 +1275,7 @@ impl Store {
                  WHERE m.folder_id = ?1 AND a.owner = ?2",
             )?
             .query_row(params![folder.0, owner.as_str()], |r| r.get(0))?;
-        let addresses = |json: String| -> rusqlite::Result<Vec<String>> {
+        let addresses = |json: String| -> SqlResult<Vec<String>> {
             Ok(from_json::<Vec<EmailAddress>>(&json)?
                 .into_iter()
                 .map(|a| a.address)
@@ -1302,7 +1305,7 @@ impl Store {
                     has_attachments: r.get(9)?,
                 })
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<SqlResult<Vec<_>>>()?;
         Ok((u32::try_from(total).unwrap_or(u32::MAX), rows))
     }
 
@@ -1393,7 +1396,12 @@ impl Store {
         search_text: &str,
         quota: u64,
     ) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        // The store's own guard ([`crate::nul_text`]): a NUL never fails the write.
+        let snippet = snippet.map(crate::nul_text::clean_str);
+        let snippet = snippet.as_deref();
+        let search_text = crate::nul_text::clean_str(search_text);
+        let search_text: &str = &search_text;
+        let tx = self.conn.write()?;
         let present = tx
             .query_row(
                 "SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id \
@@ -1448,7 +1456,7 @@ impl Store {
         self.conn.execute(
             "UPDATE message_bodies SET search_text = ?2 \
              WHERE message_id = ?1 AND search_text IS NULL",
-            params![id.0, search_text],
+            params![id.0, &*crate::nul_text::clean_str(search_text)],
         )?;
         Ok(())
     }
@@ -1534,13 +1542,13 @@ impl Store {
                 ConversationId(r.get(0)?),
                 u32_col(r, 1)?,
                 u32_col(r, 2)?,
-                r.get::<_, bool>(3)?,
-                r.get::<_, bool>(4)?,
-                r.get::<_, Option<i64>>(5)?,
-                (r.get::<_, bool>(6)?, r.get::<_, bool>(7)?),
+                r.get::<bool>(3)?,
+                r.get::<bool>(4)?,
+                r.get::<Option<i64>>(5)?,
+                (r.get::<bool>(6)?, r.get::<bool>(7)?),
             ))
         })?;
-        let rows: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;
+        let rows: Vec<_> = rows.collect::<SqlResult<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
         for (id, message_count, unread_count, flagged, has_attachments, latest_date, marks) in rows
         {
@@ -1583,16 +1591,10 @@ impl Store {
         if cancelled() {
             return Err(SEARCH_CANCELLED);
         }
-        self.interrupt
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone_from(&search.cancel);
-        let interrupt = InterruptGuard(&self.interrupt);
-        let (guard, at) = self.deadline_in(search.timeout);
+        let watch = self.conn.watch(search.timeout, search.cancel.clone())?;
         let result = self.search_now(owner, search);
-        let expired = monotonic_nanos() >= at;
-        drop(guard);
-        drop(interrupt);
+        let expired = watch.expired();
+        drop(watch);
         match result {
             Err(_) if cancelled() => Err(SEARCH_CANCELLED),
             Err(_) if expired => Err(Error::Timeout("searching the stored mail")),
@@ -1619,7 +1621,9 @@ impl Store {
             });
         }
         let fts = search_match(search.accounts, search.fts);
-        let accounts = to_json(&search.accounts.iter().map(|a| a.0).collect::<Vec<_>>())?;
+        // An integer list: a JSON array for `json_each` on SQLite (the
+        // PostgreSQL form will be `= ANY(?)`).
+        let accounts: Vec<i64> = search.accounts.iter().map(|a| a.0).collect();
         let folder = search.folder.map(|f| f.0);
         let scope = search.scope.sql_value();
         let total: i64 = self
@@ -1656,7 +1660,7 @@ impl Store {
                 ))
             },
         )?;
-        let rows: Vec<_> = rows.collect::<rusqlite::Result<_>>()?;
+        let rows: Vec<_> = rows.collect::<SqlResult<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
         for (id, account_id, folder_id) in rows {
             items.push(SearchResult {
@@ -1687,10 +1691,10 @@ impl Store {
                 Ok((
                     u32_col(r, 0)?,
                     u32_col(r, 1)?,
-                    r.get::<_, bool>(2)?,
-                    r.get::<_, bool>(3)?,
-                    r.get::<_, Option<i64>>(4)?,
-                    (r.get::<_, bool>(5)?, r.get::<_, bool>(6)?),
+                    r.get::<bool>(2)?,
+                    r.get::<bool>(3)?,
+                    r.get::<Option<i64>>(4)?,
+                    (r.get::<bool>(5)?, r.get::<bool>(6)?),
                 ))
             })?;
         let (subject, snippet, participants) = self.summary_parts(id, scope)?;
@@ -1747,7 +1751,7 @@ impl Store {
              {FOLDER_SCOPE_SQL} = ?2 ORDER BY {NEWEST_FIRST} LIMIT ?3"
         ))?;
         let rows = stmt.query_map(params![id.0, scope, PARTICIPANT_ROWS], |r| {
-            from_json::<Vec<EmailAddress>>(&r.get::<_, String>(0)?)
+            from_json::<Vec<EmailAddress>>(&r.get::<String>(0)?)
         })?;
         let mut participants: Vec<EmailAddress> = Vec::new();
         for from in rows {
@@ -1777,7 +1781,7 @@ impl Store {
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![id.0, account], message_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The conversation `id` if its account belongs to `owner`.
@@ -1807,7 +1811,7 @@ impl Store {
 
 /// Updates flags of an existing message. Returns whether the message exists.
 fn update_flags_tx(
-    tx: &Transaction<'_>,
+    tx: &Conn,
     folder: FolderId,
     uid: u32,
     flags: &MessageFlags,
@@ -1833,7 +1837,7 @@ fn update_flags_tx(
 }
 
 /// The account's own address, lower-case (empty if unknown).
-fn own_address(tx: &Transaction<'_>, account: AccountId) -> Result<String> {
+fn own_address(tx: &Conn, account: AccountId) -> Result<String> {
     let json: Option<String> = tx
         .query_row(
             "SELECT config_json FROM accounts WHERE id = ?1",
@@ -1850,7 +1854,7 @@ fn own_address(tx: &Transaction<'_>, account: AccountId) -> Result<String> {
 /// subject `subject_key`: same subject, and all its messages in folders of that
 /// scope.
 fn conversation_accepts(
-    tx: &Transaction<'_>,
+    tx: &Conn,
     conversation: i64,
     scope: ThreadScope,
     subject_key: &str,
@@ -1863,7 +1867,7 @@ fn conversation_accepts(
     ))?;
     Ok(stmt
         .query_row(params![conversation, subject_key, scope.sql_value()], |r| {
-            r.get::<_, bool>(0)
+            r.get::<bool>(0)
         })
         .optional()?
         .unwrap_or(false))
@@ -1872,12 +1876,7 @@ fn conversation_accepts(
 /// Whether a new message shares a participant with a conversation (ignoring the
 /// account's own address): its sender, or for the account's own messages one of
 /// its recipients, appears as sender or recipient in the conversation.
-fn shares_participant(
-    tx: &Transaction<'_>,
-    conversation: i64,
-    own: &str,
-    m: &NewMessage,
-) -> Result<bool> {
+fn shares_participant(tx: &Conn, conversation: i64, own: &str, m: &NewMessage) -> Result<bool> {
     let lower = |a: &EmailAddress| a.address.trim().to_lowercase();
     let from_self = m.from.iter().any(|a| !own.is_empty() && lower(a) == own);
     let wanted: BTreeSet<String> = if from_self {
@@ -1898,9 +1897,9 @@ fn shares_participant(
     )?;
     let rows = stmt.query_map(params![conversation, PARTICIPANT_CHECK_ROWS], |r| {
         Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
+            r.get::<String>(0)?,
+            r.get::<String>(1)?,
+            r.get::<String>(2)?,
         ))
     })?;
     for row in rows {
@@ -1919,7 +1918,7 @@ fn shares_participant(
 /// merging conversations the message connects. Only conversations of the same
 /// [`ThreadScope`] and normalised subject are joined.
 fn assign_conversation(
-    tx: &Transaction<'_>,
+    tx: &Conn,
     account: AccountId,
     scope: ThreadScope,
     own: &str,
@@ -1948,7 +1947,7 @@ fn assign_conversation(
         )?;
         for key in &keys {
             for stmt in [&mut by_id, &mut by_ref] {
-                let rows = stmt.query_map(params![account.0, key], |r| r.get::<_, i64>(0))?;
+                let rows = stmt.query_map(params![account.0, key], |r| r.get::<i64>(0))?;
                 for id in rows {
                     found.insert(id?);
                 }
@@ -1978,7 +1977,7 @@ fn assign_conversation(
                 .query_map(params![account.0, subject.key, SUBJECT_CANDIDATES], |r| {
                     r.get(0)
                 })?;
-            rows.collect::<rusqlite::Result<_>>()?
+            rows.collect::<SqlResult<_>>()?
         };
         for id in candidates {
             if conversation_accepts(tx, id, scope, &subject.key)?
@@ -1991,11 +1990,11 @@ fn assign_conversation(
     }
 
     if found.is_empty() {
-        tx.execute(
-            "INSERT INTO conversations (account_id, subject_key) VALUES (?1, ?2)",
+        return Ok(ConversationId(tx.query_row(
+            "INSERT INTO conversations (account_id, subject_key) VALUES (?1, ?2) RETURNING id",
             params![account.0, subject.key],
-        )?;
-        return Ok(ConversationId(tx.last_insert_rowid()));
+            |r| r.get(0),
+        )?));
     }
     let keep = best_match(tx, account, m, &found)?;
     // Merging is permanent, and anyone can reference any Message-ID: one message
@@ -2019,18 +2018,13 @@ fn assign_conversation(
 /// Of the (non-empty) candidate conversations, the one a new message belongs to
 /// most: the one holding its direct parent (`In-Reply-To`, then `References` from
 /// the closest ancestor back), else one holding a reply to it, else the newest.
-fn best_match(
-    tx: &Transaction<'_>,
-    account: AccountId,
-    m: &NewMessage,
-    found: &BTreeSet<i64>,
-) -> Result<i64> {
+fn best_match(tx: &Conn, account: AccountId, m: &NewMessage, found: &BTreeSet<i64>) -> Result<i64> {
     let mut by_id = tx.prepare_cached(
         "SELECT conversation_id FROM messages WHERE account_id = ?1 AND message_id_header = ?2 \
          ORDER BY id DESC",
     )?;
     for parent in m.in_reply_to.iter().chain(m.references.iter().rev()) {
-        let rows = by_id.query_map(params![account.0, parent], |r| r.get::<_, i64>(0))?;
+        let rows = by_id.query_map(params![account.0, parent], |r| r.get::<i64>(0))?;
         for conversation in rows {
             let conversation = conversation?;
             if found.contains(&conversation) {
@@ -2043,7 +2037,7 @@ fn best_match(
             "SELECT m.conversation_id FROM message_refs r JOIN messages m ON m.id = r.message_id \
              WHERE r.account_id = ?1 AND r.ref = ?2 ORDER BY m.id DESC",
         )?;
-        let rows = by_ref.query_map(params![account.0, own_id], |r| r.get::<_, i64>(0))?;
+        let rows = by_ref.query_map(params![account.0, own_id], |r| r.get::<i64>(0))?;
         for conversation in rows {
             let conversation = conversation?;
             if found.contains(&conversation) {
@@ -2059,12 +2053,7 @@ fn best_match(
 
 /// Deletes the least recently used cached bodies of `account` (never `keep`) until
 /// the total is at most `quota` bytes.
-fn evict_bodies(
-    tx: &Transaction<'_>,
-    account: AccountId,
-    quota: u64,
-    keep: MessageId,
-) -> Result<()> {
+fn evict_bodies(tx: &Conn, account: AccountId, quota: u64, keep: MessageId) -> Result<()> {
     let total: i64 = tx.query_row(
         "SELECT COALESCE(SUM(size), 0) FROM message_bodies WHERE account_id = ?1",
         [account.0],
@@ -2075,19 +2064,22 @@ fn evict_bodies(
         return Ok(());
     }
     let mut victims = Vec::new();
-    {
-        let mut stmt = tx.prepare_cached(
-            "SELECT message_id, size FROM message_bodies \
-             WHERE account_id = ?1 AND message_id != ?2 ORDER BY used_at, message_id",
-        )?;
-        let mut rows = stmt.query(params![account.0, keep.0])?;
-        while excess > 0 {
-            let Some(row) = rows.next()? else { break };
+    // Reads only as many of the oldest bodies as must go.
+    tx.query_until(
+        "SELECT message_id, size FROM message_bodies \
+         WHERE account_id = ?1 AND message_id != ?2 ORDER BY used_at, message_id",
+        params![account.0, keep.0],
+        |row| {
             let (id, size): (i64, i64) = (row.get(0)?, row.get(1)?);
             victims.push(id);
             excess = excess.saturating_sub(u64::try_from(size).unwrap_or(0));
-        }
-    }
+            Ok(if excess > 0 {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            })
+        },
+    )?;
     let mut delete = tx.prepare_cached("DELETE FROM message_bodies WHERE message_id = ?1")?;
     for id in victims {
         delete.execute([id])?;
@@ -2095,7 +2087,7 @@ fn evict_bodies(
     Ok(())
 }
 
-fn delete_empty_conversations(tx: &Transaction<'_>, account: AccountId) -> Result<()> {
+fn delete_empty_conversations(tx: &Conn, account: AccountId) -> Result<()> {
     tx.execute(
         "DELETE FROM conversations WHERE account_id = ?1 AND NOT EXISTS \
            (SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id)",

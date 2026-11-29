@@ -132,7 +132,7 @@ pub(crate) fn to_new_message(f: &Fetched) -> NewMessage {
         capped_header(f.header.as_deref().unwrap_or_default()),
         f.text.as_deref().unwrap_or_default(),
     );
-    NewMessage {
+    let mut m = NewMessage {
         uid: f.uid,
         modseq: f.modseq,
         flags: flags_of(f),
@@ -155,7 +155,11 @@ pub(crate) fn to_new_message(f: &Fetched) -> NewMessage {
         has_attachments: f.has_attachments.unwrap_or(false),
         snippet: partial.snippet,
         has_invitation: f.has_calendar,
-    }
+    };
+    // U+0000 cannot be stored ([`crate::nul_text`]); cleaned here, so the store's
+    // comparisons (a copy's `Message-ID`) see the text as it is stored.
+    m.clean_nul();
+    m
 }
 
 fn flags_of(f: &Fetched) -> MessageFlags {

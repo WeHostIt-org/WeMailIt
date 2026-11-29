@@ -45,7 +45,31 @@ pub(crate) struct PgConn {
     next_statement: Cell<u64>,
     /// Open cursors of [`PgConn::query_until`] (their names are numbered).
     cursors: Cell<u32>,
+    /// Cancel requests sent to this connection (by any [`PgCancel`]),
+    /// counted before each is sent.
+    cancels_sent: Arc<AtomicU64>,
+    /// Of those, how many a statement is known to have consumed (it failed
+    /// with `57014`); never more than `cancels_sent`. See
+    /// [`PgConn::settle_cancels`].
+    cancels_seen: Cell<u64>,
 }
+
+/// The statement [`PgConn::settle_cancels`] runs to take a cancel request
+/// still on its way: it waits up to this long for one to arrive, and is
+/// stopped by it if one does.
+const SETTLE_SQL: &str = "SELECT pg_sleep(1)";
+
+/// [`SETTLE_SQL`] inside a transaction: in a savepoint, undone by
+/// [`SETTLE_UNDO_SQL`] when a cancel request stopped it.
+const SETTLE_IN_TX_SQL: &str =
+    "SAVEPOINT wemailit_settle; SELECT pg_sleep(1); RELEASE SAVEPOINT wemailit_settle";
+
+/// Undoes a stopped [`SETTLE_IN_TX_SQL`].
+const SETTLE_UNDO_SQL: &str =
+    "ROLLBACK TO SAVEPOINT wemailit_settle; RELEASE SAVEPOINT wemailit_settle";
+
+/// At most this many settling statements per [`PgConn::settle_cancels`].
+const SETTLE_TRIES: u32 = 4;
 
 /// Prepared statements by their original (SQLite-style) SQL, least recently
 /// used evicted first. Cleared on [`crate::Conn::batch`]; a reconnect starts
@@ -155,6 +179,8 @@ impl PgConn {
             running: Arc::new(AtomicU64::new(0)),
             next_statement: Cell::new(0),
             cursors: Cell::new(0),
+            cancels_sent: Arc::new(AtomicU64::new(0)),
+            cancels_seen: Cell::new(0),
         };
         // The placeholder rewriter lexes strings with standard conforming
         // strings on (a backslash is an ordinary character); make sure the
@@ -196,7 +222,78 @@ impl PgConn {
             .client
             .try_borrow()
             .is_ok_and(|c| c.as_ref().is_none_or(postgres::Client::is_closed));
-        Error::from(PgError::new(e, closed))
+        let error = Error::from(PgError::new(e, closed));
+        if error.sqlstate() == Some("57014") {
+            // A cancel request consumed (a statement timeout looks the same;
+            // the count never passes the requests sent).
+            let seen = self.cancels_seen.get();
+            if seen < self.cancels_sent.load(Ordering::SeqCst) {
+                self.cancels_seen.set(seen + 1);
+            }
+        }
+        error
+    }
+
+    /// True while a cancel request sent to this connection may still be on
+    /// its way (no statement is known to have consumed it).
+    pub(crate) fn cancel_pending(&self) -> bool {
+        self.cancels_sent.load(Ordering::SeqCst) > self.cancels_seen.get()
+    }
+
+    /// Takes the cancel requests that may still be on their way, so none can
+    /// stop a later statement.
+    ///
+    /// A cancel request is not tied to a statement: the server stops whatever
+    /// runs when it arrives, and `postgres` does not wait for the server to
+    /// act on it. One sent for a statement that finished meanwhile can
+    /// therefore stop the next one. While one may be on its way this runs
+    /// [`SETTLE_SQL`] (never marked as running, so no cancel is aimed at it):
+    /// a request that arrives stops it, and is counted; one that reached the
+    /// server between statements was ignored there, and the statement waits
+    /// its full second before the rest are taken as ignored. Inside a
+    /// transaction it runs in a savepoint, so a stopped one leaves the
+    /// transaction usable.
+    ///
+    /// # Errors
+    ///
+    /// When a settling statement fails otherwise, or (inside a transaction)
+    /// the savepoint cannot be undone: the caller then treats the transaction
+    /// as failed.
+    pub(crate) fn settle_cancels(&self, in_transaction: bool) -> Result<()> {
+        let sql = if in_transaction {
+            SETTLE_IN_TX_SQL
+        } else {
+            SETTLE_SQL
+        };
+        let mut result = Ok(());
+        for _ in 0..SETTLE_TRIES {
+            if !self.cancel_pending() {
+                return Ok(());
+            }
+            let outcome = self.client().batch_execute(sql);
+            match outcome {
+                Ok(()) => break,
+                Err(e) => {
+                    let error = self.error(&e);
+                    if error.sqlstate() != Some("57014") {
+                        result = Err(error);
+                        break;
+                    }
+                    if in_transaction {
+                        let undone = self.client().batch_execute(SETTLE_UNDO_SQL);
+                        if let Err(e) = undone {
+                            result = Err(self.error(&e));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // Waited, or gave up: the rest arrived between statements, where the
+        // server ignores them.
+        self.cancels_seen
+            .set(self.cancels_sent.load(Ordering::SeqCst));
+        result
     }
 
     /// The error for a failed statement; forgets its cached plan when the
@@ -375,6 +472,7 @@ impl PgConn {
             token: self.client().cancel_token(),
             tls: self.tls.clone(),
             running: Arc::clone(&self.running),
+            sent: Arc::clone(&self.cancels_sent),
         }
     }
 }
@@ -384,18 +482,44 @@ pub(crate) struct PgCancel {
     token: postgres::CancelToken,
     tls: Tls,
     running: Arc<AtomicU64>,
+    /// [`PgConn`]'s count of requests sent.
+    sent: Arc<AtomicU64>,
 }
 
 impl PgCancel {
     /// Sends a cancel request when a statement is running on the connection
-    /// (nothing is sent while it is idle, so a cancel decided after the
-    /// statement finished cannot hit the next one). The request is sent from
-    /// a plain thread when called on an async runtime thread, since
+    /// (nothing is sent while it is idle). The request may still arrive
+    /// after that statement finished; the connection then takes it before
+    /// its next statement ([`PgConn::settle_cancels`]). The request is sent
+    /// from a plain thread when called on an async runtime thread, since
     /// `postgres` builds a runtime for it.
     pub(crate) fn cancel(&self) -> Result<()> {
         if self.running.load(Ordering::SeqCst) == 0 {
             return Ok(());
         }
+        self.send()
+    }
+
+    /// As [`PgCancel::cancel`], but at most once per statement: nothing is
+    /// sent when the running statement is `*last` (the one a request was
+    /// already sent for). `*last` becomes the statement a request was sent
+    /// for.
+    pub(crate) fn cancel_once(&self, last: &mut u64) -> Result<()> {
+        let running = self.running.load(Ordering::SeqCst);
+        if running == 0 || running == *last {
+            return Ok(());
+        }
+        let result = self.send();
+        if result.is_ok() {
+            *last = running;
+        }
+        result
+    }
+
+    fn send(&self) -> Result<()> {
+        // Counted first: the statement may fail (and be counted as having
+        // consumed it) before the request has been sent in full.
+        self.sent.fetch_add(1, Ordering::SeqCst);
         let send = || match &self.tls {
             Tls::None => self.token.cancel_query(postgres::NoTls),
             Tls::Rustls(connector) => self.token.cancel_query(connector.clone()),

@@ -57,7 +57,173 @@ both!(
     postgres_placeholder_mistakes_fail_on_both,
     session_timeouts,
     dynamic_sql_does_not_flood_the_statement_cache,
+    watch_stops_a_statement_past_its_deadline,
+    watch_stops_a_statement_once_cancelled,
+    a_watch_leaves_no_cancel_for_later_statements,
+    statements_and_built_parameter_lists,
 );
+
+/// A statement that runs until stopped (about a minute on PostgreSQL).
+fn endless(conn: &Conn) -> &'static str {
+    conn.dialect().pick(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c",
+        "SELECT count(*) FROM (SELECT pg_sleep(60)) s",
+    )
+}
+
+fn watch_stops_a_statement_past_its_deadline(conn: &Conn) {
+    let started = std::time::Instant::now();
+    let watch = conn
+        .watch(std::time::Duration::from_millis(300), None)
+        .unwrap();
+    let err = conn
+        .query_row(endless(conn), (), |r| r.get::<i64>(0))
+        .unwrap_err();
+    assert_eq!(err.class(), ErrorClass::Cancelled, "{err}");
+    assert!(watch.expired() && !watch.cancelled());
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    drop(watch);
+    // Closed: the next statements run at once (no request left over stops
+    // them), and the connection is fine.
+    statements_run_after_a_watch(conn);
+    assert!(!conn.watch_expired());
+}
+
+/// Several statements right after a watch closed, none of them stopped.
+fn statements_run_after_a_watch(conn: &Conn) {
+    for _ in 0..5 {
+        let one: i64 = conn.query_row("SELECT 1", (), |r| r.get(0)).unwrap();
+        assert_eq!(one, 1);
+    }
+    let tx = conn.write().unwrap();
+    let one: i64 = tx.query_row("SELECT 1", (), |r| r.get(0)).unwrap();
+    assert_eq!(one, 1);
+    tx.commit().unwrap();
+}
+
+fn watch_stops_a_statement_once_cancelled(conn: &Conn) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Set before the statement starts: it is stopped as soon as it runs,
+    // whatever the timing.
+    let flag = std::sync::Arc::new(AtomicBool::new(true));
+    let watch = conn
+        .watch(std::time::Duration::from_secs(3600), Some(flag.clone()))
+        .unwrap();
+    let err = conn
+        .query_row(endless(conn), (), |r| r.get::<i64>(0))
+        .unwrap_err();
+    assert_eq!(err.class(), ErrorClass::Cancelled, "{err}");
+    assert!(watch.cancelled() && !watch.expired());
+    drop(watch);
+    statements_run_after_a_watch(conn);
+
+    // Set by another thread while the statement runs, inside a transaction
+    // that then commits what came before.
+    setup(conn);
+    flag.store(false, Ordering::Relaxed);
+    let tx = conn.write().unwrap();
+    add(&tx, "kept@example.org", 1);
+    let probe = conn.watch_probe();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !probe.has_cancel_flag() {
+                std::thread::yield_now();
+            }
+            // No wait needed: only a running statement is cancelled, so the
+            // request goes to the endless one whenever it starts.
+            flag.store(true, Ordering::Relaxed);
+        });
+        // The watch closes inside the savepoint, before it is undone (an
+        // open watch whose flag is set stops every statement, the undo too).
+        let err = tx
+            .savepoint(|sp| {
+                let watch = sp.watch(std::time::Duration::from_secs(3600), Some(flag.clone()))?;
+                let result = sp.query_row(endless(conn), (), |r| r.get::<i64>(0));
+                assert!(watch.cancelled() && !watch.expired());
+                drop(watch);
+                result
+            })
+            .unwrap_err();
+        assert_eq!(err.class(), ErrorClass::Cancelled, "{err}");
+    });
+    tx.commit().unwrap();
+    assert_eq!(count(conn), 1);
+    statements_run_after_a_watch(conn);
+}
+
+/// A deadline that passes while short statements run and finish: a cancel
+/// request sent for one that finished first is never left over for the
+/// statements after the watch (PostgreSQL delivers it asynchronously).
+fn a_watch_leaves_no_cancel_for_later_statements(conn: &Conn) {
+    let short = conn.dialect().pick(
+        "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000) \
+         SELECT count(*) FROM c",
+        "SELECT count(*) FROM (SELECT pg_sleep(0.03)) s",
+    );
+    for round in 0..12u64 {
+        let watch = conn
+            .watch(std::time::Duration::from_millis(5 * round), None)
+            .unwrap();
+        for _ in 0..3 {
+            match conn.query_row(short, (), |r| r.get::<i64>(0)) {
+                Ok(_) => {}
+                Err(e) => assert_eq!(e.class(), ErrorClass::Cancelled, "{e}"),
+            }
+        }
+        drop(watch);
+        let one: i64 = conn
+            .query_row("SELECT 1", (), |r| r.get(0))
+            .unwrap_or_else(|e| panic!("round {round}: {e}"));
+        assert_eq!(one, 1);
+    }
+    statements_run_after_a_watch(conn);
+}
+
+fn statements_and_built_parameter_lists(conn: &Conn) {
+    setup(conn);
+    let tx = conn.write().unwrap();
+    {
+        let mut insert = tx
+            .prepare_cached("INSERT INTO people (email, score) VALUES (?1, ?2)")
+            .unwrap();
+        for (email, score) in [("a@x", 1i64), ("b@x", 2), ("c@x", 3)] {
+            insert.execute(params![email, score]).unwrap();
+        }
+    }
+    tx.commit().unwrap();
+    let values = [Value::Integer(2), Value::Text("zzz".into())];
+    let mut select = conn
+        .prepare("SELECT email FROM people WHERE score >= ? AND email < ? ORDER BY email")
+        .unwrap();
+    let emails = select
+        .query_map(wemailit_sql::params_from_iter(values.iter()), |r| {
+            r.get::<String>(0)
+        })
+        .unwrap()
+        .collect::<wemailit_sql::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(emails, ["b@x", "c@x"]);
+    let none = select.query_opt(wemailit_sql::params_from_iter(values.iter().rev()), |r| {
+        r.get::<String>(0)
+    });
+    // Text into the integer comparison and back: no row on SQLite (an
+    // integer is less than any text); on PostgreSQL the client refuses to
+    // bind text to the int8 parameter before anything is sent (no SQLSTATE,
+    // class Other).
+    match conn.dialect() {
+        Dialect::Sqlite => assert!(matches!(none, Ok(None)), "{none:?}"),
+        Dialect::Postgres => {
+            let err = none.unwrap_err();
+            assert_eq!(err.class(), ErrorClass::Other, "{err}");
+            assert_eq!(err.sqlstate(), None, "{err}");
+            assert!(
+                err.to_string()
+                    .contains("a text value cannot be bound to PostgreSQL type int8"),
+                "{err}"
+            );
+        }
+    }
+}
 
 fn setup(conn: &Conn) {
     let d = conn.dialect();

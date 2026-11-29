@@ -694,24 +694,24 @@ fn a_cancelled_search_is_stopped() {
     );
     // Cancelled while it runs: the progress handler stops it.
     let flag = Arc::new(AtomicBool::new(false));
-    let watched = f.store.interrupt.clone();
+    let watched = f.store.conn.watch_probe();
     let setter = std::thread::spawn({
         let flag = flag.clone();
         move || {
             // Wait until the search has handed its flag to the connection.
-            while watched.lock().unwrap().is_none() {
+            while !watched.has_cancel_flag() {
                 std::thread::yield_now();
             }
             flag.store(true, Ordering::Relaxed);
         }
     });
-    let started = Instant::now();
+    let started = std::time::Instant::now();
     let err = f.store.search(&l(), &search(flag)).unwrap_err();
     setter.join().unwrap();
     assert_eq!(err, SEARCH_CANCELLED);
     assert!(started.elapsed() < Duration::from_secs(30));
     assert!(
-        f.store.interrupt.lock().unwrap().is_none(),
+        !f.store.conn.watch_probe().has_cancel_flag(),
         "the flag is gone"
     );
     // The connection works normally afterwards.
@@ -727,15 +727,15 @@ fn migration_4_indexes_existing_messages() {
     let path = dir.join("v3.sqlite3");
     let _ = std::fs::remove_file(&path);
     {
-        let mut conn = Connection::open(&path).unwrap();
-        migrations::migrate_to(&mut conn, 3).unwrap();
+        let conn = Conn::open_sqlite(&path).unwrap();
+        migrations::migrate_to(&conn, 3).unwrap();
         let config = to_json(&AccountConfig::mailcow(
             "Ada",
             "ada@example.org",
             "mail.example.org",
         ))
         .unwrap();
-        conn.execute_batch(&format!(
+        conn.batch(&format!(
             "INSERT INTO accounts (id, config_json, created_at) VALUES (1, '{config}', 0);
              INSERT INTO folders (id, account_id, path, name, role, selectable) \
                VALUES (5, 1, 'INBOX', 'INBOX', 'inbox', 1), \
@@ -884,15 +884,15 @@ fn migration_5_rebuilds_the_index_with_the_account() {
     let path = dir.join("v4.sqlite3");
     let _ = std::fs::remove_file(&path);
     {
-        let mut conn = Connection::open(&path).unwrap();
-        migrations::migrate_to(&mut conn, 4).unwrap();
+        let conn = Conn::open_sqlite(&path).unwrap();
+        migrations::migrate_to(&conn, 4).unwrap();
         let config = to_json(&AccountConfig::mailcow(
             "Ada",
             "ada@example.org",
             "mail.example.org",
         ))
         .unwrap();
-        conn.execute_batch(&format!(
+        conn.batch(&format!(
             "INSERT INTO accounts (id, owner, config_json, created_at) \
                VALUES (1, 'local', '{config}', 0), (2, 'user:bob', '{config}', 0);
              INSERT INTO folders (id, account_id, path, name, role, selectable) \

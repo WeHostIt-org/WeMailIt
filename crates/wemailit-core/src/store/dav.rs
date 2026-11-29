@@ -15,7 +15,11 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::ops::ControlFlow;
+
+use wemailit_sql::{params, Conn, OptionalExt, Row};
+
+use super::SqlResult;
 
 use super::{from_json, now, Store};
 use crate::config::AccountConfig;
@@ -193,14 +197,11 @@ const COLLECTION_COLUMNS: &str = "c.id, c.account_id, c.kind, c.href, c.display_
      c.components, c.read_only, c.shown, c.last_synced_at, c.host, c.home, c.ctag, \
      c.sync_token, c.sync_supported, c.sync_gen, c.full_pending";
 
-fn collection_row(r: &Row<'_>) -> rusqlite::Result<StoredCollection> {
+fn collection_row(r: &Row<'_>) -> SqlResult<StoredCollection> {
     let kind: String = r.get(2)?;
-    let kind = DavKind::parse(&kind).ok_or_else(|| {
-        rusqlite::Error::FromSqlConversionFailure(
-            2,
-            rusqlite::types::Type::Text,
-            "unknown DAV kind".into(),
-        )
+    let kind = DavKind::parse(&kind).ok_or_else(|| wemailit_sql::Error::Column {
+        index: 2,
+        reason: "unknown DAV kind".into(),
     })?;
     let components: String = r.get(6)?;
     Ok(StoredCollection {
@@ -232,11 +233,7 @@ fn collection_row(r: &Row<'_>) -> rusqlite::Result<StoredCollection> {
 
 /// The current mail host ([`host_key`]) of account `id` if it belongs to
 /// `owner`, read on `conn` (inside the caller's transaction).
-pub(super) fn account_host(
-    conn: &Connection,
-    owner: &OwnerId,
-    id: AccountId,
-) -> Result<Option<String>> {
+pub(super) fn account_host(conn: &Conn, owner: &OwnerId, id: AccountId) -> Result<Option<String>> {
     let json: Option<String> = conn
         .prepare_cached("SELECT config_json FROM accounts WHERE id = ?1 AND owner = ?2")?
         .query_row(params![id.0, owner.as_str()], |r| r.get(0))
@@ -252,7 +249,7 @@ pub(super) fn account_host(
 /// still belongs to account `account` of `owner` and was found on `host`,
 /// and the account still points at `host`.
 fn collection_current(
-    conn: &Connection,
+    conn: &Conn,
     owner: &OwnerId,
     account: AccountId,
     id: DavCollectionId,
@@ -272,7 +269,7 @@ fn collection_current(
 
 /// [`collection_current`] for the other store modules.
 pub(super) fn collection_is_current(
-    conn: &Connection,
+    conn: &Conn,
     owner: &OwnerId,
     account: AccountId,
     id: DavCollectionId,
@@ -284,7 +281,7 @@ pub(super) fn collection_is_current(
 /// The use of collection `id`, of account `account`, and of all of
 /// `owner`'s accounts, from the running totals.
 fn usage(
-    conn: &Connection,
+    conn: &Conn,
     owner: &OwnerId,
     account: AccountId,
     id: DavCollectionId,
@@ -337,7 +334,7 @@ impl Store {
         host: &str,
         found: &[FoundCollection],
     ) -> Result<Option<Vec<DavCollection>>> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         if account_host(&tx, owner, id)?.as_deref() != Some(host) {
             return Ok(None);
         }
@@ -384,7 +381,7 @@ impl Store {
                 "SELECT id, href_key FROM dav_collections WHERE account_id = ?1 AND kind = ?2",
             )?;
             let rows = stmt.query_map(params![id.0, kind.as_str()], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                Ok((r.get::<i64>(0)?, r.get::<String>(1)?))
             })?;
             rows.filter_map(std::result::Result::ok)
                 .filter(|(_, key)| !keys.contains(&key.as_str()))
@@ -422,7 +419,7 @@ impl Store {
         )?;
         Ok(rows
             .map(|r| r.map(|c| c.public))
-            .collect::<rusqlite::Result<_>>()?)
+            .collect::<SqlResult<_>>()?)
     }
 
     /// Collection `id` if it belongs to an account of `owner`.
@@ -469,9 +466,9 @@ impl Store {
              WHERE i.collection_id = ?1 AND a.owner = ?2",
         )?;
         let rows = stmt.query_map(params![id.0, owner.as_str()], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            Ok((r.get::<String>(0)?, r.get::<Option<String>>(1)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The cap already used up for collection `id` of account `account` of
@@ -510,7 +507,7 @@ impl Store {
         items: &[NewItem<'_>],
         caps: DavCaps,
     ) -> Result<Option<ItemsStored>> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         if !collection_current(&tx, owner, account, id, host)? {
             return Ok(None);
         }
@@ -521,7 +518,7 @@ impl Store {
         // their events index.
         let kind = tx
             .prepare_cached("SELECT kind FROM dav_collections WHERE id = ?1")?
-            .query_row([id.0], |r| r.get::<_, String>(0))?;
+            .query_row([id.0], |r| r.get::<String>(0))?;
         let kind = DavKind::parse(&kind)
             .ok_or_else(|| crate::error::Error::Internal("unknown DAV kind".into()))?;
         for item in items {
@@ -612,7 +609,7 @@ impl Store {
         id: DavCollectionId,
         host: &str,
     ) -> Result<Option<i64>> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         if !collection_current(&tx, owner, account, id, host)? {
             return Ok(None);
         }
@@ -645,7 +642,7 @@ impl Store {
         host: &str,
         end: &SyncEnd<'_>,
     ) -> Result<Option<u32>> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         if !collection_current(&tx, owner, account, id, host)? {
             return Ok(None);
         }
@@ -708,24 +705,27 @@ impl Store {
              WHERE i.collection_id = ?1 AND a.owner = ?2 \
              ORDER BY i.id LIMIT ?3 OFFSET ?4",
         )?;
-        let mut rows = stmt.query(params![id.0, owner.as_str(), paging.limit, paging.offset])?;
         let mut items = Vec::new();
         let mut bytes = 0usize;
-        while let Some(r) = rows.next()? {
-            if !items.is_empty() && bytes >= MAX_PAGE_BYTES {
-                break;
-            }
-            let item = DavItem {
-                id: DavItemId(r.get(0)?),
-                collection: DavCollectionId(r.get(1)?),
-                href: r.get(2)?,
-                etag: r.get(3)?,
-                last_seen: r.get(4)?,
-                raw: r.get(5)?,
-            };
-            bytes = bytes.saturating_add(item.raw.len());
-            items.push(item);
-        }
+        stmt.query_until(
+            params![id.0, owner.as_str(), paging.limit, paging.offset],
+            |r| {
+                if !items.is_empty() && bytes >= MAX_PAGE_BYTES {
+                    return Ok(ControlFlow::Break(()));
+                }
+                let item = DavItem {
+                    id: DavItemId(r.get(0)?),
+                    collection: DavCollectionId(r.get(1)?),
+                    href: r.get(2)?,
+                    etag: r.get(3)?,
+                    last_seen: r.get(4)?,
+                    raw: r.get(5)?,
+                };
+                bytes = bytes.saturating_add(item.raw.len());
+                items.push(item);
+                Ok(ControlFlow::Continue(()))
+            },
+        )?;
         Ok(items)
     }
 
@@ -759,7 +759,7 @@ impl Store {
         let rows = stmt.query_map([], |r| {
             Ok((r.get(0)?, (r.get(1)?, r.get(2)?), (r.get(3)?, r.get(4)?)))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 }
 
@@ -771,7 +771,7 @@ pub type CollectionTotals = (i64, (i64, i64), (i64, i64));
 /// with its contacts index and its Recently Written To (which belong to the
 /// mail host too): the account is removed, or now points at another mail
 /// host.
-pub(super) fn delete_account_dav(tx: &rusqlite::Transaction<'_>, id: AccountId) -> Result<()> {
+pub(super) fn delete_account_dav(tx: &Conn, id: AccountId) -> Result<()> {
     tx.execute(
         "DELETE FROM calendar_reminders WHERE event_id IN \
              (SELECT id FROM calendar_events WHERE account_id = ?1)",

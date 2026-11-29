@@ -1098,7 +1098,10 @@ fn read(raw: &[u8], with_photo: bool) -> Result<Card, Unreadable> {
     let folded = unfold(raw)?;
     let mut texts = Vec::with_capacity(folded.len());
     for line in folded {
-        texts.push(String::from_utf8(line).map_err(|_| Unreadable::Encoding)?);
+        // U+0000 cannot be stored ([`crate::nul_text`]); it becomes U+FFFD here,
+        // for every property (the texts are cleaned further below).
+        let text = String::from_utf8(line).map_err(|_| Unreadable::Encoding)?;
+        texts.push(crate::nul_text::clean(text));
     }
     let mut lines = texts
         .iter()

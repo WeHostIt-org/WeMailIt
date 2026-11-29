@@ -12,9 +12,11 @@
 //! stored item.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
-use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, OptionalExtension, Transaction};
+use wemailit_sql::{params, params_from_iter, Conn, OptionalExt, Value};
+
+use super::SqlResult;
 
 use super::contacts::visible_clause;
 use super::{now, Store, Visible};
@@ -70,7 +72,7 @@ const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND (c.components = '' \
 /// ([`IndexRow::key`], the event's UID and RECURRENCE-ID) it had already is
 /// updated in place and keeps its id; rows whose event is gone are removed.
 pub(super) fn index_item(
-    tx: &Transaction<'_>,
+    tx: &Conn,
     item: i64,
     collection: i64,
     account: i64,
@@ -79,8 +81,8 @@ pub(super) fn index_item(
     let existing: HashMap<String, i64> = {
         let mut stmt =
             tx.prepare_cached("SELECT event_key, id FROM calendar_events WHERE item_id = ?1")?;
-        let found = stmt.query_map([item], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
-        found.collect::<rusqlite::Result<_>>()?
+        let found = stmt.query_map([item], |r| Ok((r.get::<String>(0)?, r.get(1)?)))?;
+        found.collect::<SqlResult<_>>()?
     };
     let mut kept: HashSet<i64> = HashSet::new();
     let mut update = tx.prepare_cached(
@@ -169,7 +171,8 @@ impl Store {
     /// Remembers that `owner` asked for calendars.
     pub(crate) fn set_calendars_asked(&mut self, owner: &OwnerId) -> Result<()> {
         self.conn.execute(
-            "INSERT OR IGNORE INTO dav_consent (owner, kind, at) VALUES (?1, ?2, ?3)",
+            "INSERT INTO dav_consent (owner, kind, at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT DO NOTHING",
             params![owner.as_str(), CALENDARS, now()],
         )?;
         Ok(())
@@ -195,13 +198,13 @@ impl Store {
         let rows = stmt.query_map(params![id.0, owner.as_str(), host], |r| {
             Ok((
                 DavCollectionId(r.get(0)?),
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, bool>(4)?,
-                r.get::<_, bool>(5)?,
-                r.get::<_, Option<i64>>(6)?,
-                r.get::<_, i64>(7)?,
+                r.get::<Option<String>>(1)?,
+                r.get::<String>(2)?,
+                r.get::<Option<String>>(3)?,
+                r.get::<bool>(4)?,
+                r.get::<bool>(5)?,
+                r.get::<Option<i64>>(6)?,
+                r.get::<i64>(7)?,
             ))
         })?;
         let mut out = Vec::new();
@@ -308,10 +311,10 @@ impl Store {
                  GROUP BY e.collection_id ORDER BY e.collection_id"
             ))?;
             let rows = stmt.query_map(params_from_iter(values), |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+                Ok((r.get::<i64>(0)?, r.get::<i64>(1)?))
             })?;
             rows.map(|r| r.map(|(id, n)| (id, usize::try_from(n).unwrap_or(usize::MAX))))
-                .collect::<rusqlite::Result<_>>()?
+                .collect::<SqlResult<_>>()?
         };
         let shares = fair_shares(&counts, max_rows);
         let mut truncated = shares
@@ -330,27 +333,25 @@ impl Store {
         for (i, (calendar, take)) in shares.iter().enumerate() {
             let byte_share = bytes_left / (shares.len() - i).max(1);
             let mut used = 0usize;
-            let mut rows = stmt.query(params![
-                calendar,
-                from,
-                to,
-                i64::try_from(*take).unwrap_or(i64::MAX)
-            ])?;
-            while let Some(r) = rows.next()? {
-                let data: String = r.get(3)?;
-                if used.saturating_add(data.len()) > byte_share {
-                    truncated = true;
-                    break;
-                }
-                used += data.len();
-                out.push(RangeRow {
-                    id: CalendarEventId(r.get(0)?),
-                    calendar: DavCollectionId(*calendar),
-                    account: AccountId(r.get(1)?),
-                    read_only: r.get(2)?,
-                    data,
-                });
-            }
+            stmt.query_until(
+                params![calendar, from, to, i64::try_from(*take).unwrap_or(i64::MAX)],
+                |r| {
+                    let data: String = r.get(3)?;
+                    if used.saturating_add(data.len()) > byte_share {
+                        truncated = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    used += data.len();
+                    out.push(RangeRow {
+                        id: CalendarEventId(r.get(0)?),
+                        calendar: DavCollectionId(*calendar),
+                        account: AccountId(r.get(1)?),
+                        read_only: r.get(2)?,
+                        data,
+                    });
+                    Ok(ControlFlow::Continue(()))
+                },
+            )?;
             bytes_left = bytes_left.saturating_sub(used);
         }
         Ok(RangeRows {
@@ -371,7 +372,7 @@ impl Store {
         id: DavCollectionId,
         shown: bool,
     ) -> Result<Option<bool>> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let mut values = vec![Value::Integer(id.0), Value::Text(owner.as_str().to_owned())];
         let clause = visible_clause("c", visible, &mut values);
         let before: Option<bool> = tx
@@ -488,7 +489,7 @@ impl Store {
         let mut done = 0u64;
         loop {
             if started.elapsed() >= budget {
-                let tx = self.conn.transaction()?;
+                let tx = self.conn.write()?;
                 tx.execute(
                     "UPDATE dav_collections \
                         SET sync_token = NULL, ctag = NULL, full_pending = 0, \
@@ -520,7 +521,7 @@ impl Store {
                 .iter()
                 .map(|b| crate::calendar::event::index_rows_guarded(&b.raw).unwrap_or_default())
                 .collect();
-            let tx = self.conn.transaction()?;
+            let tx = self.conn.write()?;
             for (b, rows) in batch.iter().zip(&rows) {
                 index_item(&tx, b.id, b.collection, b.account, rows)?;
                 let size = b.raw.len() + rows.iter().map(IndexRow::stored_bytes).sum::<usize>();
@@ -548,10 +549,9 @@ impl Store {
              JOIN dav_collections c ON c.id = d.collection_id \
              WHERE c.kind = 'calendar' AND d.id > ?1 ORDER BY d.id LIMIT ?2",
         )?;
-        let mut rows = stmt.query(params![after, REINDEX_BATCH])?;
         let mut out: Vec<StoredItem> = Vec::new();
         let mut bytes = 0usize;
-        while let Some(r) = rows.next()? {
+        stmt.query_until(params![after, REINDEX_BATCH], |r| {
             let item = StoredItem {
                 id: r.get(0)?,
                 collection: r.get(1)?,
@@ -560,10 +560,12 @@ impl Store {
             };
             bytes = bytes.saturating_add(item.raw.len());
             out.push(item);
-            if bytes >= REINDEX_BATCH_BYTES {
-                break;
-            }
-        }
+            Ok(if bytes >= REINDEX_BATCH_BYTES {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
         Ok(out)
     }
 
@@ -597,7 +599,7 @@ impl Store {
              ORDER BY c.read_only, e.id LIMIT ?"
         ))?;
         let found = stmt.query_map(params_from_iter(values), |r| Ok(CalendarEventId(r.get(0)?)))?;
-        Ok(found.collect::<rusqlite::Result<_>>()?)
+        Ok(found.collect::<SqlResult<_>>()?)
     }
 
     /// The account's own event calendars (not shared with it), hidden ones
@@ -625,12 +627,9 @@ impl Store {
              ORDER BY c.read_only, c.id LIMIT ?"
         ))?;
         let found = stmt.query_map(params_from_iter(values), |r| {
-            Ok((
-                super::calendar_write::calendar_of(r, 0)?,
-                r.get::<_, bool>(7)?,
-            ))
+            Ok((super::calendar_write::calendar_of(r, 0)?, r.get::<bool>(7)?))
         })?;
-        Ok(found.collect::<rusqlite::Result<_>>()?)
+        Ok(found.collect::<SqlResult<_>>()?)
     }
 
     /// The items under Recently Deleted of `owner`'s account `account` that
@@ -649,15 +648,15 @@ impl Store {
              ORDER BY d.deleted_at DESC, d.id DESC LIMIT ?4",
         )?;
         let found = stmt.query_map(
-            rusqlite::params![
+            params![
                 account.0,
                 owner.as_str(),
                 needle,
                 i64::try_from(limit).unwrap_or(i64::MAX)
             ],
-            |r| r.get::<_, Vec<u8>>(0),
+            |r| r.get::<Vec<u8>>(0),
         )?;
-        Ok(found.collect::<rusqlite::Result<_>>()?)
+        Ok(found.collect::<SqlResult<_>>()?)
     }
 }
 

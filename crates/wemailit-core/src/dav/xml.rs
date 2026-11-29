@@ -209,6 +209,11 @@ fn element_of(
 pub(crate) fn parse(bytes: &[u8]) -> Result<Element, XmlProblem> {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| XmlProblem::Encoding)?;
+    // XML has no U+0000 and the store cannot keep it ([`crate::nul_text`]); a
+    // server that sends one anyway (in a name, an item's data) gets U+FFFD.
+    // `&#0;` is refused by the parser.
+    let text = crate::nul_text::clean_str(text);
+    let text: &str = &text;
     if text.trim().is_empty() {
         return Err(XmlProblem::Empty);
     }

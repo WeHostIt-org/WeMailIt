@@ -308,6 +308,27 @@ impl<T: Param> Params for &Vec<T> {
     }
 }
 
+/// A parameter list built from an iterator ([`params_from_iter`]).
+#[derive(Debug)]
+pub struct ParamsFromIter<T>(Vec<T>);
+
+/// A parameter list from an iterator of one [`Param`] type, like rusqlite's
+/// `params_from_iter`: `params_from_iter(values.iter())` over a `Vec<Value>`
+/// built at run time.
+pub fn params_from_iter<I>(iter: I) -> ParamsFromIter<I::Item>
+where
+    I: IntoIterator,
+    I::Item: Param,
+{
+    ParamsFromIter(iter.into_iter().collect())
+}
+
+impl<T: Param> Params for ParamsFromIter<T> {
+    fn values(&self) -> crate::Result<Vec<ValueRef<'_>>> {
+        collect(self.0.iter())
+    }
+}
+
 // `[]` must infer a type, so length 0 is fixed to `&dyn Param` (as rusqlite
 // does); the other lengths take any one `Param` type.
 impl Params for [&dyn Param; 0] {
@@ -487,6 +508,14 @@ mod tests {
         assert_eq!(Params::values(&&mixed).unwrap().len(), 2);
         let big = [0u64, u64::MAX].values().unwrap_err().to_string();
         assert!(big.contains("parameter 2"), "{big}");
+        let built = vec![Value::Integer(4), Value::Text("t".into())];
+        assert_eq!(
+            params_from_iter(built.iter()).values().unwrap(),
+            [ValueRef::Integer(4), ValueRef::Text("t")]
+        );
+        assert_eq!(params_from_iter(built).values().unwrap().len(), 2);
+        let nul = params_from_iter(["a\0"]).values().unwrap_err();
+        assert!(matches!(nul, crate::Error::Param { index: 1, .. }), "{nul}");
     }
 
     #[test]

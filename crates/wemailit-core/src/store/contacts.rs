@@ -13,11 +13,11 @@
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 
-use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Row, Transaction};
+use wemailit_sql::{params, params_from_iter, Conn, OptionalExt, Row, Value};
 
-use super::Store;
+use super::{SqlResult, Store};
 use crate::contacts::vcard::MAX_MEMBERS;
 use crate::contacts::vcard::{file_key, is_vlist, CardMember, Label, LabelKind};
 use crate::contacts::{
@@ -157,7 +157,7 @@ const SUMMARY: &str = "i.item_id, i.collection_id, i.account_id, i.name, i.name_
 /// The columns after [`SUMMARY`] start here.
 const AFTER_SUMMARY: usize = 12;
 
-fn summary_row(r: &Row<'_>, sort: ContactSort) -> rusqlite::Result<ContactSummary> {
+fn summary_row(r: &Row<'_>, sort: ContactSort) -> SqlResult<ContactSummary> {
     let name: String = r.get(3)?;
     let last_first: String = r.get(4)?;
     Ok(ContactSummary {
@@ -185,7 +185,7 @@ fn summary_row(r: &Row<'_>, sort: ContactSort) -> rusqlite::Result<ContactSummar
 /// account `account`, stored at `href_key`), inside the caller's
 /// transaction.
 pub(super) fn index_item(
-    tx: &Transaction<'_>,
+    tx: &Conn,
     item: i64,
     collection: i64,
     account: i64,
@@ -269,9 +269,10 @@ pub(super) fn index_item(
     tx.prepare_cached("DELETE FROM contact_emails WHERE item_id = ?1")?
         .execute([item])?;
     let mut insert = tx.prepare_cached(
-        "INSERT OR IGNORE INTO contact_emails (item_id, account_id, address_key, address, \
+        "INSERT INTO contact_emails (item_id, account_id, address_key, address, \
              position, label_kind, label_custom, search) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+         ON CONFLICT (item_id, address_key) DO NOTHING",
     )?;
     for (position, email) in row.emails.iter().enumerate() {
         insert.execute(params![
@@ -294,7 +295,7 @@ pub(super) fn index_item(
 /// transaction). Copies with an id from `protect` on (those of the request
 /// running) are counted first, so they are never the ones dropped (the
 /// caller keeps them within the caps).
-fn purge_deleted(tx: &Transaction<'_>, account: AccountId, now: i64, protect: i64) -> Result<()> {
+fn purge_deleted(tx: &Conn, account: AccountId, now: i64, protect: i64) -> Result<()> {
     use crate::contacts::{
         DELETED_KEEP_SECS, MAX_DELETED_BYTES_PER_ACCOUNT, MAX_DELETED_PER_ACCOUNT,
     };
@@ -369,7 +370,7 @@ pub(crate) enum KeptCopy {
 }
 
 /// Contacts (lists included) in collection `id`.
-fn count_in(conn: &Connection, id: DavCollectionId) -> Result<u32> {
+fn count_in(conn: &Conn, id: DavCollectionId) -> Result<u32> {
     let n: i64 = conn
         .prepare_cached("SELECT COUNT(*) FROM contact_index WHERE collection_id = ?1")?
         .query_row([id.0], |r| r.get(0))?;
@@ -433,7 +434,7 @@ impl Store {
         let mut done = 0u64;
         loop {
             if started.elapsed() >= budget {
-                let tx = self.conn.transaction()?;
+                let tx = self.conn.write()?;
                 tx.execute(
                     "UPDATE dav_collections \
                         SET sync_token = NULL, ctag = NULL, full_pending = 0, \
@@ -465,7 +466,7 @@ impl Store {
                 .iter()
                 .map(|b| crate::contacts::index_row_guarded(&b.raw))
                 .collect();
-            let tx = self.conn.transaction()?;
+            let tx = self.conn.write()?;
             for (b, row) in batch.iter().zip(&rows) {
                 index_item(&tx, b.id, b.collection, b.account, &b.key, row)?;
                 let size =
@@ -493,10 +494,9 @@ impl Store {
              JOIN dav_collections c ON c.id = d.collection_id \
              WHERE c.kind = 'contacts' AND d.id > ?1 ORDER BY d.id LIMIT ?2",
         )?;
-        let mut rows = stmt.query(params![after, REINDEX_BATCH])?;
         let mut out: Vec<StoredCard> = Vec::new();
         let mut bytes = 0usize;
-        while let Some(r) = rows.next()? {
+        stmt.query_until(params![after, REINDEX_BATCH], |r| {
             let card = StoredCard {
                 id: r.get(0)?,
                 collection: r.get(1)?,
@@ -506,10 +506,12 @@ impl Store {
             };
             bytes = bytes.saturating_add(card.raw.len());
             out.push(card);
-            if bytes >= REINDEX_BATCH_BYTES {
-                break;
-            }
-        }
+            Ok(if bytes >= REINDEX_BATCH_BYTES {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        })?;
         Ok(out)
     }
 
@@ -530,11 +532,11 @@ impl Store {
         let rows = stmt.query_map(params![id.0, owner.as_str(), host], |r| {
             Ok((
                 DavCollectionId(r.get(0)?),
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, bool>(2)?,
-                r.get::<_, Option<i64>>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
+                r.get::<Option<String>>(1)?,
+                r.get::<bool>(2)?,
+                r.get::<Option<i64>>(3)?,
+                r.get::<String>(4)?,
+                r.get::<String>(5)?,
             ))
         })?;
         let mut books = Vec::new();
@@ -638,7 +640,7 @@ impl Store {
         let mut stmt = self.conn.prepare(&sql)?;
         let items = stmt
             .query_map(params_from_iter(values.iter()), |r| summary_row(r, sort))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<SqlResult<Vec<_>>>()?;
         Ok(ContactPage {
             items,
             total: u32::try_from(total).unwrap_or(u32::MAX),
@@ -714,7 +716,7 @@ impl Store {
                     email: r.get(4)?,
                 })
             })?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<SqlResult<_>>()?;
         Ok(match <[Found; 1]>::try_from(found) {
             Ok([one]) => Some(one),
             Err(_) => None,
@@ -737,7 +739,7 @@ impl Store {
             .query_map(params![address_key(address), book.0], |r| {
                 Ok((DavItemId(r.get(0)?), r.get(1)?))
             })?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<SqlResult<_>>()?;
         Ok(match <[(DavItemId, String); 1]>::try_from(found) {
             Ok([one]) => Some(one),
             Err(_) => None,
@@ -769,17 +771,15 @@ impl Store {
                 "SELECT uid_key, address, file_key, name FROM contact_members \
                  WHERE item_id = ?1 ORDER BY position LIMIT ?2",
             )?;
-            let rows = stmt
-                .query_map(params![list.0, budget], |r| {
-                    Ok(MemberRow {
-                        uid: r.get(0)?,
-                        address: r.get(1)?,
-                        file: r.get(2)?,
-                        saved_name: r.get(3)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<_>>()?;
-            rows
+            stmt.query_map(params![list.0, budget], |r| {
+                Ok(MemberRow {
+                    uid: r.get(0)?,
+                    address: r.get(1)?,
+                    file: r.get(2)?,
+                    saved_name: r.get(3)?,
+                })
+            })?
+            .collect::<SqlResult<_>>()?
         };
         let read = u32::try_from(rows.len()).unwrap_or(u32::MAX);
         let mut out = ContactList::default();
@@ -850,10 +850,10 @@ impl Store {
         ids: &[DavItemId],
         max: usize,
     ) -> Result<std::result::Result<Recipients, DavItemId>> {
-        let (guard, at) = self.deadline_in(RECIPIENTS_TIMEOUT);
+        let watch = self.conn.watch(RECIPIENTS_TIMEOUT, None)?;
         let result = self.recipients_now(owner, visible, ids, max);
-        let expired = super::monotonic_nanos() >= at;
-        drop(guard);
+        let expired = watch.expired();
+        drop(watch);
         match result {
             Err(_) if expired => Err(Error::Timeout("looking up the recipients")),
             other => other,
@@ -888,10 +888,10 @@ impl Store {
                 .query_row(params_from_iter(row_values.iter()), |r| {
                     Ok((
                         DavCollectionId(r.get(0)?),
-                        r.get::<_, bool>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, u32>(4)?,
+                        r.get::<bool>(1)?,
+                        r.get::<String>(2)?,
+                        r.get::<Option<String>>(3)?,
+                        r.get::<u32>(4)?,
                     ))
                 })
                 .optional()?;
@@ -917,8 +917,7 @@ impl Store {
         };
         let mut budget = MAX_RECIPIENT_MEMBER_ROWS;
         'ids: for (id, (book, list, name, email, count)) in found {
-            let at = self.deadline.load(std::sync::atomic::Ordering::Relaxed);
-            if at != 0 && super::monotonic_nanos() >= at {
+            if self.conn.watch_expired() {
                 return Err(Error::Timeout("looking up the recipients"));
             }
             if !list {
@@ -1038,7 +1037,7 @@ impl Store {
         host: &str,
         key: &str,
     ) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         if !super::dav::collection_is_current(&tx, owner, account, book, host)? {
             return Ok(false);
         }
@@ -1064,7 +1063,7 @@ impl Store {
         first: Option<i64>,
     ) -> Result<KeptCopy> {
         use crate::contacts::{MAX_DELETED_BYTES_PER_ACCOUNT, MAX_DELETED_PER_ACCOUNT};
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         if !super::dav::collection_is_current(&tx, owner, c.account, c.book, &c.host)? {
             return Ok(KeptCopy::NotHere);
         }
@@ -1091,10 +1090,10 @@ impl Store {
         } else if size > MAX_DELETED_BYTES_PER_ACCOUNT {
             return Ok(KeptCopy::NoRoom);
         }
-        tx.execute(
+        let copy: i64 = tx.query_row(
             "INSERT INTO contact_deleted (account_id, host, collection_id, book_name, href, name, \
                  email, raw, size, deleted_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
             params![
                 c.account.0,
                 c.host,
@@ -1107,8 +1106,8 @@ impl Store {
                 size,
                 at
             ],
+            |r| r.get(0),
         )?;
-        let copy = tx.last_insert_rowid();
         purge_deleted(&tx, c.account, at, first.unwrap_or(copy))?;
         tx.commit()?;
         Ok(KeptCopy::Kept(copy))
@@ -1172,7 +1171,7 @@ impl Store {
                 deleted_at: r.get(6)?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// Copy `id` under Recently Deleted of `owner` in the `visible`
@@ -1260,15 +1259,18 @@ impl Store {
              WHERE i.collection_id = ?1 AND a.owner = ?2 \
              ORDER BY i.sort_first, i.item_id",
         )?;
-        let mut rows = stmt.query(params![book.0, owner.as_str()])?;
         let mut out = ExportText::default();
-        while let Some(r) = rows.next()? {
+        let mut whole = true;
+        stmt.query_until(params![book.0, owner.as_str()], |r| {
             let raw: Vec<u8> = r.get(0)?;
-            if !out.push(&raw, max_bytes) {
-                return Ok(None);
-            }
-        }
-        Ok(Some(out))
+            whole = out.push(&raw, max_bytes);
+            Ok(if whole {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            })
+        })?;
+        Ok(whole.then_some(out))
     }
 
     /// Copies under Recently Deleted of account `id` (tests).
@@ -1350,7 +1352,7 @@ impl Store {
                     last_sent_at: r.get(8)?,
                 })
             })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .collect::<SqlResult<Vec<_>>>()?;
         let recent = self.recent_not_contacts(owner, visible, &words, limit)?;
         let lists = self.complete_lists(owner, visible, &words, limit)?;
         Ok(Completion {
@@ -1392,7 +1394,7 @@ impl Store {
                 book_name: book_name(title.as_deref(), &href),
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// Recently Written To in `visible` that is no contact's address there,
@@ -1422,16 +1424,15 @@ impl Store {
              ORDER BY r.last_sent_at DESC, r.rowid DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let mut rows = stmt.query(params_from_iter(values.iter()))?;
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        while let Some(r) = rows.next()? {
+        stmt.query_until(params_from_iter(values.iter()), |r| {
             if out.len() >= limit {
-                break;
+                return Ok(ControlFlow::Break(()));
             }
             let key: String = r.get(0)?;
             if !seen.insert(key) {
-                continue;
+                return Ok(ControlFlow::Continue(()));
             }
             let recent = RecentAddress {
                 address: r.get(1)?,
@@ -1446,7 +1447,8 @@ impl Store {
             if words_start(&hay, words) {
                 out.push(recent);
             }
-        }
+            Ok(ControlFlow::Continue(()))
+        })?;
         Ok(out)
     }
 
@@ -1550,7 +1552,7 @@ impl Store {
         let found = self
             .conn
             .query_row(&sql, params_from_iter(values.iter()), |r| {
-                Ok((DavItemId(r.get(0)?), r.get::<_, String>(1)?))
+                Ok((DavItemId(r.get(0)?), r.get::<String>(1)?))
             })
             .optional()?;
         let Some((contact, name)) = found else {
@@ -1563,8 +1565,8 @@ impl Store {
                 "SELECT address FROM contact_emails WHERE item_id = ?1 \
                  ORDER BY position LIMIT ?2",
             )?
-            .query_map(params![contact.0, keep], |r| r.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+            .query_map(params![contact.0, keep], |r| r.get::<String>(0))?
+            .collect::<SqlResult<Vec<_>>>()?;
         Ok(Some(NameClash {
             contact,
             name,
@@ -1584,7 +1586,7 @@ impl Store {
         recipients: &[(String, Option<String>)],
         at: i64,
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let Some(host) = super::dav::account_host(&tx, owner, id)? else {
             return Ok(());
         };

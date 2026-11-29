@@ -15,6 +15,11 @@
 //! placeholders; on PostgreSQL they are rewritten to `$N` by a small lexer
 //! ([`rewrite`]) that skips strings, quoted identifiers and comments.
 //!
+//! [`Conn::prepare_cached`] and [`Conn::prepare`] give a [`Stmt`] for SQL run
+//! many times (shaped like rusqlite's statements, so ported code keeps its
+//! loops), and [`Conn::watch`] stops the statements run under a deadline or
+//! a cancel flag ([`watch`]).
+//!
 //! ## Values
 //!
 //! Parameters implement [`Param`] (integers, `bool`, floats, text, bytes,
@@ -76,9 +81,11 @@ mod error;
 #[cfg(feature = "postgres")]
 mod pg;
 pub mod rewrite;
+mod stmt;
 #[cfg(feature = "test-support")]
 pub mod testing;
 mod value;
+pub mod watch;
 
 pub use conn::{CancelHandle, Conn, Row, Tx, TxKind};
 #[cfg(feature = "postgres")]
@@ -86,7 +93,9 @@ pub use error::PgError;
 pub use error::{Error, ErrorClass, OptionalExt, Result, SqliteError};
 #[cfg(feature = "postgres")]
 pub use pg::{validate_schema_name, PgConfig, SslMode, DEFAULT_LOCK_TIMEOUT};
-pub use value::{FromValue, Param, Params, Value, ValueRef};
+pub use stmt::{MappedRows, Stmt};
+pub use value::{params_from_iter, FromValue, Param, Params, ParamsFromIter, Value, ValueRef};
+pub use watch::{Watch, WatchProbe};
 
 /// The rusqlite this crate is built on, for SQLite-only code (pragmas, the
 /// progress handler, the backup API) through [`Conn::as_sqlite`].

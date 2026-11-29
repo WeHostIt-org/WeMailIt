@@ -432,6 +432,53 @@ async fn opened_bodies_become_searchable() {
     assert_eq!(found("zebracross").await, 1);
 }
 
+/// U+0000 in a subject (an encoded word) and in the body text cannot be
+/// stored: it becomes U+FFFD, and neither the sync nor caching the body
+/// fails (`crate::nul_text`).
+#[tokio::test]
+async fn nul_in_a_subject_or_body_is_stored_as_a_replacement_character() {
+    let f = setup(FakeConfig::default()).await;
+    let mut spec = Spec::new("nul@example.org", "=?UTF-8?B?QQBC?=");
+    spec.body = format!(
+        "before\0after {} zebra\0crossing at the end",
+        "filler ".repeat(400)
+    );
+    f.server.add("INBOX", &spec);
+    f.server.add("INBOX", &Spec::new("ok@example.org", "Plain"));
+    let report = f.engine.sync_account(f.account.id).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let new: u32 = report.folders.iter().map(|r| r.new_messages).sum();
+    assert_eq!(new, 2, "the whole batch was stored");
+    let mut subjects = f.subjects("INBOX").await;
+    subjects.sort();
+    assert_eq!(subjects, ["A\u{FFFD}B", "Plain"]);
+    let inbox = f.folder("INBOX").await;
+    let page = f
+        .engine
+        .list_conversations(inbox.id, Paging::first(10))
+        .await
+        .unwrap();
+    let thread = page
+        .items
+        .iter()
+        .find(|c| c.subject.as_deref() == Some("A\u{FFFD}B"))
+        .unwrap();
+    let snippet = thread.snippet.as_deref().unwrap();
+    assert!(snippet.contains("before\u{FFFD}after"), "{snippet}");
+    let found = |text: &'static str| {
+        let engine = &f.engine;
+        async move { engine.search(SearchQuery::new(text)).await.unwrap().total }
+    };
+    assert_eq!(found("crossing").await, 0, "beyond the preview");
+    let message = f.engine.conversation(thread.id).await.unwrap().messages[0].id;
+    let body = f.engine.fetch_body(message).await.unwrap();
+    assert!(
+        body.text.unwrap_or_default().contains('\0'),
+        "shown as sent"
+    );
+    assert_eq!(found("crossing").await, 1, "the cached body was indexed");
+}
+
 #[tokio::test]
 async fn fetch_body_downloads_once_and_parses_attachments() {
     let f = setup(FakeConfig::default()).await;

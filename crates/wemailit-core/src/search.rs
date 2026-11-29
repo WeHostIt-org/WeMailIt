@@ -61,17 +61,23 @@ pub(crate) fn fts_query(text: &str, max_chars: usize, max_terms: usize) -> Resul
 
 /// The text of a parsed body to keep for searching: the plain text (converted
 /// from HTML for HTML-only messages), at most [`MAX_SEARCH_TEXT_BYTES`], cut at
-/// a character boundary. Empty when the message has no text.
+/// a character boundary, U+0000 made U+FFFD ([`crate::nul_text`]). Empty when the
+/// message has no text.
 pub(crate) fn body_text(body: &MessageBody) -> String {
-    let text = body.text.as_deref().unwrap_or_default();
+    let cut = |text: &str| {
+        let mut end = text.len().min(MAX_SEARCH_TEXT_BYTES);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_owned()
+    };
+    // Cut, cleaned (U+FFFD is longer than U+0000), and cut again.
+    let text = crate::nul_text::clean(cut(body.text.as_deref().unwrap_or_default()));
     if text.len() <= MAX_SEARCH_TEXT_BYTES {
-        return text.to_owned();
+        text
+    } else {
+        cut(&text)
     }
-    let mut end = MAX_SEARCH_TEXT_BYTES;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
 }
 
 #[cfg(test)]

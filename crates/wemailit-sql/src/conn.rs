@@ -3,9 +3,12 @@
 use std::cell::Cell;
 use std::ops::{ControlFlow, Deref};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
+use crate::stmt::Stmt;
 use crate::value::{FromValue, Params, ValueRef};
+use crate::watch::WatchState;
 use crate::{params, Dialect, Error, Result};
 
 /// rusqlite's prepared-statement cache size (its default is 16), the same
@@ -37,6 +40,13 @@ pub struct Conn {
     failed: Cell<bool>,
     /// How many savepoints are open (their names are numbered).
     savepoints: Cell<u32>,
+    /// SQLite: the open read transaction turned `query_only` on, and its end
+    /// (or [`Conn::reset_after_panic`]) turns it off again.
+    restore_writes: Cell<bool>,
+    /// The deadline and cancel flag of the open [`Conn::watch`], if any.
+    watch: Arc<WatchState>,
+    /// SQLite: the progress handler that enforces `watch` is installed.
+    watch_installed: bool,
 }
 
 enum Inner {
@@ -88,16 +98,25 @@ fn sqlite_args<'a>(
     rusqlite::params_from_iter(values.iter().map(|v| SqliteArg(*v)))
 }
 
-/// Prepares a statement on SQLite. In debug builds the SQL also goes through
-/// the PostgreSQL placeholder rewriter, so SQLite tests fail on SQL that
-/// would fail on PostgreSQL (mixed `?`/`?N`, gaps in `?N`, `??`).
-fn sqlite_prepare<'c>(
-    c: &'c rusqlite::Connection,
+/// Prepares a statement on SQLite (from rusqlite's statement cache when
+/// `cached`, else a one-off statement that never enters it) and runs `f` on
+/// it. In debug builds the SQL also goes through the PostgreSQL placeholder
+/// rewriter, so SQLite tests fail on SQL that would fail on PostgreSQL (mixed
+/// `?`/`?N`, gaps in `?N`, `??`).
+fn with_sqlite_stmt<R>(
+    c: &rusqlite::Connection,
     sql: &str,
-) -> Result<rusqlite::CachedStatement<'c>> {
+    cached: bool,
+    f: impl FnOnce(&mut rusqlite::Statement<'_>) -> Result<R>,
+) -> Result<R> {
     #[cfg(debug_assertions)]
     crate::rewrite::to_dollar(sql)?;
-    Ok(c.prepare_cached(sql)?)
+    if cached {
+        let mut stmt = c.prepare_cached(sql)?;
+        f(&mut stmt)
+    } else {
+        f(&mut c.prepare(sql)?)
+    }
 }
 
 // Parameters are taken by value, as rusqlite takes them, so `params![..]`,
@@ -105,10 +124,36 @@ fn sqlite_prepare<'c>(
 #[allow(clippy::needless_pass_by_value)]
 impl Conn {
     /// Wraps an open rusqlite connection (pragmas and migrations stay the
-    /// caller's business).
+    /// caller's business). When the progress handler behind
+    /// [`Conn::watch`] cannot be installed, the connection still works but
+    /// every `watch` fails; [`Conn::try_from_sqlite`] fails at once instead.
     pub fn from_sqlite(conn: rusqlite::Connection) -> Self {
+        Self::wrap_sqlite(conn).0
+    }
+
+    /// As [`Conn::from_sqlite`], but fails when the progress handler behind
+    /// [`Conn::watch`] cannot be installed.
+    ///
+    /// # Errors
+    ///
+    /// The error of installing the progress handler.
+    pub fn try_from_sqlite(conn: rusqlite::Connection) -> Result<Self> {
+        let (this, installed) = Self::wrap_sqlite(conn);
+        installed?;
+        Ok(this)
+    }
+
+    fn wrap_sqlite(mut conn: rusqlite::Connection) -> (Self, Result<()>) {
         conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE);
-        Self::new(Inner::Sqlite(conn))
+        let watch = Arc::new(WatchState::default());
+        // The progress handler behind `watch` (while no watch is open, an
+        // atomic load and an uncontended mutex lock every `PROGRESS_STEPS`
+        // virtual-machine steps).
+        let installed = crate::watch::install_sqlite(&mut conn, &watch).map_err(Error::from);
+        let mut this = Self::new(Inner::Sqlite(conn));
+        this.watch = watch;
+        this.watch_installed = installed.is_ok();
+        (this, installed)
     }
 
     fn new(inner: Inner) -> Self {
@@ -117,6 +162,85 @@ impl Conn {
             in_tx: Cell::new(false),
             failed: Cell::new(false),
             savepoints: Cell::new(0),
+            restore_writes: Cell::new(false),
+            watch: Arc::default(),
+            watch_installed: false,
+        }
+    }
+
+    pub(crate) fn watch_state(&self) -> &Arc<WatchState> {
+        &self.watch
+    }
+
+    pub(crate) fn watch_installed(&self) -> bool {
+        self.watch_installed
+    }
+
+    /// Prepares `sql` for running, perhaps many times (rusqlite's
+    /// `prepare_cached`): on SQLite it comes from the connection's statement
+    /// cache, on PostgreSQL from the adapter's (see [`Stmt`]).
+    ///
+    /// # Errors
+    ///
+    /// None today (SQL errors show when the statement runs); the `Result`
+    /// keeps call sites shaped like rusqlite's.
+    pub fn prepare_cached(&self, sql: &str) -> Result<Stmt<'_>> {
+        Ok(Stmt {
+            conn: self,
+            sql: sql.to_owned(),
+            cached: true,
+        })
+    }
+
+    /// Prepares `sql` that is built at run time (an `IN` list sized by the
+    /// input, a clause per visible account): on SQLite it never enters the
+    /// statement cache, so it cannot push the hot statements out.
+    ///
+    /// # Errors
+    ///
+    /// As [`Conn::prepare_cached`].
+    pub fn prepare(&self, sql: &str) -> Result<Stmt<'_>> {
+        Ok(Stmt {
+            conn: self,
+            sql: sql.to_owned(),
+            cached: false,
+        })
+    }
+
+    /// Rolls back a transaction left open (a panic that skipped the [`Tx`]'s
+    /// drop, or one begun behind the adapter's back), turns SQLite's
+    /// `query_only` off again when a read transaction turned it on, and
+    /// forgets the open savepoints, a failed statement and an open
+    /// [`Conn::watch`]. For code that takes a connection back after a panic.
+    pub fn reset_after_panic(&self) {
+        if self.in_transaction() {
+            let _ = self.control("ROLLBACK");
+        }
+        if self.restore_writes.replace(false) {
+            let _ = self.control("PRAGMA query_only = OFF");
+        }
+        self.in_tx.set(false);
+        self.failed.set(false);
+        self.savepoints.set(0);
+        self.watch.clear();
+    }
+
+    /// PostgreSQL: takes a cancel request that may still be on its way to
+    /// this connection, so it cannot stop the next statement (see
+    /// [`CancelHandle::cancel`]). Runs before each statement, when a
+    /// [`Conn::watch`] closes and when a transaction begins or ends; costs
+    /// one atomic load while nothing is pending. Inside a transaction that
+    /// already failed nothing can run, so this waits until it ended.
+    #[cfg_attr(not(feature = "postgres"), allow(clippy::unused_self))]
+    pub(crate) fn settle_cancels(&self) {
+        #[cfg(feature = "postgres")]
+        if let Inner::Pg(p) = &self.inner {
+            if !p.cancel_pending() || (self.in_tx.get() && self.failed.get()) {
+                return;
+            }
+            if p.settle_cancels(self.in_tx.get()).is_err() && self.in_tx.get() {
+                self.failed.set(true);
+            }
         }
     }
 
@@ -137,7 +261,7 @@ impl Conn {
     ///
     /// When SQLite cannot open the file.
     pub fn open_sqlite(path: impl AsRef<Path>) -> Result<Self> {
-        Ok(Self::from_sqlite(rusqlite::Connection::open(path)?))
+        Self::try_from_sqlite(rusqlite::Connection::open(path)?)
     }
 
     /// Opens a private in-memory SQLite database (tests).
@@ -146,7 +270,7 @@ impl Conn {
     ///
     /// When SQLite cannot allocate it.
     pub fn open_sqlite_in_memory() -> Result<Self> {
-        Ok(Self::from_sqlite(rusqlite::Connection::open_in_memory()?))
+        Self::try_from_sqlite(rusqlite::Connection::open_in_memory()?)
     }
 
     /// Connects to PostgreSQL (TLS as configured, then
@@ -200,12 +324,21 @@ impl Conn {
     ///
     /// Binding, placeholder or database errors.
     pub fn execute<P: Params>(&self, sql: &str, params: P) -> Result<usize> {
+        self.execute_in(sql, params, true)
+    }
+
+    pub(crate) fn execute_in<P: Params>(
+        &self,
+        sql: &str,
+        params: P,
+        cached: bool,
+    ) -> Result<usize> {
         let values = params.values()?;
+        self.settle_cancels();
         self.track(match &self.inner {
-            Inner::Sqlite(c) => (|| {
-                let mut stmt = sqlite_prepare(c, sql)?;
+            Inner::Sqlite(c) => with_sqlite_stmt(c, sql, cached, |stmt| {
                 Ok(stmt.execute(sqlite_args(&values))?)
-            })(),
+            }),
             #[cfg(feature = "postgres")]
             Inner::Pg(p) => p
                 .execute(sql, &values)
@@ -221,21 +354,35 @@ impl Conn {
     ///
     /// Binding, placeholder or database errors, or the first error `f`
     /// returns.
-    pub fn query_each<P, F>(&self, sql: &str, params: P, mut f: F) -> Result<()>
+    pub fn query_each<P, F>(&self, sql: &str, params: P, f: F) -> Result<()>
+    where
+        P: Params,
+        F: FnMut(&Row<'_>) -> Result<()>,
+    {
+        self.query_each_in(sql, params, true, f)
+    }
+
+    pub(crate) fn query_each_in<P, F>(
+        &self,
+        sql: &str,
+        params: P,
+        cached: bool,
+        mut f: F,
+    ) -> Result<()>
     where
         P: Params,
         F: FnMut(&Row<'_>) -> Result<()>,
     {
         let values = params.values()?;
+        self.settle_cancels();
         self.track(match &self.inner {
-            Inner::Sqlite(c) => (|| {
-                let mut stmt = sqlite_prepare(c, sql)?;
+            Inner::Sqlite(c) => with_sqlite_stmt(c, sql, cached, |stmt| {
                 let mut rows = stmt.query(sqlite_args(&values))?;
                 while let Some(row) = rows.next()? {
                     f(&Row(RowInner::Sqlite(row)))?;
                 }
                 Ok(())
-            })(),
+            }),
             #[cfg(feature = "postgres")]
             Inner::Pg(p) => (|| {
                 for row in &p.query(sql, &values)? {
@@ -258,15 +405,29 @@ impl Conn {
     /// # Errors
     ///
     /// As [`Conn::query_each`].
-    pub fn query_until<P, F>(&self, sql: &str, params: P, mut f: F) -> Result<()>
+    pub fn query_until<P, F>(&self, sql: &str, params: P, f: F) -> Result<()>
+    where
+        P: Params,
+        F: FnMut(&Row<'_>) -> Result<ControlFlow<()>>,
+    {
+        self.query_until_in(sql, params, true, f)
+    }
+
+    pub(crate) fn query_until_in<P, F>(
+        &self,
+        sql: &str,
+        params: P,
+        cached: bool,
+        mut f: F,
+    ) -> Result<()>
     where
         P: Params,
         F: FnMut(&Row<'_>) -> Result<ControlFlow<()>>,
     {
         let values = params.values()?;
+        self.settle_cancels();
         self.track(match &self.inner {
-            Inner::Sqlite(c) => (|| {
-                let mut stmt = sqlite_prepare(c, sql)?;
+            Inner::Sqlite(c) => with_sqlite_stmt(c, sql, cached, |stmt| {
                 let mut rows = stmt.query(sqlite_args(&values))?;
                 while let Some(row) = rows.next()? {
                     if f(&Row(RowInner::Sqlite(row)))?.is_break() {
@@ -274,7 +435,7 @@ impl Conn {
                     }
                 }
                 Ok(())
-            })(),
+            }),
             #[cfg(feature = "postgres")]
             Inner::Pg(p) => p.query_until(sql, &values, self.in_tx.get(), |row| {
                 f(&Row(RowInner::Pg(row)))
@@ -313,16 +474,30 @@ impl Conn {
         P: Params,
         F: FnOnce(&Row<'_>) -> Result<T>,
     {
+        self.query_opt_in(sql, params, true, f)
+    }
+
+    pub(crate) fn query_opt_in<P, T, F>(
+        &self,
+        sql: &str,
+        params: P,
+        cached: bool,
+        f: F,
+    ) -> Result<Option<T>>
+    where
+        P: Params,
+        F: FnOnce(&Row<'_>) -> Result<T>,
+    {
         let values = params.values()?;
+        self.settle_cancels();
         self.track(match &self.inner {
-            Inner::Sqlite(c) => (|| {
-                let mut stmt = sqlite_prepare(c, sql)?;
+            Inner::Sqlite(c) => with_sqlite_stmt(c, sql, cached, |stmt| {
                 let mut rows = stmt.query(sqlite_args(&values))?;
                 match rows.next()? {
                     Some(row) => f(&Row(RowInner::Sqlite(row))).map(Some),
                     None => Ok(None),
                 }
-            })(),
+            }),
             #[cfg(feature = "postgres")]
             Inner::Pg(p) => p
                 .query_first(sql, &values)
@@ -357,6 +532,7 @@ impl Conn {
     ///
     /// Database errors.
     pub fn batch(&self, sql: &str) -> Result<()> {
+        self.settle_cancels();
         self.track(match &self.inner {
             Inner::Sqlite(c) => c.execute_batch(sql).map_err(Error::from),
             #[cfg(feature = "postgres")]
@@ -545,15 +721,15 @@ impl Conn {
         if self.in_transaction() {
             return Err(Error::NestedTransaction);
         }
-        let mut restore_writes = false;
+        self.settle_cancels();
         match (self.dialect(), kind) {
             (Dialect::Sqlite, TxKind::WriteImmediate) => self.control("BEGIN IMMEDIATE")?,
             (Dialect::Sqlite | Dialect::Postgres, TxKind::Write) => self.control("BEGIN")?,
             (Dialect::Sqlite, TxKind::Read) => {
                 let query_only: i64 = self.query_row("PRAGMA query_only", (), |r| r.get(0))?;
-                // A connection opened read-only stays so after the read.
-                restore_writes = query_only == 0;
                 self.control("BEGIN; PRAGMA query_only = ON")?;
+                // A connection opened read-only stays so after the read.
+                self.restore_writes.set(query_only == 0);
             }
             (Dialect::Postgres, TxKind::Read) => {
                 self.control("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")?;
@@ -577,7 +753,6 @@ impl Conn {
             conn: self,
             kind,
             open: true,
-            restore_writes,
         })
     }
 
@@ -611,8 +786,6 @@ pub struct Tx<'c> {
     conn: &'c Conn,
     kind: TxKind,
     open: bool,
-    /// SQLite read: turn `query_only` off again at the end.
-    restore_writes: bool,
 }
 
 impl std::fmt::Debug for Tx<'_> {
@@ -647,6 +820,8 @@ impl Tx<'_> {
     /// example a serialization failure at commit).
     pub fn commit(mut self) -> Result<()> {
         self.open = false;
+        // A cancel request still on its way must not stop the COMMIT.
+        self.conn.settle_cancels();
         if self.conn.failed.get() {
             let _ = self.conn.control("ROLLBACK");
             self.end();
@@ -688,12 +863,14 @@ impl Tx<'_> {
 
     /// The connection's state after the transaction ended.
     fn end(&self) {
-        if self.restore_writes {
+        if self.conn.restore_writes.replace(false) {
             let _ = self.conn.control("PRAGMA query_only = OFF");
         }
         self.conn.in_tx.set(false);
         self.conn.failed.set(false);
         self.conn.savepoints.set(0);
+        // One left pending inside a failed transaction is taken now.
+        self.conn.settle_cancels();
     }
 
     /// Runs `f` inside a savepoint (`SAVEPOINT`, then `RELEASE`, the same
@@ -806,12 +983,19 @@ impl CancelHandle {
     ///
     /// Nothing is sent while no statement runs (SQLite ignores an interrupt
     /// then; on PostgreSQL the adapter checks first), so a cancel decided
-    /// after the statement finished is dropped. Cancellation stays racy: a
-    /// statement that is just finishing may complete, and on PostgreSQL a
-    /// request already on its way when the statement ends can still reach
-    /// the next statement on that connection, which then fails as
-    /// cancelled. Cancel only work you would retry, and treat a cancelled
-    /// statement you did not mean to cancel as retryable.
+    /// after the statement finished is dropped. A statement that is just
+    /// finishing may still complete.
+    ///
+    /// On PostgreSQL a request already on its way when its statement ends
+    /// would stop whatever runs next on the connection. The connection
+    /// counts the requests sent and the statements they stopped; while one
+    /// may still be on its way, it first runs a short settling statement
+    /// that takes it (waiting at most a second when the request had reached
+    /// the server between statements, where it was ignored). Inside a
+    /// transaction that already failed this waits until the transaction
+    /// ended. Requests sent from another thread while the connection runs
+    /// its next statement can still stop that statement: cancel only work
+    /// you would retry.
     ///
     /// # Errors
     ///
@@ -824,6 +1008,21 @@ impl CancelHandle {
             }
             #[cfg(feature = "postgres")]
             CancelInner::Pg(p) => p.cancel(),
+        }
+    }
+
+    /// As [`CancelHandle::cancel`], but at most once per running statement:
+    /// `*last` names the statement a request was already sent for, and is
+    /// updated (PostgreSQL; on SQLite the same as `cancel`). For the
+    /// [`Conn::watch`] thread, which polls.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn cancel_once(&self, last: &mut u64) -> Result<()> {
+        match &self.0 {
+            CancelInner::Sqlite(h) => {
+                h.interrupt();
+                Ok(())
+            }
+            CancelInner::Pg(p) => p.cancel_once(last),
         }
     }
 }
@@ -974,6 +1173,23 @@ mod tests {
             .unwrap();
         conn.read().unwrap().commit().unwrap();
         let err = conn.execute("INSERT INTO t VALUES (1)", ()).unwrap_err();
+        assert_eq!(err.class(), crate::ErrorClass::ReadOnly, "{err}");
+    }
+
+    #[test]
+    fn reset_after_panic_turns_writes_back_on() {
+        let conn = Conn::open_sqlite_in_memory().unwrap();
+        conn.batch("CREATE TABLE t (x INTEGER)").unwrap();
+        // A read whose Tx is lost without its drop running.
+        std::mem::forget(conn.read().unwrap());
+        conn.reset_after_panic();
+        assert!(!conn.in_transaction());
+        conn.execute("INSERT INTO t VALUES (1)", ()).unwrap();
+        // A connection opened read-only stays so.
+        conn.batch("PRAGMA query_only = ON").unwrap();
+        std::mem::forget(conn.read().unwrap());
+        conn.reset_after_panic();
+        let err = conn.execute("INSERT INTO t VALUES (2)", ()).unwrap_err();
         assert_eq!(err.class(), crate::ErrorClass::ReadOnly, "{err}");
     }
 

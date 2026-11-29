@@ -17,6 +17,7 @@ publish = false
 
 [workspace.dependencies]
 wemailit-core = { path = "crates/wemailit-core" }
+wemailit-sql = { path = "crates/wemailit-sql" }
 
 anyhow = "1"
 axum = "0.8"

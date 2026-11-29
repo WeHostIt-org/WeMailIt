@@ -6,9 +6,9 @@
 //! the account under its gate first); nothing here is reachable with an id of
 //! another owner.
 
-use rusqlite::{params, OptionalExtension};
+use wemailit_sql::{params, Conn, OptionalExt, Row};
 
-use super::{from_json, now, opt_u32_col, u32_col, Store};
+use super::{from_json, now, opt_u32_col, u32_col, SqlResult, Store};
 use crate::error::Result;
 use crate::model::{
     AccountId, ConversationId, ConversationPage, ConversationSummary, DraftEntry, DraftSentState,
@@ -37,7 +37,7 @@ pub(crate) const MAX_SENT_COPY_AGE: i64 = 30 * 24 * 60 * 60;
 
 /// Drops the kept sent messages of `account` that are no longer wanted
 /// ([`Store::sweep_sent_copies`]). Returns how many went.
-fn sweep_sent_copies_in(conn: &rusqlite::Connection, account: i64, at: i64) -> Result<usize> {
+fn sweep_sent_copies_in(conn: &Conn, account: i64, at: i64) -> Result<usize> {
     // Too old, or its draft copy is no longer remembered (forgotten, or
     // pushed out by `MAX_DRAFT_COPIES`).
     let mut gone = conn.execute(
@@ -65,11 +65,7 @@ fn sweep_sent_copies_in(conn: &rusqlite::Connection, account: i64, at: i64) -> R
 /// `folder` when that is its draft's folder: the draft copy leaves it
 /// (removed there, or moved away), so Save To Sent can no longer be offered
 /// for it. Called before the message row goes.
-pub(super) fn forget_sent_copies_of(
-    conn: &rusqlite::Connection,
-    folder: FolderId,
-    uid: u32,
-) -> Result<()> {
+pub(super) fn forget_sent_copies_of(conn: &Conn, folder: FolderId, uid: u32) -> Result<()> {
     conn.execute(
         "DELETE FROM draft_sent_copies WHERE (account_id, draft_message_id) IN ( \
            SELECT d.account_id, d.message_id FROM messages m \
@@ -164,7 +160,7 @@ pub(crate) struct NewDraftCopy<'a> {
 const COPY_COLUMNS: &str = "id, account_id, draft_id, message_id, folder_path, uidvalidity, uid, \
      revision, remove, state, size, sent IS NOT NULL, alone";
 
-fn copy_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DraftCopy> {
+fn copy_row(r: &Row<'_>) -> SqlResult<DraftCopy> {
     Ok(DraftCopy {
         row: r.get(0)?,
         account_id: AccountId(r.get(1)?),
@@ -177,7 +173,7 @@ fn copy_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DraftCopy> {
         remove: r.get(8)?,
         state: CopyState::of(r.get(9)?),
         size: r
-            .get::<_, Option<i64>>(10)?
+            .get::<Option<i64>>(10)?
             .and_then(|s| u64::try_from(s).ok()),
         sent: r.get(11)?,
         alone: r.get(12)?,
@@ -210,7 +206,7 @@ impl Store {
     /// Remembers a copy this engine wrote, keeping at most
     /// [`MAX_DRAFT_COPIES`] live ones per account. Returns its row id.
     pub(crate) fn record_draft_copy(&mut self, copy: &NewDraftCopy<'_>) -> Result<i64> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         tx.execute(
             "INSERT INTO draft_copies (account_id, draft_id, message_id, folder_path, \
                uidvalidity, uid, revision, remove, created_at, state, size) \
@@ -259,7 +255,7 @@ impl Store {
              ORDER BY id"
         ))?;
         let rows = stmt.query_map(params![account.0, draft_id], copy_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The remembered copy of `account` with this `Message-ID`, if any.
@@ -360,7 +356,7 @@ impl Store {
     /// Forgets a copy (it is gone from the server, or was kept for good), and
     /// the message kept for its Save To Sent.
     pub fn forget_draft_copy(&mut self, row: i64) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         tx.execute(
             "DELETE FROM draft_sent_copies WHERE (account_id, draft_message_id) IN ( \
                SELECT account_id, message_id FROM draft_copies WHERE id = ?1)",
@@ -385,7 +381,7 @@ impl Store {
         sent_message_id: &str,
         raw: &[u8],
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         tx.execute(
             "INSERT INTO draft_sent_copies \
                (account_id, draft_message_id, sent_message_id, raw, created_at) \
@@ -404,7 +400,7 @@ impl Store {
     /// the per-account limits. Returns how many went. Run at each sync of
     /// the account and when the store opens.
     pub(crate) fn sweep_sent_copies(&mut self, account: AccountId, at: i64) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let gone = sweep_sent_copies_in(&tx, account.0, at)?;
         tx.commit()?;
         Ok(gone)
@@ -417,11 +413,11 @@ impl Store {
 
     /// [`Self::sweep_sent_copies`] for every account (when the store opens).
     pub(crate) fn sweep_all_sent_copies(&mut self, at: i64) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         let accounts: Vec<i64> = {
             let mut stmt = tx.prepare("SELECT DISTINCT account_id FROM draft_sent_copies")?;
             let rows = stmt.query_map([], |r| r.get(0))?;
-            rows.collect::<rusqlite::Result<_>>()?
+            rows.collect::<SqlResult<_>>()?
         };
         let mut gone = 0;
         for account in accounts {
@@ -443,7 +439,7 @@ impl Store {
              WHERE account_id = ?1 AND draft_message_id = ?2 ORDER BY created_at, rowid",
         )?;
         let rows = stmt.query_map(params![account.0, draft_message_id], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The bytes of one message kept for a Save To Sent, if it is still kept.
@@ -520,7 +516,7 @@ impl Store {
              ORDER BY id LIMIT ?2"
         ))?;
         let rows = stmt.query_map(params![account.0, limit], copy_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The Drafts folder `folder` as a list: **one row per draft message**
@@ -566,19 +562,19 @@ impl Store {
         let rows = stmt.query_map(params![folder.0, paging.limit, paging.offset], |r| {
             Ok((
                 (MessageId(r.get(0)?), ConversationId(r.get(1)?)),
-                r.get::<_, Option<String>>(2)?,
-                (r.get::<_, String>(3)?, r.get::<_, String>(4)?),
+                r.get::<Option<String>>(2)?,
+                (r.get::<String>(3)?, r.get::<String>(4)?),
                 (
-                    r.get::<_, bool>(5)?,
-                    r.get::<_, bool>(6)?,
-                    r.get::<_, bool>(7)?,
-                    r.get::<_, bool>(8)?,
-                    r.get::<_, bool>(9)?,
+                    r.get::<bool>(5)?,
+                    r.get::<bool>(6)?,
+                    r.get::<bool>(7)?,
+                    r.get::<bool>(8)?,
+                    r.get::<bool>(9)?,
                 ),
-                r.get::<_, Option<i64>>(10)?,
-                r.get::<_, Option<String>>(11)?,
-                r.get::<_, Option<String>>(12)?,
-                r.get::<_, bool>(13)?,
+                r.get::<Option<i64>>(10)?,
+                r.get::<Option<String>>(11)?,
+                r.get::<Option<String>>(12)?,
+                r.get::<bool>(13)?,
             ))
         })?;
         let mut items = Vec::new();

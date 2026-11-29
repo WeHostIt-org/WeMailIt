@@ -5643,7 +5643,6 @@ dependencies = [
  "rcgen",
  "ring",
  "rlimit",
- "rusqlite",
  "rustix",
  "rustls",
  "rustls-platform-verifier",
@@ -5654,6 +5653,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "url",
+ "wemailit-sql",
  "win32job",
  "zeroize",
 ]

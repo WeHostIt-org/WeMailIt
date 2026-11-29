@@ -79,6 +79,7 @@ pub mod managesieve;
 mod mime;
 pub mod model;
 pub mod net;
+mod nul_text;
 pub mod owner;
 pub mod protocols;
 pub mod remote_images;

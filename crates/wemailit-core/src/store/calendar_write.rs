@@ -8,9 +8,11 @@
 //! scope does not see, and one left from an earlier host are "not found".
 
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 
-use rusqlite::types::Value;
-use rusqlite::{params, params_from_iter, OptionalExtension, Transaction};
+use wemailit_sql::{params, params_from_iter, Conn, OptionalExt, Row, Value};
+
+use super::SqlResult;
 
 use super::contacts::visible_clause;
 use super::{DeletedCopy, KeptCopy, Store, Visible};
@@ -94,7 +96,7 @@ pub(crate) struct ReminderState {
     pub snoozed_until: Option<i64>,
 }
 
-pub(super) fn calendar_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<WritableCalendar> {
+pub(super) fn calendar_of(r: &Row<'_>, at: usize) -> SqlResult<WritableCalendar> {
     let name: Option<String> = r.get(at + 4)?;
     let href: String = r.get(at + 3)?;
     Ok(WritableCalendar {
@@ -110,12 +112,7 @@ pub(super) fn calendar_of(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<
 
 /// Drops copies past the caps of `account` (as Recently Deleted of
 /// contacts), never those from `protect` on.
-fn purge_deleted_events(
-    tx: &Transaction<'_>,
-    account: AccountId,
-    now: i64,
-    protect: i64,
-) -> Result<()> {
+fn purge_deleted_events(tx: &Conn, account: AccountId, now: i64, protect: i64) -> Result<()> {
     tx.execute(
         "DELETE FROM calendar_deleted WHERE account_id = ?1 AND deleted_at < ?2 AND id < ?3",
         params![account.0, now - DELETED_KEEP_SECS, protect],
@@ -245,7 +242,7 @@ impl Store {
         let rows = stmt.query_map(params![calendar.0, href_key, owner.as_str()], |r| {
             Ok((CalendarEventId(r.get(0)?), r.get(1)?, r.get(2)?))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// Keeps a copy of the item of event `e` under Recently Deleted at
@@ -282,7 +279,7 @@ impl Store {
         facts: &DeletedEventFacts,
         at: i64,
     ) -> Result<KeptCopy> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         if !super::dav::collection_is_current(&tx, owner, c.account, c.id, &c.host)? {
             return Ok(KeptCopy::NotHere);
         }
@@ -290,11 +287,11 @@ impl Store {
         if size > MAX_DELETED_BYTES_PER_ACCOUNT {
             return Ok(KeptCopy::NoRoom);
         }
-        tx.execute(
+        let copy: i64 = tx.query_row(
             "INSERT INTO calendar_deleted (account_id, host, collection_id, calendar_name, href, \
                  summary, start, all_day, start_date, raw, size, deleted_at, origin_href, \
                  origin_key) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14) RETURNING id",
             params![
                 c.account.0,
                 c.host,
@@ -311,8 +308,8 @@ impl Store {
                 origin.map(|o| o.0),
                 origin.map(|o| o.1)
             ],
+            |r| r.get(0),
         )?;
-        let copy = tx.last_insert_rowid();
         purge_deleted_events(&tx, c.account, at, copy)?;
         tx.commit()?;
         Ok(KeptCopy::Kept(copy))
@@ -396,7 +393,7 @@ impl Store {
                 deleted_at: r.get(8)?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// Copy `id` under Recently Deleted events of `owner` in the `visible`
@@ -473,7 +470,7 @@ impl Store {
         state: ReminderState,
         now: i64,
     ) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.conn.write()?;
         tx.execute(
             "INSERT INTO calendar_reminders (owner, event_id, occurrence, starts_at, dismissed, \
                  snoozed_until) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
@@ -515,14 +512,14 @@ impl Store {
         )?;
         let rows = stmt.query_map(params![owner.as_str(), MAX_REMINDER_STATES], |r| {
             Ok((
-                (r.get::<_, i64>(0)?, r.get::<_, i64>(1)?),
+                (r.get::<i64>(0)?, r.get::<i64>(1)?),
                 ReminderState {
                     dismissed: r.get(2)?,
                     snoozed_until: r.get(3)?,
                 },
             ))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        Ok(rows.collect::<SqlResult<_>>()?)
     }
 
     /// The index rows reminders can come from: events of shown, writable
@@ -566,15 +563,14 @@ impl Store {
                  AND c.shown = 1 AND c.read_only = 0 AND {EVENT_CALENDAR} AND {clause} \
              ORDER BY e.span_start DESC, e.id DESC LIMIT ?"
         ))?;
-        let mut rows = stmt.query(params_from_iter(values))?;
         let mut out = Vec::new();
         let mut truncated = false;
         let mut used = 0usize;
-        while let Some(r) = rows.next()? {
+        stmt.query_until(params_from_iter(values), |r| {
             let data: String = r.get(4)?;
             if out.len() >= max_rows || used.saturating_add(data.len()) > max_bytes {
                 truncated = true;
-                break;
+                return Ok(ControlFlow::Break(()));
             }
             used += data.len();
             out.push(super::calendar::RangeRow {
@@ -584,7 +580,8 @@ impl Store {
                 read_only: r.get(3)?,
                 data,
             });
-        }
+            Ok(ControlFlow::Continue(()))
+        })?;
         Ok(super::RangeRows {
             rows: out,
             truncated,

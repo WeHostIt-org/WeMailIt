@@ -421,9 +421,10 @@ pub enum TlsProblem {
     TrustStore,
 }
 
-impl From<rusqlite::Error> for Error {
-    fn from(err: rusqlite::Error) -> Self {
-        // rusqlite errors describe the failing operation, not bound parameter values.
+impl From<wemailit_sql::Error> for Error {
+    fn from(err: wemailit_sql::Error) -> Self {
+        // The adapter's errors never carry bound values, SQL text or the
+        // database's own message (beyond constraint names).
         Self::Store(err.to_string())
     }
 }

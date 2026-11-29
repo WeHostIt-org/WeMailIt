@@ -627,7 +627,7 @@ The UI is the main mail window from the approved mockup
 | `api/` | The only code that talks to the server: `types.ts` (`SetupClient`, `AuthClient`, `MailClient`, the wire types of `api/openapi.json` and the UI's result types), `http.ts` (`/api/v1` over `fetch`, cookie session, `X-CSRF-Token` kept in memory, error and `Retry-After` handling), `fake.ts` (`FakeServer`, an in-memory server that answers HTTP like `wemailit-server`), `contract.test.ts` (checks the client and the fake against `api/openapi.json`), `clientsContext.ts` (`useSetupClient()`, `useAuthClient()`) |
 | `start/` | What the app shows first (`resolveStart`: checking, Cannot Reach The Server, web setup, desktop first run, sign-in, mail window) and the desktop first-run flag |
 | `setup/` | First Time Setup from `design/mockups/first-time-setup.html`: shared frame and controls, `web/` (server wizard: `model.ts` holds validation, Review problems and the Finish payload) and `desktop/` (first run) |
-| `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere) |
+| `signin/` | Sign-in page, the sign-in card that Review also shows as a preview, and the administrator recovery page (`/recovery`, not linked from anywhere). `SignInFrame.tsx` is the sign-in layout shared by these pages, the two-step pages and setup's Welcome and Setup Is Complete (story panel, step line, `GoLabel`, `BusyStatus`, and `SignInFramePreview` for Review); `NetworkBackground.tsx` and `networkField.ts` draw the story panel's turning field of points (paused for reduced motion and hidden tabs, `still` for the preview). `setup/web/SetupSplit.tsx` puts a setup step in the frame |
 | `shell/AccountMenu.tsx` | Account menu with Sign Out (web client only) |
 | `compose/` | The message composer from `design/mockups/composer.html` (see [Sending From The Web Client](#sending-from-the-web-client)): `ComposeContext.tsx` / `composeApi.ts` (drafts in memory, the pop-out, the last result, Sent-copy follow-up), `Composer.tsx`, `Editor.tsx` + `editingEngine.ts` + `editorModel.ts` (the editor and its allow-list), `RecipientField.tsx`, `Dialogs.tsx`, `SendResults.tsx` (toast, result card, pop-out window), `PopOut.tsx`, `sendFlow.ts` (keys and retries), `limits.ts`, `replyDefaults.ts`, `addresses.ts`, `peopleBook.ts`, `composer.css` |
 | `admin/` | Administration from `design/mockups/single-sign-on-people.html` and `single-sign-on-provider.html`: the side navigation (`AdminNav.tsx`), the Single Sign-On page (`SingleSignOnPage.tsx`: provider, people, Allow Re-Link, Cancel Re-Link, Remove Link, Add Person and Cancel; dialogs in `SsoPeopleDialogs.tsx`) and the Change Provider form (`ProviderForm.tsx`: notes from the server's dry run, the three save paths, Replace Secret, Remove Provider) |
@@ -1627,6 +1627,9 @@ To try the real thing, build the UI and run `wemailit-server` (see
 `web/public/` holds the manifest (`manifest.webmanifest`), the icons (`icons/`, made by
 `node scripts/gen-placeholder-icons.mjs`), the service worker (`sw.js`) and its offline
 page (`offline.html`, `offline.css`); Vite copies them to `web/dist` unchanged.
+`web/public/fonts/press-start-2p/` holds the sign-in wordmark's font (Press Start 2P,
+WOFF2, converted from the upstream TTF without changing its tables) and its licence
+(`OFL.txt`, SIL Open Font License 1.1), so the licence ships next to the font.
 `src/pwa/serviceWorker.ts` registers `/sw.js` only in a production build, in a secure
 context, outside the desktop app (where it removes any older registration instead);
 `pnpm dev` never registers it. The server sends `/sw.js` with `Cache-Control: no-cache`
@@ -2342,7 +2345,7 @@ from `model.rs`, and fails with the client-safe `MailError` (see
 | `smtp/client.rs` | SMTP submission: implicit TLS / STARTTLS, `EHLO` extensions, `AUTH PLAIN` / `LOGIN`, `MAIL FROM` (`SIZE`, `BODY=8BITMIME`, `SMTPUTF8`), `RCPT TO` with per-recipient results, `DATA` with dot-stuffing. |
 | `tls.rs` | rustls (`ring`) with `rustls-platform-verifier` (OS trust store), shared by IMAP and SMTP. |
 | `secret.rs` | `Secret` (zeroized on drop, `[redacted]` in `Debug`/`Display`), `SecretStore` trait, `MemorySecretStore`. |
-| `store/` | SQLite store (bundled SQLite via `rusqlite`). All SQL lives here. `actions.rs` finds the messages of a mail action and applies a confirmed move. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
+| `store/` | The store, on SQLite (bundled) through the adapter crate `wemailit-sql` (see "Testing With PostgreSQL"). All SQL lives here. `actions.rs` finds the messages of a mail action and applies a confirmed move. `migrations.rs` holds versioned migrations (`PRAGMA user_version`). |
 | `imap/conn.rs` | IMAP framing: responses with literals, tagged commands, literals in commands. Parsing by `imap-proto`. |
 | `imap/session.rs` | Connect (TLS / STARTTLS), capabilities, login, `LIST` + SPECIAL-USE, `SELECT`/`EXAMINE` + CONDSTORE, `ENABLE QRESYNC`, `UID SEARCH`, `UID FETCH`, `APPEND`. |
 | `sync.rs` | Folder sync algorithm (QRESYNC → CONDSTORE → full-flag fallback; UIDVALIDITY reset; expunge detection). The module docs describe each step. |
@@ -3733,7 +3736,17 @@ Rules the adapter applies the same way on both back ends:
   only transactions with the same key exclude each other. Its wait is bounded by the
   lock timeout (`PgConfig::with_lock_timeout`, default 60 s; then `Busy`).
 - **Text with a NUL character is refused** as a parameter (`Error::Param`,
-  `ErrorClass::InvalidInput`): PostgreSQL cannot store it.
+  `ErrorClass::InvalidInput`): PostgreSQL cannot store it. The engine therefore
+  replaces U+0000 with U+FFFD (`crates/wemailit-core/src/nul_text.rs`) where text from
+  outside enters: decoded headers and addresses, snippets and body search text,
+  message ids, IMAP folder names (a folder whose path holds U+0000 is left out, as
+  a replaced path could name another folder), DAV XML, iCalendar and vCard text.
+  The store does it once more for new messages, cached-body text and folder names,
+  so a NUL from a missed path cannot fail a sync batch. Raw messages and DAV items
+  are blobs and are kept as received (a DAV item that arrived inside XML is kept
+  with the replacement). Text a person types is refused where it is entered (the
+  composer's headers, the contact and event editors) or stored as JSON, which
+  escapes U+0000 (account settings).
 - **Placeholders:** in debug builds SQLite runs every statement through the same
   rewriter, so mixed `?`/`?N`, gaps in `?N` and `??` fail in the SQLite tests too.
   Parameter lists are `params![..]`, arrays and slices of one type (`[id]`), `[]`,
@@ -3745,6 +3758,31 @@ Rules the adapter applies the same way on both back ends:
   runs, so text built at run time does not push the hot statements out of the
   cache, but it costs a prepare every time. Named prepared statements mean a direct
   connection or a session-mode pooler (not PgBouncer transaction pooling).
+- **Prepared statements:** `prepare_cached(sql)` and `prepare(sql)` return a
+  `Stmt` with the same calls as `Conn` (`execute`, `query_row`, `query_opt`,
+  `query_map`, which returns an iterator, `query_each`, `query_until`), so a
+  statement run in a loop reads like rusqlite. `prepare` keeps the text out of the
+  SQLite statement cache (for SQL built at run time). `params_from_iter(..)` turns
+  an iterator of one parameter type into a parameter list.
+- **Deadlines and cancelling:** `conn.watch(timeout, cancel_flag)` stops every
+  statement run while the returned `Watch` lives once the timeout passes or the
+  flag is set, with `ErrorClass::Cancelled`; `Watch::expired` and
+  `Watch::cancelled` tell why. SQLite checks it in a progress handler (every 1000
+  steps; the store refuses to open when it cannot be installed); PostgreSQL in a
+  helper thread that looks every 20 ms and sends one cancel request to each
+  statement that runs. PostgreSQL acts on a cancel request asynchronously and stops
+  whatever runs when it arrives, so the connection counts the requests sent and the
+  statements they stopped; while one may still be on its way (the statement finished
+  first), it runs `SELECT pg_sleep(1)` (in a savepoint inside a transaction) before
+  its next statement, when the watch closes and around transactions: the late
+  request stops that statement instead, or, if it reached the server between
+  statements and was ignored, the wait ends after the second. Inside a transaction
+  that already failed it waits until the transaction ended. The engine's search and
+  recipient lookups use it.
+
+The engine store (`crates/wemailit-core/src/store`) uses only this crate; it reaches
+rusqlite through the `wemailit_sql::rusqlite` re-export only to open the SQLite file
+and set its pragmas.
 
 Connections: with TLS (`require`, `verify-full`) channel binding is required, so a
 server, or someone answering in its place, that asks for a clear-text or MD5

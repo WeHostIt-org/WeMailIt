@@ -12,7 +12,10 @@ publish.workspace = true
 base64 = "0.23"
 imap-proto = "0.17"
 mail-parser = { version = "1", features = ["full_encoding"] }
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache", "hooks"] }
+# The store's database API (crates/wemailit-sql), on SQLite. Its rusqlite
+# re-export (`wemailit_sql::rusqlite`) covers the SQLite-only parts (opening
+# flags, pragmas); core has no rusqlite dependency of its own.
+wemailit-sql.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
 # The SHA-256 of the mail frame's style sheet in its content policy
