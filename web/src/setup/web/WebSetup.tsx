@@ -25,6 +25,7 @@ import {
   type WebStepId,
 } from "./model.ts";
 import { ReviewStep } from "./ReviewStep.tsx";
+import { SetupSplit } from "./SetupSplit.tsx";
 import type { Update } from "./stepProps.ts";
 import { WelcomeStep } from "./WelcomeStep.tsx";
 
@@ -101,8 +102,10 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
     if (!target) return;
     focusNext.current = null;
     if (target === "heading") {
-      if (contentRef.current) contentRef.current.scrollTop = 0;
-      contentRef.current?.querySelector<HTMLElement>("h1")?.focus();
+      const box = contentRef.current;
+      // The step's own scroller, or the sign-in frame (it scrolls as one) on Welcome.
+      if (box) (box.closest<HTMLElement>(".signin-frame") ?? box).scrollTop = 0;
+      box?.querySelector<HTMLElement>("h1")?.focus();
     } else {
       document.getElementById(target)?.focus();
     }
@@ -278,9 +281,50 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
   };
   const steps = WEB_STEPS.map((s) => ({ name: s.name, sub: subs[s.id] }));
   const last = current === WEB_STEPS.length - 1;
-  const finished = signedIn !== null;
 
   const stepProps = { state, update, errors, host };
+
+  // The Setup Code and the completion screen: in the sign-in frame (decision 7).
+  if (signedIn || stepId === "welcome") {
+    return (
+      <SetupSplit
+        contentRef={contentRef}
+        onSubmit={signedIn ? undefined : next}
+        onFieldChange={onFieldChange}
+      >
+        {signedIn ? (
+          <CompleteStep
+            state={state}
+            host={host}
+            twoStep={signedIn.kind === "twoStep"}
+            onContinue={() => {
+              if (signedIn.kind === "user") onContinue(signedIn.user);
+              else onTwoStep(signedIn.pending);
+            }}
+          />
+        ) : (
+          <WelcomeStep
+            {...stepProps}
+            codeError={codeError?.code === state.setupCode ? codeError.message : null}
+            theme={prefs.theme}
+            onTheme={prefs.setTheme}
+            chip={chip}
+            busy={busy}
+            resume={
+              state.codeVerified && reached >= 2
+                ? {
+                    stepName: `Step ${String(reached + 1)} Of ${String(WEB_STEPS.length)} · ${WEB_STEPS[reached]?.name ?? ""}`,
+                    onResume: () => {
+                      goTo(reached);
+                    },
+                  }
+                : undefined
+            }
+          />
+        )}
+      </SetupSplit>
+    );
+  }
 
   return (
     <SetupFrame
@@ -288,59 +332,37 @@ export function WebSetup({ prefs, chip, host, onContinue, onTwoStep }: WebSetupP
       steps={steps}
       current={current}
       reached={reached}
-      finished={finished}
       onGoTo={goTo}
       chip={chip}
       contentRef={contentRef}
       onSubmit={next}
       onFieldChange={onFieldChange}
       help={
-        finished ? null : (
-          <section className="help-box" aria-labelledby="help-code-title">
-            <h2 id="help-code-title">Where Is The Setup Code?</h2>
-            It is printed in the server log each time WeMailIt starts until setup is finished. On
-            the Docker host, run:
-            <code>docker compose logs wemailit | grep "Setup Code"</code>
-          </section>
-        )
+        <section className="help-box" aria-labelledby="help-code-title">
+          <h2 id="help-code-title">Where Is The Setup Code?</h2>
+          It is printed in the server log each time WeMailIt starts until setup is finished. On the
+          Docker host, run:
+          <code>docker compose logs wemailit | grep "Setup Code"</code>
+        </section>
       }
       footer={
-        finished ? null : (
-          <WizardFooter
-            index={current}
-            total={WEB_STEPS.length}
-            name={WEB_STEPS[current]?.name ?? ""}
-            onBack={() => {
-              goTo(current - 1);
-            }}
-            onSkip={stepId === "mail" ? skipMail : undefined}
-            nextLabel={last ? "Finish Setup" : "Continue"}
-            last={last}
-            busy={busy}
-            nextDisabled={last && problems.length > 0}
-            nextDescribedBy={last && problems.length > 0 ? "review-problems" : undefined}
-          />
-        )
+        <WizardFooter
+          index={current}
+          total={WEB_STEPS.length}
+          name={WEB_STEPS[current]?.name ?? ""}
+          onBack={() => {
+            goTo(current - 1);
+          }}
+          onSkip={stepId === "mail" ? skipMail : undefined}
+          nextLabel={last ? "Finish Setup" : "Continue"}
+          last={last}
+          busy={busy}
+          nextDisabled={last && problems.length > 0}
+          nextDescribedBy={last && problems.length > 0 ? "review-problems" : undefined}
+        />
       }
     >
-      {signedIn ? (
-        <CompleteStep
-          state={state}
-          host={host}
-          twoStep={signedIn.kind === "twoStep"}
-          onContinue={() => {
-            if (signedIn.kind === "user") onContinue(signedIn.user);
-            else onTwoStep(signedIn.pending);
-          }}
-        />
-      ) : stepId === "welcome" ? (
-        <WelcomeStep
-          {...stepProps}
-          codeError={codeError?.code === state.setupCode ? codeError.message : null}
-          theme={prefs.theme}
-          onTheme={prefs.setTheme}
-        />
-      ) : stepId === "admin" ? (
+      {stepId === "admin" ? (
         <AdminStep {...stepProps} />
       ) : stepId === "mail" ? (
         <MailServerStep {...stepProps} />

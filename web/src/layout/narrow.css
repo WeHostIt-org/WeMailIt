@@ -793,11 +793,11 @@ h2.appbar-title {
     display: none;
   }
 
-  .signin-page {
-    min-height: var(--app-h, 100dvh);
-    padding: var(--space-7) var(--gutter-touch);
-    padding-top: calc(var(--space-7) + env(safe-area-inset-top, var(--space-0)));
-    padding-bottom: calc(var(--space-7) + env(safe-area-inset-bottom, var(--space-0)));
+  /* The sign-in frame on a phone: the form only, a 16 px gutter, clear of the notch. */
+  .signin-frame--narrow .signin-frame__form {
+    padding: var(--space-9) var(--gutter-touch);
+    padding-top: calc(var(--space-9) + env(safe-area-inset-top, var(--space-0)));
+    padding-bottom: calc(var(--space-9) + env(safe-area-inset-bottom, var(--space-0)));
   }
 
   .signin {

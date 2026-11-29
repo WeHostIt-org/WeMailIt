@@ -60,10 +60,16 @@ Setup says so: go back to Welcome and enter the code again; your other answers a
 
 ### The Wizard
 
-The wizard has five steps, listed on the left. A step you have not reached yet is
-locked; finished steps show a check mark and can be revisited. **Back** and
-**Continue** are at the bottom, and Continue first checks the current step: if something
-is missing, the first problem gets the focus and each field says what to fix.
+The wizard has five steps. The first one, Welcome, looks like the server's sign-in page:
+a dark panel about WeMailIt on the left (with a slowly turning field of points; it stays
+still if your system asks for reduced motion, and is left out on a phone or in a short
+window) and the step on the right: its fields, what setup will do, then **Continue**.
+If you come back to Welcome from a later step, **Continue Where You Left Off** below
+Continue takes you straight back to the furthest step you reached. From step 2 on, the steps are listed on
+the left: a step you have not reached yet is locked; finished steps show a check mark and
+can be revisited. **Back** and **Continue** are at the bottom. Continue first checks the
+current step: if something is missing, the first problem gets the focus and each field
+says what to fix.
 
 Nothing is saved until you choose **Finish Setup** on the last step. If you close the
 browser before that, you start again.
@@ -187,8 +193,9 @@ See [Sign-In](sign-in.md) for what each setting means.
 
 #### 5. Review
 
-Every choice, grouped by step, with an **Edit** link back to that step, and a preview
-of the sign-in page people will see. If anything is missing, **Things Need Attention**
+Every choice, grouped by step, with an **Edit** link back to that step, and a small
+picture of the sign-in page people will see (the whole page, with its dark panel, drawn
+still). If anything is missing, **Things Need Attention**
 lists it with a **Fix** button that jumps to the right step, and **Finish Setup** stays
 disabled until the list is empty.
 
@@ -197,7 +204,8 @@ checks are a convenience, not a safeguard). If it does not accept a value, the w
 lists each problem with a **Fix** button, opens the first step that needs a change and
 puts the focus on the field. Otherwise the server saves everything in one database
 transaction, creates the administrator, turns the Setup Code off, and signs you in as
-the administrator. **Open WeMailIt** then opens the mail window.
+the administrator. **Setup Is Complete** then appears in the same look as the sign-in
+page, with no steps left to go back to; **Open WeMailIt** opens the mail window.
 
 Finishing works exactly once: if two people finish at the same time, one wins and the
 other is told setup is already done. After setup, every setup request is refused. There

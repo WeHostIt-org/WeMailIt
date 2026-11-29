@@ -11,6 +11,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type SubmitEv
 
 import { useClients } from "../api/clientsContext.ts";
 import { ApiError, type PendingSignIn, type SessionUser, type TwoStepSetup } from "../api/types.ts";
+import { BusyStatus, GoLabel, SignInFrame, StepLine } from "../signin/SignInFrame.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import {
   OneTimeCodeField,
@@ -73,6 +74,24 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
   const proof = useProof(account, true);
   const recovery = pending.kind === "recovery";
   const started = useRef(false);
+  /**
+   * A button's request is on its way (Make New Codes, Continue after the codes, Try
+   * Again): the button shows the spinner and a second press sends nothing. The ref closes
+   * the gap before the re-render.
+   */
+  const [working, setWorking] = useState(false);
+  const workingRef = useRef(false);
+  const once = async (run: () => Promise<void>) => {
+    if (workingRef.current) return;
+    workingRef.current = true;
+    setWorking(true);
+    try {
+      await run();
+    } finally {
+      workingRef.current = false;
+      setWorking(false);
+    }
+  };
 
   const fail = useCallback((err: unknown) => {
     setView({
@@ -370,12 +389,14 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
           </div>
           <button
             type="button"
-            className="btn btn-primary btn-block"
+            className="btn btn-primary btn-block signin-go"
+            disabled={working}
+            aria-busy={working}
             onClick={() => {
-              void makeNewCodes();
+              void once(makeNewCodes);
             }}
           >
-            Make New Codes
+            <GoLabel busy={working} label="Make New Codes" busyLabel="Making New Codes…" />
           </button>
         </AuthCard>
       );
@@ -395,6 +416,7 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
           <SetupScan
             setup={view.setup}
             idPrefix="en"
+            go
             locked={lockSeconds !== null}
             lockedHelp={lockedHelp}
             onVerify={async (code) => {
@@ -468,7 +490,9 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
             account={pending.user.email}
             host={host}
             submitLabel={afterSetUp ? "Continue" : "Continue To Mail"}
-            onSaved={() => finish(afterSetUp ? "done" : "mail")}
+            go
+            busy={working}
+            onSaved={() => once(() => finish(afterSetUp ? "done" : "mail"))}
           />
         </AuthCard>
       );
@@ -498,6 +522,7 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
             account={pending.user.email}
             host={host}
             submitLabel="Continue To Mail"
+            go
             onSaved={() => {
               onSignedIn(user);
             }}
@@ -525,12 +550,12 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
           </p>
           <button
             type="button"
-            className="btn btn-primary btn-block"
+            className="btn btn-primary btn-block signin-go"
             onClick={() => {
               onSignedIn(user);
             }}
           >
-            {recovery ? "Continue" : "Continue To Mail"}
+            <GoLabel label={recovery ? "Continue" : "Continue To Mail"} />
           </button>
         </AuthCard>
       );
@@ -548,8 +573,8 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
               </p>
             </div>
           </div>
-          <button type="button" className="btn btn-primary btn-block" onClick={onRestart}>
-            Sign In Again
+          <button type="button" className="btn btn-primary btn-block signin-go" onClick={onRestart}>
+            <GoLabel label="Sign In Again" />
           </button>
         </AuthCard>
       );
@@ -569,12 +594,14 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
           </p>
           <button
             type="button"
-            className="btn btn-primary btn-block"
+            className="btn btn-primary btn-block signin-go"
+            disabled={working}
+            aria-busy={working}
             onClick={() => {
-              void resync();
+              void once(resync);
             }}
           >
-            Try Again
+            <GoLabel busy={working} label="Try Again" busyLabel="Trying Again…" />
           </button>
         </AuthCard>
       );
@@ -582,10 +609,15 @@ export function TwoStepPage({ pending: initial, host, onSignedIn, onRestart }: T
   }
 
   return (
-    <main className="signin-page twostep-page" id="main">
-      <div className={view.kind === "scan" ? "auth-wrap wide" : "auth-wrap"}>{card}</div>
+    <SignInFrame
+      label="Two-Step Verification"
+      mainClassName="twostep-page"
+      wide={view.kind === "scan"}
+    >
+      <div className="auth-wrap">{card}</div>
+      <BusyStatus busy={working} text="Checking with the server." />
       {proof.dialog}
-    </main>
+    </SignInFrame>
   );
 }
 
@@ -641,13 +673,14 @@ function AuthCard({
   const titleRef = useFocusOn<HTMLHeadingElement>(focusKey);
   return (
     <section className="auth" aria-labelledby="twostep-title">
-      <div className="signin-brand">
-        <Icon name="logo" size="lg" />
-        <span>WeMailIt</span>
+      <div className="auth-stepline">
+        <StepLine warn={recovery}>
+          {recovery ? "Administrator Recovery" : "Two-Step Verification"}
+        </StepLine>
         {recovery && <span className="tag tag-warn">Recovery Sign-In</span>}
       </div>
       {eyebrow && <p className="auth-eyebrow">{eyebrow}</p>}
-      <h1 className="auth-title" id="twostep-title" tabIndex={-1} ref={titleRef}>
+      <h1 className="auth-title signin-title" id="twostep-title" tabIndex={-1} ref={titleRef}>
         {title}
       </h1>
       <p className="host">{host}</p>
@@ -771,9 +804,15 @@ function CodePrompt({
           </p>
         </div>
       )}
-      <button type="submit" className="btn btn-primary btn-block" disabled={busy || isLocked}>
-        {busy ? "Checking…" : "Verify"}
+      <button
+        type="submit"
+        className="btn btn-primary btn-block signin-go"
+        disabled={busy || isLocked}
+        aria-busy={busy}
+      >
+        <GoLabel busy={busy} label="Verify" busyLabel="Checking…" />
       </button>
+      <BusyStatus busy={busy} text="Checking the code with the server." />
       <div className="row-links">
         <button type="button" className="link-btn" disabled={isLocked} onClick={onUseRecovery}>
           Use A Recovery Code Instead
@@ -863,9 +902,15 @@ function RecoveryCodePrompt({
         error={shownError}
       />
       {isLocked && lockedHelp}
-      <button type="submit" className="btn btn-primary btn-block" disabled={busy || isLocked}>
-        {busy ? "Checking…" : "Verify"}
+      <button
+        type="submit"
+        className="btn btn-primary btn-block signin-go"
+        disabled={busy || isLocked}
+        aria-busy={busy}
+      >
+        <GoLabel busy={busy} label="Verify" busyLabel="Checking…" />
       </button>
+      <BusyStatus busy={busy} text="Checking the recovery code with the server." />
       <div className="row-links">
         <button type="button" className="link-btn" onClick={onUseApp}>
           Use Authenticator App Instead

@@ -2,7 +2,9 @@ import { useEffect, useState } from "react";
 
 import { useAuthClient } from "../api/clientsContext.ts";
 import type { PendingSignIn, SessionUser, SignInMethods } from "../api/types.ts";
+import { Icon } from "../ui/Icon.tsx";
 import { SignInCard } from "./SignInCard.tsx";
+import { SignInFrame, StepLine } from "./SignInFrame.tsx";
 
 interface SignInPageProps {
   methods: SignInMethods;
@@ -35,12 +37,14 @@ export function SignInPage({ methods, onSignedIn, onTwoStep }: SignInPageProps) 
   }, []);
 
   return (
-    <main className="signin-page" id="main">
+    <SignInFrame label="Sign In">
       {nothingOn ? (
-        <section className="signin">
-          <h1>Sign In</h1>
+        <section className="signin signin--live">
+          <StepLine>Welcome Back</StepLine>
+          <h1 className="signin-title">Sign In</h1>
           <p className="host">{window.location.host}</p>
           <p className="signin-error" role="alert">
+            <Icon name="alert" size="sm" />
             This server has no sign-in method turned on. Ask your administrator to use the recovery
             sign-in.
           </p>
@@ -62,6 +66,6 @@ export function SignInPage({ methods, onSignedIn, onTwoStep }: SignInPageProps) 
           }}
         />
       )}
-    </main>
+    </SignInFrame>
   );
 }

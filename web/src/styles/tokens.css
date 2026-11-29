@@ -103,7 +103,8 @@
   --avatar-6-bg: #edf1f4; /* panel-raised */
   --avatar-6-fg: #53606c; /* secondary */
 
-  /* Typography (Graphite: Segoe UI interface, Cascadia Code mono; no web fonts) */
+  /* Typography (Graphite: Segoe UI interface, Cascadia Code mono, both system fonts; the
+     one web font is the sign-in wordmark's Press Start 2P, --font-pixel below) */
   --font-sans:
     "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue",
     Arial, sans-serif;
@@ -236,7 +237,6 @@
   --spin: 900ms linear infinite;
 
   /* Two-step verification (design/mockups/two-step-verification.html) */
-  --auth-w: 400px; /* code prompt, recovery code card */
   --auth-wide-w: 540px; /* set-up card (QR code and key side by side) */
   --dialog-wide-w: 560px; /* set-up steps inside Account Security */
   --qr-size: 148px;
@@ -296,6 +296,91 @@
 
   /* Motion and states */
   --transition-fast: 120ms ease;
+
+  /*
+   * Sign-in frame (design/mockups/sign-in.html, "Sign-In (new)"): WeManageIt's sign-in
+   * layout (web/src/styles.css .auth-*, graphite.css, NetworkBackground.tsx there). Used
+   * by the sign-in page, the two-step pages, Administrator Recovery and the first and last
+   * step of First Time Setup. The story panel is charcoal in every theme (as the rail), so
+   * its colours are declared once and the dark blocks below do not repeat them.
+   */
+  --signin-story-fr: 1.05fr;
+  --signin-form-fr: 1fr;
+  --signin-story-pad-y: 48px;
+  --signin-story-pad-x: 55px;
+  --signin-story-pad-narrow-y: 40px; /* windows up to 1150px wide */
+  --signin-story-pad-narrow-x: 30px;
+  --signin-form-pad-y: 45px;
+  --signin-form-pad-x: 35px;
+  --signin-text: 14px; /* 0.875rem: every small text of the page */
+  --signin-h1-min: 36px;
+  --signin-h1-fluid: 3.6vw;
+  --signin-h1-max: 57px;
+  --signin-h1-lh: 1.14;
+  --signin-h1-tracking: -1.8px;
+  --signin-h1-mt: 22px;
+  --signin-h1-mb: 25px;
+  --signin-story-p-max: 380px;
+  --signin-diagram-mt: 45px;
+  --signin-box-w: 115px;
+  --signin-box-pad-y: 20px;
+  --signin-box-pad-x: 13px;
+  --signin-box-radius: 10px;
+  --signin-box-label-mt: 10px;
+  --signin-box-icon: 24px;
+  --signin-footer-tracking: 1.25px;
+  --signin-footer-gap: 10px;
+  --signin-wordmark-size: min(22px, 7cqi); /* min(1.375rem, 7cqi) of the story panel */
+  --signin-wordmark-lh: 1.6;
+  --signin-wordmark-icon: 1.3em;
+  --signin-mobile-wordmark: min(18px, 8vw);
+  --signin-mobile-brand-mb: 32px;
+  --signin-step-tracking: 1.5px;
+  --signin-title-size: 29px; /* 1.8125rem */
+  --signin-title-tracking: -0.7px;
+  --signin-title-mt: 17px;
+  --signin-title-mb: 12px;
+  --signin-form-mt: 30px;
+  --signin-field-mb: 18px;
+  --signin-control-h: 41px;
+  --signin-btn-h: 39px;
+  --signin-btn-pad-x: 14px;
+  --signin-full-mt: 9px;
+  --signin-privacy-mt: 29px;
+  --signin-disabled-opacity: 0.5;
+  /* The small picture of the page on setup's Review step: the frame drawn at this size,
+     then scaled down to fit the preview column. */
+  --signin-preview-w: 860px;
+  --signin-preview-h: 640px;
+  --signin-preview-scale: 0.395; /* 860px × 0.395 ≈ --preview-w (340px) */
+  --signin-story-bg-1: #1f252b;
+  --signin-story-bg-2: #15191d;
+  --signin-story-bg-3: #101316;
+  --signin-story-glow-at: 70% 40%; /* the radial gradient's centre */
+  --signin-story-glow-mid: 60%; /* where bg-2 sits */
+  --signin-scrim-mid-at: 55%; /* the left scrim keeps the words readable */
+  --z-signin-network: -2; /* inside the story panel's own stacking context */
+  --z-signin-scrim: -1;
+  --signin-scrim-0: rgb(21 25 29 / 0.7);
+  --signin-scrim-mid: rgb(21 25 29 / 0.3);
+  --signin-scrim-end: rgb(21 25 29 / 0);
+  --signin-story-text: #f3f5f7;
+  --signin-story-muted: #aab4bf;
+  --signin-story-em: #c3ccd5;
+  --signin-box-bg: #171b1f;
+  --signin-box-border: #3a424a;
+  --signin-box-text: #c3ccd5;
+  --signin-central-bg: #20262c;
+  --signin-central-border: #69747f;
+  --signin-brand-mail: #00cbea; /* the story wordmark: cyan, as the rail indicator */
+  --signin-brand-it: #f331c5; /* magenta, as the rail wordmark */
+  /* The turning field of points (canvas): RGB channels, the canvas adds the alpha. */
+  --signin-net-line: 178, 189, 200;
+  --signin-net-dot: 214, 222, 230;
+  --signin-net-line-width: 0.7px;
+  --font-pixel: "Press Start 2P", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --signin-hover: 140ms ease-out; /* graphite.css: background-color, border-color */
+  --signin-press-shift: 1px; /* styles.css button:active */
 
   /* Settings → Filters (design/mockups/filters.html) */
   --editor-max: 860px;

@@ -14,7 +14,19 @@ Administrators: see [Sign-In](sign-in.md) for the server side, limits and settin
 ## The Sign-In Page
 
 When the server is set up and you are not signed in, the web client shows the sign-in
-page. What it offers depends on the sign-in methods the administrator turned on during
+page: a dark panel about WeMailIt on the left, with a slowly turning field of points
+behind it, and the form on the right. The field stands still if your system asks for
+reduced motion and while the tab is in the background. In a window 800 pixels wide or
+narrower (a phone), or 560 pixels high or less (a phone on its side, a small window),
+the panel is left out and the WeMailIt name sits above the form. The
+second step (two-step verification) and Administrator Recovery use the same page; the
+recovery page says **Administrator Recovery** in amber above its title so it is never
+mistaken for the everyday page. While the server checks your password, **Sign In**
+reads "Signing In…" with a turning circle (the circle stands still if your system asks
+for reduced motion), and a screen reader says that it is signing in. The buttons of the
+second step (**Verify**, **Continue** and the others) work the same way.
+
+What the form offers depends on the sign-in methods the administrator turned on during
 [First Time Setup](first-time-setup.md):
 
 - **Email Address** and **Password**, when Local Accounts or Mailbox Login is on. If

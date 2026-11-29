@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App.tsx";
-import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
+import { FAKE_MAILBOX, FAKE_SETUP_CODE, FakeServer } from "../api/fake.ts";
 import { LONG_PRESS_MS } from "../mail/MessageList.tsx";
 import { fakeWindow, resizeWindow, restoreWindow } from "../test/media.ts";
 import { engineOk, renderApp } from "../test/renderApp.tsx";
@@ -117,7 +117,11 @@ describe("one back stack for the page (review 3, 4, 17)", () => {
         loadEngineInfo={engineOk}
       />,
     );
+    // Welcome is in the sign-in frame, without a step list: the sheet starts on step 2.
     await screen.findByRole("heading", { level: 1, name: "Set Up This WeMailIt Server" });
+    fireEvent.change(screen.getByLabelText("Setup Code"), { target: { value: FAKE_SETUP_CODE } });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await screen.findByRole("heading", { level: 1, name: "Create The Administrator" });
     fireEvent.click(screen.getByRole("button", { name: "Steps" }));
     await screen.findByRole("dialog", { name: "Server Setup" });
     await waitFor(() => {
@@ -131,7 +135,7 @@ describe("one back stack for the page (review 3, 4, 17)", () => {
     });
     // Still in setup, on the same step.
     expect(
-      screen.getByRole("heading", { level: 1, name: "Set Up This WeMailIt Server" }),
+      screen.getByRole("heading", { level: 1, name: "Create The Administrator" }),
     ).toBeInTheDocument();
   });
 

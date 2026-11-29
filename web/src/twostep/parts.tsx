@@ -19,6 +19,7 @@ import {
 } from "react";
 
 import type { TwoStepSetup } from "../api/types.ts";
+import { BusyStatus, GoLabel } from "../signin/SignInFrame.tsx";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { darkRuns, encodeQr } from "./qr.ts";
@@ -188,6 +189,30 @@ interface SetupScanProps {
   /** Shown under the code field while locked. */
   lockedHelp?: ReactNode;
   idPrefix: string;
+  /** In the sign-in frame: the button has Sign In's arrow and spinner. */
+  go?: boolean;
+}
+
+/**
+ * A full-width submit button's words: in the sign-in frame (`go`) Sign In's arrow and
+ * spinner (GoLabel), elsewhere (Account Security's dialogs) the words alone.
+ */
+export function SubmitLabel({
+  go,
+  busy,
+  label,
+  busyLabel,
+}: {
+  go: boolean;
+  busy: boolean;
+  label: string;
+  busyLabel: string;
+}) {
+  return go ? (
+    <GoLabel busy={busy} label={label} busyLabel={busyLabel} />
+  ) : (
+    <>{busy ? busyLabel : label}</>
+  );
 }
 
 /**
@@ -200,6 +225,7 @@ export function SetupScan({
   locked = false,
   lockedHelp,
   idPrefix,
+  go = false,
 }: SetupScanProps) {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -310,9 +336,15 @@ export function SetupScan({
               error={error}
             />
             {locked && lockedHelp}
-            <button type="submit" className="btn btn-primary btn-block" disabled={busy || locked}>
-              {busy ? "Checking…" : "Verify Code"}
+            <button
+              type="submit"
+              className={go ? "btn btn-primary btn-block signin-go" : "btn btn-primary btn-block"}
+              disabled={busy || locked}
+              aria-busy={busy}
+            >
+              <SubmitLabel go={go} busy={busy} label="Verify Code" busyLabel="Checking…" />
             </button>
+            <BusyStatus busy={busy} text="Checking the code with the server." />
           </form>
         </div>
       </li>
@@ -362,6 +394,8 @@ interface RecoveryCodesBlockProps {
   /** After "I Have Saved These Codes" is checked and the button pressed. */
   onSaved: () => void | Promise<void>;
   busy?: boolean;
+  /** In the sign-in frame: the button has Sign In's arrow and spinner. */
+  go?: boolean;
 }
 
 /** The ten codes, Copy / Download / Print, and the "I Have Saved These Codes" check. */
@@ -372,6 +406,7 @@ export function RecoveryCodesBlock({
   submitLabel,
   onSaved,
   busy = false,
+  go = false,
 }: RecoveryCodesBlockProps) {
   const id = useId();
   const [status, setStatus] = useState("");
@@ -481,8 +516,13 @@ export function RecoveryCodesBlock({
           id={`${id}-saved-err`}
           message={savedError ? "Confirm that you have saved the codes before you continue." : null}
         />
-        <button type="submit" className="btn btn-primary btn-block" disabled={busy}>
-          {submitLabel}
+        <button
+          type="submit"
+          className={go ? "btn btn-primary btn-block signin-go" : "btn btn-primary btn-block"}
+          disabled={busy}
+          aria-busy={busy}
+        >
+          <SubmitLabel go={go} busy={busy} label={submitLabel} busyLabel={submitLabel} />
         </button>
       </form>
     </>

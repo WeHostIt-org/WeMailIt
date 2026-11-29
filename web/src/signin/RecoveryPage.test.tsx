@@ -57,6 +57,16 @@ describe("administrator recovery sign-in", () => {
     expect(screen.getByRole("button", { name: "Sign In" })).toBeDisabled();
   });
 
+  it("says Administrator Recovery in a warning-coloured step line, in the sign-in frame", async () => {
+    await renderRecovery();
+    const step = screen.getByText("Administrator Recovery", { selector: ".signin-step" });
+    expect(step).toHaveClass("signin-step--warn");
+    expect(screen.getByRole("main", { name: "Administrator Recovery" })).toContainElement(step);
+    expect(screen.getByRole("complementary", { name: "About WeMailIt" })).toBeInTheDocument();
+    // No single sign-on and no account type here.
+    expect(screen.queryByRole("group", { name: "Account Type" })).not.toBeInTheDocument();
+  });
+
   it("is not linked from the normal sign-in page", async () => {
     render(<App clients={new FakeServer()} runtime="web" path="/" loadEngineInfo={engineOk} />);
     await screen.findByRole("heading", { level: 1, name: "Sign In" });

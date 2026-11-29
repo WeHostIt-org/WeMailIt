@@ -10,7 +10,7 @@ body:has(.setup-window) {
 }
 
 body:has(.start-message),
-body:has(.signin-page) {
+body:has(.signin-frame) {
   min-width: var(--space-0);
 }
 
@@ -791,21 +791,7 @@ table.endpoints {
   color: var(--color-text-muted);
 }
 
-.preview-frame {
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-bg-app);
-  padding: var(--space-8) var(--space-7);
-}
-
 /* ---------- Completion ---------- */
-.done-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--preview-lg-w);
-  gap: var(--space-10);
-  align-items: start;
-}
-
 .done-mark {
   width: var(--avatar-md);
   height: var(--avatar-md);
@@ -840,6 +826,52 @@ table.endpoints {
   display: flex;
   gap: var(--space-4);
   margin-top: var(--space-8);
+}
+
+/* ---------- Welcome and Setup Is Complete, in the sign-in frame (SetupSplit) ---------- */
+/* Three classes: it must beat signin.css's `.signin-frame .host`. */
+.signin-frame .setup-welcome > .host {
+  margin-top: var(--space-2);
+}
+
+.setup-welcome__part {
+  display: grid;
+  gap: var(--space-6);
+  margin-top: var(--signin-form-mt);
+}
+
+.setup-welcome > .signin-go,
+.setup-complete > .signin-go {
+  margin-top: var(--signin-form-mt);
+}
+
+.setup-welcome__resume {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-4);
+  margin-top: var(--space-6);
+}
+
+.setup-welcome__title {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.setup-welcome .help-box {
+  margin: var(--space-0);
+}
+
+.setup-welcome .plan {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.setup-complete .next-list {
+  margin-top: var(--signin-form-mt);
+}
+
+.setup-complete .next-list li {
+  font-size: var(--signin-text);
 }
 
 /* ---------- Start screens (checking, cannot reach the server) ---------- */
@@ -899,8 +931,7 @@ table.endpoints {
 }
 
 @media (max-width: 1240px) {
-  .review-layout,
-  .done-layout {
+  .review-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 

@@ -1,11 +1,15 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App.tsx";
 import { FAKE_ADMIN, FakeServer, type FakeOptions } from "../api/fake.ts";
 import { engineOk } from "../test/renderApp.tsx";
 
 const ADMIN = FAKE_ADMIN.email;
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function renderApp(fake: FakeServer, path = "/") {
   render(
@@ -75,6 +79,27 @@ describe("two-step verification at sign-in: the code prompt", () => {
     expect(await mailOpen()).toBeInTheDocument();
     expect(fake.sent("/auth/two-step/code").at(-1)).toEqual({ code, trustBrowser: true });
     expect(fake.session?.email).toBe(ADMIN);
+  });
+
+  it("shows Sign In's arrow, then its spinner while the code is checked, and sends it once", async () => {
+    const fake = await signInWithPassword({ twoStep: { ...ON, enabledFor: [...ON.enabledFor] } });
+    await heading("Enter Your Code");
+    const verify = screen.getByRole("button", { name: "Verify" });
+    expect(verify).toHaveClass("signin-go");
+    expect(verify.querySelector(".signin-spin")).toBeNull();
+    const submitCode = vi
+      .spyOn(fake.twoStep, "submitCode")
+      .mockReturnValue(new Promise<never>(() => undefined));
+    typeIn("6-Digit Code", fake.codeFor(ADMIN));
+    click("Verify");
+    const busy = screen.getByRole("button", { name: "Checking…" });
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(busy.querySelector(".signin-spin")).not.toBeNull();
+    const form = screen.getByRole("form", { name: "Enter Your Code" });
+    expect(within(form).getByRole("status")).toHaveTextContent("Checking the code");
+    fireEvent.submit(form);
+    expect(submitCode).toHaveBeenCalledTimes(1);
   });
 
   it("locks after too many wrong codes, for codes and recovery codes alike", async () => {
@@ -258,6 +283,27 @@ describe("two-step verification at sign-in: the required set-up", () => {
     click("Continue To Mail");
     expect(await mailOpen()).toBeInTheDocument();
     expect(fake.session?.secondStep).toBe("code");
+  });
+
+  it("Continue after the codes shows the spinner and finishes the sign-in once", async () => {
+    const fake = await signInWithPassword({ twoStep: { policy: "administrators_only" } });
+    await heading("Set Up Two-Step Verification");
+    expect(screen.getByRole("button", { name: "Verify Code" })).toHaveClass("signin-go");
+    typeIn("6-Digit Code", fake.codeFor(ADMIN, { setup: true }));
+    click("Verify Code");
+    await heading("Save Your Recovery Codes");
+    const finish = vi
+      .spyOn(fake.twoStep, "finish")
+      .mockReturnValue(new Promise<never>(() => undefined));
+    fireEvent.click(screen.getByLabelText("I Have Saved These Codes"));
+    click("Continue");
+    const busy = screen.getByRole("button", { name: "Continue" });
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(busy.querySelector(".signin-spin")).not.toBeNull();
+    fireEvent.submit(screen.getByRole("form", { name: "Saved Codes" }));
+    expect(finish).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Checking with the server.")).toBeInTheDocument();
   });
 
   it("after a reload at the codes stage, makes new codes (the first ones are not shown again)", async () => {

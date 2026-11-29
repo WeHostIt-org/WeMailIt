@@ -81,31 +81,22 @@
   margin-top: var(--space-3);
 }
 
-/* ---------- Sign-in card (the sign-in page's card family) ---------- */
-/* The page scrolls itself (the body does not): the set-up card is taller than a phone. */
-.twostep-page {
-  height: 100vh;
-  align-items: start;
-}
-
+/* ---------- The two-step screens, inside the sign-in frame (signin/SignInFrame.tsx) ---------- */
+/* The frame's form column sets the width (wider for the set-up card); this is the
+   container the set-up card's narrow layout below asks about. */
 .auth-wrap {
   container-type: inline-size;
   width: 100%;
-  max-width: var(--auth-w);
 }
 
-.auth-wrap.wide {
-  max-width: var(--auth-wide-w);
+.auth-stepline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
 }
 
-.auth {
-  background: var(--color-surface);
-  border: var(--border-width) solid var(--color-border);
-  border-radius: var(--radius-lg);
-  padding: var(--space-9) var(--space-8) var(--space-8);
-}
-
-.auth .signin-brand .tag {
+.auth-stepline .tag {
   margin-left: auto;
 }
 
@@ -408,10 +399,6 @@
 }
 
 @container (max-width: 470px) {
-  .auth {
-    padding: var(--space-8) var(--space-7) var(--space-7);
-  }
-
   .qr-row {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -814,10 +801,6 @@ table.people {
 
 /* ---------- Phone width: 16 px gutter ---------- */
 @media (max-width: 600px) {
-  .twostep-page {
-    padding: var(--space-7);
-  }
-
   .settings-page {
     padding: var(--space-8) var(--space-7) var(--space-10);
   }

@@ -71,19 +71,82 @@ afterEach(() => {
 });
 
 describe("web setup: navigation", () => {
-  it("starts on Welcome with later steps locked", async () => {
+  it("starts on Welcome in the sign-in frame, then shows the steps with later ones locked", async () => {
     renderSetup();
     expect(await heading("Set Up This WeMailIt Server")).toBeInTheDocument();
-    expect(stepButton(/Welcome/)).toHaveAttribute("aria-current", "step");
-    for (const name of [/Administrator/, /Mail Server/, /Sign-In Methods/, /Review/])
+    // Welcome is in the sign-in frame (design/mockups/sign-in.html, decision 7): no step
+    // list and nothing to go back to, the step named above the title.
+    expect(
+      screen.getByText("Step 1 Of 5 · Welcome", { selector: ".signin-step" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "About WeMailIt" })).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Setup Steps" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+    type("Setup Code", FAKE_SETUP_CODE);
+    click("Continue");
+    await heading("Create The Administrator");
+    expect(stepButton(/Administrator/)).toHaveAttribute("aria-current", "step");
+    expect(stepButton(/Welcome/)).toHaveAttribute("data-state", "done");
+    for (const name of [/Mail Server/, /Sign-In Methods/, /Review/])
       expect(stepButton(name)).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
-    expect(screen.getByText("Step 1 Of 5 · Welcome")).toBeInTheDocument();
+    expect(screen.getByText("Step 2 Of 5 · Administrator")).toBeInTheDocument();
     // The order the owner decided: Mail Server before Sign-In Methods.
     const names = within(screen.getByRole("navigation", { name: "Setup Steps" }))
       .getAllByRole("button")
       .map((b) => b.querySelector(".step-name")?.textContent);
     expect(names).toEqual(["Welcome", "Administrator", "Mail Server", "Sign-In Methods", "Review"]);
+  });
+
+  it("Welcome has the code, language, theme and the plan, then Continue at the end", async () => {
+    renderSetup();
+    await heading("Set Up This WeMailIt Server");
+    const welcome = screen.getByRole("region", { name: "Set Up This WeMailIt Server" });
+    expect(within(welcome).getByLabelText("Setup Code")).toBeInTheDocument();
+    expect(within(welcome).getByRole("combobox", { name: "Language" })).toBeInTheDocument();
+    const theme = within(welcome).getByRole("group", { name: "Theme" });
+    expect(within(theme).getAllByRole("radio")).toHaveLength(3);
+    expect(
+      within(welcome).getByRole("region", { name: "Where Is The Setup Code?" }),
+    ).toBeInTheDocument();
+    const plan = within(welcome).getByRole("heading", { level: 2, name: "What Setup Will Do" });
+    const go = within(welcome).getByRole("button", { name: "Continue" });
+    // What setup will do is read before Continue, not after it.
+    expect(plan.compareDocumentPosition(go) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Nothing reached yet: no way to jump ahead.
+    expect(
+      screen.queryByRole("button", { name: "Continue Where You Left Off" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("Continue shows the spinner while the Setup Code is checked and checks it once", async () => {
+    const fake = renderSetup();
+    await heading("Set Up This WeMailIt Server");
+    const startSession = vi
+      .spyOn(fake.setup, "startSession")
+      .mockReturnValue(new Promise<never>(() => undefined));
+    type("Setup Code", FAKE_SETUP_CODE);
+    click("Continue");
+    const busy = await screen.findByRole("button", { name: "Checking The Setup Code…" });
+    expect(busy).toBeDisabled();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(busy.querySelector(".signin-spin")).not.toBeNull();
+    expect(screen.getByRole("status")).toHaveTextContent("Checking the Setup Code");
+    // Enter in the field again while it is checked sends nothing more.
+    fireEvent.submit(busy.closest("form") ?? document.body);
+    expect(startSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("from Welcome, goes back to the furthest step already reached", async () => {
+    renderSetup();
+    await toMethods();
+    click("Back");
+    click("Back");
+    await heading("Create The Administrator");
+    click("Back");
+    expect(await heading("Set Up This WeMailIt Server")).toHaveFocus();
+    expect(screen.getByText("Step 4 Of 5 · Sign-In Methods")).toBeInTheDocument();
+    click("Continue Where You Left Off");
+    expect(await heading("Choose How People Sign In")).toHaveFocus();
   });
 
   it("moves focus to each step's heading and keeps values when going back", async () => {
@@ -94,8 +157,8 @@ describe("web setup: navigation", () => {
     click("Back");
     expect(await heading("Set Up This WeMailIt Server")).toHaveFocus();
     expect(screen.getByLabelText("Setup Code")).toHaveValue(FAKE_SETUP_CODE);
-    expect(stepButton(/Administrator/)).toBeEnabled();
-    fireEvent.click(stepButton(/Administrator/));
+    // The code is still accepted: Continue goes straight on.
+    click("Continue");
     expect(await heading("Create The Administrator")).toBeInTheDocument();
     expect(screen.getByLabelText("Full Name")).toHaveValue("Ada Admin");
     expect(stepButton(/Welcome/)).toHaveAttribute("data-state", "done");
@@ -707,6 +770,10 @@ describe("web setup: review and finish", () => {
       within(preview).getByRole("button", { name: "Sign In With Example SSO" }),
     ).toBeInTheDocument();
     expect(within(preview).getByRole("button", { name: "Mail Account" })).toBeInTheDocument();
+    // The new page in miniature: the frame with its story, not operable.
+    expect(preview.querySelector(".signin-preview[inert] .signin-frame--preview")).not.toBeNull();
+    expect(within(preview).getByText("On Your Own Server.")).toBeInTheDocument();
+    expect(within(preview).getByText("Welcome Back")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Finish Setup" })).toBeEnabled();
   });
 
@@ -780,8 +847,10 @@ describe("web setup: review and finish", () => {
         },
       },
     });
-    // Steps are locked after setup is saved.
-    expect(stepButton(/Review/)).toBeDisabled();
+    // After setup is saved there are no steps to go back to: the completion screen is in
+    // the sign-in frame.
+    expect(screen.queryByRole("navigation", { name: "Setup Steps" })).not.toBeInTheDocument();
+    expect(screen.getByText("All Steps Done", { selector: ".signin-step" })).toBeInTheDocument();
     // Required for administrators: no session yet, only the pending sign-in.
     expect(fake.session).toBeNull();
     expect(fake.pendingSignIn).toBe(true);

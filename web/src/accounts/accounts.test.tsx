@@ -629,7 +629,10 @@ describe("the sending password", () => {
 
     expect(await screen.findByText(SMTP_REFUSED)).toBeInTheDocument();
     const outgoing = screen.getByLabelText("Outgoing Password");
-    expect(outgoing).toHaveFocus();
+    // Focus moves in an effect after the error is drawn, so wait for it.
+    await waitFor(() => {
+      expect(outgoing).toHaveFocus();
+    });
     expect(outgoing).toHaveAttribute("aria-invalid", "true");
     expect(
       screen.getByText("Only for sending. Also stored in Windows Credential Manager."),

@@ -6,6 +6,7 @@ import { FieldError } from "../setup/controls.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { InertButton } from "../ui/Inert.tsx";
 import { inertProps } from "../ui/inertProps.ts";
+import { BusyStatus, GoLabel, StepLine } from "./SignInFrame.tsx";
 import { kindForEmail, kindHint, throttleMessage } from "./signInText.ts";
 
 interface SignInCardProps {
@@ -154,13 +155,14 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
     formErr: `${id}-form-err`,
   };
 
+  // The preview sits in SignInFramePreview, so it has the page's look too (no card).
+  const classes = ["signin", "signin--live", hasForm ? "" : "sso-only"].filter(Boolean).join(" ");
+
   return (
-    <div className={hasForm ? "signin" : "signin sso-only"} {...(live ? {} : { inert: true })}>
-      <div className="signin-brand">
-        <Icon name="logo" size="lg" />
-        <span>WeMailIt</span>
-      </div>
-      {live ? <h1>Sign In</h1> : <h3>Sign In</h3>}
+    <div className={classes} {...(live ? {} : { inert: true })}>
+      <StepLine>Welcome Back</StepLine>
+      {/* In the preview a lower heading: it sits inside setup's Review step. */}
+      {live ? <h1 className="signin-title">Sign In</h1> : <h3 className="signin-title">Sign In</h3>}
       <p className="host">{host}</p>
       {notice && (
         <p className="signin-error" role="alert">
@@ -174,6 +176,7 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
           method="post"
           noValidate
           aria-label="Sign In"
+          aria-busy={busy}
           onSubmit={(e) => {
             void submit(e);
           }}
@@ -243,18 +246,20 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
             </p>
           )}
           {kindUnavailable ? (
-            <InertButton label="Sign In" className="btn btn-primary btn-block">
-              Sign In
+            <InertButton label="Sign In" className="btn btn-primary btn-block signin-go">
+              <GoLabel label="Sign In" />
             </InertButton>
           ) : (
             <button
               type="submit"
-              className="btn btn-primary btn-block"
+              className="btn btn-primary btn-block signin-go"
               disabled={busy || blockedUntil !== null}
+              aria-busy={busy}
             >
-              {busy ? "Signing In…" : "Sign In"}
+              <GoLabel busy={busy} label="Sign In" busyLabel="Signing In…" />
             </button>
           )}
+          <BusyStatus busy={busy} text="Signing in. Checking your email address and password." />
           {activeKind === "local" && (
             <div className="row-links">
               <InertButton label="Forgot Password?" className="link-btn">
@@ -274,7 +279,7 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
                 <button
                   key={p.id}
                   type="button"
-                  className="btn btn-secondary btn-block"
+                  className="btn btn-secondary btn-block signin-sso"
                   onClick={() => {
                     if (live) onSso?.(p.id);
                   }}
@@ -286,7 +291,7 @@ export function SignInCard({ methods, host, mode, onSignIn, onSso, notice }: Sig
                 <button
                   key={p.id}
                   type="button"
-                  className="btn btn-secondary btn-block"
+                  className="btn btn-secondary btn-block signin-sso"
                   {...inertProps(`Sign In With ${p.name}`)}
                   onClick={(e) => {
                     e.preventDefault();
