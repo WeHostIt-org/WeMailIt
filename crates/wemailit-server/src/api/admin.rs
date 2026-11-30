@@ -15,9 +15,9 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use rusqlite::Connection;
 use serde::Serialize;
 use utoipa::{IntoParams, ToSchema};
+use wemailit_sql::Conn as Connection;
 
 use super::auth::CurrentSession;
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};

@@ -93,13 +93,15 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `api/mail_actions.rs` | Mail actions (`POST /mail/folders/{folderId}/flags` and `/move`): request types, the folder checked before the body, limits (`ACTIONS_PER_PERSON`, `ACTIONS_SERVER_WIDE`, `Policies::mail_action`), the error mapping (module docs) |
 | `background.rs` | Background sync on the server: who takes part (recently active sessions), `ServerHost`, `BackgroundOptions` (module docs; **Background sync** below) |
-| `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over `server.db`), owner ids, the connect policy from the admin settings, `MailOptions` |
+| `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over the server's database), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
 | `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
 | `api/extract.rs` | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
 | `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
 | `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
-| `store.rs` | SQLite (`server.db`): versioned migrations, all SQL (including `mail_secrets` and its disable trigger), audit log limits and coalescing |
+| `store.rs` | PostgreSQL (schema `server`, see [Server Store On PostgreSQL](#server-store-on-postgresql)): the connection, the write lock, migrations, all SQL (including `mail_secrets`), audit log limits and coalescing |
+| `store_pg_schema.rs` | The PostgreSQL schema: the baseline (tables, then indexes and triggers) and the list of migrations |
+| `legacy_sqlite.rs` | The old SQLite `server.db` migrations, kept for the import of an old data directory (a later step) and its tests |
 | `crypto.rs` | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash |
 | `password.rs` | Password rules and Argon2id hashing on the blocking pool, in three lanes (sign-in, recovery, signed-in work) with bounded queues |
 | `throttle.rs` | In-memory limits: per-address windows (IPv6 per /64 and /48), per-(account, address) locks, per-account budgets, the server-wide ceiling, remembered addresses; bounded tables with expiry sweeps |
@@ -584,8 +586,9 @@ server over real TLS on `127.0.0.1` (`tests/common/mailfake.rs`):
   throttles, check and people caps and late rejections. Search finds nothing of the
   victim's after either re-point, and the victim's account and folder ids as search
   scope are the `404` of a missing id. `tests/migrations.rs` checks
-  that a `server.db` from before migrations 4, 5 and 6, and before the added-people
-  migration (9), upgrades cleanly.
+  that an old SQLite `server.db` from before migrations 4, 5 and 6, and before the
+  added-people migration (9), upgrades cleanly (the schema an import starts from);
+  `tests/pg_schema.rs` checks the same rules on the PostgreSQL schema.
 
 `tests/routes.rs` also checks that `/mail/` routes are exactly the `Mail` class, that
 the mail routes are a reviewed list (reading, searching, sync and sending; nothing
@@ -3790,10 +3793,19 @@ password, plain SCRAM or no password is refused before the password is sent; the
 server certificate must be RSA or ECDSA (an Ed25519 certificate has no channel
 binding). Only `sslmode=disable` allows the other methods. TCP keepalives start
 after 30 s of silence (10 s apart, 3 probes; the count is fixed by Windows there),
-`TCP_USER_TIMEOUT` is 60 s on Linux, and `statement_timeout` / `lock_timeout`
-defaults go to the server at connect (`PgConfig::with_statement_timeout`,
-`with_lock_timeout`; per connection `Conn::set_statement_timeout`,
+`TCP_USER_TIMEOUT` is 60 s on Linux, the server side gets the same keepalive
+settings (`tcp_keepalives_*`), and `statement_timeout` / `lock_timeout` /
+`idle_in_transaction_session_timeout` defaults go to the server at connect
+(`PgConfig::with_statement_timeout`, `with_lock_timeout`,
+`with_idle_in_transaction_timeout`; per connection `Conn::set_statement_timeout`,
 `set_lock_timeout`).
+
+Ending a transaction: when PostgreSQL refuses a `ROLLBACK` (a late cancel request
+or a statement timeout stops it before it runs, 57014, and the session stays in
+the aborted transaction), the adapter tries once more; if the end still cannot be
+confirmed the connection reports `is_broken()` and its owner must replace it. A
+statement timeout is told apart from a cancel request by its (English) message,
+so it does not count as a consumed cancel.
 
 Tests that need PostgreSQL use `wemailit_sql::testing::TestDb` (feature
 `test-support`, dev-dependencies only; it refuses to build optimised, so `cargo
@@ -3861,6 +3873,112 @@ PostgreSQL half, and the spikes in `tests/pg_spikes.rs` (the client inside
 `pg_terminate_backend`, TLS never downgraded, advisory locks and the lock timeout,
 the statement cache bound, a silent `COMMIT` of an aborted transaction), print
 `SKIPPED` (visible with `--nocapture`).
+
+### Server Store On PostgreSQL
+
+The server keeps its own data (people, sessions, sign-in settings, stored secrets,
+the audit log) in PostgreSQL 18, in one schema (`server` by default); the mail
+engine still keeps `mail.db` in the data directory until its own move. The
+connection comes from these variables (`config.rs`):
+
+| Variable | Meaning |
+|---|---|
+| `WEMAILIT_DATABASE_URL` | Required to serve: `postgres://user@host:port/db` with the options in Testing With PostgreSQL. Logged only without its password |
+| `WEMAILIT_DATABASE_PASSWORD_FILE` | File holding the password (preferred) |
+| `WEMAILIT_DATABASE_PASSWORD` | The password itself |
+| `WEMAILIT_DATABASE_SCHEMA` | Schema name (default `server`; up to 63 lowercase letters, digits and `_`, not starting with a digit or `pg_`, not `public` or `information_schema`) |
+
+At start the server warns when the password is inside the URL, and when
+`sslmode=disable` is used towards a host that is neither loopback nor a
+single-label name (a Compose service such as `db`): plain text is meant for a
+private container network only.
+
+`reset-two-step` uses the same variables. It never creates or migrates the schema
+(it refuses one at another version) and waits for a running server's write lock
+(up to 60 s).
+
+How `store.rs` uses the database:
+
+- **One connection, one call at a time.** `Db` holds one connection behind a mutex;
+  `Db::call` runs a closure with it on the blocking pool, `Db::call_sync` on a
+  plain thread. Within one server this is the same one-writer rule SQLite had.
+  `Db::call` first waits for its turn as a future (a one-permit semaphore, at most
+  `CALL_WAIT`, 15 s, then `DatabaseUnavailable::Busy`), so a slow or unreachable
+  database never parks requests on blocking-pool threads. After a failed connect,
+  calls fail at once (`DatabaseUnavailable::Unreachable`) for `CONNECT_BACKOFF`
+  (2 s) instead of each waiting for the connect timeout. Both errors reach the API
+  as any database failure does (500) for now.
+- **Replacing the connection.** It is dropped and made again at the next call
+  when it is closed, when the adapter could not confirm that a transaction ended
+  (`Conn::is_broken`: a `ROLLBACK` stopped twice, for example by a late cancel),
+  when a call left a transaction open, and after a call panicked (a new session
+  carries no transaction, lock or setting). A connection unused for 10 s is
+  checked with `SELECT 1` first, so the first request after a database restart
+  gets a new connection rather than an error. A new connection checks the schema
+  version again: a newer server that migrated meanwhile stops this one.
+- **Timeouts of the server's connection.** `lock_timeout` is
+  `SERVER_LOCK_TIMEOUT`, 5 s (what SQLite's busy timeout was): the server's own
+  transactions hold the write lock for milliseconds, and every request waits behind
+  the one call that waits for a lock. Migrations at start wait up to 60 s.
+  `idle_in_transaction_session_timeout` is 60 s, and the server side of the TCP
+  keepalive is set as on the client (30 s, every 10 s, 3 probes), so a server that
+  vanished mid-transaction does not hold the write lock for the operating
+  system's two hours.
+- **The write lock.** `store::write_tx` starts a READ COMMITTED transaction
+  (whatever `default_transaction_isolation` says) and takes a transaction advisory
+  lock named after the schema (`pg_advisory_xact_lock`), so a second process on the
+  same schema (the `reset-two-step` command, or a second server by mistake) waits,
+  as SQLite's `BEGIN IMMEDIATE` made it wait. It fails when there is no current
+  schema (the lock function takes no lock for a NULL key). Every transaction that
+  reads, decides and writes uses it: the setup code check and completion, sign-in,
+  two-step steps, Mailbox Login's people cap, single sign-on sign-ups, settings
+  changes, and the maintenance deletes (start-up purge, the minute's
+  housekeeping). Statements outside a transaction are each one atomic statement
+  (`UPDATE ... WHERE completed_at IS NULL`, `DELETE ... RETURNING`): under READ
+  COMMITTED a second writer waits for the row and checks its condition again.
+  Advisory locks are shared by every role that can connect to the database: one
+  that holds the key makes the server's writes fail as busy. Give the server a
+  database (or at least a cluster) where no untrusted role can connect.
+- **Migrations** (`store_pg_schema.rs`) run at start, each in one transaction
+  under a lock for the schema, so two servers starting at once take turns. A schema
+  newer than the server is refused. A change is a new entry at the end of
+  `PG_MIGRATIONS`, never an edit of an applied one. The schema is created only
+  when it does not exist (`CREATE SCHEMA` needs `CREATE` on the database even with
+  `IF NOT EXISTS`); an existing one is used only when the connecting role owns it
+  and everything in it, so a role given a schema of its own needs no privilege on
+  the database. The trigger functions pin their `search_path` to the schema
+  (`SET search_path FROM CURRENT`).
+- **Audit log limits** are settings of the connection
+  (`wemailit.audit_max_rows`, `wemailit.audit_retention`), set at connect. The row
+  limit is applied by count (identity values are never given back, so ids have
+  gaps).
+- **An old `server.db`**: when the data directory still holds one (or the path
+  cannot be checked) and the schema is empty, the server refuses to start (the
+  import comes in a later step); once the schema is in use, the file is ignored
+  with a warning that it still holds secrets.
+
+SQL differences from the SQLite version, for anyone adding queries: flags are
+`BOOLEAN` (`TRUE`, `FALSE`, `NOT disabled`); a parameter that stands alone in an
+expression needs a cast (`?1::bigint IS NULL`, the select list of an
+`INSERT ... SELECT`); sorting that must match SQLite's byte order uses
+`COLLATE "C"`; `INSERT OR REPLACE` became `ON CONFLICT ... DO UPDATE` with every
+column; new ids come from `RETURNING id`; JSON in `details` is read with
+`details::jsonb ->> 'key'`.
+
+The server's tests need PostgreSQL (start it as in Testing With PostgreSQL;
+without `WEMAILIT_TEST_DATABASE_URL` the tests that start a server through
+`common::TempDir` fail and say how to start it, while `tests/pg_schema.rs` uses
+`TestDb::or_skip` and prints `SKIPPED` unless `WEMAILIT_REQUIRE_PG=1`). Each test
+server gets its own schema, created and migrated by the server itself (so every
+test also tests the migrations) and dropped when the test's `TempDir` drops; the
+first test schema of a run also drops leftovers older than six hours.
+`tests/pg_schema.rs` checks the migrations (also on a schema that does not exist
+yet, and as a role without `CREATE` on the database that owns its schema), the
+refusal of a schema or objects another role owns, the trigger rules, the write
+lock between two servers and its isolation, the people cap under concurrent
+sign-ins, audit pruning across id gaps, replacing a connection it cannot trust,
+and the bounded wait for the connection. The role test creates a login role
+named after its schema and drops it at the end.
 
 ### Mail Filters: Sieve And ManageSieve
 

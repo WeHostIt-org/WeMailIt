@@ -410,7 +410,7 @@ mod access {
     /// Records `mail.password_refusal_stale`: a refusal of a stored password
     /// older than the one stored now (nothing deleted, no session ended).
     fn audit_stale(
-        conn: &rusqlite::Connection,
+        conn: &wemailit_sql::Conn,
         ctx: &Ctx,
         account: AccountId,
         joined: bool,
@@ -539,7 +539,7 @@ mod access {
                 .state
                 .db()
                 .call(move |c| {
-                    let tx = c.transaction()?;
+                    let tx = store::write_tx(c)?;
                     for change in &changes {
                         store::audit(
                             &tx,

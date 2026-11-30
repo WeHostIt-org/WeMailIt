@@ -1,11 +1,50 @@
-//! Schema upgrades of `server.db`: a database written by an earlier server opens
-//! and migrates cleanly, keeping what it should and ending what it must.
+//! Schema upgrades of the old SQLite `server.db`: a database written by an
+//! earlier server migrates cleanly to the last SQLite schema
+//! ([`wemailit_server::legacy_sqlite::migrate`]), keeping what it should and ending
+//! what it must. The server itself keeps its data in PostgreSQL now; the import of
+//! an old file (a later step) starts by bringing a copy of it to that schema. The
+//! same rules in the PostgreSQL schema are checked in `tests/pg_schema.rs`.
 
-mod common;
+use std::path::{Path, PathBuf};
 
-use common::TempDir;
-use rusqlite::{params, Connection};
-use wemailit_server::store::{Db, DB_FILE_NAME, MIGRATIONS};
+use wemailit_server::crypto::{b64url, random_bytes};
+use wemailit_server::legacy_sqlite::{self, DB_FILE_NAME, MIGRATIONS};
+use wemailit_sql::rusqlite::{self, params, Connection};
+
+/// A temporary directory removed on drop (no PostgreSQL needed here).
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "wemailit-server-migration-{}",
+            b64url(&random_bytes::<9>().unwrap())
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Opens the old database in `dir`, migrates it to the last SQLite schema and
+/// runs `f` on it.
+fn migrated(
+    dir: &TempDir,
+    f: impl FnOnce(&mut Connection) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut conn = Connection::open(dir.path().join(DB_FILE_NAME))?;
+    legacy_sqlite::migrate(&mut conn)?;
+    f(&mut conn)
+}
 
 /// The schema of the server that added sending (before the mail-path security
 /// fixes): migrations 1 to 3.
@@ -75,8 +114,7 @@ fn a_database_from_the_sending_release_migrates() {
         .unwrap();
     }
 
-    let db = Db::open(dir.path()).unwrap();
-    db.call_sync(|conn| {
+    migrated(&dir, |conn| {
         assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
         let methods: Vec<String> = conn
             .prepare("SELECT method FROM sessions ORDER BY method")?
@@ -100,9 +138,8 @@ fn a_database_from_the_sending_release_migrates() {
         Ok(())
     })
     .unwrap();
-    drop(db);
-    // Opening again is a no-op.
-    Db::open(dir.path()).unwrap();
+    // Migrating again is a no-op.
+    migrated(&dir, |_| Ok(())).unwrap();
 }
 
 /// A database from before two-step verification (schema 4) migrates: sessions
@@ -138,8 +175,7 @@ fn a_database_from_before_two_step_verification_migrates() {
             .unwrap();
         }
     }
-    let db = Db::open(dir.path()).unwrap();
-    db.call_sync(|conn| {
+    migrated(&dir, |conn| {
         assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
         let rows: Vec<(String, String, String, i64)> = conn
             .prepare("SELECT public_id, second_step, label, confirmed_until FROM sessions")?
@@ -199,8 +235,7 @@ fn a_database_from_before_single_sign_on_migrates() {
         )
         .unwrap();
     }
-    let db = Db::open(dir.path()).unwrap();
-    db.call_sync(|conn| {
+    migrated(&dir, |conn| {
         assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
         let (slug, private): (String, i64) =
             conn.query_row("SELECT slug, private_network FROM sso_providers", [], |r| {
@@ -249,8 +284,7 @@ fn a_database_from_before_re_link_migrates() {
         )
         .unwrap();
     }
-    let db = Db::open(dir.path()).unwrap();
-    db.call_sync(|conn| {
+    migrated(&dir, |conn| {
         assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
         let relinked: i64 =
             conn.query_row("SELECT relinked FROM sso_identities", [], |r| r.get(0))?;
@@ -364,8 +398,7 @@ fn a_database_from_before_the_re_link_hardening_migrates() {
                VALUES (x'01', 1, 'standard', 'single_sign_on:p1', 'code', 'Firefox', 1, 99);"
         ),
     );
-    let db = Db::open(dir.path()).unwrap();
-    db.call_sync(|conn| {
+    migrated(&dir, |conn| {
         assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
         let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
         // Only Kim: created after the provider was added, linked nowhere. Not Old
@@ -453,8 +486,7 @@ fn unlinked_people_are_not_assigned_to_an_uncertain_provider() {
                            'single_sign_on');"
             ),
         );
-        let db = Db::open(dir.path()).unwrap();
-        db.call_sync(|conn| {
+        migrated(&dir, |conn| {
             let n: i64 =
                 conn.query_row("SELECT COUNT(*) FROM sso_link_history", [], |r| r.get(0))?;
             assert_eq!(n, 0, "{extra}");
@@ -484,8 +516,7 @@ fn a_database_from_before_add_person_migrates() {
                VALUES (1, 'pub-sam', 'sam@example.net', 'Sam', 'user', 20, 20, 'single_sign_on');"
         ),
     );
-    let db = Db::open(dir.path()).unwrap();
-    db.call_sync(|conn| {
+    migrated(&dir, |conn| {
         assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
         let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
         assert_eq!(count("SELECT COUNT(*) FROM sso_invitations")?, 0);
@@ -570,8 +601,7 @@ fn a_database_from_before_provisional_people_migrates() {
                        'Old', 'dana@example.com', NULL, 1, 999999);"
         ),
     );
-    let db = Db::open(dir.path()).unwrap();
-    db.call_sync(|conn| {
+    migrated(&dir, |conn| {
         assert_eq!(user_version(conn), i64::try_from(MIGRATIONS.len()).unwrap());
         let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
         assert_eq!(
@@ -655,8 +685,7 @@ fn removed_identities_are_remembered_until_linked_again() {
                       (4, 'pub-max', 'max@example.net', 'Max', 'user', 30, 30, 'single_sign_on');"
         ),
     );
-    let db = Db::open(dir.path()).unwrap();
-    db.call_sync(|conn| {
+    migrated(&dir, |conn| {
         let count = |sql: &str| -> rusqlite::Result<i64> { conn.query_row(sql, [], |r| r.get(0)) };
         // Removed identities: remembered, cleared by a new link of that identity.
         let removed = |user: i64, subject: &str| {

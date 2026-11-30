@@ -760,7 +760,7 @@ async fn link_administrator(s: &TestServer, idp: &FakeIdp) {
     );
     s.state
         .db()
-        .call(move |c| Ok(c.execute_batch(&sql)?))
+        .call(move |c| Ok(c.batch(&sql)?))
         .await
         .unwrap();
     assert_eq!(count(s, "SELECT count(*) FROM sso_identities").await, 1);
@@ -1262,7 +1262,7 @@ async fn sql(s: &TestServer, sql: &str) {
     let sql = sql.to_owned();
     s.state
         .db()
-        .call(move |c| Ok(c.execute_batch(&sql)?))
+        .call(move |c| Ok(c.batch(&sql)?))
         .await
         .unwrap();
 }
@@ -1614,7 +1614,7 @@ async fn cancel_and_disable_withdraw_the_permission() {
     assert_eq!(allow(&mut a, &s, SAM).await.status, StatusCode::OK);
     sql(
         &s,
-        "UPDATE users SET disabled = 1 WHERE email = 'sam@example.net'",
+        "UPDATE users SET disabled = TRUE WHERE email = 'sam@example.net'",
     )
     .await;
     assert_eq!(
@@ -1679,7 +1679,7 @@ async fn a_subject_linked_to_someone_else_is_not_moved() {
     // With Kim disabled: refused, and still not Sam.
     sql(
         &s,
-        "UPDATE users SET disabled = 1 WHERE email = 'kim@example.net'",
+        "UPDATE users SET disabled = TRUE WHERE email = 'kim@example.net'",
     )
     .await;
     let mut c = browser(&s, 4);
@@ -1951,7 +1951,7 @@ async fn only_people_whose_link_to_this_provider_was_removed_can_be_allowed() {
                                     client_id, scopes, email_claim, new_people,
                                     require_verified_email, created_at, updated_at)
          VALUES ('p-other', 'other', 1, 'generic', 'Other', 'https://other.example.com', 'c',
-                 'openid', 'email', 'create_automatically', 1, 1, 1);
+                 'openid', 'email', 'create_automatically', TRUE, 1, 1);
          INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at)
          SELECT id, 'p-other', 'https://other.example.com', 'c', 'sub-o', 1
            FROM users WHERE email = 'sam@example.net'",
@@ -2167,10 +2167,8 @@ async fn a_settings_change_during_the_callback_is_refused() {
     // The client id changes while the provider answers the token request.
     let db = s.state.db().clone();
     idp.on_token(Box::new(move || {
-        db.call_sync(|c| {
-            Ok(c.execute_batch("UPDATE sso_providers SET client_id = 'other-client'")?)
-        })
-        .unwrap();
+        db.call_sync(|c| Ok(c.batch("UPDATE sso_providers SET client_id = 'other-client'")?))
+            .unwrap();
     }));
     let mut c = browser(&s, 1);
     let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
@@ -2180,9 +2178,9 @@ async fn a_settings_change_during_the_callback_is_refused() {
     let db = s.state.db().clone();
     idp.on_token(Box::new(move || {
         db.call_sync(|c| {
-            Ok(c.execute_batch(
+            Ok(c.batch(
                 "UPDATE sign_in_methods
-                    SET settings = json_set(settings, '$.enabled', json('false'))
+                    SET settings = jsonb_set(settings::jsonb, '{enabled}', 'false')::text
                   WHERE method = 'single_sign_on'",
             )?)
         })
@@ -2196,7 +2194,7 @@ async fn a_settings_change_during_the_callback_is_refused() {
     assert_eq!(
         count(
             &s,
-            "SELECT json_extract(details, '$.count') FROM audit_log
+            "SELECT (details::jsonb ->> 'count')::bigint FROM audit_log
               WHERE action = 'auth.sso_refused'"
         )
         .await,
@@ -2890,7 +2888,7 @@ async fn cancel_pending(c: &mut Client<'_>) {
     assert!(r.status.is_success(), "{}", r.body);
 }
 
-const PROVISIONAL: &str = "SELECT count(*) FROM users WHERE provisional = 1";
+const PROVISIONAL: &str = "SELECT count(*) FROM users WHERE provisional";
 const CLAIMED: &str = "SELECT count(*) FROM sso_invitations WHERE claimed_by IS NOT NULL";
 
 #[tokio::test]
@@ -3048,7 +3046,7 @@ async fn last_refusal(s: &TestServer) -> String {
         .db()
         .call(|c| {
             Ok(c.query_row(
-                "SELECT json_extract(details, '$.reason') FROM audit_log
+                "SELECT details::jsonb ->> 'reason' FROM audit_log
                   WHERE action = 'auth.sso_refused' ORDER BY id DESC LIMIT 1",
                 [],
                 |r| r.get(0),

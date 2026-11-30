@@ -149,6 +149,7 @@ rust:clippy:
     - cargo clippy --workspace --exclude wemailit-desktop --all-targets --locked -- -D warnings
 
 # A throwaway PostgreSQL 18 for the PostgreSQL half of the wemailit-sql tests
+# and for the server's tests, whose store lives in PostgreSQL
 # (docs/development.md, "Testing With PostgreSQL"). WEMAILIT_REQUIRE_PG makes
 # a test fail, instead of printing SKIPPED, when the database is missing, so
 # a green job proves those tests ran. max_connections leaves room for one to
@@ -184,10 +185,26 @@ rust:test:
 # started with the compose.yaml settings (read_only filesystem) by the images
 # and release jobs (scripts/smoke-image.sh), which do not run these tests
 # inside it. Each failing test says what it means in its message below.
+# The tests that start a whole server keep its data in PostgreSQL, so this job
+# has the same throwaway service as rust:test.
 rust:linux-containment:
   extends: .rust
   stage: test
+  services:
+    - name: postgres:18-alpine
+      alias: postgres
+      command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off",
+                "-c", "max_connections=200", "-c", "shared_buffers=32MB"]
+  variables:
+    POSTGRES_USER: wemailit_test
+    # Not a secret: the password of a throwaway service that lives for one job.
+    POSTGRES_PASSWORD: ci-only-throwaway
+    POSTGRES_DB: wemailit_test
+    WEMAILIT_TEST_DATABASE_URL: "postgres://wemailit_test@postgres:5432/wemailit_test?sslmode=disable"
+    WEMAILIT_TEST_DATABASE_PASSWORD: ci-only-throwaway
+    WEMAILIT_REQUIRE_PG: "1"
   script:
+    - for i in $(seq 30); do (echo > /dev/tcp/postgres/5432) 2>/dev/null && break; sleep 1; done
     - cargo test --locked -p wemailit-server --test html_worker --no-run 2>&1 | tee build.log
     # Cargo prints "Executable tests/html_worker.rs (<path>)"; the path's
     # directory differs between cargo versions and the line may be coloured.

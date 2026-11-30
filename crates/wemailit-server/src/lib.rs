@@ -12,7 +12,9 @@
 //! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
 //!   password store, owners and the connect policy.
 //! - [`background`]: background mail sync for people who use WeMailIt now.
-//! - [`store`]: the server's own SQLite database (users, sessions, settings, audit log).
+//! - [`store`]: the server's own data in PostgreSQL (users, sessions, settings, audit
+//!   log); [`store_pg_schema`] makes its tables, [`legacy_sqlite`] describes the old
+//!   SQLite file.
 //! - [`crypto`]: master key ring, encryption of stored secrets, tokens.
 //! - [`password`]: Argon2id hashing and the password policy.
 //! - [`settings`]: the configuration types and their validation.
@@ -31,6 +33,7 @@ pub mod clock;
 pub mod config;
 pub mod crypto;
 pub mod headers;
+pub mod legacy_sqlite;
 pub mod mail;
 pub mod net;
 pub mod oidc;
@@ -39,6 +42,7 @@ pub mod serve;
 pub mod settings;
 pub mod setup_code;
 pub mod store;
+pub mod store_pg_schema;
 pub mod throttle;
 pub mod two_step;
 
@@ -71,8 +75,10 @@ use crate::throttle::{Policies, Throttle};
 /// Everything [`AppState::open`] needs besides the key ring.
 #[derive(Clone)]
 pub struct ServerOptions {
-    /// Directory for the server database (and the generated key file).
+    /// Directory for the mail store (and the generated key file).
     pub data_dir: PathBuf,
+    /// The PostgreSQL database and schema of the server's own data.
+    pub database: wemailit_sql::PgConfig,
     /// Mark cookies `Secure` and send HSTS. Only `false` for local development.
     pub secure_cookies: bool,
     /// Reverse proxies whose `X-Forwarded-For` is believed.
@@ -100,6 +106,7 @@ impl std::fmt::Debug for ServerOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ServerOptions")
             .field("data_dir", &self.data_dir)
+            .field("database", &self.database)
             .field("secure_cookies", &self.secure_cookies)
             .field("trusted_proxies", &self.trusted_proxies)
             .field("public_origin", &self.public_origin)
@@ -109,10 +116,12 @@ impl std::fmt::Debug for ServerOptions {
 
 impl ServerOptions {
     /// Defaults: secure cookies, no trusted proxies, system clock, default throttling,
-    /// setup codes to the log.
-    pub fn new(data_dir: impl Into<PathBuf>) -> Self {
+    /// setup codes to the log. `database` must name the schema (see
+    /// [`store::DEFAULT_SCHEMA`]).
+    pub fn new(data_dir: impl Into<PathBuf>, database: wemailit_sql::PgConfig) -> Self {
         Self {
             data_dir: data_dir.into(),
+            database,
             secure_cookies: true,
             trusted_proxies: TrustedProxies::default(),
             public_origin: None,
@@ -223,12 +232,19 @@ impl AppState {
     /// sealed with a key that is not in `keys`.
     pub fn open(options: ServerOptions, keys: Keyring) -> Result<Self> {
         create_data_dir(&options.data_dir)?;
-        let db = Db::open_with(&options.data_dir, options.audit_limits)?;
+        refuse_unimported_sqlite(&options)?;
+        let db = Db::open_with(&options.database, options.audit_limits)?;
         let now = options.clock.now();
 
         db.call_sync(|conn| rotate_secrets(conn, &keys, now))?;
-        db.call_sync(|conn| store::purge_expired(conn, now))?;
-        db.call_sync(|conn| store::prune_audit(conn, now))?;
+        // Inside the write lock: another process on the same schema must not
+        // see these deletes half done (or change a row they decide on).
+        db.call_sync(|conn| {
+            let tx = store::write_tx(conn)?;
+            store::purge_expired(&tx, now)?;
+            store::prune_audit(&tx, now)?;
+            Ok(tx.commit()?)
+        })?;
 
         let keys = Arc::new(keys);
         let policy = db.call_sync(|c| mail::stored_connect_policy(c))?;
@@ -297,9 +313,11 @@ impl AppState {
             let normalized =
                 setup_code::normalize(&code).context("generated setup code failed to normalise")?;
             let hash = state.keys().setup_code_hash(&normalized);
-            state
-                .db()
-                .call_sync(|c| store::set_setup_code(c, &hash, now))?;
+            state.db().call_sync(|c| {
+                let tx = store::write_tx(c)?;
+                store::set_setup_code(&tx, &hash, now)?;
+                Ok(tx.commit()?)
+            })?;
             tracing::info!("this server has not been set up yet; open it in a browser to start");
             state.announce_setup_code(&code);
         }
@@ -518,14 +536,22 @@ impl AppState {
                 let now = state.clock().now();
                 if let Err(err) = state
                     .db()
-                    .call(move |c| store::delete_expired_relink_allowances(c, now))
+                    .call(move |c| {
+                        let tx = store::write_tx(c)?;
+                        store::delete_expired_relink_allowances(&tx, now)?;
+                        Ok(tx.commit()?)
+                    })
                     .await
                 {
                     tracing::warn!(error = %err, "cannot sweep expired permissions to re-link");
                 }
                 if let Err(err) = state
                     .db()
-                    .call(move |c| store::delete_orphan_provisional_people(c, now))
+                    .call(move |c| {
+                        let tx = store::write_tx(c)?;
+                        store::delete_orphan_provisional_people(&tx, now)?;
+                        Ok(tx.commit()?)
+                    })
                     .await
                 {
                     tracing::warn!(error = %err, "cannot sweep abandoned first sign-ins of added people");
@@ -768,9 +794,54 @@ fn tighten_existing_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn tighten_existing_dir(_dir: &Path) {}
 
+/// Refuses to start on a data directory that still holds the old SQLite server
+/// database (`server.db`) while the PostgreSQL schema is new: starting would
+/// begin with an empty server (setup again, nobody signed up) and leave the old
+/// data behind. The import of that file comes with a later version; until then
+/// such a server keeps running the version before this one. Once the schema
+/// holds data the old file is only noted.
+fn refuse_unimported_sqlite(options: &ServerOptions) -> Result<()> {
+    let old = options.data_dir.join(legacy_sqlite::DB_FILE_NAME);
+    // Fails closed: a path that cannot be checked (permissions, a broken
+    // mount) may well hide the old file, so that refuses to start too.
+    let exists = std::fs::symlink_metadata(&old).map_or_else(
+        |e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                Ok(false)
+            } else {
+                Err(anyhow::anyhow!(
+                    "cannot check whether the data directory holds an old server database ({}): {}",
+                    old.display(),
+                    e.kind()
+                ))
+            }
+        },
+        |_| Ok(true),
+    )?;
+    if !exists {
+        return Ok(());
+    }
+    if store::schema_in_use(&options.database)? {
+        tracing::warn!(
+            file = %old.display(),
+            "an old server database file is in the data directory; this server uses \
+             PostgreSQL and ignores it. It still holds password hashes, sealed mail \
+             passwords and authenticator secrets: keep it where only the server's \
+             administrators can read it"
+        );
+        return Ok(());
+    }
+    anyhow::bail!(
+        "the data directory holds an old server database ({}), and the PostgreSQL schema \
+         has no server data yet. This version cannot import it: keep running the previous \
+         version for now",
+        old.display()
+    )
+}
+
 /// Re-seals authenticator secrets sealed with a previous key (inside the
 /// caller's transaction). Fails on an unknown key id. Returns how many.
-fn rotate_two_step_secrets(conn: &rusqlite::Connection, keys: &Keyring) -> Result<usize> {
+fn rotate_two_step_secrets(conn: &wemailit_sql::Conn, keys: &Keyring) -> Result<usize> {
     let rows = store::two_step_secret_key_ids(conn)?;
     if let Some((_, _, _, id)) = rows.iter().find(|(_, _, _, id)| !keys.knows(id)) {
         anyhow::bail!(
@@ -796,7 +867,7 @@ fn rotate_two_step_secrets(conn: &rusqlite::Connection, keys: &Keyring) -> Resul
 
 /// Refuses to start if a secret was sealed with an unknown key; re-seals secrets
 /// sealed with a previous key under the current one.
-fn rotate_secrets(conn: &mut rusqlite::Connection, keys: &Keyring, now: i64) -> Result<()> {
+fn rotate_secrets(conn: &wemailit_sql::Conn, keys: &Keyring, now: i64) -> Result<()> {
     let all = store::secret_key_ids(conn)?;
     let unknown: Vec<&str> = all
         .iter()

@@ -190,16 +190,18 @@ fn reset_two_step(args: Vec<String>) -> std::result::Result<(), ResetError> {
     let email = email
         .ok_or_else(|| ResetError::Usage("reset-two-step needs an email address".to_owned()))?;
     let config = Config::from_env().map_err(ResetError::Failed)?;
+    let database = config
+        .database(|k| std::env::var(k).ok())
+        .map_err(ResetError::Failed)?;
+    for warning in wemailit_server::config::database_warnings(&database) {
+        eprintln!("warning: {warning}");
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let report = wemailit_server::two_step::reset_from_command(
-        &config.data_dir,
-        &email,
-        reason.as_deref(),
-        now,
-    )
-    .map_err(ResetError::Failed)?;
+    let report =
+        wemailit_server::two_step::reset_from_command(&database, &email, reason.as_deref(), now)
+            .map_err(ResetError::Failed)?;
     println!(
         "Two-step verification {} for {}. They are signed out everywhere and their trusted \
          browsers are forgotten. If the policy requires it, they set it up again at their \
@@ -291,7 +293,12 @@ async fn serve(config: Config) -> Result<()> {
         ),
         origin => tracing::info!(key_id = keys.current_id(), ?origin, "master key loaded"),
     }
-    let mut options = ServerOptions::new(&config.data_dir);
+    let database = config.database(|k| std::env::var(k).ok())?;
+    tracing::info!(database = %database.redacted(), "server database");
+    for warning in wemailit_server::config::database_warnings(&database) {
+        tracing::warn!("{warning}");
+    }
+    let mut options = ServerOptions::new(&config.data_dir, database);
     options.secure_cookies = config.secure_cookies;
     options.trusted_proxies = config.trusted_proxies.clone();
     options.public_origin = config.public_origin.clone();

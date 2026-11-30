@@ -1,10 +1,11 @@
 //! The mail engine inside the server.
 //!
 //! - **Store**: the engine keeps its own SQLite file, `<data dir>/mail.db`
-//!   ([`MAIL_DB_FILE_NAME`]), separate from `server.db`. It holds accounts, folders,
-//!   message metadata and cached bodies, never passwords.
+//!   ([`MAIL_DB_FILE_NAME`]), separate from the server's own PostgreSQL schema. It
+//!   holds accounts, folders, message metadata and cached bodies, never passwords.
 //! - **Passwords**: [`MailSecrets`], the engine's [`SecretStore`], keeps them in the
-//!   `mail_secrets` table of `server.db`, sealed with the master key (AES-256-GCM).
+//!   `mail_secrets` table of the server's schema, sealed with the master key
+//!   (AES-256-GCM).
 //!   The associated data is [`secret_name`], which names the owner, account and
 //!   kind, so a ciphertext moved to another row does not open. Rows carry the key
 //!   id and are re-encrypted at start like every other stored secret.
@@ -178,7 +179,7 @@ fn store_error(what: &str) -> impl FnOnce(anyhow::Error) -> wemailit_core::Error
 }
 
 /// The engine's [`SecretStore`]: mail account passwords sealed with the master key
-/// in `server.db` (see the module docs).
+/// in the server's database schema (see the module docs).
 ///
 /// A password can only be stored for an owner that is an enabled user of this
 /// server; for anyone else `set` fails and nothing is written.
@@ -279,7 +280,7 @@ fn key_name(key: &SecretKey) -> String {
 /// # Errors
 ///
 /// An unknown key id, or database and crypto failures.
-pub fn rotate_mail_secrets(conn: &rusqlite::Connection, keys: &Keyring, now: i64) -> Result<usize> {
+pub fn rotate_mail_secrets(conn: &wemailit_sql::Conn, keys: &Keyring, now: i64) -> Result<usize> {
     let all = store::mail_secret_key_ids(conn)?;
     let unknown: Vec<&str> = all
         .iter()
@@ -430,7 +431,7 @@ pub fn connect_policy(
 /// # Errors
 ///
 /// Database errors, or see [`connect_policy`].
-pub fn stored_connect_policy(conn: &rusqlite::Connection) -> Result<ConnectPolicy> {
+pub fn stored_connect_policy(conn: &wemailit_sql::Conn) -> Result<ConnectPolicy> {
     let server = store::mail_server(conn)?;
     let sign_in = store::sign_in(conn)?;
     let private_network = store::mail_server_private_network(conn)?;

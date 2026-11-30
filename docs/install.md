@@ -160,7 +160,8 @@ Set these environment variables in `compose.yaml`:
 |---|---|---|
 | `WEMAILIT_BIND` | `0.0.0.0:8080` | Address and port inside the container |
 | `WEMAILIT_WEB_DIR` | `/usr/share/wemailit/web` | Location of the built web UI |
-| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Server database (`server.db`), mail database (`mail.db`) and generated master key (a volume) |
+| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Mail database (`mail.db`) and generated master key (a volume) |
+| `WEMAILIT_DATABASE_URL`, `WEMAILIT_DATABASE_PASSWORD_FILE`, `WEMAILIT_DATABASE_SCHEMA` | unset (required), unset, `server` | The PostgreSQL 18 database of the server's own data. See [Database](#database). |
 | `WEMAILIT_SECRET_KEY`, `WEMAILIT_SECRET_KEY_FILE` | unset (a key is generated in the data directory) | Master key for stored secrets |
 | `WEMAILIT_PUBLIC_URL` | unset | Public address, e.g. `https://webmail.example.com`. Needed for Single Sign-On: its redirect URL is made from it. |
 | `WEMAILIT_TRUSTED_PROXIES` | unset; `compose.yaml` sets `10.252.57.1` | Reverse proxy addresses whose `X-Forwarded-For` is believed. Required with an `https://` public URL. See [Reverse Proxy Layouts](#reverse-proxy-layouts). |
@@ -170,6 +171,35 @@ Set these environment variables in `compose.yaml`:
 
 All sign-in and key variables, including key changes, are described in
 [Sign-In: Configuration](sign-in.md#configuration).
+
+#### Database
+
+The server keeps its own data (people, sessions, sign-in settings, stored secrets, the
+audit log) in PostgreSQL 18. The shipped `compose.yaml` does not start a database yet;
+until it does, point the server at one you run:
+
+| Variable | Meaning |
+|---|---|
+| `WEMAILIT_DATABASE_URL` | `postgres://user@host:5432/database`. TLS with the server's certificate checked (`sslmode=verify-full`) is the default; `sslmode=require` encrypts without checking the certificate; `sslmode=disable` sends everything, the password included, in plain text and is only for a private network such as a Compose network (the server warns otherwise). Other parameters: `sslrootcert`, `application_name`, `connect_timeout`. |
+| `WEMAILIT_DATABASE_PASSWORD_FILE` | A file holding the database password (a Docker or Compose secret). Preferred: a password inside the URL is accepted but warned about. |
+| `WEMAILIT_DATABASE_PASSWORD` | The password itself, when no file is used. |
+| `WEMAILIT_DATABASE_SCHEMA` | The schema for the server's data, default `server`. Not `public` or `information_schema`. |
+
+Give WeMailIt a database of its own (or at least one no untrusted role can connect to),
+and a role of its own. The role needs to own the schema: either let it create the schema
+on first start (it then needs `CREATE` on the database), or create the schema for it and
+grant nothing more:
+
+```sql
+CREATE ROLE wemailit LOGIN PASSWORD '...';
+CREATE DATABASE wemailit OWNER wemailit;
+-- or, in an existing database, a schema the role owns:
+CREATE SCHEMA server AUTHORIZATION wemailit;
+```
+
+The server refuses a schema, or tables in it, that belong to another role. Do not put a
+connection pooler in transaction mode between WeMailIt and PostgreSQL: the server relies
+on settings of its own session.
 
 #### Mail Limits
 

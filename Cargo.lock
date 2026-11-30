@@ -5694,7 +5694,6 @@ dependencies = [
  "hyper-util",
  "rcgen",
  "ring",
- "rusqlite",
  "rustls",
  "rustls-platform-verifier",
  "serde",
@@ -5710,6 +5709,7 @@ dependencies = [
  "url",
  "utoipa",
  "wemailit-core",
+ "wemailit-sql",
  "zeroize",
 ]
 

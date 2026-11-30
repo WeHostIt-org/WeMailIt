@@ -343,7 +343,7 @@ pub struct SessionStart<'a> {
 ///
 /// Database or random number generator failures.
 pub fn start_session(
-    conn: &rusqlite::Connection,
+    conn: &wemailit_sql::Conn,
     keys: &Keyring,
     user: &User,
     start: &SessionStart<'_>,

@@ -71,7 +71,7 @@ async fn public_id(s: &TestServer, email: &str) -> String {
             Ok(c.query_row(
                 "SELECT public_id FROM users WHERE email = ?1",
                 [email],
-                |r| r.get::<_, String>(0),
+                |r| r.get::<String>(0),
             )?)
         })
         .await
@@ -125,7 +125,7 @@ async fn wait_for_subject(c: &mut Client<'_>, subject: &str) {
 async fn count(s: &TestServer, sql: &'static str) -> i64 {
     s.state
         .db()
-        .call(move |c| Ok(c.query_row(sql, [], |r| r.get::<_, i64>(0))?))
+        .call(move |c| Ok(c.query_row(sql, [], |r| r.get::<i64>(0))?))
         .await
         .unwrap()
 }
@@ -250,7 +250,7 @@ async fn new_mail_arrives_without_pressing_sync_and_sync_still_works() {
 async fn refusals(s: &TestServer) -> i64 {
     count(
         s,
-        "SELECT COALESCE(SUM(json_extract(details, '$.count')), 0) FROM audit_log \
+        "SELECT COALESCE(SUM((details::jsonb ->> 'count')::bigint), 0)::bigint FROM audit_log \
          WHERE action = 'mail.background_password_refused' AND actor = 'background-sync' \
          AND actor_user_id IS NULL AND client_ip IS NULL",
     )
@@ -625,8 +625,8 @@ async fn a_joined_refusal_of_an_old_password_keeps_the_new_one() {
         count(
             &s,
             "SELECT COUNT(*) FROM audit_log WHERE action = 'mail.password_rejected' \
-             AND json_extract(details, '$.background') = 1 \
-             AND json_extract(details, '$.passwordsDeleted') = 1"
+             AND details::jsonb ->> 'background' IN ('true', '1') \
+             AND details::jsonb ->> 'passwordsDeleted' IN ('true', '1')"
         )
         .await,
         1
@@ -671,12 +671,12 @@ async fn background_refusals_of_two_accounts_get_an_entry_each() {
         .db()
         .call(|c| {
             let mut stmt = c.prepare(
-                "SELECT json_extract(details, '$.account'), json_extract(details, '$.count') \
+                "SELECT (details::jsonb ->> 'account')::bigint, (details::jsonb ->> 'count')::bigint \
                  FROM audit_log WHERE action = 'mail.background_password_refused' ORDER BY id",
             )?;
             let rows = stmt
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+                .collect::<wemailit_sql::Result<Vec<_>>>()?;
             Ok(rows)
         })
         .await
@@ -753,7 +753,7 @@ async fn a_late_refusal_of_an_old_password_keeps_the_new_session() {
         count(
             &s,
             "SELECT COUNT(*) FROM audit_log WHERE action = 'mail.password_refusal_stale' \
-             AND json_extract(details, '$.background') = 0"
+             AND details::jsonb ->> 'background' IN ('false', '0')"
         )
         .await,
         1

@@ -137,6 +137,22 @@ impl Drop for Running<'_> {
     }
 }
 
+/// The server's message for a statement stopped by `statement_timeout`
+/// (PostgreSQL's `ProcessInterrupts`); a cancel request reads "canceling
+/// statement due to user request". Both are SQLSTATE 57014.
+const STATEMENT_TIMEOUT_MESSAGE: &str = "canceling statement due to statement timeout";
+
+/// True for a 57014 that a statement timeout raised rather than a cancel
+/// request. Read from the message, which is only compared here, never kept
+/// or shown. A server whose `lc_messages` is not English gives another text:
+/// the error then counts as a consumed cancel, as before (a cancel request
+/// left uncounted can then still stop a later statement once; see
+/// [`crate::PgConfig::with_statement_timeout`]).
+fn is_statement_timeout(e: &postgres::Error) -> bool {
+    e.as_db_error()
+        .is_some_and(|d| d.message() == STATEMENT_TIMEOUT_MESSAGE)
+}
+
 /// True when this thread is inside a Tokio runtime, where `postgres` must
 /// not run its own runtime (`block_on` panics there).
 fn on_runtime_thread() -> bool {
@@ -223,9 +239,10 @@ impl PgConn {
             .try_borrow()
             .is_ok_and(|c| c.as_ref().is_none_or(postgres::Client::is_closed));
         let error = Error::from(PgError::new(e, closed));
-        if error.sqlstate() == Some("57014") {
-            // A cancel request consumed (a statement timeout looks the same;
-            // the count never passes the requests sent).
+        if error.sqlstate() == Some("57014") && !is_statement_timeout(e) {
+            // A cancel request consumed (the count never passes the requests
+            // sent). A statement timeout has the same SQLSTATE but consumes
+            // no request: one still on its way must stay counted as pending.
             let seen = self.cancels_seen.get();
             if seen < self.cancels_sent.load(Ordering::SeqCst) {
                 self.cancels_seen.set(seen + 1);
@@ -914,6 +931,33 @@ mod tests {
             format!("{:?}", PgArg(ValueRef::Text("hunter2"))),
             "Text(7 bytes)"
         );
+    }
+
+    /// Security review L11: a statement timeout (57014 too) does not count as
+    /// the cancel request still on its way; a cancel request does.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_statement_timeout_is_not_taken_for_a_cancel_request() {
+        let Some(db) = crate::testing::TestDb::or_skip("timeout_not_cancel") else {
+            return;
+        };
+        let pc = PgConn::connect(&db.config()).unwrap();
+        // A cancel request on its way (counted when sent).
+        pc.cancels_sent.store(1, Ordering::SeqCst);
+        pc.simple("SET statement_timeout = 50").unwrap();
+        let err = pc.simple("SELECT pg_sleep(2)").unwrap_err();
+        assert_eq!(err.sqlstate(), Some("57014"), "{err}");
+        assert!(
+            pc.cancel_pending(),
+            "a statement timeout consumed no request"
+        );
+        pc.simple("SET statement_timeout = 0").unwrap();
+        // A cancel request (the backend cancels itself) is taken as one.
+        let err = pc
+            .simple("SELECT pg_cancel_backend(pg_backend_pid()), pg_sleep(5)")
+            .unwrap_err();
+        assert_eq!(err.sqlstate(), Some("57014"), "{err}");
+        assert!(!pc.cancel_pending());
     }
 
     #[test]

@@ -59,9 +59,9 @@ use axum::{
     response::{AppendHeaders, IntoResponse, Response},
     Json,
 };
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use wemailit_sql::Conn as Connection;
 use zeroize::Zeroizing;
 
 use super::auth::{session_cookie, start_session, SessionMethod, SessionResponse, SessionStart};

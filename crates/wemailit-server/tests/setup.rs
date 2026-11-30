@@ -398,7 +398,7 @@ async fn concurrent_completion_creates_exactly_one_administrator() {
     let admins = s
         .state
         .db()
-        .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<_, i64>(0))?))
+        .call(|c| Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get::<i64>(0))?))
         .await
         .unwrap();
     assert_eq!(admins, 1);

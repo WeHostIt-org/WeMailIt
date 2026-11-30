@@ -393,10 +393,10 @@ async fn forward_entries(s: &TestServer) -> Vec<(String, String, bool, Value)> {
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, bool>(2)?,
-                        r.get::<_, String>(3)?,
+                        r.get::<String>(0)?,
+                        r.get::<String>(1)?,
+                        r.get::<bool>(2)?,
+                        r.get::<String>(3)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -726,7 +726,7 @@ async fn trust_entries(s: &TestServer) -> Vec<Value> {
                 "SELECT details FROM audit_log WHERE action = 'mail.trust_withdrawn' ORDER BY id",
             )?;
             let rows = stmt
-                .query_map([], |r| r.get::<_, String>(0))?
+                .query_map([], |r| r.get::<String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows
                 .into_iter()
@@ -860,11 +860,7 @@ async fn apply_entries(s: &TestServer) -> Vec<(String, bool, Value)> {
             )?;
             let rows = stmt
                 .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, bool>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
+                    Ok((r.get::<String>(0)?, r.get::<bool>(1)?, r.get::<String>(2)?))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows

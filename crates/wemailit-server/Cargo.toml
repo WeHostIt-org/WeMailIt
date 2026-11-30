@@ -27,7 +27,9 @@ ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-platform-verifier = "0.7"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
-rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+# The server's own data lives in PostgreSQL (schema `server`); rusqlite comes
+# through `wemailit_sql::rusqlite`, for reading an old `server.db` only.
+wemailit-sql = { workspace = true, features = ["postgres"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error = "0.1"
@@ -51,6 +53,9 @@ cap = "0.1"
 # The engine's fake IMAP server and test trust roots, for the integration tests
 # only. Never a normal dependency: the feature refuses to build in release mode.
 wemailit-core = { workspace = true, features = ["test-support"] }
+# A throwaway PostgreSQL schema per test server (`TestDb`); tests skip, or fail
+# with WEMAILIT_REQUIRE_PG=1, without WEMAILIT_TEST_DATABASE_URL.
+wemailit-sql = { workspace = true, features = ["postgres", "test-support"] }
 tokio = { workspace = true, features = ["test-util", "io-util", "process"] }
 # The local fake identity provider of the single sign-on tests: its certificate.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

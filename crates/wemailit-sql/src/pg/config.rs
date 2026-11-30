@@ -109,6 +109,7 @@ pub struct PgConfig {
     connect_timeout: Duration,
     statement_timeout: Option<Duration>,
     lock_timeout: Option<Duration>,
+    idle_in_transaction_timeout: Option<Duration>,
 }
 
 /// The default lock timeout: long enough for any honest writer, short
@@ -145,6 +146,10 @@ impl fmt::Debug for PgConfig {
             .field("connect_timeout", &self.connect_timeout)
             .field("statement_timeout", &self.statement_timeout)
             .field("lock_timeout", &self.lock_timeout)
+            .field(
+                "idle_in_transaction_timeout",
+                &self.idle_in_transaction_timeout,
+            )
             .finish()
     }
 }
@@ -206,6 +211,7 @@ impl PgConfig {
             connect_timeout: Duration::from_secs(10),
             statement_timeout: None,
             lock_timeout: Some(DEFAULT_LOCK_TIMEOUT),
+            idle_in_transaction_timeout: None,
         }
     }
 
@@ -360,9 +366,26 @@ impl PgConfig {
     /// The default `statement_timeout` of every connection (`None`, the
     /// default: no limit). Sent at connect as a startup option;
     /// [`crate::Conn::set_statement_timeout`] changes it per connection.
+    ///
+    /// A statement timeout and [`crate::Conn::watch`] cancels on the same
+    /// connection get along only when the timeout is well above one second
+    /// (the settling statement of a late cancel waits up to a second) and the
+    /// server's messages are in English (a timeout is told apart from a
+    /// cancel request by its message; otherwise it counts as a consumed
+    /// cancel, and a request still on its way can stop the next statement).
     #[must_use]
     pub fn with_statement_timeout(mut self, limit: Option<Duration>) -> Self {
         self.statement_timeout = limit;
+        self
+    }
+
+    /// The `idle_in_transaction_session_timeout` of every connection (`None`,
+    /// the default: the server's setting). PostgreSQL ends a session that
+    /// sits inside a transaction doing nothing for longer, which releases
+    /// the locks a crashed or cut-off client left held.
+    #[must_use]
+    pub fn with_idle_in_transaction_timeout(mut self, limit: Option<Duration>) -> Self {
+        self.idle_in_transaction_timeout = limit;
         self
     }
 
@@ -535,18 +558,35 @@ impl PgConfig {
         Ok(Tls::Rustls(MakeRustlsConnect::new(config)))
     }
 
-    /// The startup `options`: the session defaults for timeouts.
+    /// The startup `options`: the session defaults for timeouts, and the
+    /// server side of the TCP keepalive (so the server, too, notices a client
+    /// that vanished without a reset within about a minute and a half, rather
+    /// than the operating system's two hours, and ends its transaction).
+    /// Integers formatted here and fixed names only.
     fn startup_options(&self) -> String {
         let mut options = Vec::new();
         for (name, limit) in [
             ("statement_timeout", self.statement_timeout),
             ("lock_timeout", self.lock_timeout),
+            (
+                "idle_in_transaction_session_timeout",
+                self.idle_in_transaction_timeout,
+            ),
         ] {
             if let Some(limit) = limit {
                 let ms = limit.as_millis().clamp(1, i32::MAX as u128);
                 options.push(format!("-c {name}={ms}"));
             }
         }
+        options.push(format!(
+            "-c tcp_keepalives_idle={}",
+            KEEPALIVE_IDLE.as_secs()
+        ));
+        options.push(format!(
+            "-c tcp_keepalives_interval={}",
+            KEEPALIVE_INTERVAL.as_secs()
+        ));
+        options.push(format!("-c tcp_keepalives_count={KEEPALIVE_RETRIES}"));
         options.join(" ")
     }
 
@@ -566,8 +606,8 @@ impl PgConfig {
     /// Dead links: TCP keepalive probes after 30 s of silence, every 10 s,
     /// dead after 3 unanswered (the count is not settable on Windows, where
     /// the system's 10 apply), `TCP_USER_TIMEOUT` 60 s on Linux, and the
-    /// connect timeout. The session's `lock_timeout` and `statement_timeout`
-    /// defaults go in as startup options.
+    /// connect timeout; the server side gets the same keepalive settings.
+    /// These and the session's timeout defaults go in as startup options.
     pub(crate) fn open(&self) -> Result<(postgres::Client, Tls)> {
         let tls = self.tls()?;
         let mut pc = postgres::Config::new();
@@ -846,14 +886,29 @@ mod tests {
 
     #[test]
     fn timeouts_become_startup_options() {
+        const KEEPALIVE: &str =
+            "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3";
         let c = PgConfig::new("h", 1, "d", "u");
-        assert_eq!(c.startup_options(), "-c lock_timeout=60000");
+        assert_eq!(
+            c.startup_options(),
+            format!("-c lock_timeout=60000 {KEEPALIVE}")
+        );
         let c = c
             .with_lock_timeout(None)
             .with_statement_timeout(Some(Duration::from_millis(1500)));
-        assert_eq!(c.startup_options(), "-c statement_timeout=1500");
-        let c = c.with_statement_timeout(None);
-        assert_eq!(c.startup_options(), "");
+        assert_eq!(
+            c.startup_options(),
+            format!("-c statement_timeout=1500 {KEEPALIVE}")
+        );
+        let c = c
+            .with_statement_timeout(None)
+            .with_idle_in_transaction_timeout(Some(Duration::from_secs(60)));
+        assert_eq!(
+            c.startup_options(),
+            format!("-c idle_in_transaction_session_timeout=60000 {KEEPALIVE}")
+        );
+        let c = c.with_idle_in_transaction_timeout(None);
+        assert_eq!(c.startup_options(), KEEPALIVE);
     }
 
     #[test]

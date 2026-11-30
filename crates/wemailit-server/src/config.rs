@@ -4,7 +4,11 @@
 //! |---|---|---|
 //! | `WEMAILIT_BIND` | `127.0.0.1:8080` | Address and port to listen on |
 //! | `WEMAILIT_WEB_DIR` | `web/dist` | Directory containing the built web client |
-//! | `WEMAILIT_DATA_DIR` | `data` | Directory for the server database and generated key |
+//! | `WEMAILIT_DATA_DIR` | `data` | Directory for the mail store and generated key |
+//! | `WEMAILIT_DATABASE_URL` | unset (required to serve) | PostgreSQL 18 database: `postgres://user@host:port/db` (`sslmode` `verify-full` by default; `disable` only on a private network, warned about otherwise) |
+//! | `WEMAILIT_DATABASE_PASSWORD_FILE` | unset | File containing the database password (preferred over the next) |
+//! | `WEMAILIT_DATABASE_PASSWORD` | unset | The database password itself |
+//! | `WEMAILIT_DATABASE_SCHEMA` | `server` | Schema of the server's own data in that database (not `public`, `information_schema` or `pg_…`; owned by the database user) |
 //! | `WEMAILIT_SECRET_KEY` | unset | Master key, base64 of 32 bytes (see [`crate::crypto`]) |
 //! | `WEMAILIT_SECRET_KEY_FILE` | unset | File containing the master key |
 //! | `WEMAILIT_SECRET_KEY_PREVIOUS` | unset | Older keys, decrypt only (rotation) |
@@ -32,7 +36,9 @@
 //! | `WEMAILIT_IMAGES_DENY` | unset | Comma-separated IPs/CIDRs (IPv4 and IPv6) Load Images never fetches pictures from, on top of the built-in refusals; list the server's own public addresses |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
-//! key never sits in [`Config`].
+//! key never sits in [`Config`]. Likewise the database password: [`Config`] keeps
+//! the URL (its `Debug` hides any password in it) and the password file's path;
+//! [`Config::database`] reads the password when it builds the connection settings.
 //!
 //! # `WEMAILIT_PUBLIC_URL` without `WEMAILIT_TRUSTED_PROXIES`
 //!
@@ -71,6 +77,12 @@ pub struct Config {
     pub web_dir: PathBuf,
     /// Directory for persistent server data.
     pub data_dir: PathBuf,
+    /// `WEMAILIT_DATABASE_URL`, checked.
+    pub database_url: Option<DatabaseUrl>,
+    /// `WEMAILIT_DATABASE_PASSWORD_FILE`.
+    pub database_password_file: Option<PathBuf>,
+    /// `WEMAILIT_DATABASE_SCHEMA`, checked.
+    pub database_schema: String,
     /// Public origin (`scheme://host[:port]`), if configured.
     pub public_origin: Option<String>,
     /// Trusted reverse proxies.
@@ -96,6 +108,94 @@ pub struct Config {
     /// `WEMAILIT_IMAGES_DENY`: addresses Load Images never fetches pictures
     /// from, on top of the built-in refusals (it can only refuse more).
     pub images_deny: wemailit_core::PictureDenyList,
+}
+
+/// `WEMAILIT_DATABASE_URL` as given (checked when read). Its `Debug` shows it with
+/// any password replaced, and the text is wiped from memory when dropped (it may
+/// carry a password).
+#[derive(Clone, PartialEq, Eq)]
+pub struct DatabaseUrl(zeroize::Zeroizing<String>);
+
+impl std::fmt::Debug for DatabaseUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match wemailit_sql::PgConfig::from_url(&self.0) {
+            Ok(c) => write!(f, "DatabaseUrl({})", c.redacted()),
+            Err(_) => f.write_str("DatabaseUrl(<invalid>)"),
+        }
+    }
+}
+
+/// The variable with the database password (the file variable is preferred).
+pub const DATABASE_PASSWORD: &str = "WEMAILIT_DATABASE_PASSWORD";
+
+impl Config {
+    /// The PostgreSQL settings of the server's own data: the URL, the password
+    /// (from `WEMAILIT_DATABASE_PASSWORD_FILE`, else `WEMAILIT_DATABASE_PASSWORD`
+    /// through `lookup`) and the schema.
+    ///
+    /// # Errors
+    ///
+    /// No `WEMAILIT_DATABASE_URL`, or an unreadable password file.
+    pub fn database(
+        &self,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) -> Result<wemailit_sql::PgConfig> {
+        let Some(url) = &self.database_url else {
+            bail!(
+                "WEMAILIT_DATABASE_URL is not set: the server keeps its data in PostgreSQL 18, \
+                 for example postgres://wemailit@db.example.com:5432/wemailit (TLS with the \
+                 certificate checked is the default), with the password in \
+                 WEMAILIT_DATABASE_PASSWORD_FILE (see docs/install.md, \"Database\")"
+            );
+        };
+        let mut config = wemailit_sql::PgConfig::from_url(&url.0)
+            .context("WEMAILIT_DATABASE_URL is not a valid postgres:// URL")?
+            .with_application_name("wemailit-server")
+            .with_schema(&self.database_schema);
+        if let Some(file) = &self.database_password_file {
+            config = config
+                .with_password_file(file)
+                .context("cannot read WEMAILIT_DATABASE_PASSWORD_FILE")?;
+        } else if let Some(password) = lookup(DATABASE_PASSWORD).filter(|p| !p.is_empty()) {
+            config = config.with_password(zeroize::Zeroizing::new(password));
+        }
+        Ok(config)
+    }
+}
+
+/// What the start-up log should warn about in the database settings: a password
+/// inside `WEMAILIT_DATABASE_URL` (URLs end up in process listings, shell
+/// histories and support pastes), and `sslmode=disable` towards a host that is
+/// neither loopback nor a single-label name (a Compose service such as `db` on
+/// the private container network is the one place plain text is expected;
+/// anywhere else the password and all data cross the network readable, and the
+/// database may ask for the password in the clear). Warned, not refused: the
+/// operator may know the network is private.
+pub fn database_warnings(config: &wemailit_sql::PgConfig) -> Vec<&'static str> {
+    let mut warnings = Vec::new();
+    if config.password_came_from_url() {
+        warnings.push(
+            "the database password is inside WEMAILIT_DATABASE_URL; put it in the file \
+             named by WEMAILIT_DATABASE_PASSWORD_FILE instead and remove it from the URL",
+        );
+    }
+    if config.sslmode() == wemailit_sql::SslMode::Disable && !private_host(config.host()) {
+        warnings.push(
+            "WEMAILIT_DATABASE_URL has sslmode=disable for a host that is not on this \
+             machine: the database password and every stored value cross the network \
+             unencrypted, and anyone on the path can read or change them. Use \
+             sslmode=verify-full (the default), or disable TLS only on a private network",
+        );
+    }
+    warnings
+}
+
+/// Loopback, or a single-label name (a container service on a private network).
+fn private_host(host: &str) -> bool {
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host.eq_ignore_ascii_case("localhost") || !host.contains('.'),
+    }
 }
 
 /// The mail engine limits an operator can change (`WEMAILIT_MAIL_*`).
@@ -353,6 +453,7 @@ impl Config {
         let data_dir = lookup("WEMAILIT_DATA_DIR")
             .filter(|v| !v.trim().is_empty())
             .map_or_else(|| PathBuf::from("data"), PathBuf::from);
+        let (database_url, database_password_file, database_schema) = parse_database(&lookup)?;
         let public_origin = lookup("WEMAILIT_PUBLIC_URL")
             .filter(|v| !v.trim().is_empty())
             .map(|v| parse_origin(&v))
@@ -383,22 +484,7 @@ impl Config {
                  network (10.252.57.1 with the shipped compose.yaml)."
             );
         }
-        let defaults = AuditLimits::default();
-        let audit_limits = AuditLimits {
-            max_rows: parse_number(
-                "WEMAILIT_AUDIT_MAX_ROWS",
-                lookup("WEMAILIT_AUDIT_MAX_ROWS").as_deref(),
-                defaults.max_rows,
-            )?,
-            retention_days: parse_number(
-                "WEMAILIT_AUDIT_RETENTION_DAYS",
-                lookup("WEMAILIT_AUDIT_RETENTION_DAYS").as_deref(),
-                defaults.retention_days,
-            )?,
-        };
-        if audit_limits.max_rows < 1000 {
-            bail!("WEMAILIT_AUDIT_MAX_ROWS must be at least 1000");
-        }
+        let audit_limits = parse_audit_limits(&lookup)?;
         let mail = MailLimits::from_lookup(&lookup)?;
         let sso_max_people = parse_number(
             "WEMAILIT_SSO_MAX_PEOPLE",
@@ -429,6 +515,9 @@ impl Config {
             bind,
             web_dir,
             data_dir,
+            database_url,
+            database_password_file,
+            database_schema,
             public_origin,
             trusted_proxies,
             secure_cookies,
@@ -442,6 +531,59 @@ impl Config {
             images_deny,
         })
     }
+}
+
+/// `WEMAILIT_AUDIT_MAX_ROWS` (at least 1000) and `WEMAILIT_AUDIT_RETENTION_DAYS`.
+fn parse_audit_limits(lookup: &impl Fn(&str) -> Option<String>) -> Result<AuditLimits> {
+    let defaults = AuditLimits::default();
+    let audit_limits = AuditLimits {
+        max_rows: parse_number(
+            "WEMAILIT_AUDIT_MAX_ROWS",
+            lookup("WEMAILIT_AUDIT_MAX_ROWS").as_deref(),
+            defaults.max_rows,
+        )?,
+        retention_days: parse_number(
+            "WEMAILIT_AUDIT_RETENTION_DAYS",
+            lookup("WEMAILIT_AUDIT_RETENTION_DAYS").as_deref(),
+            defaults.retention_days,
+        )?,
+    };
+    if audit_limits.max_rows < 1000 {
+        bail!("WEMAILIT_AUDIT_MAX_ROWS must be at least 1000");
+    }
+    Ok(audit_limits)
+}
+
+/// `WEMAILIT_DATABASE_URL` (checked, kept as text), `_PASSWORD_FILE` and
+/// `_SCHEMA` (validated; default [`crate::store::DEFAULT_SCHEMA`]).
+fn parse_database(
+    lookup: &impl Fn(&str) -> Option<String>,
+) -> Result<(Option<DatabaseUrl>, Option<PathBuf>, String)> {
+    let url = lookup("WEMAILIT_DATABASE_URL")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .map(|v| {
+            let v = zeroize::Zeroizing::new(v);
+            wemailit_sql::PgConfig::from_url(&v)
+                .map(|_| DatabaseUrl(v))
+                .context(
+                    "WEMAILIT_DATABASE_URL must be a URL like postgres://user@host:5432/db (see \
+                     docs/install.md, \"Database\")",
+                )
+        })
+        .transpose()?;
+    let password_file = lookup("WEMAILIT_DATABASE_PASSWORD_FILE")
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from);
+    let schema = lookup("WEMAILIT_DATABASE_SCHEMA")
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| crate::store::DEFAULT_SCHEMA.to_owned());
+    crate::store::check_schema_name(&schema).context(
+        "WEMAILIT_DATABASE_SCHEMA must be a plain lower-case name such as server, \
+         not public, information_schema or pg_...",
+    )?;
+    Ok((url, password_file, schema))
 }
 
 #[cfg(test)]
@@ -583,6 +725,157 @@ mod tests {
                 .html_worker_memory,
             512 * 1024 * 1024
         );
+    }
+
+    fn with_vars(vars: &[(&str, &str)]) -> Result<Config> {
+        let vars: Vec<(String, String)> = vars
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        Config::from_lookup(move |k| vars.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()))
+    }
+
+    #[test]
+    fn the_database_schema_defaults_to_server_and_is_checked() {
+        assert_eq!(with_vars(&[]).unwrap().database_schema, "server");
+        assert_eq!(
+            with_vars(&[("WEMAILIT_DATABASE_SCHEMA", " mail_server ")])
+                .unwrap()
+                .database_schema,
+            "mail_server"
+        );
+        assert_eq!(
+            with_vars(&[("WEMAILIT_DATABASE_SCHEMA", "  ")])
+                .unwrap()
+                .database_schema,
+            "server",
+            "blank is the default"
+        );
+        for bad in [
+            "Server",
+            "pg_server",
+            "public",
+            "information_schema",
+            "a-b",
+            "1st",
+            "x\"; DROP",
+        ] {
+            let err = format!(
+                "{:#}",
+                with_vars(&[("WEMAILIT_DATABASE_SCHEMA", bad)]).unwrap_err()
+            );
+            assert!(err.contains("WEMAILIT_DATABASE_SCHEMA"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn an_empty_database_url_counts_as_unset() {
+        for v in ["", "   "] {
+            let cfg = with_vars(&[("WEMAILIT_DATABASE_URL", v)]).unwrap();
+            assert!(cfg.database_url.is_none());
+            let err = cfg.database(|_| None).unwrap_err().to_string();
+            assert!(err.contains("WEMAILIT_DATABASE_URL is not set"), "{err}");
+            assert!(err.contains("docs/install.md"), "{err}");
+        }
+        let err = format!(
+            "{:#}",
+            with_vars(&[("WEMAILIT_DATABASE_URL", "mysql://u@h/d")]).unwrap_err()
+        );
+        assert!(err.contains("WEMAILIT_DATABASE_URL"), "{err}");
+    }
+
+    #[test]
+    fn the_password_file_wins_over_the_password_variable() {
+        let dir = std::env::temp_dir().join(format!(
+            "wemailit-config-test-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("password");
+        std::fs::write(&file, "from-the-file\n").unwrap();
+        let file_text = file.to_string_lossy().into_owned();
+        let cfg = with_vars(&[
+            ("WEMAILIT_DATABASE_URL", "postgres://w@db/w?sslmode=disable"),
+            ("WEMAILIT_DATABASE_PASSWORD_FILE", &file_text),
+            ("WEMAILIT_DATABASE_SCHEMA", "srv"),
+        ])
+        .unwrap();
+        // The variable is looked up only when there is no file.
+        let looked_up = std::cell::Cell::new(false);
+        let pg = cfg
+            .database(|k| {
+                looked_up.set(true);
+                (k == DATABASE_PASSWORD).then(|| "from-the-variable".to_owned())
+            })
+            .unwrap();
+        assert!(!looked_up.get());
+        assert!(pg.has_password());
+        assert_eq!(pg.schema(), Some("srv"));
+        assert!(!pg.password_came_from_url());
+        // Without the file, the variable; an empty variable is no password.
+        let cfg =
+            with_vars(&[("WEMAILIT_DATABASE_URL", "postgres://w@db/w?sslmode=disable")]).unwrap();
+        assert!(cfg
+            .database(|k| (k == DATABASE_PASSWORD).then(|| "pw".to_owned()))
+            .unwrap()
+            .has_password());
+        assert!(!cfg
+            .database(|k| (k == DATABASE_PASSWORD).then(String::new))
+            .unwrap()
+            .has_password());
+        // A missing file is an error naming the variable.
+        let cfg = with_vars(&[
+            ("WEMAILIT_DATABASE_URL", "postgres://w@db/w?sslmode=disable"),
+            ("WEMAILIT_DATABASE_PASSWORD_FILE", "Z:/no/such/file"),
+        ])
+        .unwrap();
+        let err = format!("{:#}", cfg.database(|_| None).unwrap_err());
+        assert!(err.contains("WEMAILIT_DATABASE_PASSWORD_FILE"), "{err}");
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn the_database_url_never_shows_its_password() {
+        let cfg = with_vars(&[(
+            "WEMAILIT_DATABASE_URL",
+            "postgres://w:hunter2secret@db.example.com:5432/w",
+        )])
+        .unwrap();
+        let shown = format!("{cfg:?}");
+        assert!(!shown.contains("hunter2secret"), "{shown}");
+        assert!(
+            shown.contains("DatabaseUrl(postgres://w@db.example.com:5432/w"),
+            "{shown}"
+        );
+        let pg = cfg.database(|_| None).unwrap();
+        assert!(!format!("{pg:?}").contains("hunter2secret"));
+        assert!(!pg.redacted().contains("hunter2secret"));
+        let warnings = database_warnings(&pg);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("WEMAILIT_DATABASE_PASSWORD_FILE"));
+    }
+
+    #[test]
+    fn plain_text_database_connections_are_warned_about_off_private_hosts() {
+        let warns = |url: &str| {
+            let pg = wemailit_sql::PgConfig::from_url(url).unwrap();
+            database_warnings(&pg)
+                .iter()
+                .any(|w| w.contains("sslmode=disable"))
+        };
+        assert!(!warns("postgres://w@127.0.0.1/w?sslmode=disable"));
+        assert!(!warns("postgres://w@[::1]/w?sslmode=disable"));
+        assert!(!warns("postgres://w@localhost/w?sslmode=disable"));
+        assert!(
+            !warns("postgres://w@db/w?sslmode=disable"),
+            "a Compose service"
+        );
+        assert!(warns("postgres://w@db.example.com/w?sslmode=disable"));
+        assert!(warns("postgres://w@203.0.113.5/w?sslmode=disable"));
+        assert!(!warns("postgres://w@db.example.com/w"));
+        assert!(!warns("postgres://w@db.example.com/w?sslmode=require"));
     }
 
     #[test]

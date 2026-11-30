@@ -28,11 +28,10 @@
 //! up by deleting its row in one statement, so it works exactly once.
 
 use std::fmt::Write as _;
-use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
 use ring::hmac;
-use rusqlite::Connection;
+use wemailit_sql::Conn as Connection;
 use zeroize::Zeroizing;
 
 use crate::crypto::{ct_eq, random_bytes, Keyring};
@@ -503,30 +502,50 @@ pub struct ResetReport {
 /// log (actor `server command`). It does not decide whether the person must set
 /// it up again: the policy does, at their next sign-in.
 ///
-/// It works on the database file directly, so it can run while the server is
-/// running (for example with `docker compose exec`): one `IMMEDIATE` transaction
-/// takes SQLite's write lock (waiting up to 5 seconds for the server's), and the
-/// server reads sessions and two-step state from the database on every request,
-/// so the change applies at once. It needs no master key (it only deletes).
+/// It works on the database directly, so it can run while the server is running
+/// (for example with `docker compose exec`): one transaction takes the server's
+/// write lock (see [`store::write_tx`], waiting up to the connection's lock
+/// timeout for the server's), and the server reads sessions and two-step state
+/// from the database on every request, so the change applies at once. It needs no
+/// master key (it only deletes). It runs on a thread of its own, so it may be
+/// called from anywhere.
 ///
 /// # Errors
 ///
-/// No database, a database of another version, no such person, or SQLite errors.
+/// No server schema, a schema of another version, no such person, or database
+/// errors.
 pub fn reset_from_command(
-    data_dir: &Path,
+    database: &wemailit_sql::PgConfig,
     email: &str,
     reason: Option<&str>,
     now: i64,
 ) -> Result<ResetReport> {
     let normalized = crate::settings::normalize_email(email)
         .ok_or_else(|| anyhow!("{email:?} is not a valid email address"))?;
-    let mut conn = store::open_existing(data_dir)?;
-    let tx = store::write_tx(&mut conn).context("the database is busy; try again")?;
+    std::thread::scope(|s| {
+        match s
+            .spawn(|| reset_in_database(database, &normalized, reason, now))
+            .join()
+        {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+fn reset_in_database(
+    database: &wemailit_sql::PgConfig,
+    normalized: &str,
+    reason: Option<&str>,
+    now: i64,
+) -> Result<ResetReport> {
+    let conn = store::open_existing(database)?;
+    let tx = store::write_tx(&conn).context("the database is busy; try again")?;
     anyhow::ensure!(
         store::setup_completed(&tx)?,
         "this server has not been set up yet"
     );
-    let Some((user, _)) = store::user_with_password(&tx, &normalized)? else {
+    let Some((user, _)) = store::user_with_password(&tx, normalized)? else {
         anyhow::bail!("there is no person with the email address {normalized}");
     };
     let was_enabled = store::delete_two_step(&tx, user.id)?;

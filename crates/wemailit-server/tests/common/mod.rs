@@ -26,6 +26,7 @@ use wemailit_server::{
     crypto::{b64url, random_bytes, Keyring},
     AppState, ServerOptions,
 };
+use wemailit_sql::testing::TestDb;
 
 /// Passwords and secrets used throughout the tests. Distinctive so they can be
 /// searched for in responses, logs and database files.
@@ -50,8 +51,28 @@ pub fn concrete(path: &str, value: &str) -> String {
     out
 }
 
-/// A temporary directory removed on drop.
-pub struct TempDir(PathBuf);
+/// A server's storage for one test: a temporary data directory (mail store, key
+/// file) and a throwaway PostgreSQL schema for the server's own data. Both are
+/// removed on drop; reusing it in a second server simulates a restart.
+pub struct TempDir {
+    path: PathBuf,
+    db: TestDb,
+}
+
+/// The test database settings, or a panic that says how to get them: the
+/// server keeps its data in PostgreSQL, so its tests cannot run without one.
+fn test_database(label: &str) -> TestDb {
+    match wemailit_sql::testing::base_config() {
+        None => panic!(
+            "the server tests need PostgreSQL: start one with scripts/pg-test.ps1 (or .sh) and \
+             set the variables it prints (see docs/development.md, Testing With PostgreSQL)"
+        ),
+        Some(Err(e)) => panic!("bad test database settings: {e}"),
+        Some(Ok(base)) => TestDb::create(base, label).unwrap_or_else(|e| {
+            panic!("cannot create a test schema (is the test server running?): {e}")
+        }),
+    }
+}
 
 impl TempDir {
     pub fn new() -> Self {
@@ -60,17 +81,68 @@ impl TempDir {
             b64url(&random_bytes::<9>().unwrap())
         ));
         std::fs::create_dir_all(&p).unwrap();
-        Self(p)
+        Self {
+            path: p,
+            db: test_database("server"),
+        }
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.path
+    }
+
+    /// The settings of this server's schema.
+    pub fn database(&self) -> wemailit_sql::PgConfig {
+        self.db.config()
+    }
+
+    /// Runs `f` on a connection of its own to this server's schema (on a plain
+    /// thread: safe inside async tests).
+    pub fn sql<T: Send>(&self, f: impl FnOnce(&wemailit_sql::Conn) -> T + Send) -> T {
+        wemailit_sql::testing::off_runtime(|| f(&self.db.connect().expect("test database")))
+    }
+
+    /// Every value stored in this server's schema, as bytes: text as UTF-8,
+    /// binary as is, numbers in decimal. For checks that a secret is stored
+    /// nowhere in the clear (what scanning `server.db` did before).
+    pub fn db_bytes(&self) -> Vec<u8> {
+        let schema = self.db.schema().to_owned();
+        self.sql(move |c| {
+            let tables: Vec<String> = c
+                .query_map(
+                    "SELECT tablename::text FROM pg_tables WHERE schemaname::text = ?1
+                      ORDER BY tablename",
+                    [schema.as_str()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let mut out = Vec::new();
+            for table in tables {
+                let quoted = table.replace('"', "\"\"");
+                c.query_each(&format!("SELECT * FROM \"{quoted}\""), (), |r| {
+                    for i in 0..r.len() {
+                        match r.get_ref(i)? {
+                            wemailit_sql::ValueRef::Text(s) => out.extend_from_slice(s.as_bytes()),
+                            wemailit_sql::ValueRef::Blob(b) => out.extend_from_slice(b),
+                            wemailit_sql::ValueRef::Integer(n) => {
+                                out.extend_from_slice(n.to_string().as_bytes());
+                            }
+                            _ => {}
+                        }
+                        out.push(b'\n');
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            }
+            out
+        })
     }
 }
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.path);
     }
 }
 
@@ -159,7 +231,7 @@ impl Builder {
         let dir = self.dir.unwrap_or_else(TempDir::new);
         let clock = Clock::manual(1_800_000_000);
         let codes = Arc::new(Mutex::new(Vec::new()));
-        let mut options = ServerOptions::new(dir.path());
+        let mut options = ServerOptions::new(dir.path(), dir.database());
         options.secure_cookies = self.secure;
         options.clock = clock.clone();
         options.public_origin = self.public_origin;

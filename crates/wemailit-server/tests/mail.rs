@@ -961,16 +961,16 @@ async fn mailbox_login_failures_are_uniform() {
 #[tokio::test]
 async fn mailbox_login_never_signs_in_to_a_provisional_person() {
     let (_fake, s) = mailfake::start().await;
-    let insert = |provisional: i64| {
+    let insert = |provisional: bool| {
         format!(
             "INSERT INTO users (public_id, email, name, role, created_at, updated_at, origin, provisional)
              VALUES ('pub-ada', '{ADA}', 'Ada', 'user', 1, 1, 'mailbox_login', {provisional})"
         )
     };
-    let sql = insert(1);
+    let sql = insert(true);
     s.state
         .db()
-        .call(move |c| Ok(c.execute_batch(&sql)?))
+        .call(move |c| Ok(c.batch(&sql)?))
         .await
         .unwrap();
     let r = s.client().login_mailbox(ADA, ADA_PASSWORD).await;
@@ -980,9 +980,7 @@ async fn mailbox_login_never_signs_in_to_a_provisional_person() {
     // signed in (the control that the flag alone refused).
     s.state
         .db()
-        .call(|c| {
-            Ok(c.execute_batch("UPDATE users SET provisional = 0 WHERE public_id = 'pub-ada'")?)
-        })
+        .call(|c| Ok(c.batch("UPDATE users SET provisional = FALSE WHERE public_id = 'pub-ada'")?))
         .await
         .unwrap();
     let r = s.client().login_mailbox(ADA, ADA_PASSWORD).await;
@@ -1093,11 +1091,22 @@ async fn mailbox_passwords_are_absent_from_responses_and_both_databases() {
         .unwrap();
     assert_eq!(rows, 1);
 
+    // The server's own data (in PostgreSQL) holds no mailbox password in the clear.
+    let stored = s.dir.db_bytes();
+    assert!(stored.len() > 64, "too little in the server database");
+    for secret in [ADA_PASSWORD, "Wrong-Mailbox-Password-7"] {
+        assert!(
+            !stored.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "the server database contains a mailbox password"
+        );
+    }
+
+    // Nor do the engine's files.
     let mut found = Vec::new();
     for entry in std::fs::read_dir(s.dir.path()).unwrap() {
         let p = entry.unwrap().path();
         let name = p.file_name().unwrap().to_string_lossy().into_owned();
-        if name.starts_with("server.db") || name.starts_with("mail.db") {
+        if name.starts_with("mail.db") {
             found.push(name);
             let bytes = std::fs::read(&p).unwrap();
             for secret in [ADA_PASSWORD, "Wrong-Mailbox-Password-7"] {
@@ -1108,7 +1117,6 @@ async fn mailbox_passwords_are_absent_from_responses_and_both_databases() {
             }
         }
     }
-    assert!(found.iter().any(|n| n == "server.db"), "{found:?}");
     assert!(found.iter().any(|n| n == "mail.db"), "{found:?}");
 }
 
@@ -1131,9 +1139,7 @@ async fn a_rejected_stored_password_is_deleted_and_mailbox_sessions_end() {
         let db = s.state.db().clone();
         async move {
             db.call(|c| {
-                Ok(c.query_row("SELECT COUNT(*) FROM mail_secrets", [], |r| {
-                    r.get::<_, i64>(0)
-                })?)
+                Ok(c.query_row("SELECT COUNT(*) FROM mail_secrets", [], |r| r.get::<i64>(0))?)
             })
             .await
             .unwrap()
@@ -1290,7 +1296,7 @@ async fn mail_secrets_are_bound_to_their_row_and_deleted_with_their_owner() {
     s.state
         .db()
         .call(|c| {
-            c.execute_batch(
+            c.batch(
                 "UPDATE mail_secrets SET nonce = (SELECT nonce FROM mail_secrets WHERE account = 1),
                         ciphertext = (SELECT ciphertext FROM mail_secrets WHERE account = 1)
                   WHERE account IN (2, 3);",
@@ -1321,7 +1327,7 @@ async fn mail_secrets_are_bound_to_their_row_and_deleted_with_their_owner() {
             Ok(c.query_row(
                 "SELECT COUNT(*) FROM mail_secrets WHERE owner = ?1",
                 [owner],
-                |r| r.get::<_, i64>(0),
+                |r| r.get::<i64>(0),
             )?)
         })
         .await
@@ -1336,7 +1342,7 @@ async fn mail_secrets_are_bound_to_their_row_and_deleted_with_their_owner() {
         .db()
         .call(|c| {
             c.execute(
-                "UPDATE users SET disabled = 1 WHERE email = 'eve@example.com'",
+                "UPDATE users SET disabled = TRUE WHERE email = 'eve@example.com'",
                 [],
             )?;
             c.execute("DELETE FROM users WHERE email = 'fay@example.com'", [])?;
@@ -1378,16 +1384,18 @@ async fn mail_secrets_join_key_rotation() {
     let rotated = wemailit_server::crypto::Keyring::new(new_key).with_previous(vec![
         wemailit_server::crypto::MasterKey::from_base64(&text).unwrap(),
     ]);
-    let state =
-        wemailit_server::AppState::open(wemailit_server::ServerOptions::new(dir.path()), rotated)
-            .unwrap();
+    let state = wemailit_server::AppState::open(
+        wemailit_server::ServerOptions::new(dir.path(), dir.database()),
+        rotated,
+    )
+    .unwrap();
     let ids: Vec<String> = state
         .db()
         .call(|c| {
             let mut st = c.prepare("SELECT key_id FROM mail_secrets")?;
             let v = st
                 .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<String>>>()?;
+                .collect::<wemailit_sql::Result<Vec<String>>>()?;
             Ok(v)
         })
         .await

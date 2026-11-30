@@ -79,9 +79,9 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use wemailit_sql::Conn as Connection;
 
 use super::admin::{audit_admin, same_issuer, sign_in_view, SaveContext};
 use super::auth::CurrentSession;
@@ -446,9 +446,11 @@ pub async fn get_single_sign_on(
         state
             .db()
             .call(move |c| {
-                store::delete_expired_relink_allowances(c, now)?;
-                store::delete_orphan_provisional_people(c, now)?;
-                store::delete_expired_sso_invitations(c, now)?;
+                let tx = store::write_tx(c)?;
+                store::delete_expired_relink_allowances(&tx, now)?;
+                store::delete_orphan_provisional_people(&tx, now)?;
+                store::delete_expired_sso_invitations(&tx, now)?;
+                tx.commit()?;
                 page(c, &st, now, &current.session.method)
             })
             .await?,

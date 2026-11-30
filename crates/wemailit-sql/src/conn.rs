@@ -47,7 +47,21 @@ pub struct Conn {
     watch: Arc<WatchState>,
     /// SQLite: the progress handler that enforces `watch` is installed.
     watch_installed: bool,
+    /// PostgreSQL: a `ROLLBACK` failed, so the session may still be inside a
+    /// transaction this adapter believes ended (see [`Conn::is_broken`]).
+    broken: Cell<bool>,
+    /// Tests: how many of the next `ROLLBACK`s are replaced by a statement
+    /// that is cancelled before it can end the transaction.
+    #[cfg(feature = "test-support")]
+    rollback_faults: Cell<u32>,
 }
+
+/// Test builds: what an injected rollback fault runs instead of `ROLLBACK`.
+/// The backend cancels itself, so the statement fails with 57014 as a
+/// `ROLLBACK` does that a late cancel request (or a statement timeout) stops
+/// before it runs; the transaction stays open (and aborted).
+#[cfg(feature = "test-support")]
+const ROLLBACK_FAULT_SQL: &str = "SELECT pg_cancel_backend(pg_backend_pid()), pg_sleep(5)";
 
 enum Inner {
     Sqlite(rusqlite::Connection),
@@ -165,7 +179,56 @@ impl Conn {
             restore_writes: Cell::new(false),
             watch: Arc::default(),
             watch_installed: false,
+            broken: Cell::new(false),
+            #[cfg(feature = "test-support")]
+            rollback_faults: Cell::new(0),
         }
+    }
+
+    /// Tests only: the next `n` attempts to end a transaction with
+    /// `ROLLBACK` on PostgreSQL run a statement instead that cancels itself
+    /// (57014) and leaves the transaction open, as a late cancel request
+    /// does. One fault is recovered by the retry; two leave the connection
+    /// [broken](Conn::is_broken).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn inject_rollback_faults(&self, n: u32) {
+        self.rollback_faults.set(n);
+    }
+
+    /// One attempt at `ROLLBACK` (or, in tests, an injected fault).
+    fn rollback_once(&self) -> Result<()> {
+        #[cfg(feature = "test-support")]
+        if self.dialect() == Dialect::Postgres && self.rollback_faults.get() > 0 {
+            self.rollback_faults.set(self.rollback_faults.get() - 1);
+            return self.control(ROLLBACK_FAULT_SQL);
+        }
+        self.control("ROLLBACK")
+    }
+
+    /// Ends the open transaction with `ROLLBACK`, and makes sure it ended.
+    ///
+    /// PostgreSQL can refuse a `ROLLBACK`: a cancel request that arrives as
+    /// it is read (or a statement timeout) stops it before it runs (57014),
+    /// and the session is then still inside the transaction, aborted. That
+    /// cancel is consumed, so one retry ends it. If the retry fails too (or
+    /// the first failure was anything else), the session's state is unknown:
+    /// the connection is marked broken ([`Conn::is_broken`]), so its owner
+    /// drops it rather than run every later statement into 25P02. A
+    /// `ROLLBACK` outside a transaction only warns on PostgreSQL, so this is
+    /// safe after a `COMMIT` that already ended it.
+    fn end_with_rollback(&self) -> Result<()> {
+        let mut result = self.rollback_once();
+        if result
+            .as_ref()
+            .is_err_and(|e| e.sqlstate() == Some("57014"))
+        {
+            result = self.rollback_once();
+        }
+        if result.is_err() && self.dialect() == Dialect::Postgres {
+            self.broken.set(true);
+        }
+        result
     }
 
     pub(crate) fn watch_state(&self) -> &Arc<WatchState> {
@@ -212,9 +275,13 @@ impl Conn {
     /// `query_only` off again when a read transaction turned it on, and
     /// forgets the open savepoints, a failed statement and an open
     /// [`Conn::watch`]. For code that takes a connection back after a panic.
+    /// When the rollback cannot be confirmed the connection is
+    /// [broken](Conn::is_broken) afterwards. On PostgreSQL a fresh connection
+    /// is the more robust choice after a panic (a new session cannot carry a
+    /// transaction, a cursor, a session lock or a changed setting).
     pub fn reset_after_panic(&self) {
         if self.in_transaction() {
-            let _ = self.control("ROLLBACK");
+            let _ = self.end_with_rollback();
         }
         if self.restore_writes.replace(false) {
             let _ = self.control("PRAGMA query_only = OFF");
@@ -618,13 +685,15 @@ impl Conn {
         }
     }
 
-    /// True when the connection is unusable (the PostgreSQL client is
-    /// closed); drop it and connect again.
+    /// True when the connection is unusable: the PostgreSQL client is
+    /// closed, or a `ROLLBACK` failed so the session may still be inside a
+    /// transaction (every later statement would fail). Drop it and connect
+    /// again. Never true on SQLite.
     pub fn is_broken(&self) -> bool {
         match &self.inner {
             Inner::Sqlite(_) => false,
             #[cfg(feature = "postgres")]
-            Inner::Pg(p) => p.is_closed(),
+            Inner::Pg(p) => self.broken.get() || p.is_closed(),
         }
     }
 
@@ -742,7 +811,7 @@ impl Conn {
                 {
                     // The transaction is open (and aborted) when the lock
                     // failed, for example on lock_timeout.
-                    let _ = self.control("ROLLBACK");
+                    let _ = self.end_with_rollback();
                     return Err(e);
                 }
             }
@@ -823,7 +892,7 @@ impl Tx<'_> {
         // A cancel request still on its way must not stop the COMMIT.
         self.conn.settle_cancels();
         if self.conn.failed.get() {
-            let _ = self.conn.control("ROLLBACK");
+            let _ = self.conn.end_with_rollback();
             self.end();
             return Err(Error::TransactionAborted);
         }
@@ -837,7 +906,7 @@ impl Tx<'_> {
             // SQLite keeps the transaction open after a failed COMMIT (busy);
             // PostgreSQL has already ended it (this is then a no-op notice),
             // or is still in it after the `SELECT 1` failed.
-            let _ = self.conn.control("ROLLBACK");
+            let _ = self.conn.end_with_rollback();
         }
         self.end();
         result.map_err(|e| {
@@ -856,7 +925,7 @@ impl Tx<'_> {
     /// Database errors.
     pub fn rollback(mut self) -> Result<()> {
         self.open = false;
-        let result = self.conn.control("ROLLBACK");
+        let result = self.conn.end_with_rollback();
         self.end();
         result
     }
@@ -869,8 +938,11 @@ impl Tx<'_> {
         self.conn.in_tx.set(false);
         self.conn.failed.set(false);
         self.conn.savepoints.set(0);
-        // One left pending inside a failed transaction is taken now.
-        self.conn.settle_cancels();
+        // One left pending inside a failed transaction is taken now (not on
+        // a broken connection, which may still be inside it).
+        if !self.conn.broken.get() {
+            self.conn.settle_cancels();
+        }
     }
 
     /// Runs `f` inside a savepoint (`SAVEPOINT`, then `RELEASE`, the same
@@ -952,7 +1024,7 @@ impl Drop for Tx<'_> {
     fn drop(&mut self) {
         if self.open {
             self.open = false;
-            let _ = self.conn.control("ROLLBACK");
+            let _ = self.conn.end_with_rollback();
             self.end();
         }
     }

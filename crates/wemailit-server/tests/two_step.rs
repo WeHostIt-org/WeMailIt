@@ -129,13 +129,7 @@ async fn audit_actions(a: &mut Client<'_>) -> Vec<Value> {
 }
 
 fn db_bytes(s: &TestServer) -> Vec<u8> {
-    let mut all = Vec::new();
-    for name in ["server.db", "server.db-wal"] {
-        if let Ok(b) = std::fs::read(s.dir.path().join(name)) {
-            all.extend(b);
-        }
-    }
-    all
+    s.dir.db_bytes()
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -1440,9 +1434,7 @@ async fn mailbox_login_stores_nothing_before_the_second_step() {
         let db = s.state.db().clone();
         async move {
             db.call(|c| {
-                Ok(c.query_row("SELECT COUNT(*) FROM mail_secrets", [], |r| {
-                    r.get::<_, i64>(0)
-                })?)
+                Ok(c.query_row("SELECT COUNT(*) FROM mail_secrets", [], |r| r.get::<i64>(0))?)
             })
             .await
             .unwrap()
@@ -1573,7 +1565,7 @@ async fn the_reset_command_turns_it_off_while_the_server_runs() {
     keep_csrf(&mut a, &r);
 
     let err = wemailit_server::two_step::reset_from_command(
-        s.dir.path(),
+        &s.dir.database(),
         "nobody@example.com",
         None,
         s.clock.now(),
@@ -1581,7 +1573,7 @@ async fn the_reset_command_turns_it_off_while_the_server_runs() {
     .unwrap_err();
     assert!(err.to_string().contains("no person"), "{err}");
     let report = wemailit_server::two_step::reset_from_command(
-        s.dir.path(),
+        &s.dir.database(),
         ADMIN_EMAIL,
         Some("lost phone and codes"),
         s.clock.now(),
@@ -1605,11 +1597,21 @@ async fn the_reset_command_turns_it_off_while_the_server_runs() {
     assert_eq!(e["actor"], "server command");
     assert_eq!(e["details"]["reason"], "lost phone and codes");
 
-    // An empty data directory is refused without creating anything.
+    // An empty database schema is refused without creating anything.
     let empty = common::TempDir::new();
     assert!(
-        wemailit_server::two_step::reset_from_command(empty.path(), ADMIN_EMAIL, None, 1).is_err()
+        wemailit_server::two_step::reset_from_command(&empty.database(), ADMIN_EMAIL, None, 1)
+            .is_err()
     );
+    let tables: i64 = empty.sql(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(tables, 0);
     assert!(std::fs::read_dir(empty.path()).unwrap().next().is_none());
 }
 

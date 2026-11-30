@@ -749,3 +749,86 @@ fn schema_creation_cost_in_parallel() {
         }
     }
 }
+
+/// Security review M1: a `ROLLBACK` that a late cancel stops (57014) leaves
+/// the session inside an aborted transaction. The adapter retries once (the
+/// cancel is consumed by then), and when it still cannot end the transaction
+/// it marks the connection broken, so its owner replaces it instead of
+/// running every later statement into 25P02. The faults are real: the
+/// backend cancels its own statement.
+#[test]
+fn a_rollback_that_cannot_end_the_transaction_breaks_the_connection() {
+    let Some(db) = db("rollback_fault") else {
+        return;
+    };
+    let conn = db.connect().unwrap();
+    conn.batch("CREATE TABLE f (x BIGINT)").unwrap();
+    let count = |c: &Conn| c.query_row("SELECT count(*) FROM f", (), |r| r.get::<i64>(0));
+
+    // One stopped ROLLBACK (a drop): the retry ends the transaction.
+    conn.inject_rollback_faults(1);
+    let tx = conn.write().unwrap();
+    tx.execute("INSERT INTO f VALUES (1)", ()).unwrap();
+    drop(tx);
+    assert!(!conn.is_broken());
+    assert!(!conn.in_transaction());
+    assert_eq!(
+        count(&conn).unwrap(),
+        0,
+        "rolled back, and the session is usable"
+    );
+
+    // One stopped ROLLBACK (an explicit rollback): the same.
+    conn.inject_rollback_faults(1);
+    let tx = conn.write().unwrap();
+    tx.execute("INSERT INTO f VALUES (2)", ()).unwrap();
+    tx.rollback().unwrap();
+    assert!(!conn.is_broken());
+    assert_eq!(count(&conn).unwrap(), 0);
+
+    // Twice stopped: the transaction is still open on the server.
+    conn.inject_rollback_faults(2);
+    let tx = conn.write().unwrap();
+    tx.execute("INSERT INTO f VALUES (3)", ()).unwrap();
+    assert!(tx.rollback().is_err());
+    assert!(conn.is_broken());
+    assert!(!conn.in_transaction(), "the adapter's own state is reset");
+    let err = count(&conn).unwrap_err();
+    assert_eq!(err.sqlstate(), Some("25P02"), "{err}");
+    drop(conn);
+
+    // A commit after a failed statement rolls back; a stopped ROLLBACK there
+    // (inside the already aborted transaction it cannot be retried) breaks
+    // the connection too.
+    let conn = db.connect().unwrap();
+    conn.inject_rollback_faults(1);
+    let tx = conn.write().unwrap();
+    assert!(tx.execute("INSERT INTO nope VALUES (1)", ()).is_err());
+    assert!(matches!(
+        tx.commit(),
+        Err(wemailit_sql::Error::TransactionAborted)
+    ));
+    assert!(conn.is_broken());
+    drop(conn);
+
+    // A write lock that cannot be taken, then a stopped ROLLBACK: broken.
+    let conn = db.connect().unwrap();
+    let holder = db.connect().unwrap();
+    let key = wemailit_sql::lock_key("rollback-fault-test");
+    let held = holder.write_immediate(key).unwrap();
+    conn.set_lock_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    conn.inject_rollback_faults(1);
+    let err = conn.write_immediate(key).unwrap_err();
+    assert!(err.class() == ErrorClass::Busy, "{err}");
+    assert!(conn.is_broken());
+    held.commit().unwrap();
+
+    // reset_after_panic on a lost transaction: one fault is recovered.
+    let conn = db.connect().unwrap();
+    conn.inject_rollback_faults(1);
+    std::mem::forget(conn.write().unwrap());
+    conn.reset_after_panic();
+    assert!(!conn.is_broken());
+    assert_eq!(count(&conn).unwrap(), 0);
+}

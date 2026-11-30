@@ -279,19 +279,10 @@ async fn secrets_never_appear_in_responses_or_the_database() {
         }
     }
 
-    // Database file(s): secrets are encrypted, passwords hashed, tokens hashed.
-    let mut dump = Vec::new();
-    for entry in std::fs::read_dir(s.dir.path()).unwrap() {
-        let p = entry.unwrap().path();
-        if p.file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("server.db")
-        {
-            dump.extend(std::fs::read(&p).unwrap());
-        }
-    }
-    assert!(dump.len() > 4096);
+    // Every stored value of the server's database: secrets are encrypted,
+    // passwords hashed, tokens hashed.
+    let dump = s.dir.db_bytes();
+    assert!(dump.len() > 512);
     let contains = |needle: &str| dump.windows(needle.len()).any(|w| w == needle.as_bytes());
     for secret in secrets.iter().copied().chain([session_token.as_str()]) {
         assert!(
@@ -309,13 +300,15 @@ async fn secrets_never_appear_in_responses_or_the_database() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for f in ["secret.key", "server.db"] {
-            let mode = std::fs::metadata(s.dir.path().join(f))
-                .unwrap()
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o077, 0, "{f} is readable by others: {mode:o}");
-        }
+        let mode = std::fs::metadata(s.dir.path().join("secret.key"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "secret.key is readable by others: {mode:o}"
+        );
     }
 }
 
@@ -330,10 +323,15 @@ async fn first_start_creates_the_data_directory_and_key() {
         keys.origin(),
         wemailit_server::crypto::KeyOrigin::Generated(_)
     ));
-    let state =
-        wemailit_server::AppState::open(wemailit_server::ServerOptions::new(&dir), keys).unwrap();
+    let state = wemailit_server::AppState::open(
+        wemailit_server::ServerOptions::new(&dir, tmp.database()),
+        keys,
+    )
+    .unwrap();
     drop(state);
-    for f in ["secret.key", "server.db", ".gitignore"] {
+    // The server's own data lives in PostgreSQL, not in a file here.
+    assert!(!dir.join("server.db").exists());
+    for f in ["secret.key", ".gitignore"] {
         assert!(dir.join(f).is_file(), "{f} missing");
     }
     let ignore = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
@@ -381,7 +379,7 @@ async fn secrets_survive_restart_and_key_mismatch_refuses_to_start() {
     // A different key cannot decrypt the stored secrets: refuse to start.
     let other = wemailit_server::crypto::MasterKey::from_bytes(&[9; 32]).unwrap();
     let err = wemailit_server::AppState::open(
-        wemailit_server::ServerOptions::new(dir.path()),
+        wemailit_server::ServerOptions::new(dir.path(), dir.database()),
         wemailit_server::crypto::Keyring::new(other),
     )
     .unwrap_err()
@@ -399,9 +397,11 @@ async fn secrets_survive_restart_and_key_mismatch_refuses_to_start() {
         wemailit_server::crypto::MasterKey::from_base64(&text).unwrap()
     ]);
     let new_id = rotated.current_id().to_owned();
-    let state =
-        wemailit_server::AppState::open(wemailit_server::ServerOptions::new(dir.path()), rotated)
-            .unwrap();
+    let state = wemailit_server::AppState::open(
+        wemailit_server::ServerOptions::new(dir.path(), dir.database()),
+        rotated,
+    )
+    .unwrap();
     let ids = state
         .db()
         .call(|c| wemailit_server::store::secret_key_ids(c))
@@ -415,7 +415,7 @@ async fn secrets_survive_restart_and_key_mismatch_refuses_to_start() {
         wemailit_server::crypto::MasterKey::from_bytes(&[9; 32]).unwrap(),
     );
     assert!(wemailit_server::AppState::open(
-        wemailit_server::ServerOptions::new(dir.path()),
+        wemailit_server::ServerOptions::new(dir.path(), dir.database()),
         alone
     )
     .is_ok());

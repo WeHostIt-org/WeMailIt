@@ -135,7 +135,7 @@ async fn audit(s: &TestServer) -> Vec<(String, Value)> {
                  ORDER BY id",
             )?;
             let rows = stmt
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .query_map([], |r| Ok((r.get::<String>(0)?, r.get::<String>(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows
                 .into_iter()

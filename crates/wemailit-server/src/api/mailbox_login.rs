@@ -170,6 +170,23 @@ fn busy() -> AppError {
     }
 }
 
+/// [`store::find_or_create_mailbox_user`] (which takes the write lock itself).
+async fn find_or_create(
+    state: &AppState,
+    email: String,
+    public_id: String,
+    name: String,
+    max_people: u32,
+    now: i64,
+) -> anyhow::Result<Option<(store::User, bool)>> {
+    state
+        .db()
+        .call(move |c| {
+            store::find_or_create_mailbox_user(c, &email, &public_id, &name, max_people, now)
+        })
+        .await
+}
+
 /// Signs in with a mailbox password. See the module docs for the rules.
 pub(super) async fn sign_in(
     state: &AppState,
@@ -237,12 +254,7 @@ pub(super) async fn sign_in(
     let public_id = super::admin::new_public_id()?;
     let lookup = email.clone();
     let max_people = state.mail_options().max_mailbox_people;
-    let found = state
-        .db()
-        .call(move |c| {
-            store::find_or_create_mailbox_user(c, &lookup, &public_id, &name, max_people, now)
-        })
-        .await?;
+    let found = find_or_create(state, lookup, public_id, name, max_people, now).await?;
     let Some((user, created)) = found else {
         let why = Refusal::PeopleLimit;
         tracing::warn!(

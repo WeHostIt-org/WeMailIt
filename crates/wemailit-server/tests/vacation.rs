@@ -119,9 +119,9 @@ async fn entries(s: &TestServer) -> Vec<(String, String, Value)> {
             let rows = stmt
                 .query_map([], |r| {
                     Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
+                        r.get::<String>(0)?,
+                        r.get::<String>(1)?,
+                        r.get::<String>(2)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;

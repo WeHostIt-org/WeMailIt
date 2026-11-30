@@ -41,9 +41,9 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use wemailit_sql::Conn as Connection;
 
 use super::auth::{verify_own_password, CurrentSession, SessionMethod};
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
