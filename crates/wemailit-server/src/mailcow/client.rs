@@ -173,7 +173,10 @@ pub fn segment(value: &str) -> String {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'@') {
             out.push(char::from(b));
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push('%');
+            out.push(char::from(HEX[usize::from(b >> 4)]));
+            out.push(char::from(HEX[usize::from(b & 0x0F)]));
         }
     }
     out
@@ -393,15 +396,22 @@ impl KeyRefusal {
 // Read models
 // ---------------------------------------------------------------------------
 
+/// A whole number from a float Mailcow sent (a quota as `5368709120.0`): the
+/// fraction is dropped, out-of-range values saturate, NaN is 0.
+#[allow(clippy::cast_possible_truncation)] // on purpose, as documented
+fn whole(f: f64) -> i64 {
+    f as i64
+}
+
 /// A number Mailcow may send as a number or a numeric string.
 pub fn int(v: Option<&Value>) -> Option<i64> {
     match v? {
-        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
+        Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(whole)),
         Value::String(s) => s
             .trim()
             .parse::<i64>()
             .ok()
-            .or_else(|| s.trim().parse::<f64>().ok().map(|f| f as i64)),
+            .or_else(|| s.trim().parse::<f64>().ok().map(whole)),
         Value::Bool(b) => Some(i64::from(*b)),
         _ => None,
     }
@@ -476,7 +486,7 @@ impl MailboxState {
 }
 
 /// Per-protocol access of a mailbox. `None`: this Mailcow does not report it
-/// (ActiveSync and CalDAV/CardDAV before 2026-01).
+/// (`ActiveSync` and CalDAV/CardDAV before 2026-01).
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize, utoipa::ToSchema,
 )]
@@ -492,7 +502,7 @@ pub struct Protocols {
     pub sieve: Option<bool>,
     /// SOGo (webmail).
     pub sogo: Option<bool>,
-    /// ActiveSync.
+    /// Exchange `ActiveSync`.
     pub eas: Option<bool>,
     /// CalDAV and CardDAV.
     pub dav: Option<bool>,
@@ -541,8 +551,7 @@ impl Mailbox {
         Some(Self {
             domain: address
                 .rsplit_once('@')
-                .map(|(_, d)| d.to_owned())
-                .unwrap_or_default(),
+                .map_or_else(String::new, |(_, d)| d.to_owned()),
             address,
             name: text(v.get("name"), 200),
             state: MailboxState::of(active)?,
@@ -982,12 +991,12 @@ pub struct LogLine {
 pub fn log_lines(kind: LogKind, value: &Value) -> Vec<LogLine> {
     elements(value)
         .into_iter()
-        .filter_map(|v| match kind {
+        .map(|v| match kind {
             LogKind::Postfix | LogKind::Dovecot => {
                 let priority = text(v.get("priority"), 20).to_ascii_lowercase();
                 let program = text(v.get("program"), 60);
                 let message = text(v.get("message"), 1000);
-                Some(LogLine {
+                LogLine {
                     time: int(v.get("time")).unwrap_or(0),
                     level: match priority.as_str() {
                         "err" | "error" | "crit" | "alert" | "emerg" => LogLevel::Error,
@@ -999,7 +1008,7 @@ pub fn log_lines(kind: LogKind, value: &Value) -> Vec<LogLine> {
                     } else {
                         format!("{program}: {message}")
                     },
-                })
+                }
             }
             LogKind::SpamFilter => {
                 let action = text(v.get("action"), 40);
@@ -1015,7 +1024,7 @@ pub fn log_lines(kind: LogKind, value: &Value) -> Vec<LogLine> {
                 };
                 let score =
                     float(v.get("score")).map_or(String::new(), |s| format!(", score {s:.1}"));
-                Some(LogLine {
+                LogLine {
                     time: int(v.get("unix_time")).unwrap_or(0),
                     level: match action.as_str() {
                         "reject" => LogLevel::Error,
@@ -1027,7 +1036,7 @@ pub fn log_lines(kind: LogKind, value: &Value) -> Vec<LogLine> {
                         .map(|c| if c.is_control() { ' ' } else { c })
                         .take(1000)
                         .collect(),
-                })
+                }
             }
             LogKind::Api => {
                 // `data` (the request's fields, passwords masked by Mailcow) is
@@ -1035,11 +1044,11 @@ pub fn log_lines(kind: LogKind, value: &Value) -> Vec<LogLine> {
                 let method = text(v.get("method"), 10);
                 let uri = text(v.get("uri"), 300);
                 let remote = text(v.get("remote"), 64);
-                Some(LogLine {
+                LogLine {
                     time: int(v.get("time")).unwrap_or(0),
                     level: LogLevel::Info,
                     text: format!("{method} {uri} from {remote}"),
-                })
+                }
             }
         })
         .collect()
@@ -1161,7 +1170,7 @@ mod tests {
 
     #[test]
     fn reads_tolerate_mailcow_shapes() {
-        assert!(elements(&json!({})).is_empty());
+        assert_eq!(elements(&json!({})), Vec::<&Value>::new());
         let m = Mailbox::of(&json!({
             "username": "dana@example.com", "name": "Dana", "active": "2", "active_int": 2,
             "quota": 5_368_709_120_i64, "quota_used": "1024", "messages": 3,
@@ -1178,7 +1187,7 @@ mod tests {
                                    "goto": "spam@localhost", "active": 1 }))
         .unwrap();
         assert_eq!(a.special, Some(SpecialTarget::LearnSpam));
-        assert!(a.goto.is_empty());
+        assert_eq!(a.goto, Vec::<String>::new());
         let q = QueueItem::of(&json!({ "queue_id": "4ZK8Q1", "queue_name": "deferred",
             "arrival_time": 1_800_000_000, "message_size": 100, "sender": "a@b.c",
             "recipients": ["x@y.z (connection timed out)"] }))

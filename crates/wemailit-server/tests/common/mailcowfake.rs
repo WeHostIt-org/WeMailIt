@@ -219,10 +219,11 @@ fn reply(status: u16, body: &Value) -> hyper::Response<Full<Bytes>> {
         .unwrap()
 }
 
-fn success(msg: Value) -> Value {
+fn success(msg: &Value) -> Value {
     json!([{ "type": "success", "log": ["mailbox", "edit"], "msg": msg }])
 }
 
+#[allow(clippy::too_many_lines)] // one branch per pretend Mailcow route and trouble
 async fn handle(
     req: hyper::Request<hyper::body::Incoming>,
     st: &Arc<Mutex<McState>>,
@@ -239,8 +240,7 @@ async fn handle(
         .into_body()
         .collect()
         .await
-        .map(|b| b.to_bytes())
-        .unwrap_or_default();
+        .map_or_else(|_| Bytes::new(), http_body_util::Collected::to_bytes);
     let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let trouble = {
         let mut s = st.lock().unwrap();
@@ -357,14 +357,11 @@ async fn handle(
 fn write(s: &mut McState, path: &str, body: &Value) -> Value {
     match path {
         "/api/v1/edit/mailbox" => {
-            let items: Vec<String> = body["items"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let items: Vec<String> = body["items"].as_array().map_or_else(Vec::new, |a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            });
             for item in &items {
                 let Some(m) = s.mailboxes.get_mut(item) else {
                     return json!([{ "type": "danger", "msg": ["access_denied"] }]);
@@ -381,7 +378,7 @@ fn write(s: &mut McState, path: &str, body: &Value) -> Value {
                     m["name"] = n.clone();
                 }
             }
-            success(json!(["mailbox_modified", items.join(", ")]))
+            success(&json!(["mailbox_modified", items.join(", ")]))
         }
         "/api/v1/add/mailbox" => {
             let local = body["local_part"].as_str().unwrap_or_default();
@@ -394,15 +391,15 @@ fn write(s: &mut McState, path: &str, body: &Value) -> Value {
             let name = body["name"].as_str().unwrap_or_default().to_owned();
             s.mailboxes
                 .insert(address.clone(), mailbox(&address, &name, active));
-            success(json!(["mailbox_added", address]))
+            success(&json!(["mailbox_added", address]))
         }
         "/api/v1/add/app-passwd" => {
             s.app_passwords.push(json!({
                 "id": 8, "name": body["app_name"], "imap_access": 1, "smtp_access": 1,
                 "created": "2026-11-30 12:00:00", "active": 1
             }));
-            success(json!(["app_passwd_added", 8]))
+            success(&json!(["app_passwd_added", 8]))
         }
-        _ => success(json!(["ok"])),
+        _ => success(&json!(["ok"])),
     }
 }

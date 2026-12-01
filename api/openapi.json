@@ -2605,7 +2605,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Sets access by protocol. Only the fields sent are changed; ActiveSync and\nCalDAV/CardDAV only on a Mailcow that reports them.",
+        "summary": "Sets access by protocol. Only the fields sent are changed; `ActiveSync` and\nCalDAV/CardDAV only on a Mailcow that reports them.",
         "operationId": "set_protocols",
         "parameters": [
           {
@@ -22171,7 +22171,7 @@
       },
       "Protocols": {
         "type": "object",
-        "description": "Per-protocol access of a mailbox. `None`: this Mailcow does not report it\n(ActiveSync and CalDAV/CardDAV before 2026-01).",
+        "description": "Per-protocol access of a mailbox. `None`: this Mailcow does not report it\n(`ActiveSync` and CalDAV/CardDAV before 2026-01).",
         "properties": {
           "dav": {
             "type": [
@@ -22185,7 +22185,7 @@
               "boolean",
               "null"
             ],
-            "description": "ActiveSync."
+            "description": "Exchange `ActiveSync`."
           },
           "imap": {
             "type": [

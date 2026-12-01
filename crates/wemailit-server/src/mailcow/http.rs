@@ -86,11 +86,10 @@ impl AddressProblem {
     pub fn code(self) -> &'static str {
         match self {
             Self::Missing => "required",
-            Self::Invalid => "invalid",
+            Self::Invalid | Self::Numeric => "invalid",
             Self::NotHttps => "https_required",
             Self::Credentials => "credentials_not_allowed",
             Self::Extra => "origin_only",
-            Self::Numeric => "invalid",
         }
     }
 
@@ -320,6 +319,7 @@ impl Transport {
     /// # Errors
     ///
     /// See [`TransportError`]. Every status other than `3xx` is an [`Answer`].
+    #[allow(clippy::too_many_arguments)] // one request's parts, all needed, none optional
     pub async fn send(
         &self,
         address: &Address,

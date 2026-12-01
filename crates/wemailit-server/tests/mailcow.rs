@@ -4,7 +4,7 @@
 //! kept, the one-time app password, the Reset Password link, address checks,
 //! and that nothing is ever deleted in Mailcow.
 
-#![allow(clippy::too_many_lines)]
+#![allow(clippy::many_single_char_names, clippy::too_many_lines)]
 
 mod common;
 
@@ -435,7 +435,7 @@ async fn every_change_route_works_and_none_deletes() {
         .filter(|s| s.method == "POST")
         .map(|s| s.path)
         .collect();
-    assert!(!writes.is_empty());
+    assert_ne!(writes, Vec::<String>::new());
     for w in &writes {
         assert!(
             w.starts_with("/api/v1/add/") || w.starts_with("/api/v1/edit/"),
@@ -567,12 +567,9 @@ async fn a_refused_key_is_never_retried_and_the_guard_pauses_first() {
     );
     assert!(r.json()["retryAfterSeconds"].as_i64().unwrap() > 0);
     assert_eq!(fake.seen().len(), 3);
-    assert_eq!(
-        c.get(BASE).await.json()["pausedForSeconds"]
-            .as_i64()
-            .is_some(),
-        true
-    );
+    assert!(c.get(BASE).await.json()["pausedForSeconds"]
+        .as_i64()
+        .is_some_and(|s| s > 0));
     // After the window it asks again.
     s.clock.advance(601);
     let r = c

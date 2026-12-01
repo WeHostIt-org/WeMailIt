@@ -43,6 +43,9 @@
 //! client address). Setting it sends the password to Mailcow and allows sign-in
 //! again if the link blocked it. WeMailIt never keeps the password.
 
+// Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
+#![allow(clippy::missing_errors_doc)]
+
 use axum::{
     extract::{Path, State},
     http::StatusCode,
@@ -480,7 +483,7 @@ pub async fn test_connection(
     let now = state.clock().now();
     let who = actor(&current, ip);
     let address = target.address().origin();
-    let audit_outcome = result.as_ref().map(|_| ()).map_err(|e| e.audit());
+    let audit_outcome = result.as_ref().map(|_| ()).map_err(MailcowError::audit);
     let saved_ok = match &result {
         Ok(t) if saved => Some((t.access, t.version.clone())),
         _ => None,
@@ -1029,6 +1032,7 @@ pub struct Overview {
         (status = 504, description = "`mailcow_unreachable`", body = ApiError),
     )
 )]
+#[allow(clippy::too_many_lines)] // one read per tile, then the Needs Attention list
 pub async fn get_overview(State(state): State<AppState>) -> ApiResult<Json<Overview>> {
     let loaded = loaded_for_read(&state).await?;
     let version = read(&state, &loaded, Read::Version).await?;
@@ -1277,7 +1281,7 @@ pub async fn get_mailboxes(State(state): State<AppState>) -> ApiResult<Json<Mail
             }
         })
         .collect();
-    mailboxes.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    mailboxes.sort_by_key(|m| m.name.to_lowercase());
     Ok(Json(MailboxList {
         mailboxes,
         domain_count: domains.len(),
@@ -1496,7 +1500,7 @@ pub enum AppProtocol {
     Smtp,
     /// CalDAV and CardDAV.
     Dav,
-    /// ActiveSync.
+    /// Exchange `ActiveSync`.
     Eas,
     /// POP3.
     Pop3,
@@ -1959,6 +1963,7 @@ pub struct MailboxAdded {
         (status = 504, description = "`mailcow_unreachable`", body = ApiError),
     )
 )]
+#[allow(clippy::too_many_lines)] // checks, the mailbox, the link and the person, in order
 pub async fn add_mailbox(
     State(state): State<AppState>,
     current: CurrentSession,
@@ -2232,7 +2237,7 @@ pub async fn edit_mailbox(
     Ok(done())
 }
 
-/// Sets access by protocol. Only the fields sent are changed; ActiveSync and
+/// Sets access by protocol. Only the fields sent are changed; `ActiveSync` and
 /// CalDAV/CardDAV only on a Mailcow that reports them.
 #[utoipa::path(
     put,
@@ -3126,7 +3131,7 @@ pub async fn set_password(
     drop(attr);
     let result = mailcow::write(&state, &loaded, Write::EditMailbox, &body).await;
     drop(body);
-    let outcome = result.as_ref().map(|_| ()).map_err(|e| e.audit());
+    let outcome = result.as_ref().copied().map_err(MailcowError::audit);
     let mailbox = link.mailbox.clone();
     let ip_s = ip.to_string();
     let used = state

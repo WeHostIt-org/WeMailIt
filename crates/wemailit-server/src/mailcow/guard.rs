@@ -91,6 +91,8 @@ mod tests {
         // The first refusal leaves the window.
         assert!(g.check(1600).is_ok());
         assert_eq!(g.recent(1600), 2);
-        assert!(MAX_REFUSALS < 10);
     }
+
+    // Mailcow bans at 10 refusals in its window: stay well below, in the same window.
+    const _: () = assert!(MAX_REFUSALS < 10 && WINDOW_SECONDS == 600);
 }
