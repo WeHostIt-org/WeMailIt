@@ -1566,6 +1566,119 @@ describe("contract with api/openapi.json", () => {
     expectContract(fake);
   });
 
+  it("administration: mailcow control, every route, request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const { mailcow, account } = fake;
+    await fake.auth.getSession();
+    // Before setup: reads are refused, Test and Save work with the setup key.
+    expect(await mailcow.status()).toMatchObject({ kind: "ok", value: { connection: null } });
+    expect(await mailcow.overview()).toMatchObject({ kind: "failed" });
+    const input = {
+      address: "https://mail.example.test",
+      keySource: "setup" as const,
+      changesAllowed: true,
+    };
+    expect(await mailcow.test(input)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.test({ ...input, keySource: "new", apiKey: "bad-key" })).toMatchObject({
+      kind: "failed",
+      failure: { code: "mailcow_key_refused" },
+    });
+    expect(await mailcow.saveConnection(input)).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({ kind: "ok" });
+    expect(await mailcow.saveConnection(input)).toMatchObject({ kind: "ok" });
+    // Reads.
+    for (const read of [
+      mailcow.overview(),
+      mailcow.mailboxes(),
+      mailcow.aliases(),
+      mailcow.domains(),
+      mailcow.appPasswords("admin@example.test"),
+      mailcow.quarantine(),
+      mailcow.queue(),
+      mailcow.log("postfix"),
+      mailcow.log("spam_filter"),
+    ])
+      expect(await read).toMatchObject({ kind: "ok" });
+    // Changes.
+    const added = await mailcow.addMailbox({
+      localPart: "sam",
+      domain: "example.test",
+      name: "Sam",
+      quotaMib: 1024,
+      addPerson: true,
+    });
+    expect(added).toMatchObject({ kind: "ok" });
+    expect(
+      await mailcow.addMailbox({
+        localPart: "",
+        domain: "example.test",
+        name: "",
+        quotaMib: 1024,
+        addPerson: false,
+      }),
+    ).toMatchObject({ kind: "failed", failure: { code: "validation_failed" } });
+    const lee = "lee.chen@example.test";
+    expect(await mailcow.setMailboxState(lee, "sign_in_blocked")).toMatchObject({ kind: "ok" });
+    expect(await mailcow.setMailboxState(lee, "allowed")).toMatchObject({ kind: "ok" });
+    expect(await mailcow.editMailbox(lee, { name: "Lee C" })).toMatchObject({ kind: "ok" });
+    expect(await mailcow.editMailbox(lee, { quotaMib: 2048 })).toMatchObject({ kind: "ok" });
+    expect(
+      await mailcow.setProtocols(lee, {
+        imap: true,
+        pop3: false,
+        smtp: true,
+        sieve: true,
+        sogo: true,
+        eas: false,
+        dav: true,
+      }),
+    ).toMatchObject({ kind: "ok" });
+    const link = await mailcow.passwordLink(lee, true);
+    expect(link).toMatchObject({ kind: "ok" });
+    const token = link.kind === "ok" ? link.value.linkToken : "";
+    expect(await mailcow.addAlias("new@example.test", [lee], null)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.editAlias(1, [lee], null)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.setAliasState(1, false)).toMatchObject({ kind: "ok" });
+    expect(
+      await mailcow.createAppPassword("admin@example.test", "Laptop", ["imap", "smtp"]),
+    ).toMatchObject({ kind: "ok" });
+    expect(await mailcow.setAppPasswordState("admin@example.test", 2, true)).toMatchObject({
+      kind: "ok",
+    });
+    expect(await mailcow.releaseQuarantine(1)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.retryQueue("4A7F21C9E3")).toMatchObject({ kind: "ok" });
+    expect(await mailcow.retryQueue(null)).toMatchObject({ kind: "ok" });
+    // A refused change and a lost answer.
+    // The link blocked Lee's sign-in; Info's is allowed, so these send a change.
+    const info = "info@example.test";
+    fake.mailcowServer.nextTroubles.push("refused");
+    expect(await mailcow.setMailboxState(info, "sign_in_blocked")).toMatchObject({
+      kind: "failed",
+      failure: { code: "mailcow_refused" },
+    });
+    fake.mailcowServer.nextTroubles.push("lost");
+    expect(await mailcow.setMailboxState(info, "sign_in_blocked")).toMatchObject({
+      kind: "failed",
+      failure: { code: "mailcow_outcome_unknown" },
+    });
+    expect(await mailcow.changes()).toMatchObject({ kind: "ok" });
+    // The public password page.
+    expect(await mailcow.checkLink(token)).toMatchObject({ kind: "ok", value: { mailbox: lee } });
+    expect(await mailcow.setPassword(token, "short")).toMatchObject({ kind: "failed" });
+    expect(await mailcow.setPassword(token, "correct horse battery")).toMatchObject({ kind: "ok" });
+    expect(await mailcow.checkLink(token)).toMatchObject({ kind: "failed" });
+    // Turning changes off and removing the connection need no proof.
+    expect(await mailcow.setChangesAllowed(false)).toMatchObject({ kind: "ok" });
+    expect(await mailcow.removeConnection()).toMatchObject({ kind: "ok" });
+    expectContract(fake);
+    // No answer carries the key, and nothing went to a delete route.
+    const answers = JSON.stringify(fake.exchanges.map((e) => e.response));
+    expect(answers).not.toContain("rw-setup-key");
+    expect(fake.exchanges.some((e) => e.method === "DELETE" && e.path.includes("mailcow"))).toBe(
+      false,
+    );
+  });
+
   it("administration: change provider, remove link, add person and remove provider", async () => {
     const fake = new FakeServer({
       start: "signedIn",

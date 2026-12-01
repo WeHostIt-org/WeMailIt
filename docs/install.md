@@ -135,6 +135,63 @@ WeMailIt then does the per-person limiting itself: Mailbox Login has the same li
 a WeMailIt password sign-in, keyed on the person's client address and email address
 (see [Wrong Passwords and Lockouts](sign-in.md#wrong-passwords-and-lockouts)).
 
+### Mailcow Control
+
+Administrators can see and manage Mailcow from **Administration → Mail Server →
+Mailcow**, without opening Mailcow's own admin page. It is off until set up, and the
+rest of WeMailIt works without it.
+
+**Setting it up.**
+
+1. In Mailcow: **System → Configuration → Access → your administrator → API**. Make a
+   read-only key (WeMailIt can only view) or a read-write key (WeMailIt can make
+   changes while you allow it). Add the address WeMailIt connects from to the key's
+   allowed addresses ("Allow API access from these IP addresses").
+2. In WeMailIt: **Set Up Mailcow Control**, check the address (from the Mail Server set
+   in First Time Setup), paste the key and press **Test Connection**. The test reads
+   Mailcow's version and domains and finds out what the key may do; it changes nothing.
+3. With a read-write key you may turn on **Let WeMailIt Change Things In Mailcow**.
+   Saving a new key, and turning changes on, ask **Confirm It Is You** every time.
+
+WeMailIt keeps the key encrypted and never shows or sends it back. It talks to Mailcow
+only over HTTPS with a certificate that verifies, and never follows a redirect. If
+Mailcow is on a private network, mark the Mail Server with the same host as **Private
+Network**.
+
+**What it can do.** Overview, Mailboxes, Aliases, App Passwords and Quarantine can make
+changes: add mailboxes and aliases, change names and quotas, block or allow sign-in,
+turn a mailbox off or on, make password reset links, make app passwords and release
+quarantined mail. Domains, the Mail Queue (with Retry) and Logs are read-only.
+Everything else (DKIM, rate limits, sync jobs, transport maps, TLS policy, spam filter
+settings, administrators and API keys, updates and backups) stays in Mailcow's own admin
+page, linked under **More In Mailcow**.
+
+- **Nothing is ever deleted from WeMailIt.** Mailboxes, domains, aliases, app passwords
+  and mail are deleted only in Mailcow's own admin page. Use **Turn Off** instead: the
+  mail is kept.
+- The first change in a session asks **Confirm It Is You**. Every change and every
+  failed attempt is listed under **Changes** and in the audit log (`mailcow.*`), never
+  with a password or key. A recovery sign-in can look but not change anything.
+- **Block Sign-In** stops new sign-ins (mail keeps arriving). Mailcow applies it within
+  about 5 minutes; an app already signed in may keep working until then.
+- **Reset Password** makes a one-time link, valid for 24 hours, that you copy and pass on
+  yourself (WeMailIt cannot send mail itself). By default it blocks sign-in until the
+  new password is set. The person opens the link and chooses the password on a WeMailIt
+  page; WeMailIt never sees, shows or keeps it. **Add Mailbox** works the same way, and
+  by default also adds the person to WeMailIt (role User, no password).
+- A new **app password** is shown once, to copy and pass on; WeMailIt does not keep it.
+- **Quarantine** shows sender, recipient, subject, score and reasons, never the message.
+  **Release** delivers it, teaches Mailcow's spam filter that it is not spam, and
+  removes it from the quarantine.
+- Mailcow is read when a section opens and on **Refresh**, never in the background.
+
+**Refused keys.** Mailcow blocks an address after 10 refused API keys in 10 minutes,
+and that block also stops IMAP and SMTP from the address (so Mailbox Login and mail sync
+for everyone). WeMailIt never retries a refused key: after a refusal it waits for an
+administrator to test or replace the key, and after 3 refusals in 10 minutes it sends
+nothing to Mailcow until they are 10 minutes old. Adding the WeMailIt address to
+Mailcow's netfilter whitelist (above) also protects against this.
+
 ### First Start
 
 On first start the server prints a setup code to its log:

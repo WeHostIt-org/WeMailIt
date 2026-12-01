@@ -2986,7 +2986,7 @@ pub async fn retry_queue(
 /// A Reset Password link's token (from the page address after `#`).
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct LinkInput {
+pub struct LinkTokenInput {
     /// The token.
     #[schema(value_type = String, write_only)]
     pub token: SecretString,
@@ -3032,7 +3032,7 @@ fn link_throttle(state: &AppState, ip: std::net::IpAddr) -> ApiResult<()> {
     post,
     path = "/mailbox-password/check",
     tag = "admin",
-    request_body = LinkInput,
+    request_body = LinkTokenInput,
     responses(
         (status = 200, description = "The link works", body = LinkInfo),
         (status = 400, description = "`invalid_body`", body = ApiError),
@@ -3044,7 +3044,7 @@ fn link_throttle(state: &AppState, ip: std::net::IpAddr) -> ApiResult<()> {
 pub async fn check_link(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
-    ApiJson(input): ApiJson<LinkInput>,
+    ApiJson(input): ApiJson<LinkTokenInput>,
 ) -> ApiResult<Json<LinkInfo>> {
     link_throttle(&state, ip)?;
     let hash = link_hash(&input.token).ok_or_else(link_gone)?;
