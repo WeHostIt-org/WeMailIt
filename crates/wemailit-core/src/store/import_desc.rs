@@ -511,21 +511,49 @@ pub const TABLES: &[Table] = &[
         identity: &["id"],
         autoincrement: true,
     },
+    // Migration 25 (PostgreSQL 4): moves of an event to another calendar.
+    // Carried as they are: a move the old server left half done (or
+    // 'running' under its own `boot`, which never matches this program's)
+    // must still show as Half Done, with its choices, after the upgrade.
+    Table {
+        name: "calendar_transfers",
+        columns: &[
+            c("id", Int),
+            c("account_id", Int),
+            c("host", Text),
+            c("from_calendar", Int),
+            c("from_href", Text),
+            c("from_etag", Text),
+            c("event_key", Text),
+            c("summary", Text),
+            c("to_account_id", Int),
+            c("to_host", Text),
+            c("to_calendar", Int),
+            c("to_href", Text),
+            c("sent", Blob),
+            c("way", Text),
+            c("state", Text),
+            c("reason", Text),
+            c("deleted_copy", Int),
+            c("boot", Text),
+            c("started_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
 ];
 
 /// PostgreSQL's search table: not in [`TABLES`], its rows are written by
 /// [`rebuild_search`], one per message.
 pub const SEARCH_TABLE: &str = "message_search";
 
-/// The names of the SQLite search index's objects (migrations 4 and 5): the
-/// FTS5 table and its source view. An old file holds them exactly as the
-/// engine made them, plus the FTS5 table's own tables
-/// (`message_search_data`, `_idx`, `_config`, `_docsize`, `_content`) and the
-/// six `message_search_*` triggers. The import never reads any of them.
-pub const SQLITE_SEARCH_OBJECTS: &[&str] = &["message_search", "message_search_source"];
-
-/// Whether `name` belongs to SQLite's search index (the FTS5 table, its own
-/// tables, its view or its triggers).
+/// Whether `name` belongs to SQLite's search index (migrations 4 and 5): the
+/// FTS5 table `message_search`, its own tables (`message_search_data`,
+/// `_idx`, `_config`, `_docsize`, `_content`), its source view
+/// `message_search_source` or its six `message_search_*` triggers. An old
+/// file holds them exactly as the engine made them; the import never reads
+/// any of them.
 pub fn is_sqlite_search_object(name: &str) -> bool {
     name == "message_search" || name.starts_with("message_search_")
 }
@@ -533,6 +561,48 @@ pub fn is_sqlite_search_object(name: &str) -> bool {
 /// The most bytes PostgreSQL's store keeps of a text in a B-tree index
 /// ([`Kind::Key`]).
 pub const MAX_KEY_BYTES: usize = sql::PG_MAX_KEY_BYTES;
+
+/// The most bytes of a text that is a whole key of a PostgreSQL B-tree index
+/// and is not cut ([`INDEXED_TEXT_COLUMNS`]): what the engine keeps of such
+/// a value on both back ends now. A B-tree entry holds at most about 2,700
+/// bytes on 8 KiB pages (`index row size exceeds btree maximum`), less the
+/// key's other columns; a value that does not compress fails above it. An
+/// old SQLite store may hold longer ones (an engine before this limit kept
+/// DAV hrefs up to 4,096 bytes and folder paths of any length): the import
+/// refuses such a row by name.
+pub const MAX_INDEXED_TEXT_BYTES: usize = super::MAX_INDEXED_TEXT_BYTES;
+
+/// The text columns (`Text`, never cut) that are a whole key of a B-tree
+/// index in PostgreSQL, as (table, column): each value must be at most
+/// [`MAX_INDEXED_TEXT_BYTES`] (tested against the PostgreSQL schema:
+/// `the_indexed_text_columns_are_listed`). Most are short by the engine's
+/// own rules (owner ids, kinds, 32-character keys, uid and file keys of at
+/// most 255 characters, message ids); the long ones the engine now limits
+/// are folder paths, DAV hrefs, address keys and name keys.
+pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
+    ("accounts", "owner"),
+    ("calendar_events", "event_key"),
+    ("calendar_reminders", "owner"),
+    ("calendar_settings", "owner"),
+    ("contact_emails", "address_key"),
+    ("contact_index", "file_key"),
+    ("contact_index", "name_key"),
+    ("contact_index", "uid_key"),
+    ("dav_collections", "href_key"),
+    ("dav_collections", "kind"),
+    ("dav_consent", "kind"),
+    ("dav_consent", "owner"),
+    ("dav_items", "href_key"),
+    ("draft_copies", "draft_id"),
+    ("draft_copies", "message_id"),
+    ("draft_sent_copies", "draft_message_id"),
+    ("draft_sent_copies", "sent_message_id"),
+    ("folders", "path"),
+    ("image_senders", "address_key"),
+    ("meta", "key"),
+    ("recent_recipients", "address_key"),
+    ("send_keys", "key"),
+];
 
 /// The largest value the engine stores: a cached message body is at most
 /// `limits.max_body_size`, which may be set up to the IMAP client's
@@ -831,7 +901,7 @@ fn cut_key_list(json: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use wemailit_sql::rusqlite::Connection;
     use wemailit_sql::testing::TestDb;
@@ -938,27 +1008,299 @@ mod tests {
     fn the_later_migrations_only_make_things() {
         let later = &pg_schema::PG_MIGRATIONS[1..];
         assert_ne!(later.len(), 0);
+        let baseline_tables = normalized(pg_schema::BASELINE_TABLES);
+        let baseline_indexes = normalized(pg_schema::BASELINE_INDEXES);
         for (i, parts) in later.iter().enumerate() {
             let version = i + 2;
             for part in *parts {
-                // A foreign key's actions are not statements.
-                let upper = part
-                    .to_ascii_uppercase()
-                    .replace("ON DELETE", "")
-                    .replace("ON UPDATE", "");
-                for word in [
-                    "INSERT ", "UPDATE ", "DELETE ", "TRIGGER", "DROP ", "RENAME", "FUNCTION",
-                ] {
-                    assert!(
-                        !upper.contains(word),
-                        "PostgreSQL migration {version} holds {word:?}"
-                    );
+                // No function body, where any statement could hide.
+                assert!(
+                    !part.contains("$$"),
+                    "PostgreSQL migration {version} has a body"
+                );
+                for statement in statements(part) {
+                    let kind = statement_kind(&statement).unwrap_or_else(|| {
+                        panic!("PostgreSQL migration {version}: not allowed: {statement}")
+                    });
+                    // What it makes is new: not in the baseline, which runs
+                    // its indexes after these.
+                    let name = made_name(&statement, kind);
+                    if kind != Made::Column {
+                        for (what, text) in
+                            [("tables", &baseline_tables), ("indexes", &baseline_indexes)]
+                        {
+                            assert!(
+                                !text.contains(&format!(" {name} ")),
+                                "PostgreSQL migration {version} makes {name}, which the \
+                                 baseline's {what} name"
+                            );
+                        }
+                    }
                 }
             }
         }
         // SQLite 22 is the baseline (PostgreSQL 1); each later SQLite
         // migration has a PostgreSQL one.
         assert_eq!(sqlite_migrations().len() - 22, later.len());
+    }
+
+    /// What an allowed statement of a later migration makes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Made {
+        Table,
+        Index,
+        Column,
+    }
+
+    /// `sql` without `--` comments, every run of white space one space, in
+    /// upper case, with a space at both ends.
+    fn normalized(sql: &str) -> String {
+        let text: String = sql
+            .lines()
+            .map(|l| l.split("--").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(
+            " {} ",
+            text.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_uppercase()
+                .replace(" (", " ( ")
+        )
+    }
+
+    /// The statements of `sql`, [`normalized`] (none of the migrations has
+    /// a `;` inside a string).
+    fn statements(sql: &str) -> Vec<String> {
+        sql.split(';')
+            .map(normalized)
+            .filter(|s| !s.trim().is_empty())
+            .collect()
+    }
+
+    /// The allow-list: `CREATE TABLE name (…)` (not `AS SELECT`),
+    /// `CREATE [UNIQUE] INDEX name ON …`, and `ALTER TABLE name ADD COLUMN …`
+    /// with that one action (no comma outside parentheses). Anything else
+    /// (a row written, a trigger, a function, a drop, a rename) is `None`.
+    fn statement_kind(s: &str) -> Option<Made> {
+        let words: Vec<&str> = s.split_whitespace().collect();
+        match words.as_slice() {
+            ["CREATE", "TABLE", _, "(", ..] if !s.contains(" SELECT ") => Some(Made::Table),
+            ["CREATE", "INDEX", _, "ON", ..] | ["CREATE", "UNIQUE", "INDEX", _, "ON", ..] => {
+                Some(Made::Index)
+            }
+            ["ALTER", "TABLE", _, "ADD", "COLUMN", ..] => {
+                let mut depth = 0i32;
+                for c in s.chars() {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        ',' if depth == 0 => return None,
+                        _ => {}
+                    }
+                }
+                Some(Made::Column)
+            }
+            _ => None,
+        }
+    }
+
+    /// The name a [`statement_kind`] statement makes (the table, the index,
+    /// or the table a column is added to).
+    fn made_name(s: &str, kind: Made) -> String {
+        let words: Vec<&str> = s.split_whitespace().collect();
+        let at = match (kind, words.get(1)) {
+            (Made::Index, Some(&"UNIQUE")) => 3,
+            _ => 2,
+        };
+        words[at].to_owned()
+    }
+
+    #[test]
+    fn the_allow_list_refuses_what_changes_rows() {
+        for bad in [
+            "INSERT INTO meta VALUES ('a', 'b')",
+            "UPDATE messages SET seen = 1",
+            "DELETE FROM meta",
+            "CREATE TRIGGER t AFTER INSERT ON a FOR EACH ROW EXECUTE FUNCTION f()",
+            "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            "DROP TABLE meta",
+            "ALTER TABLE a RENAME TO b",
+            "ALTER TABLE a ADD COLUMN x INT, DROP COLUMN y",
+            "ALTER TABLE a DROP COLUMN y",
+            "CREATE TABLE a AS SELECT * FROM messages",
+            "TRUNCATE meta",
+        ] {
+            let s = &statements(bad)[0];
+            assert_eq!(statement_kind(s), None, "{bad}");
+        }
+        for good in [
+            "CREATE TABLE a (x BIGINT, y TEXT, UNIQUE (x, y))",
+            "CREATE UNIQUE INDEX a_x ON a (x)",
+            "ALTER TABLE a ADD COLUMN x SMALLINT NOT NULL DEFAULT 0 CHECK (x IN (0, 1))",
+        ] {
+            assert!(statement_kind(&statements(good)[0]).is_some(), "{good}");
+        }
+    }
+
+    /// The tables, their columns, and the named indexes of a SQLite store.
+    fn lite_shape(conn: &Connection) -> BTreeSet<(String, String)> {
+        let mut shape = BTreeSet::new();
+        let mut s = conn
+            .prepare(
+                "SELECT type, name, tbl_name FROM sqlite_master \
+                 WHERE type IN ('table', 'index') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+            )
+            .unwrap();
+        let entries: Vec<(String, String, String)> = s
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|(_, n, t): &(String, String, String)| {
+                !is_sqlite_search_object(n) && !is_sqlite_search_object(t)
+            })
+            .collect();
+        for (kind, name, _) in entries {
+            if kind == "index" {
+                shape.insert(("index".to_owned(), name));
+                continue;
+            }
+            let mut c = conn
+                .prepare("SELECT name FROM pragma_table_info(?1)")
+                .unwrap();
+            for col in c
+                .query_map([name.as_str()], |r| r.get::<_, String>(0))
+                .unwrap()
+            {
+                shape.insert((name.clone(), col.unwrap()));
+            }
+        }
+        shape
+    }
+
+    /// The same for the PostgreSQL schema `schema`: tables with their
+    /// columns, and the indexes that are not a key's or a constraint's.
+    fn pg_shape(conn: &wemailit_sql::Conn, schema: &str) -> BTreeSet<(String, String)> {
+        let mut shape: BTreeSet<(String, String)> = conn
+            .query_map(
+                "SELECT table_name::text, column_name::text FROM information_schema.columns \
+                  WHERE table_schema::text = ?1",
+                [schema],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+            .into_iter()
+            .collect();
+        let indexes: Vec<String> = conn
+            .query_map(
+                "SELECT i.relname::text FROM pg_index x
+                   JOIN pg_class i ON i.oid = x.indexrelid
+                   JOIN pg_namespace n ON n.oid = i.relnamespace
+                  WHERE n.nspname::text = ?1
+                    AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = x.indexrelid)",
+                [schema],
+                |r| r.get(0),
+            )
+            .unwrap();
+        for name in indexes {
+            shape.insert(("index".to_owned(), name));
+        }
+        shape
+    }
+
+    /// [`INDEXED_TEXT_COLUMNS`] is exactly the set of `Text` columns (not
+    /// cut) that sit in a B-tree index of the PostgreSQL schema.
+    #[test]
+    fn the_indexed_text_columns_are_listed() {
+        let Some(db) = TestDb::or_skip("importindexed") else {
+            return;
+        };
+        let schema = db.schema().to_owned();
+        let conn = db.connect().unwrap();
+        conn.batch(baseline_tables()).unwrap();
+        for part in pg_schema::PG_MIGRATIONS[1..].iter().flat_map(|m| m.iter()) {
+            conn.batch(part).unwrap();
+        }
+        conn.batch(baseline_indexes()).unwrap();
+        let indexed: BTreeSet<(String, String)> = conn
+            .query_map(
+                "SELECT DISTINCT t.relname::text, a.attname::text
+                   FROM pg_index x
+                   JOIN pg_class t ON t.oid = x.indrelid
+                   JOIN pg_class i ON i.oid = x.indexrelid
+                   JOIN pg_am m ON m.oid = i.relam AND m.amname = 'btree'
+                   JOIN pg_namespace n ON n.oid = t.relnamespace
+                   JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY (x.indkey)
+                  WHERE n.nspname::text = ?1 AND a.atttypid = 'text'::regtype",
+                [schema.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+            .into_iter()
+            .collect();
+        let uncut: BTreeSet<(String, String)> = indexed
+            .into_iter()
+            .filter(|(t, c)| {
+                TABLES
+                    .iter()
+                    .find(|d| d.name == t)
+                    .and_then(|d| d.columns.iter().find(|col| col.name == c))
+                    .is_some_and(|col| matches!(col.kind, Text | Json))
+            })
+            .collect();
+        let listed: BTreeSet<(String, String)> = INDEXED_TEXT_COLUMNS
+            .iter()
+            .map(|(t, c)| ((*t).to_owned(), (*c).to_owned()))
+            .collect();
+        assert_eq!(listed, uncut);
+    }
+
+    /// Each later step makes the same thing on both back ends: the tables,
+    /// columns and named indexes SQLite migration `22 + k` adds are exactly
+    /// what PostgreSQL migration `1 + k` adds (by content, not only by
+    /// count).
+    #[test]
+    fn the_later_steps_match_by_content() {
+        let Some(db) = TestDb::or_skip("importsteps") else {
+            return;
+        };
+        let schema = db.schema().to_owned();
+        let conn = db.connect().unwrap();
+        conn.batch(baseline_tables()).unwrap();
+        conn.batch(baseline_indexes()).unwrap();
+        let lite = Connection::open_in_memory().unwrap();
+        let import = import_sqlite_migrations();
+        run(&lite, &import, 0, 22);
+        for (k, parts) in pg_schema::PG_MIGRATIONS[1..].iter().enumerate() {
+            let lite_before = lite_shape(&lite);
+            run(&lite, &import, 22 + k, 23 + k);
+            let lite_added: BTreeSet<_> = lite_shape(&lite)
+                .difference(&lite_before)
+                .cloned()
+                .collect();
+            let pg_before = pg_shape(&conn, &schema);
+            for part in *parts {
+                conn.batch(part).unwrap();
+            }
+            let pg_added: BTreeSet<_> = pg_shape(&conn, &schema)
+                .difference(&pg_before)
+                .cloned()
+                .collect();
+            assert_ne!(
+                lite_added.len(),
+                0,
+                "SQLite migration {} adds nothing",
+                23 + k
+            );
+            assert_eq!(
+                lite_added,
+                pg_added,
+                "SQLite migration {} and PostgreSQL migration {}",
+                23 + k,
+                2 + k
+            );
+        }
     }
 
     /// The import's later-migration loop (the engine's own migration step,
