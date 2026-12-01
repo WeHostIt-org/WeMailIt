@@ -45,10 +45,28 @@ function base64(bytes: Uint8Array): string {
 }
 
 /**
+ * The page decodes a sender's picture only within these limits (a small file can still be a
+ * huge picture once decoded, which would make the tab slow or crash it). A tile's small
+ * picture is the whole picture, so its limits are lower; over them the tile keeps its icon.
+ * Over the viewer's, the viewer says so and offers Save Picture.
+ */
+export const TILE_MAX_PIXELS = 12_000_000;
+export const TILE_MAX_BYTES = 5 * 1024 * 1024;
+export const VIEW_MAX_PIXELS = 24_000_000;
+export const VIEW_MAX_BYTES = 15 * 1024 * 1024;
+
+/** Whether `p`'s dimensions are known and within `pixels`, and its size within `bytes`. */
+function fitsPage(p: Picture, pixels: number, bytes: number): boolean {
+  return p.width !== null && p.height !== null && p.width * p.height <= pixels && p.size <= bytes;
+}
+
+/**
  * A picture's bytes as a `data:` URL with the type its own bytes have. Throws when they are
- * not a picture the page shows.
+ * not a picture the page shows, or larger than the viewer shows.
  */
 export async function pictureDataUrl(file: Blob): Promise<string> {
+  if (file.size > VIEW_MAX_BYTES)
+    throw new Error("This picture is too large to show here. Save Picture saves it as it came.");
   const bytes = new Uint8Array(await file.arrayBuffer());
   const type = sniffPictureType(bytes);
   if (!type)
@@ -58,7 +76,14 @@ export async function pictureDataUrl(file: Blob): Promise<string> {
 
 /** Whether the viewer shows the picture itself (not a message about it). */
 export function isViewable(p: Picture): boolean {
-  return p.state === "shown" || p.state === "large";
+  return (
+    (p.state === "shown" || p.state === "large") && fitsPage(p, VIEW_MAX_PIXELS, VIEW_MAX_BYTES)
+  );
+}
+
+/** Whether a tile shows the picture itself as its small picture (else an icon). */
+export function hasThumbnail(p: Picture): boolean {
+  return isViewable(p) && fitsPage(p, TILE_MAX_PIXELS, TILE_MAX_BYTES);
 }
 
 /** Whether the picture is in the message as shown now. */
@@ -143,8 +168,18 @@ export function viewerMessage(p: Picture): { title: string; text: string } | nul
         text: "This picture could not be read. Save Picture saves the file as it came, without opening it.",
       };
     case "shown":
-    case "large":
-      return null;
+    case "large": {
+      if (isViewable(p)) return null;
+      const known = p.width !== null && p.height !== null;
+      const mp = known ? ((p.width ?? 0) * (p.height ?? 0)) / 1e6 : null;
+      return {
+        title: "Too Large To Show Here",
+        text:
+          mp !== null && mp * 1e6 > VIEW_MAX_PIXELS
+            ? `This picture is ${String(Math.round(mp))} megapixels (${String(p.width)} × ${String(p.height)}). The viewer shows pictures up to ${String(VIEW_MAX_PIXELS / 1e6)} megapixels, so this page stays quick. Save Picture saves it exactly as it came.`
+            : `This picture is ${fileSize(p.size)}, more than the viewer shows. Save Picture saves it exactly as it came.`,
+      };
+    }
   }
 }
 

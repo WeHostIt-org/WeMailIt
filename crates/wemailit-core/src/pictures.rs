@@ -3,12 +3,14 @@
 //! the senders whose remote images a person chose to always load, and the
 //! ZIP of Save All.
 //!
-//! - **What is listed.** The parts of the message with a `Content-ID` that
-//!   are pictures by their bytes (PNG, JPEG, GIF, WebP: [`raster_type`]) or
-//!   declare an `image/` type (SVG and others are listed as not shown; their
-//!   bytes are never opened), in message order, at most [`MAX_PICTURES`]. A
-//!   `Content-ID` named twice is listed once. The type shown is the one the
-//!   bytes have, never the declared one.
+//! - **What is listed.** The parts of the message with a `Content-ID` whose
+//!   bytes are the picture type the part declares (PNG, JPEG, GIF, WebP:
+//!   [`claimed_raster`]), in message order, at most [`MAX_PICTURES`]. Any
+//!   other part (SVG, another type, bytes that are not what the part claims,
+//!   or too large to check) is no picture: it stays an ordinary attachment,
+//!   and the display does not show it either. A `Content-ID` named twice is
+//!   listed once. A file name keeps the sender's name, made safe, with the
+//!   extension of the type the bytes have.
 //! - **Shown or not.** Worked out exactly as the display does
 //!   ([`crate::mime::prepare_html`]): the pictures that fit the display
 //!   limits in message order are shown; the others that fit
@@ -21,12 +23,14 @@
 //!   picture's `cid:` image, cleaned of control and invisible characters and
 //!   cut at [`MAX_DESCRIPTION_CHARS`].
 //! - **Always load from a sender** ([`verified_sender`]) is offered only
-//!   for a sender the person's own receiving server verified: the topmost
-//!   `Authentication-Results` header (the one the last server added) must
-//!   name the account's mail host as its `authserv-id` and say `dmarc=pass`
-//!   for the `From` domain, or `dkim=pass` for a signing domain aligned
-//!   with it; a message with no or several `From` addresses, or any
-//!   `dmarc=fail`, is never verified. Never in Junk.
+//!   on a Mailcow account ([`crate::AccountConfig::mailcow`]), outside Junk,
+//!   Sent and Drafts, for a sender the person's own receiving server
+//!   verified: exactly one `Authentication-Results` header names the
+//!   account's mail host as its `authserv-id`, it is the topmost (the one the
+//!   last server added), and read strictly ([`verified_by`]) it holds exactly
+//!   one DMARC result, `pass`, for the `From` domain. DKIM alone never
+//!   verifies. A message with no or several `From` addresses is never
+//!   verified.
 //! - **Save All** ([`store_zip`]) writes a ZIP that only stores (no
 //!   compression, so nothing is ever decompressed), with entry names made
 //!   safe ([`crate::file_name::safe_filename`]) and unique, at most
@@ -42,9 +46,9 @@ use html5ever::tokenizer::{
 use mail_parser::{MessageParser, PartKind};
 
 use crate::error::{Error, Result};
-use crate::file_name::{is_invisible, safe_filename};
+use crate::file_name::{is_invisible, safe_filename, MAX_EXTENSION_CHARS, MAX_FILENAME_CHARS};
 use crate::html::image::{inspect, Inspected};
-use crate::html::{content_id_of, raster_type, MAX_INLINE_PARTS};
+use crate::html::{claimed_raster, content_id_of, MAX_INLINE_PARTS};
 use crate::mime::{content_type_of, header_block, header_values};
 use crate::model::{AccountId, MessageId};
 use crate::thread::clean_message_id;
@@ -60,6 +64,11 @@ pub const MAX_PICTURES: usize = MAX_INLINE_PARTS;
 
 /// Most bytes of pictures in one Save All ZIP (the pictures' own bytes).
 pub const MAX_ARCHIVE_BYTES: usize = 40 * 1024 * 1024;
+
+/// The refusal of anything that would load images in Junk (Always Load From
+/// This Sender, Load Images). Hosts tell it from other refusals by this exact
+/// text.
+pub const REFUSED_IN_JUNK: &str = "Images are never loaded in Junk.";
 
 /// Longest description kept, in characters.
 pub const MAX_DESCRIPTION_CHARS: usize = 250;
@@ -270,28 +279,12 @@ pub struct FrameOptions {
     pub inside: bool,
 }
 
-/// The state and size of one listed picture: `raster` when its bytes are a
-/// PNG, JPEG, GIF or WebP; `data` its bytes when they were decoded;
-/// `not_picture` for an SVG or a declared non-picture; `fitting` the state
-/// of a readable picture within the pixel limits (shown, large or too
-/// large for the display).
-fn picture_state(
-    raster: bool,
-    data: Option<&[u8]>,
-    not_picture: bool,
-    fitting: PictureState,
-) -> (PictureState, Option<u32>, Option<u32>) {
-    if !raster {
-        let state = if not_picture {
-            PictureState::NotPicture
-        } else if data.is_none() {
-            PictureState::TooLarge
-        } else {
-            PictureState::Unreadable
-        };
-        return (state, None, None);
-    }
-    match data.map_or(Inspected::Unreadable, inspect) {
+/// The state and size of one listed picture from its bytes `data` (a PNG,
+/// JPEG, GIF or WebP by its signature); `fitting` the state of a readable
+/// picture within the pixel limits (shown, large or too large for the
+/// display).
+fn picture_state(data: &[u8], fitting: PictureState) -> (PictureState, Option<u32>, Option<u32>) {
+    match inspect(data) {
         Inspected::Fits(w, h) => (fitting, Some(w), Some(h)),
         Inspected::TooBig(w, h) => (PictureState::TooBig, Some(w), Some(h)),
         Inspected::Unreadable => (PictureState::Unreadable, None, None),
@@ -338,10 +331,13 @@ pub(crate) fn list_pictures(
         let key = id.to_ascii_lowercase();
         let declared = content_type_of(&part);
         let size = part.decoded_len();
-        // Never decoded past what Show Large Pictures could show.
+        // Never decoded past what Show Large Pictures could show (a larger
+        // part cannot be checked, so it is no picture here).
         let data = (size <= LARGE_PICTURE_BYTES).then(|| part.decoded());
         let data = data.as_deref().filter(|d| d.len() <= LARGE_PICTURE_BYTES);
-        let raster = data.and_then(raster_type);
+        // Only bytes that are the raster type the part claims: the display
+        // applies the same rule (`prepare_html`).
+        let raster = data.and_then(|d| claimed_raster(&declared, d));
         // The display's own choice (`prepare_html`), in normal and large mode.
         let fits = |seen: &mut HashSet<String>, sum: &mut usize, each: usize, all: usize| {
             let ok = raster.is_some()
@@ -361,21 +357,14 @@ pub(crate) fn list_pictures(
             LARGE_PICTURE_BYTES.max(each),
             LARGE_PICTURES_TOTAL.max(total_limit),
         );
-        let declared_kind = declared_kind(&declared);
-        let kind = match raster.and_then(PictureKind::of_raster) {
-            Some(kind) => kind,
-            None if declared == "image/svg+xml" || data.is_some_and(looks_like_svg) => {
-                PictureKind::Svg
-            }
-            None => match declared_kind {
-                Some(kind) => kind,
-                None => continue,
-            },
+        // Anything else (SVG, another type, bytes that are not what the part
+        // claims) is no picture: it stays an ordinary attachment.
+        let (Some(kind), Some(data)) = (raster.and_then(PictureKind::of_raster), data) else {
+            continue;
         };
         if !listed.insert(key.clone()) {
             continue;
         }
-        let not_picture = kind == PictureKind::Svg || declared_kind == Some(PictureKind::Other);
         let fitting = if shown {
             PictureState::Shown
         } else if large {
@@ -383,10 +372,12 @@ pub(crate) fn list_pictures(
         } else {
             PictureState::TooLarge
         };
-        let (state, width, height) = picture_state(raster.is_some(), data, not_picture, fitting);
+        let (state, width, height) = picture_state(data, fitting);
         let number = out.len() + 1;
+        // The sender's name, made safe, with the extension of the type the
+        // bytes have (never the sender's).
         let filename = match part.attachment_name().filter(|n| !n.trim().is_empty()) {
-            Some(name) => safe_filename(Some(name)),
+            Some(name) => with_extension(&safe_filename(Some(name)), kind),
             None => format!("picture-{number}.{}", kind.extension()),
         };
         out.push(Picture {
@@ -403,25 +394,34 @@ pub(crate) fn list_pictures(
     Ok(out)
 }
 
-/// The kind a declared `image/` type names (`None`: not an image type).
-fn declared_kind(declared: &str) -> Option<PictureKind> {
-    let sub = declared.strip_prefix("image/")?;
-    Some(match sub {
-        "png" => PictureKind::Png,
-        "jpeg" | "jpg" | "pjpeg" => PictureKind::Jpeg,
-        "gif" => PictureKind::Gif,
-        "webp" => PictureKind::Webp,
-        "svg+xml" => PictureKind::Svg,
-        _ => PictureKind::Other,
-    })
+/// `name` split before its extension: (`stem`, `.ext`), or (`name`, an empty
+/// string) when it has none, or one longer than a file name keeps.
+fn split_extension(name: &str) -> (&str, &str) {
+    match name.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && !ext.is_empty()
+                && ext.chars().count() <= MAX_EXTENSION_CHARS =>
+        {
+            name.split_at(stem.len())
+        }
+        _ => (name, ""),
+    }
 }
 
-/// Whether the first bytes of `data` look like SVG (never opened: only so
-/// that it is called SVG in the list).
-fn looks_like_svg(data: &[u8]) -> bool {
-    let head = &data[..data.len().min(512)];
-    let text = String::from_utf8_lossy(head).to_ascii_lowercase();
-    text.contains("<svg")
+/// The safe name `safe` with the extension of `kind` (kept when it already is
+/// one of that type's, in any case; replaced otherwise).
+fn with_extension(safe: &str, kind: PictureKind) -> String {
+    let (stem, dotted) = split_extension(safe);
+    let ext = dotted.trim_start_matches('.');
+    let kept = ext.eq_ignore_ascii_case(kind.extension())
+        || (kind == PictureKind::Jpeg
+            && ["jpeg", "jpe"].iter().any(|e| ext.eq_ignore_ascii_case(e)));
+    if kept {
+        safe.to_owned()
+    } else {
+        safe_filename(Some(&format!("{stem}.{}", kind.extension())))
+    }
 }
 
 /// The bytes of the pictures at `indexes` of the complete message `raw`, from
@@ -556,15 +556,43 @@ pub(crate) fn clean_description(raw: &str) -> Option<String> {
 /// The `From` address of the complete message `raw` when the person's own
 /// receiving server (the account's mail host `imap_host`) verified it (see
 /// the module docs); `None` otherwise, and whenever anything is unclear.
+///
+/// Exactly one `Authentication-Results` header may name `imap_host` as its
+/// `authserv-id`, and it must be the topmost (the one the last server, the
+/// person's own, added): a second one, above or below, was written by
+/// someone else, and then nothing is trusted. A header whose `authserv-id`
+/// cannot be read refuses too (it could be hiding one). The caller decides
+/// whether the account and folder may be verified at all (a Mailcow account,
+/// not Junk, Sent or Drafts).
 pub(crate) fn verified_sender(raw: &[u8], imap_host: &str) -> Option<String> {
+    let host = crate::dav::host_key(imap_host);
+    if host.is_empty() {
+        return None;
+    }
     let header = header_block(raw);
     let address = single_from(header)?;
     let domain = domain_of(&address)?;
-    // The topmost: the one the last server (the person's own) added.
-    let results = header_values(header, "authentication-results")
-        .into_iter()
-        .next()?;
-    verified_by(&results, imap_host, &domain).then_some(address)
+    let results = header_values(header, "authentication-results");
+    let mut naming = Vec::new();
+    for (position, value) in results.iter().enumerate() {
+        if crate::dav::host_key(&authserv_id(value)?) == host {
+            naming.push(position);
+        }
+    }
+    if naming != [0] {
+        return None;
+    }
+    verified_by(results.first()?, imap_host, &domain).then_some(address)
+}
+
+/// The `authserv-id` of an `Authentication-Results` value: its first word,
+/// comments removed (nested ones allowed here, as other servers write them).
+/// `None` when it cannot be read.
+fn authserv_id(value: &str) -> Option<String> {
+    let value = without_comments(value)?;
+    let first = split_outside_quotes(&value, ';').into_iter().next()?;
+    let id = first.split_whitespace().next()?;
+    (!id.is_empty()).then(|| id.to_owned())
 }
 
 /// Exactly one `From` field with exactly one mailbox: its address, trimmed.
@@ -605,65 +633,133 @@ fn domain_of(address: &str) -> Option<String> {
 
 /// Whether the `Authentication-Results` value `value` (RFC 8601) was added by
 /// `imap_host` and verifies `domain`.
+///
+/// Read strictly, because a receiving server copies sender-chosen text into
+/// it (the envelope sender, the HELO name, DKIM values), sometimes inside
+/// comments: anything that does not parse exactly means "not verified".
+/// - No control characters but tab, no backslash anywhere, no nested comment
+///   and no quote inside a comment ([`strict_without_comments`]).
+/// - `authserv-id [version]`, then results: `none`, or `method[/version]=result`
+///   followed only by `reason=value` and `ptype.property=value` words
+///   (`ptype` one of `smtp`, `header`, `body`, `policy`), no property twice.
+/// - Exactly one `dmarc` result, `pass`, with exactly one `header.from` equal
+///   to `domain`. DKIM results are not used: a signature says nothing about
+///   the `From` domain unless DMARC says so.
 pub(crate) fn verified_by(value: &str, imap_host: &str, domain: &str) -> bool {
-    let Some(value) = without_comments(value) else {
+    if value.chars().any(|c| c.is_control() && c != '\t') || value.contains('\\') {
+        return false;
+    }
+    let Some(value) = strict_without_comments(value) else {
         return false;
     };
     let mut parts = split_outside_quotes(&value, ';').into_iter();
     let Some(server) = parts.next() else {
         return false;
     };
-    let Some(authserv) = server.split_whitespace().next() else {
+    let (authserv, version) = {
+        let mut words = server.split_whitespace();
+        (words.next(), (words.next(), words.next()))
+    };
+    let Some(authserv) = authserv else {
         return false;
     };
+    match version {
+        (None, None) => {}
+        (Some(v), None) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) => {}
+        _ => return false,
+    }
     let host = crate::dav::host_key(imap_host);
     if host.is_empty() || crate::dav::host_key(authserv) != host {
         return false;
     }
-    let mut verified = false;
+    let mut dmarc: Vec<(String, Vec<(String, String)>)> = Vec::new();
     for result in parts {
         let words = split_words(&result);
-        let Some((method, outcome)) = words.first().and_then(|w| w.split_once('=')) else {
+        let Some(first) = words.first() else {
+            return false;
+        };
+        if words.len() == 1 && first.eq_ignore_ascii_case("none") {
             continue;
+        }
+        let Some((method, outcome)) = first.split_once('=') else {
+            return false;
         };
-        let method = method
-            .split('/')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_ascii_lowercase();
-        let outcome = outcome.trim().to_ascii_lowercase();
-        let property = |name: &str| {
-            words.iter().skip(1).find_map(|w| {
-                let (key, v) = w.split_once('=')?;
-                key.trim()
-                    .eq_ignore_ascii_case(name)
-                    .then(|| unquote(v.trim()).trim_end_matches('.').to_ascii_lowercase())
-            })
+        let (method, method_version) = match method.split_once('/') {
+            Some((m, v)) => (m, Some(v)),
+            None => (method, None),
         };
-        match (method.as_str(), outcome.as_str()) {
-            ("dmarc", "pass") if property("header.from").is_some_and(|d| d == domain) => {
-                verified = true;
+        let word = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        };
+        if !word(method)
+            || !word(outcome)
+            || method_version
+                .is_some_and(|v| v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
+        }
+        let mut properties: Vec<(String, String)> = Vec::new();
+        for w in &words[1..] {
+            let Some((key, v)) = w.split_once('=') else {
+                return false;
+            };
+            let key = key.to_ascii_lowercase();
+            let known = key == "reason"
+                || key.split_once('.').is_some_and(|(ptype, property)| {
+                    matches!(ptype, "smtp" | "header" | "body" | "policy")
+                        && !property.is_empty()
+                        && property
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                });
+            if !known || v.is_empty() || properties.iter().any(|(k, _)| *k == key) {
+                return false;
             }
-            // Any failed DMARC check says the From domain is not the sender's.
-            ("dmarc", "fail") => return false,
-            ("dkim", "pass") if property("header.d").is_some_and(|d| aligned(&d, domain)) => {
-                verified = true;
-            }
-            _ => {}
+            properties.push((key, v.to_owned()));
+        }
+        if method.eq_ignore_ascii_case("dmarc") {
+            dmarc.push((outcome.to_ascii_lowercase(), properties));
         }
     }
-    verified
+    let [(outcome, properties)] = dmarc.as_slice() else {
+        return false;
+    };
+    outcome == "pass"
+        && properties.iter().any(|(k, v)| {
+            k == "header.from" && unquote(v).trim_end_matches('.').to_ascii_lowercase() == domain
+        })
 }
 
-/// Relaxed alignment: the signing domain is the From domain or a parent of
-/// it (never a bare top-level name).
-fn aligned(signing: &str, domain: &str) -> bool {
-    signing.contains('.')
-        && (signing == domain
-            || domain
-                .strip_suffix(signing)
-                .is_some_and(|rest| rest.ends_with('.')))
+/// `value` without RFC 5322 comments, strictly: a comment may not nest and
+/// may hold no quote (a quote there is sender text the server did not
+/// escape, which could end the comment early); `None` for those and for
+/// unbalanced comments or quotes.
+fn strict_without_comments(value: &str) -> Option<String> {
+    let mut out = String::with_capacity(value.len());
+    let mut in_comment = false;
+    let mut quoted = false;
+    for c in value.chars() {
+        match c {
+            '"' if in_comment => return None,
+            '"' => {
+                quoted = !quoted;
+                out.push(c);
+            }
+            '(' | ')' if quoted => out.push(c),
+            '(' if in_comment => return None,
+            '(' => in_comment = true,
+            ')' if in_comment => {
+                in_comment = false;
+                out.push(' ');
+            }
+            ')' => return None,
+            _ if in_comment => {}
+            _ => out.push(c),
+        }
+    }
+    (!in_comment && !quoted).then_some(out)
 }
 
 /// `value` without RFC 5322 comments (nested, with quoted pairs); `None` for
@@ -757,25 +853,54 @@ fn unquote(value: &str) -> &str {
 
 // ---------------------------------------------------------------------- ZIP
 
+/// Most ` (n)` counters tried for one name before [`unique_names`] falls back
+/// to `picture-N.ext`.
+const MAX_NAME_TRIES: u32 = 1000;
+
 /// Unique, safe entry names for `names` (in order): each through
 /// [`safe_filename`] (no path separators, control characters or reserved
 /// Windows names), then ` (2)`, ` (3)`… before the extension for a name
-/// already taken (ignoring case).
+/// already taken (ignoring case). The stem is cut first so that the counter
+/// and the extension always fit [`MAX_FILENAME_CHARS`] (cutting the counter
+/// off would give the same name again). After [`MAX_NAME_TRIES`] counters, the
+/// name is `picture-N.ext` (`N` its position), then `picture-N-2.ext`,
+/// `picture-N-3.ext`… if even that is taken: every step gives a name not tried before, so this always
+/// ends, within the number of names already taken.
 pub fn unique_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     let mut taken = HashSet::new();
+    // The next counter to try for each name, so that many copies of one name
+    // do not try every earlier counter again (which would take quadratic time).
+    let mut next_counter: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
     let mut out = Vec::new();
-    for name in names {
+    for (position, name) in names.into_iter().enumerate() {
         let safe = safe_filename(Some(name));
-        let (stem, ext) = match safe.rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() => (stem.to_owned(), format!(".{ext}")),
-            _ => (safe.clone(), String::new()),
+        let key = safe.to_lowercase();
+        let (stem, ext) = split_extension(&safe);
+        let with_counter = |counter: &str| {
+            let room = MAX_FILENAME_CHARS
+                .saturating_sub(ext.chars().count())
+                .saturating_sub(counter.chars().count());
+            let short: String = stem.chars().take(room).collect();
+            let short = short.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+            safe_filename(Some(&format!("{short}{counter}{ext}")))
         };
         let mut candidate = safe.clone();
-        let mut n = 2u32;
+        let mut n = next_counter.get(&key).copied().unwrap_or(2);
         while !taken.insert(candidate.to_lowercase()) {
-            candidate = safe_filename(Some(&format!("{stem} ({n}){ext}")));
-            n += 1;
+            candidate = if n <= MAX_NAME_TRIES {
+                with_counter(&format!(" ({n})"))
+            } else {
+                let k = n - MAX_NAME_TRIES;
+                let suffix = if k == 1 {
+                    String::new()
+                } else {
+                    format!("-{k}")
+                };
+                safe_filename(Some(&format!("picture-{}{suffix}{ext}", position + 1)))
+            };
+            n = n.saturating_add(1);
         }
+        next_counter.insert(key, n);
         out.push(candidate);
     }
     out

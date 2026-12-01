@@ -15,8 +15,16 @@
 //! person's own messages, within the accounts the session may open; another
 //! person's message (or sender), a missing one and a malformed id all answer
 //! the same `404`. Every request counts towards the person's `mail_pictures`
-//! limit (300 a minute) before anything is looked at; a picture and the ZIP
-//! also take one of the person's download slots (2 at once, 4 on the server).
+//! limit (300 a minute) before anything is looked at. A picture and the ZIP
+//! are downloads like an attachment: they also count towards the person's 60
+//! downloads a minute and take one of the download slots (2 at once per
+//! person, 4 on the server). A list is worked out at most twice at once per
+//! person and four times on the server (`429 mail_busy` beyond).
+//!
+//! Like every mail read, a browser request that is not from the app's own
+//! origin (`Sec-Fetch-Site` other than `same-origin`: a link in a message or
+//! on another site, or an address typed or bookmarked) is refused with `403`
+//! before anything is looked up ([`super::mail::is_own_read`]).
 //!
 //! # Picture bytes
 //!
@@ -62,7 +70,7 @@ use axum::{
 use serde::Serialize;
 use utoipa::ToSchema;
 use wemailit_core::pictures::{
-    Picture, PictureKind, PictureList, PictureState, SenderTrust, TrustedSender,
+    Picture, PictureKind, PictureList, PictureState, SenderTrust, TrustedSender, REFUSED_IN_JUNK,
 };
 use wemailit_core::{ErrorCode as MailCode, MessageId};
 
@@ -303,11 +311,11 @@ async fn answer(
     responses(
         (status = 200, description = "The pictures", body = PictureListView),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery or single sign-on session", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)", body = ApiError),
         (status = 404, description = "`not_found`: no such message of yours", body = ApiError),
         (status = 413, description = "`message_too_large`", body = ApiError),
         (status = 422, description = "`mail_authentication_failed`", body = ApiError),
-        (status = 429, description = "`rate_limited` (more than 300 picture requests of yours in a minute) or `mail_busy`", body = ApiError),
+        (status = 429, description = "`rate_limited` (more than 300 picture requests of yours in a minute) or `mail_busy` (two picture lists of yours, or four on the server, are being worked out, or the mail connections are busy)", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
     )
@@ -321,6 +329,9 @@ pub async fn pictures(
     // The single owner-scoped lookup; also tells which account a rejected
     // password belongs to.
     let summary = mail.mail().message(id).await.map_err(|e| mail_error(&e))?;
+    // Each list holds the whole message and decodes its pictures: at most
+    // two of the person's at once, four on the server.
+    let _slot = mail.picture_list_slot()?;
     match mail.mail().message_pictures(id).await {
         Ok(list) => Ok(Json(list.into())),
         Err(e) => Err(answer(&mail, summary.account_id, &e).await),
@@ -352,11 +363,11 @@ pub async fn pictures(
             )),
         (status = 405, description = "`HEAD` is not supported; empty body, `Allow: GET`"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)", body = ApiError),
         (status = 404, description = "`not_found`: no such message of yours, or no such picture in it", body = ApiError),
         (status = 413, description = "`message_too_large`", body = ApiError),
         (status = 422, description = "`mail_authentication_failed`", body = ApiError),
-        (status = 429, description = "`rate_limited` or `mail_busy` (too many downloads at once)", body = ApiError),
+        (status = 429, description = "`rate_limited` (more than 300 picture requests, or 60 downloads, of yours in a minute) or `mail_busy` (too many downloads at once)", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
     )
@@ -374,7 +385,8 @@ pub async fn picture(
     let id = MessageId(parse_id(&message)?);
     let index = parse_index(&index)?;
     let summary = mail.mail().message(id).await.map_err(|e| mail_error(&e))?;
-    let slot = mail.download_slot()?;
+    // A download like an attachment: the person's 60 a minute and a slot.
+    let slot = mail.begin_download()?;
     let content = match mail.mail().fetch_picture(id, index).await {
         Ok(c) => c,
         Err(e) => return Err(answer(&mail, summary.account_id, &e).await),
@@ -409,11 +421,11 @@ pub async fn picture(
             )),
         (status = 405, description = "`HEAD` is not supported; empty body, `Allow: GET`"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)", body = ApiError),
         (status = 404, description = "`not_found`: no such message of yours, or it has no pictures", body = ApiError),
         (status = 413, description = "`message_too_large`: the pictures together are larger than 40 MiB", body = ApiError),
         (status = 422, description = "`mail_authentication_failed`", body = ApiError),
-        (status = 429, description = "`rate_limited` or `mail_busy`", body = ApiError),
+        (status = 429, description = "`rate_limited` (more than 300 picture requests, or 60 downloads, of yours in a minute) or `mail_busy` (too many downloads at once)", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
     )
@@ -430,7 +442,7 @@ pub async fn picture_archive(
     mail.count_pictures()?;
     let id = MessageId(parse_id(&message)?);
     let summary = mail.mail().message(id).await.map_err(|e| mail_error(&e))?;
-    let slot = mail.download_slot()?;
+    let slot = mail.begin_download()?;
     let archive = match mail.mail().pictures_archive(id).await {
         Ok(a) => a,
         Err(e) => return Err(answer(&mail, summary.account_id, &e).await),
@@ -481,7 +493,7 @@ pub async fn trust_sender(
     match mail.mail().allow_sender_images(id).await {
         Ok(sender) => {
             if let Err(err) = mail
-                .audit_vacation(
+                .audit_mail(
                     "mail.image_sender_added",
                     serde_json::json!({ "account": sender.account_id.0, "sender": sender.id }),
                 )
@@ -494,8 +506,8 @@ pub async fn trust_sender(
         Err(e) if e.code == MailCode::Refused => Err(AppError::new(
             StatusCode::CONFLICT,
             ErrorCode::Conflict,
-            if e.message.contains("Junk") {
-                "Images are never loaded in Junk."
+            if e.message == REFUSED_IN_JUNK {
+                REFUSED_IN_JUNK
             } else {
                 "WeMailIt cannot confirm who sent this message, so images cannot always be \
                  loaded from this sender."
@@ -555,7 +567,7 @@ pub async fn remove_trusted_sender(
     match mail.mail().remove_trusted_sender(sender).await {
         Ok(()) => {
             if let Err(err) = mail
-                .audit_vacation(
+                .audit_mail(
                     "mail.image_sender_removed",
                     serde_json::json!({ "sender": sender }),
                 )

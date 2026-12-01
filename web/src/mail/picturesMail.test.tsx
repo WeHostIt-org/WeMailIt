@@ -10,7 +10,9 @@ import { fakeWindow, restoreWindow } from "../test/media.ts";
 import { renderApp } from "../test/renderApp.tsx";
 import {
   failedStrip,
+  hasThumbnail,
   isShown,
+  isViewable,
   junkStrip,
   largeStrip,
   listHeading,
@@ -18,8 +20,11 @@ import {
   pictureMeta,
   sniffPictureType,
   tileLabel,
+  TILE_MAX_BYTES,
+  TILE_MAX_PIXELS,
   trustedStrip,
   viewerMessage,
+  VIEW_MAX_BYTES,
   type Picture,
 } from "./pictures.ts";
 
@@ -349,6 +354,22 @@ describe("pictures in mail: the viewer", () => {
     expect(last).toHaveFocus();
   });
 
+  it("never decodes a picture over the page's limits: icon tile, Save Picture only", async () => {
+    // 40 megapixels in few bytes: shown in the sandboxed frame, never decoded in the page.
+    const huge: FakePicture = { ...LOGO, filename: "huge.png", width: 8000, height: 5000 };
+    const fake = await open({ pictures: [huge] });
+    const tile = await within(list()).findByRole("button", { name: /^Harbor Photo Club logo/ });
+    expect(tile.querySelector("img")).toBeNull();
+    fireEvent.click(tile);
+    const dialog = await screen.findByRole("dialog", { name: "huge.png" });
+    expect(within(dialog).getByRole("heading", { name: "Too Large To Show Here" })).toBeVisible();
+    expect(dialog).toHaveTextContent("This picture is 40 megapixels (8000 × 5000).");
+    expect(within(dialog).getByRole("button", { name: "Save Picture…" })).toBeEnabled();
+    expect(within(dialog).queryByRole("img")).toBeNull();
+    // Its bytes were never asked for, by the tile or the viewer.
+    expect(fake.exchanges.some((e) => e.path.includes("/pictures/0"))).toBe(false);
+  });
+
   it("says when a picture's bytes are not a picture it shows", async () => {
     const fake = await open({ pictures: [LOGO] });
     // The server's answer is checked again by its bytes: an SVG never becomes an image.
@@ -525,6 +546,25 @@ describe("pictures in mail: the rules in the page", () => {
     expect(viewerMessage(pic({ state: "unreadable" }))?.title).toBe("Could Not Be Read");
     expect(viewerMessage(pic({ state: "too_large" }))?.title).toBe("Too Large To Show Here");
     expect(viewerMessage(pic())).toBeNull();
+  });
+
+  it("decodes pictures in the page only within the tile and viewer limits", async () => {
+    const mid = pic({ width: 4000, height: 4000 });
+    expect([isViewable(mid), hasThumbnail(mid)]).toEqual([true, false]);
+    const huge = pic({ width: 8000, height: 5000 });
+    expect([isViewable(huge), hasThumbnail(huge)]).toEqual([false, false]);
+    expect(viewerMessage(huge)?.title).toBe("Too Large To Show Here");
+    expect([isViewable(pic()), hasThumbnail(pic())]).toEqual([true, true]);
+    // Unknown dimensions, or too many bytes: never decoded.
+    expect(isViewable(pic({ width: null, height: null }))).toBe(false);
+    expect(isViewable(pic({ size: VIEW_MAX_BYTES + 1 }))).toBe(false);
+    expect(hasThumbnail(pic({ size: TILE_MAX_BYTES + 1 }))).toBe(false);
+    expect(TILE_MAX_PIXELS).toBe(4000 * 3000);
+    expect(hasThumbnail(pic({ width: 4000, height: 3000 }))).toBe(true);
+    expect(hasThumbnail(pic({ width: 4000, height: 3001 }))).toBe(false);
+    await expect(pictureDataUrl(new Blob([new Uint8Array(VIEW_MAX_BYTES + 1)]))).rejects.toThrow(
+      "too large to show here",
+    );
   });
 
   it("words the strips as the mockup does", () => {

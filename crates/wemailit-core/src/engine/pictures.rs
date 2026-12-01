@@ -13,11 +13,11 @@
 use super::{blocking, contacts::unix_now, FrameMode, Loaded, Scope};
 use crate::error::{Error, Result};
 use crate::html::raster_type;
-use crate::model::{MessageHtml, MessageId};
+use crate::model::{FolderRole, MessageHtml, MessageId};
 use crate::pictures::{
     list_pictures, picture_bytes, store_zip, unique_names, verified_sender, FrameOptions,
     PictureContent, PictureList, PictureState, PicturesArchive, SenderTrust, TrustedSender,
-    MAX_ARCHIVE_BYTES,
+    MAX_ARCHIVE_BYTES, REFUSED_IN_JUNK,
 };
 
 /// What every picture operation starts from: the message's raw bytes, its
@@ -37,7 +37,14 @@ impl Scope {
     async fn found(&self, id: MessageId) -> Result<Found> {
         // The single owner-scoped lookup (also within a restricted scope).
         let summary = self.message(id).await?;
-        let in_junk = self.is_junk(summary.folder_id).await?;
+        let owner = self.owner.clone();
+        let folder = summary.folder_id;
+        let role = self
+            .db()
+            .read(move |s| s.folder(&owner, folder))
+            .await?
+            .and_then(|f| f.role);
+        let in_junk = role == Some(FolderRole::Junk);
         let host = self
             .visible()
             .await?
@@ -45,6 +52,21 @@ impl Scope {
             .find(|v| v.account == summary.account_id)
             .map(|v| v.host)
             .ok_or_else(|| super::message_not_found(id))?;
+        // Only a Mailcow account's receiving server is known to put its own
+        // verdict on top of every message, and only mail that came in went
+        // through it: never Junk, nor Sent and Drafts or a message marked as a
+        // draft (put there by a mail program, which could write any header).
+        let mailcow = self
+            .account(summary.account_id)
+            .await?
+            .config
+            .made_for_mailcow;
+        let may_verify = mailcow
+            && !summary.flags.draft
+            && !matches!(
+                role,
+                Some(FolderRole::Junk | FolderRole::Sent | FolderRole::Drafts)
+            );
         let raw = self.raw_message(id).await?;
         let limits = self.inner().limits.html_limits();
         let (raw, pictures, verified) = blocking(move || {
@@ -54,7 +76,11 @@ impl Scope {
                 limits.max_images_total,
                 limits.max_html_bytes,
             )?;
-            let verified = verified_sender(&raw, &host);
+            let verified = if may_verify {
+                verified_sender(&raw, &host)
+            } else {
+                None
+            };
             Ok((raw, pictures, verified))
         })
         .await?;
@@ -138,13 +164,15 @@ impl Scope {
             });
         }
         let indexes: Vec<u32> = list.pictures.iter().map(|p| p.index).collect();
-        let names = unique_names(list.pictures.iter().map(|p| p.filename.as_str()));
+        let filenames: Vec<String> = list.pictures.iter().map(|p| p.filename.clone()).collect();
         let viewable: Vec<bool> = list
             .pictures
             .iter()
             .map(|p| !matches!(p.state, PictureState::NotPicture | PictureState::Unreadable))
             .collect();
+        // Names and bytes on the blocking pool, never on the request's thread.
         blocking(move || {
+            let names = unique_names(filenames.iter().map(String::as_str));
             let bytes = picture_bytes(&raw, &indexes, limit, limit)?;
             Ok(indexes
                 .into_iter()
@@ -185,7 +213,7 @@ impl Scope {
         let summary = self.message(id).await?;
         let found = self.found(id).await?;
         if found.list.in_junk {
-            return Err(Error::Refused("Images are never loaded in Junk.".into()));
+            return Err(Error::Refused(REFUSED_IN_JUNK.into()));
         }
         let Some(address) = found.list.sender.address else {
             return Err(Error::Refused(

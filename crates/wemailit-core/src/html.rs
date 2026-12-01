@@ -1218,6 +1218,22 @@ pub(crate) fn raster_type(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The image type of a message part declared `declared` (lower case, as
+/// [`crate::mime::content_type_of`] gives it) holding `data`, only when its
+/// bytes are the raster type it claims (`image/jpg` and `image/pjpeg` count as
+/// JPEG). A part that claims one type and holds another, or holds no raster
+/// picture, is not a picture sent inside: it is neither shown nor listed and
+/// stays an ordinary attachment.
+pub(crate) fn claimed_raster(declared: &str, data: &[u8]) -> Option<&'static str> {
+    let sniffed = raster_type(data)?;
+    let declared = declared.trim();
+    let same = match sniffed {
+        "image/jpeg" => matches!(declared, "image/jpeg" | "image/jpg" | "image/pjpeg"),
+        other => declared == other,
+    };
+    same.then_some(sniffed)
+}
+
 // --------------------------------------------------------------------- measure
 
 /// Counts start tags and their nesting in serialised, sanitised HTML.

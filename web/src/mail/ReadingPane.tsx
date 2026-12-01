@@ -43,6 +43,7 @@ import { InvitationCard } from "./InvitationCard.tsx";
 import { PictureStrip, PictureViewer, PicturesList } from "./PicturesView.tsx";
 import {
   failedStrip,
+  hasThumbnail,
   isShown,
   junkStrip,
   largeStrip,
@@ -1517,12 +1518,15 @@ function PicturedContent({
   const loads = shown.loads;
   const src = source.frameSrc?.(messageId, { withImages: loads > 0, large, inside }) ?? shown.src;
 
-  // The small pictures of the tiles: the shown ones, one at a time, once the list is open.
+  // The small pictures of the tiles: the shown ones within the page's limits (`hasThumbnail`),
+  // one at a time, once the list is open.
   const [thumbs, setThumbs] = useState<ReadonlyMap<number, string>>(new Map());
   const [listOpen, setListOpen] = useState(false);
   useEffect(() => {
     if (!listOpen || held || !source.pictureData) return;
-    const wanted = pictures.filter((p) => isShown(p, large) && !thumbs.has(p.index));
+    const wanted = pictures.filter(
+      (p) => isShown(p, large) && hasThumbnail(p) && !thumbs.has(p.index),
+    );
     const next = wanted[0];
     if (!next) return;
     let live = true;

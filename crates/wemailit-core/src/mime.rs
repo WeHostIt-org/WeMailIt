@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use mail_parser::{DateTime, MessageParser, MessagePart, PartKind};
 
 use crate::error::{Error, Result};
-use crate::html::{raster_type, HtmlLimits, HtmlProblem, MAX_INLINE_PARTS};
+use crate::html::{claimed_raster, HtmlLimits, HtmlProblem, MAX_INLINE_PARTS};
 use crate::html_worker::HtmlInput;
 use crate::model::{Attachment, AttachmentContent, HtmlOutcome, MessageBody, MessageId};
 use crate::thread::clean_message_id;
@@ -338,7 +338,11 @@ pub(crate) fn prepare_html(
             continue;
         }
         let data = part.decoded();
-        if data.len() > limits.max_image_bytes || raster_type(&data).is_none() {
+        // Only a picture whose bytes are the type it claims (the picture
+        // list applies the same rule, `pictures::list_pictures`).
+        if data.len() > limits.max_image_bytes
+            || claimed_raster(&content_type_of(&part), &data).is_none()
+        {
             continue;
         }
         if seen.insert(id.to_ascii_lowercase()) {

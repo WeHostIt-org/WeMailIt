@@ -324,13 +324,14 @@ pub fn example_errors() -> Vec<CommandError> {
 }
 
 /// `409 conflict`: Always Load From This Sender refused (`message` is the
-/// engine's own text, which says whether it is Junk).
+/// engine's own text: exactly [`REFUSED_IN_JUNK`] in Junk).
 fn refused(message: &str) -> CommandError {
+    use wemailit_core::pictures::REFUSED_IN_JUNK;
     CommandError::new(
         409,
         ErrorCode::Conflict,
-        if message.contains("Junk") {
-            "Images are never loaded in Junk."
+        if message == REFUSED_IN_JUNK {
+            REFUSED_IN_JUNK
         } else {
             "WeMailIt cannot confirm who sent this message, so images cannot always be loaded \
              from this sender."

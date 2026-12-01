@@ -10468,7 +10468,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`",
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10511,7 +10511,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` or `mail_busy`",
+            "description": "`rate_limited` (more than 300 picture requests, or 60 downloads, of yours in a minute) or `mail_busy` (too many downloads at once)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10589,7 +10589,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery or single sign-on session",
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10629,7 +10629,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` (more than 300 picture requests of yours in a minute) or `mail_busy`",
+            "description": "`rate_limited` (more than 300 picture requests of yours in a minute) or `mail_busy` (two picture lists of yours, or four on the server, are being worked out, or the mail connections are busy)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10742,7 +10742,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`",
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin (`Sec-Fetch-Site` other than `same-origin`, such as a link in a message)",
             "content": {
               "application/json": {
                 "schema": {
@@ -10785,7 +10785,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` or `mail_busy` (too many downloads at once)",
+            "description": "`rate_limited` (more than 300 picture requests, or 60 downloads, of yours in a minute) or `mail_busy` (too many downloads at once)",
             "content": {
               "application/json": {
                 "schema": {

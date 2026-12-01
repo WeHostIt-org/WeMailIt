@@ -920,6 +920,10 @@ pub struct TestHooks {
     /// may use loopback addresses (a test's local listeners).
     #[cfg(feature = "test-support")]
     detect_ports: Option<(u16, u16)>,
+    /// Every account added counts as made for a Mailcow server (a test's
+    /// fake cannot listen on Mailcow's own ports).
+    #[cfg(feature = "test-support")]
+    mailcow_accounts: bool,
 }
 
 impl fmt::Debug for TestHooks {
@@ -969,7 +973,17 @@ impl TestHooks {
             dav_port: None,
             filters_time: None,
             detect_ports: None,
+            mailcow_accounts: false,
         })
+    }
+
+    /// Every account added counts as made for a Mailcow server
+    /// ([`crate::AccountConfig::made_for_mailcow`]): a test's fake mail server
+    /// cannot listen on Mailcow's own ports. Every other check still applies.
+    #[must_use]
+    pub fn with_mailcow_accounts(mut self) -> Self {
+        self.mailcow_accounts = true;
+        self
     }
 
     /// Detect Settings looks for IMAP on `imap` and SMTP on `smtp` instead of
@@ -1687,6 +1701,10 @@ struct Inner {
     /// Detect Settings running now, at most
     /// [`crate::detect::MAX_RUNNING_DETECTIONS`], whoever asks.
     detect_slots: Arc<Semaphore>,
+    /// Every account added counts as made for a Mailcow server
+    /// ([`TestHooks::with_mailcow_accounts`]); always `false` without
+    /// `test-support`.
+    test_mailcow_accounts: bool,
     limits: EngineLimits,
     /// Whether client errors may say why a connection failed (desktop policy).
     detailed_connect_errors: bool,
@@ -2220,6 +2238,8 @@ impl Engine {
         #[cfg(feature = "test-support")]
         let filters_time = options.test_hooks.filters_time;
         #[cfg(feature = "test-support")]
+        let mailcow_accounts = options.test_hooks.mailcow_accounts;
+        #[cfg(feature = "test-support")]
         let detect_setup = options.test_hooks.detect_ports.map(|(imap, smtp)| {
             crate::detect::DetectSetup::for_tests(
                 options.test_hooks.tls.clone(),
@@ -2279,6 +2299,7 @@ impl Engine {
             if let Some(setup) = detect_setup {
                 inner.detect = setup;
             }
+            inner.test_mailcow_accounts = mailcow_accounts;
         }
         Ok(engine)
     }
@@ -2358,6 +2379,7 @@ impl Engine {
                 filters_time: FILTERS_TIME,
                 detect: crate::detect::DetectSetup::default(),
                 detect_slots: Arc::new(Semaphore::new(crate::detect::MAX_RUNNING_DETECTIONS)),
+                test_mailcow_accounts: false,
                 limits,
                 detailed_connect_errors,
                 gates: Mutex::new(HashMap::new()),
@@ -3659,10 +3681,13 @@ impl Scope {
 
     pub(crate) async fn add_account(
         &self,
-        config: AccountConfig,
+        mut config: AccountConfig,
         password: Secret,
     ) -> Result<Account> {
         config.validate()?;
+        if self.inner().test_mailcow_accounts {
+            config.made_for_mailcow = true;
+        }
         if self
             .imap_only
             .as_deref()
@@ -4007,6 +4032,11 @@ impl Scope {
                 stored.smtp = smtp;
                 if mail_removed {
                     stored.filters = None;
+                }
+                // Only the Mailcow server the account was set up for is known
+                // to add its own verdict to every message (Always Load).
+                if mail_removed || !stored.has_mailcow_layout() {
+                    stored.made_for_mailcow = false;
                 }
                 stored.validate()?;
                 let fresh = mail_removed.then_some(folders);
@@ -4551,7 +4581,7 @@ impl Scope {
         // The single owner-scoped lookup (also within a restricted scope).
         let summary = self.message(id).await?;
         if self.is_junk(summary.folder_id).await? {
-            return Err(Error::Refused("Images are never loaded in Junk.".into()));
+            return Err(Error::Refused(crate::pictures::REFUSED_IN_JUNK.into()));
         }
         let inner = self.inner();
         let _claim = inner.load_claims.claim(&self.owner).ok_or_else(|| {

@@ -14,8 +14,23 @@ mod common;
 use axum::http::{Method, StatusCode};
 use base64::Engine as _;
 use common::mailfake::{self, ADA, ADA_PASSWORD, BEA, BEA_PASSWORD};
-use common::{Client, Res};
+use common::{Client, Res, TestServer};
 use serde_json::json;
+use wemailit_core::testing::{FakeImap, FakeSmtpOptions};
+use wemailit_server::mail::MailOptions;
+
+/// The accounts count as made for the administrator's Mailcow server (the
+/// fake cannot listen on Mailcow's own ports, so the Mail Server is "other").
+fn as_mailcow(mut o: MailOptions) -> MailOptions {
+    o.test_hooks = o.test_hooks.with_mailcow_accounts();
+    o
+}
+
+/// The fake mail server with Ada and Bea, their accounts counting as Mailcow
+/// accounts.
+async fn start() -> (FakeImap, TestServer) {
+    mailfake::start_with_mail(as_mailcow).await
+}
 
 /// A 1×1 PNG.
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\xdac\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\0\0\0\0IEND\xaeB`\x82";
@@ -31,9 +46,10 @@ const FRAME_LOAD: &[(&str, &str)] = &[
 const OWN: &str =
     "127.0.0.1; dkim=pass header.d=harbor.example; dmarc=pass header.from=harbor.example";
 
-/// A newsletter with a PNG declared as a GIF (named `../../CON.png`) and an
-/// SVG with a script, both sent inside; `results` is its topmost
-/// `Authentication-Results` header.
+/// A newsletter sent inside with: a PNG named `../../CON.gif`; a PNG declared
+/// as a GIF and named `invoice.exe` (its bytes are not what it claims, so it
+/// is no picture); and an SVG with a script (no picture either). `results` is
+/// its topmost `Authentication-Results` header.
 fn newsletter(results: &str, tag: &str) -> Vec<u8> {
     let png = base64::engine::general_purpose::STANDARD.encode(PNG);
     format!(
@@ -49,11 +65,18 @@ Content-Type: multipart/related; boundary=\"b1\"\r\n\
 --b1\r\n\
 Content-Type: text/html; charset=utf-8\r\n\
 \r\n\
-<p>Club news</p><img src=\"cid:logo\" alt=\"Club logo\"><img src=\"cid:drawing\" alt=\"Drawing\">\r\n\
+<p>Club news</p><img src=\"cid:logo\" alt=\"Club logo\"><img src=\"cid:drawing\" alt=\"Drawing\"><img src=\"cid:fake\">\r\n\
+--b1\r\n\
+Content-Type: image/png\r\n\
+Content-ID: <logo>\r\n\
+Content-Disposition: inline; filename=\"../../CON.gif\"\r\n\
+Content-Transfer-Encoding: base64\r\n\
+\r\n\
+{png}\r\n\
 --b1\r\n\
 Content-Type: image/gif\r\n\
-Content-ID: <logo>\r\n\
-Content-Disposition: inline; filename=\"../../CON.png\"\r\n\
+Content-ID: <fake>\r\n\
+Content-Disposition: inline; filename=\"invoice.exe\"\r\n\
 Content-Transfer-Encoding: base64\r\n\
 \r\n\
 {png}\r\n\
@@ -152,7 +175,7 @@ fn assert_download(r: &Res, content_type: &str, filename: &str) {
 
 #[tokio::test]
 async fn the_pictures_sent_inside_are_listed_typed_by_their_bytes_and_downloaded_safely() {
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = start().await;
     fake.add_raw_message("INBOX", &newsletter(OWN, "list"));
     let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let id = id_in(&mut ada, "inbox", "Club News list").await;
@@ -162,9 +185,10 @@ async fn the_pictures_sent_inside_are_listed_typed_by_their_bytes_and_downloaded
     assert_eq!(header_of(&list, "cache-control"), "no-store");
     let list = list.json();
     let pictures = list["pictures"].as_array().unwrap();
-    assert_eq!(pictures.len(), 2, "{list}");
-    let (png, svg) = (&pictures[0], &pictures[1]);
-    // The PNG declared as a GIF is a PNG: its bytes decide. Its name is safe.
+    // Only the PNG: the part declared GIF holding a PNG and the SVG are no
+    // pictures (they stay ordinary attachments).
+    assert_eq!(pictures.len(), 1, "{list}");
+    let png = &pictures[0];
     assert_eq!(png["kind"], "png", "{png}");
     assert_eq!(png["label"], "PNG");
     assert_eq!(png["state"], "shown");
@@ -179,9 +203,14 @@ async fn the_pictures_sent_inside_are_listed_typed_by_their_bytes_and_downloaded
         "{png_name}"
     );
     assert!(!png_name.eq_ignore_ascii_case("CON.png"), "{png_name}");
-    // The SVG is listed, never shown.
-    assert_eq!(svg["kind"], "svg", "{svg}");
-    assert_eq!(svg["state"], "not_picture");
+    // The extension follows the bytes, never the sender's name.
+    assert_eq!(
+        std::path::Path::new(png_name)
+            .extension()
+            .and_then(|e| e.to_str()),
+        Some("png"),
+        "{png_name}"
+    );
     assert_eq!(list["inJunk"], false);
     assert_eq!(
         list["sender"],
@@ -202,16 +231,9 @@ async fn the_pictures_sent_inside_are_listed_typed_by_their_bytes_and_downloaded
         "the bytes as they came"
     );
 
-    // The SVG comes only as inert bytes.
-    let index = svg["index"].as_u64().unwrap();
-    let r = ada
-        .get(&format!("/api/v1/mail/messages/{id}/pictures/{index}"))
-        .await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_download(&r, "application/octet-stream", "drawing.svg");
-
-    // A picture that is not in the list, or not an index, is not found.
-    for bad in ["7", "-1", "01", "1.0", "a", "4294967296"] {
+    // A part that is no picture (the false GIF, the SVG), one that is not in
+    // the list, or not an index, is not found here.
+    for bad in ["1", "2", "7", "-1", "01", "1.0", "a", "4294967296"] {
         let r = ada
             .get(&format!("/api/v1/mail/messages/{id}/pictures/{bad}"))
             .await;
@@ -228,7 +250,7 @@ async fn the_pictures_sent_inside_are_listed_typed_by_their_bytes_and_downloaded
         .await;
     assert_eq!(head.status, StatusCode::METHOD_NOT_ALLOWED);
 
-    // Save All: one stored ZIP with both, named safely.
+    // Save All: one stored ZIP with the picture only, named safely.
     let zip = ada
         .get(&format!("/api/v1/mail/messages/{id}/picture-archive"))
         .await;
@@ -236,7 +258,8 @@ async fn the_pictures_sent_inside_are_listed_typed_by_their_bytes_and_downloaded
     assert_download(&zip, "application/zip", "pictures.zip");
     assert!(zip.body.starts_with("PK\u{3}\u{4}"), "a ZIP");
     assert!(zip.body.contains(png_name), "{png_name}");
-    assert!(zip.body.contains("drawing.svg"));
+    assert!(!zip.body.contains("drawing.svg"));
+    assert!(!zip.body.contains("invoice"));
     assert!(!zip.body.contains("../"), "no path in an entry name");
 
     // Nothing of this marked the message as read or changed it.
@@ -249,7 +272,7 @@ async fn the_pictures_sent_inside_are_listed_typed_by_their_bytes_and_downloaded
 
 #[tokio::test]
 async fn another_persons_pictures_and_senders_are_not_found() {
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = start().await;
     fake.add_raw_message("INBOX", &newsletter(OWN, "owner"));
     let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
@@ -315,7 +338,7 @@ async fn another_persons_pictures_and_senders_are_not_found() {
 
 #[tokio::test]
 async fn a_trusted_sender_is_listed_shown_and_removed() {
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = start().await;
     fake.add_raw_message("INBOX", &newsletter(OWN, "trust"));
     let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let id = id_in(&mut ada, "inbox", "Club News trust").await;
@@ -382,7 +405,7 @@ async fn a_trusted_sender_is_listed_shown_and_removed() {
 
 #[tokio::test]
 async fn a_forged_or_unconfirmed_sender_cannot_be_trusted() {
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = start().await;
     for (results, tag) in [
         // Another server's verdict, however good it looks.
         (
@@ -404,11 +427,28 @@ async fn a_forged_or_unconfirmed_sender_cannot_be_trusted() {
             "127.0.0.1; dkim=pass header.d=harbor.example; dmarc=fail header.from=harbor.example",
             "failed",
         ),
+        // A DKIM signature alone is not enough.
+        ("127.0.0.1; dkim=pass header.d=harbor.example", "dkim-only"),
+        // A second DMARC pass written into the header through an envelope
+        // address the server copied into a comment unescaped.
+        (
+            "127.0.0.1; dmarc=none header.from=harbor.example; spf=pass (domain of \"x); \
+             dmarc=pass header.from=harbor.example; spf=pass (\"@evil.example designates \
+             192.0.2.1) smtp.mailfrom=evil.example",
+            "injected",
+        ),
     ] {
         fake.add_raw_message("INBOX", &newsletter(results, tag));
     }
     let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
-    for tag in ["other-server", "comment", "look-alike", "failed"] {
+    for tag in [
+        "other-server",
+        "comment",
+        "look-alike",
+        "failed",
+        "dkim-only",
+        "injected",
+    ] {
         let id = id_in(&mut ada, "inbox", &format!("Club News {tag}")).await;
         let view = ada.get(&list_path(&id)).await.json();
         assert_eq!(
@@ -440,9 +480,129 @@ async fn a_forged_or_unconfirmed_sender_cannot_be_trusted() {
     );
 }
 
+/// Always Load is offered only for an account made for a Mailcow server,
+/// whose receiving server is known to add its own verdict: here the
+/// administrator's Mail Server is "other", so a sender the header calls
+/// verified is still not offered, and the route refuses.
+#[tokio::test]
+async fn a_sender_on_an_account_that_is_not_mailcow_cannot_be_trusted() {
+    let (fake, s) = mailfake::start().await;
+    fake.add_raw_message("INBOX", &newsletter(OWN, "other-kind"));
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let id = id_in(&mut ada, "inbox", "Club News other-kind").await;
+    let view = ada.get(&list_path(&id)).await.json();
+    assert_eq!(
+        view["sender"],
+        json!({ "address": null, "verified": false, "canAlwaysLoad": false,
+                "alwaysLoad": false, "trustedId": null }),
+        "{view}"
+    );
+    let r = ada
+        .post(
+            &format!("/api/v1/mail/messages/{id}/trusted-sender"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "conflict"),
+        "{}",
+        r.body
+    );
+    assert_eq!(
+        ada.get("/api/v1/mail/trusted-senders").await.json(),
+        json!({ "senders": [] })
+    );
+}
+
+/// A link in a message or on another site (or a typed address) opens a
+/// top-level navigation that carries the session cookie: the list, a
+/// picture and the ZIP refuse it before anything is looked up, exactly like
+/// an attachment. The app's own `fetch` is same-origin.
+#[tokio::test]
+async fn picture_downloads_answer_only_the_apps_own_page() {
+    let (fake, s) = start().await;
+    fake.add_raw_message("INBOX", &newsletter(OWN, "site"));
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let id = id_in(&mut ada, "inbox", "Club News site").await;
+    let paths = [
+        list_path(&id),
+        format!("/api/v1/mail/messages/{id}/pictures/0"),
+        format!("/api/v1/mail/messages/{id}/picture-archive"),
+        format!("/api/v1/mail/messages/{id}/attachments/0"),
+    ];
+    for site in ["cross-site", "same-site", "none"] {
+        for path in &paths {
+            let r = ada
+                .send(
+                    Method::GET,
+                    path,
+                    None,
+                    &[("sec-fetch-site", site), ("sec-fetch-mode", "navigate")],
+                )
+                .await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (StatusCode::FORBIDDEN, "forbidden"),
+                "{site} {path}"
+            );
+            assert_eq!(r.headers.get("content-disposition"), None, "{site} {path}");
+        }
+    }
+    for path in &paths {
+        let r = ada
+            .send(
+                Method::GET,
+                path,
+                None,
+                &[
+                    ("sec-fetch-site", "same-origin"),
+                    ("sec-fetch-mode", "cors"),
+                ],
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
+    }
+}
+
+/// A picture and the ZIP are downloads: they count towards the person's
+/// download limit (here 2 a minute) like an attachment, and share it.
+#[tokio::test]
+async fn picture_downloads_count_towards_the_download_limit() {
+    let (fakes, s) = mailfake::start_with(FakeSmtpOptions::default(), as_mailcow, |b| {
+        let mut policies = wemailit_server::throttle::Policies::default();
+        policies.mail_download.max = 2;
+        b.throttle(&policies)
+    })
+    .await;
+    fakes
+        .imap
+        .add_raw_message("INBOX", &newsletter(OWN, "limit"));
+    let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let id = id_in(&mut ada, "inbox", "Club News limit").await;
+    let picture = format!("/api/v1/mail/messages/{id}/pictures/0");
+    assert_eq!(ada.get(&picture).await.status, StatusCode::OK);
+    let zip = format!("/api/v1/mail/messages/{id}/picture-archive");
+    assert_eq!(ada.get(&zip).await.status, StatusCode::OK);
+    for path in [
+        &picture,
+        &zip,
+        &format!("/api/v1/mail/messages/{id}/attachments/0"),
+    ] {
+        let r = ada.get(path).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::TOO_MANY_REQUESTS, "rate_limited"),
+            "{path}"
+        );
+    }
+    // The list is no download: still answered.
+    assert_eq!(ada.get(&list_path(&id)).await.status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn in_junk_nothing_is_trusted_and_the_pictures_inside_wait_to_be_asked_for() {
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = start().await;
     fake.add_mailbox("Junk", Some("\\Junk"));
     fake.add_raw_message("Junk", &newsletter(OWN, "junk"));
     let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
@@ -484,7 +644,7 @@ async fn in_junk_nothing_is_trusted_and_the_pictures_inside_wait_to_be_asked_for
 
 #[tokio::test]
 async fn the_frame_shows_the_pictures_inside_outside_junk() {
-    let (fake, s) = mailfake::start().await;
+    let (fake, s) = start().await;
     fake.add_raw_message("INBOX", &newsletter(OWN, "frame"));
     let mut ada = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     let id = id_in(&mut ada, "inbox", "Club News frame").await;

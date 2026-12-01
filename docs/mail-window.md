@@ -235,13 +235,24 @@ messages (with Load Images, so everything above still applies). The strip then s
 Loading From This Sender**.
 
 - **Only for a sender your mail server confirmed.** WeMailIt offers it only when your
-  own receiving mail server checked the message and recorded that the sender's domain
-  passed DMARC, or that a DKIM signature of that domain (or its parent) passed. Only the
-  newest `Authentication-Results` line counts, and only when it names your mail server
-  (the account's incoming mail server); a line added by any other server, a failed DMARC
-  check, a message with more than one sender address or anything unclear means the
-  offer is not shown. So a message that only pretends to come from your bank, or comes
-  from a look-alike address, cannot be trusted this way.
+  own receiving mail server checked the message and recorded, in exactly one DMARC
+  result, that the sender's domain passed DMARC (a DKIM signature alone is not enough).
+  The newest `Authentication-Results` line must name your mail server (the account's
+  incoming mail server), and it must be the only line that does: a line added by any
+  other server, a second line naming your server, two DMARC results, a failed DMARC
+  check, a message with more than one sender address or anything WeMailIt cannot read
+  strictly means the offer is not shown. So a message that only pretends to come from
+  your bank, or comes from a look-alike address, cannot be trusted this way.
+- **Only on Mailcow accounts.** The check above is only as good as the receiving mail
+  server: it must add its own line to every message and put it on top. WeMailIt knows a
+  Mailcow server does, so it offers Always Load only for accounts set up for Mailcow:
+  in the desktop app, an account added with Detect Settings (the Mailcow layout, without
+  typing the servers yourself); on a WeMailIt server, accounts on a Mail Server the
+  administrator set up as Mailcow. On any other account it is never offered, because a
+  sender could write a line that looks like your server's own.
+- **Only for mail that came in.** Messages in Sent and Drafts never came through your
+  receiving server's check (they were saved by a mail program, which could also put any
+  line in them), so it is not offered there either.
 - **The exact address.** The button shows the address that will be trusted; it is taken
   from the message, never typed, and compared ignoring capital letters, as elsewhere in
   WeMailIt. Another address of the same company is not included.
