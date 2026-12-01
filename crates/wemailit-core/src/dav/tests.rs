@@ -2049,11 +2049,23 @@ async fn contacts_outcome(env: &Env) -> crate::contacts::ContactsOutcome {
     panic!("the contacts sync did not end");
 }
 
+/// How long `sync_contacts_now` and `sync_calendars_now` wait for the sync
+/// to end. Longer when the engine tests run on PostgreSQL: a fresh schema
+/// on a shared, loaded test disk can be slow. A sync that never ends still
+/// fails the test.
+fn sync_wait() -> Duration {
+    #[cfg(feature = "postgres")]
+    if crate::store::test_engines_on_postgres() {
+        return Duration::from_secs(120);
+    }
+    Duration::from_secs(20)
+}
+
 /// Syncs the account's contacts, waiting for the end, and returns how.
 async fn sync_contacts_now(env: &Env) -> crate::contacts::ContactsOutcome {
     let sync = env
         .handle
-        .sync_contacts(env.account.id, Duration::from_secs(20))
+        .sync_contacts(env.account.id, sync_wait())
         .await
         .unwrap();
     match sync.state {
@@ -2484,7 +2496,7 @@ async fn calendar_outcome(env: &Env) -> crate::calendar::CalendarOutcome {
 async fn sync_calendars_now(env: &Env) -> crate::calendar::CalendarOutcome {
     let sync = env
         .handle
-        .sync_calendars(env.account.id, Duration::from_secs(20))
+        .sync_calendars(env.account.id, sync_wait())
         .await
         .unwrap();
     match sync.state {

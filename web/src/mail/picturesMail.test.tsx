@@ -76,10 +76,17 @@ interface Seed {
   pictures?: FakePicture[];
   verified?: boolean;
   junk?: boolean;
+  /** The list of pictures fails this many times first (as after `rate_limited`). */
+  listFails?: number;
 }
 
 /** The fake's welcome message (m2: HTML, 3 remote images) with `pictures` sent inside. */
-async function open({ pictures = [LOGO, SUNRISE, DRAWING], verified = true, junk }: Seed = {}) {
+async function open({
+  pictures = [LOGO, SUNRISE, DRAWING],
+  verified = true,
+  junk,
+  listFails = 0,
+}: Seed = {}) {
   const fake = new FakeServer({ start: "signedOut", htmlFrames: true });
   // Moved to Junk (f5), the message has the fake's new id.
   const id = junk ? JUNK_ID : "m2";
@@ -91,6 +98,17 @@ async function open({ pictures = [LOGO, SUNRISE, DRAWING], verified = true, junk
   await fake.auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
   await fake.mail.syncAccount("a1");
   if (junk) await fake.mail.moveMessages("f1", { conversationIds: ["c1"], target: "junk" });
+  if (listFails > 0 && fake.mail.pictures) {
+    const real = fake.mail.pictures.bind(fake.mail);
+    let left = listFails;
+    fake.mail.pictures = (messageId: string) => {
+      if (left > 0) {
+        left -= 1;
+        return Promise.reject(new Error("Too many requests. Try again in a minute."));
+      }
+      return real(messageId);
+    };
+  }
   await renderApp({ source: "server", clients: fake });
   if (junk) {
     const folders = await screen.findByRole("navigation", { name: "Folders" });
@@ -98,7 +116,7 @@ async function open({ pictures = [LOGO, SUNRISE, DRAWING], verified = true, junk
   }
   fireEvent.click(await screen.findByRole("option", { name: /Welcome to the Test Mailbox/ }));
   await within(reader()).findByTitle("Message From Test Sender");
-  if (pictures.length > 0 && !junk)
+  if (pictures.length > 0 && !junk && listFails === 0)
     await within(reader()).findByRole("region", { name: "Pictures In This Message" });
   return fake;
 }
@@ -215,8 +233,9 @@ describe("pictures in mail: Junk", () => {
       ".img-note",
     );
     expect(strip).toHaveClass("junk");
+    // Only the pictures that would be shown are counted (not the SVG).
     expect(strip).toHaveTextContent(
-      "The 3 pictures sent inside the message are hidden too, because junk mail often uses them to look like a bank or a shop.",
+      "The 2 pictures sent inside the message are hidden too, because junk mail often uses them to look like a bank or a shop.",
     );
     // No list, no Load Images, never Always Load From in Junk.
     expect(within(reader()).queryByRole("region", { name: "Pictures In This Message" })).toBeNull();
@@ -239,7 +258,71 @@ describe("pictures in mail: Junk", () => {
   });
 });
 
+describe("pictures in mail: when the list cannot be had", () => {
+  it("says so and offers Try Again", async () => {
+    await open({ listFails: 1 });
+    const problem = await within(reader()).findByRole("alert");
+    expect(problem).toHaveTextContent("The pictures in this message could not be listed.");
+    fireEvent.click(within(problem).getByRole("button", { name: "Try Again" }));
+    expect(
+      await within(reader()).findByRole("region", { name: "Pictures In This Message" }),
+    ).toBeInTheDocument();
+    expect(within(reader()).queryByText(/could not be listed/)).toBeNull();
+  });
+
+  it("in Junk still offers Show Pictures Sent Inside", async () => {
+    await open({ junk: true, listFails: 1 });
+    const strip = (await within(reader()).findByText("Images are never loaded in Junk.")).closest(
+      ".img-note",
+    ) as HTMLElement;
+    expect(strip).toHaveTextContent("Pictures sent inside the message are hidden too");
+    fireEvent.click(within(strip).getByRole("button", { name: "Show Pictures Sent Inside" }));
+    await waitFor(() => {
+      expect(frame()).toHaveAttribute("src", `/api/v1/mail/messages/${JUNK_ID}/html?inside=true`);
+    });
+  });
+});
+
 describe("pictures in mail: Always Load From", () => {
+  it("a message without pictures inside still says Stop Loading worked", async () => {
+    const fake = await open({ pictures: [] });
+    fireEvent.click(
+      await within(reader()).findByRole("button", { name: "Always Load From Sender@Example.test" }),
+    );
+    fireEvent.click(
+      await within(reader()).findByRole("button", { name: "Stop Loading From This Sender" }),
+    );
+    expect(
+      await within(reader()).findByText(
+        "Remote images from Sender@Example.test will be blocked again from now on.",
+      ),
+    ).toBeInTheDocument();
+    // One add, one remove: pressed once each.
+    expect(fake.exchanges.filter((e) => e.path.endsWith("/trusted-sender"))).toHaveLength(1);
+  });
+
+  it("keeps Stop Loading when the automatic load brought nothing", async () => {
+    const fake = await open();
+    // None of the images can be fetched.
+    fake.imagesAnswers.push({
+      total: 3,
+      loaded: 0,
+      failed: 3,
+      leftOut: 0,
+      reasons: [],
+      asked: true,
+    });
+    fireEvent.click(
+      await within(reader()).findByRole("button", { name: "Always Load From Sender@Example.test" }),
+    );
+    const stop = await within(reader()).findByRole("button", {
+      name: "Stop Loading From This Sender",
+    });
+    expect(within(reader()).queryByText(/because you chose to always load/)).toBeNull();
+    fireEvent.click(stop);
+    expect(await within(reader()).findByText(/will be blocked again/)).toBeInTheDocument();
+  });
+
   it("is offered for a verified sender and loads the images by itself from then on", async () => {
     const fake = await open();
     const always = await within(reader()).findByRole("button", {
@@ -310,7 +393,11 @@ describe("pictures in mail: the viewer", () => {
     const img = await within(dialog).findByRole("img", { name: "Harbor Photo Club logo" });
     expect(img.getAttribute("src")).toMatch(/^data:image\/png;base64,/);
     expect(dialog).toHaveTextContent("Description from the sender: Harbor Photo Club logo");
-    expect(within(dialog).getByRole("button", { name: /^Previous Picture/ })).toBeDisabled();
+    // At the ends Previous and Next only say they are unavailable (they keep the focus).
+    expect(within(dialog).getByRole("button", { name: /^Previous Picture/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
 
     fireEvent.keyDown(dialog, { key: "ArrowRight" });
     expect(await screen.findByRole("dialog", { name: "sunrise.jpg" })).toHaveTextContent(
@@ -321,7 +408,10 @@ describe("pictures in mail: the viewer", () => {
     expect(within(svg).getByRole("heading", { name: "Not Shown" })).toBeInTheDocument();
     expect(svg).toHaveTextContent("WeMailIt does not show this type of picture (SVG).");
     expect(within(svg).queryByRole("img")).toBeNull();
-    expect(within(svg).getByRole("button", { name: /^Next Picture/ })).toBeDisabled();
+    expect(within(svg).getByRole("button", { name: /^Next Picture/ })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
     fireEvent.keyDown(dialog, { key: "ArrowLeft" });
     await screen.findByRole("dialog", { name: "sunrise.jpg" });
 
@@ -337,6 +427,60 @@ describe("pictures in mail: the viewer", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
     expect(tile).toHaveFocus();
+  });
+
+  it("keeps the keyboard after Next reaches the last picture", async () => {
+    await open();
+    const tile = await within(list()).findByRole("button", { name: /^Harbor Photo Club logo/ });
+    tile.focus();
+    fireEvent.click(tile);
+    const dialog = await screen.findByRole("dialog", { name: "harbor-logo.png" });
+    const next = within(dialog).getByRole("button", { name: /^Next Picture/ });
+    next.focus();
+    fireEvent.click(next);
+    fireEvent.click(next);
+    await screen.findByRole("dialog", { name: "drawing.svg" });
+    // Next is at the end but keeps the focus, so the keys still reach the viewer.
+    expect(next).toHaveFocus();
+    fireEvent.click(next);
+    await screen.findByRole("dialog", { name: "drawing.svg" });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "ArrowLeft" });
+    await screen.findByRole("dialog", { name: "sunrise.jpg" });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(tile).toHaveFocus();
+  });
+
+  it("closes with Escape even when the focus fell onto the page", async () => {
+    await open();
+    fireEvent.click(await within(list()).findByRole("button", { name: /^Harbor Photo Club logo/ }));
+    const dialog = await screen.findByRole("dialog");
+    // A press on the picture keeps the focus in the viewer.
+    fireEvent.mouseDown(dialog.querySelector(".vw-stage") as Element);
+    expect(dialog).toHaveFocus();
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.body).toHaveFocus();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("offers Try Again when a picture could not be had", async () => {
+    const fake = await open({ pictures: [{ ...LOGO, width: 4000, height: 4000 }] });
+    // Too large for a tile: only the viewer asks for it, and the server is busy once.
+    fake.pictureTroubles.push(429);
+    fireEvent.click(await within(list()).findByRole("button", { name: /^Harbor Photo Club logo/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByRole("heading", { name: "Could Not Be Shown" }),
+    ).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try Again" }));
+    expect(
+      await within(dialog).findByRole("img", { name: "Harbor Photo Club logo" }),
+    ).toBeVisible();
   });
 
   it("keeps Tab inside the viewer", async () => {
@@ -371,7 +515,8 @@ describe("pictures in mail: the viewer", () => {
   });
 
   it("says when a picture's bytes are not a picture it shows", async () => {
-    const fake = await open({ pictures: [LOGO] });
+    // Too large for a tile, so only the viewer asks for its bytes.
+    const fake = await open({ pictures: [{ ...LOGO, width: 4000, height: 4000 }] });
     // The server's answer is checked again by its bytes: an SVG never becomes an image.
     fake.pictureBytes.set("m2/0", new TextEncoder().encode('<svg onload="alert(1)"/>'));
     fireEvent.click(await within(list()).findByRole("button", { name: /^Harbor Photo Club logo/ }));
@@ -432,11 +577,21 @@ describe("pictures in mail: on a phone", () => {
     await within(reader()).findByRole("region", { name: "Pictures In This Message" });
     fireEvent.click(await within(list()).findByRole("button", { name: /^Harbor Photo Club logo/ }));
     const dialog = await screen.findByRole("dialog", { name: "harbor-logo.png" });
-    expect(dialog.closest(".reader--phone")).not.toBeNull();
+    // Drawn on the page itself, so it fills the screen, not only the reading pane.
+    expect(dialog).toHaveClass("viewer--phone");
+    expect(dialog.parentElement).toBe(document.body);
     expect(dialog.querySelector(".ttl .short")).toHaveTextContent(/^Picture 1 Of 3 · .+$/);
     expect(dialog.querySelector(".vw-touch")).toContainElement(
       within(dialog).getByRole("button", { name: "Save Picture" }),
     );
+    // A swipe to the left shows the next picture, to the right the one before.
+    const stage = dialog.querySelector(".vw-stage") as Element;
+    fireEvent.touchStart(stage, { touches: [{ clientX: 300 }] });
+    fireEvent.touchEnd(stage, { changedTouches: [{ clientX: 120 }] });
+    expect(await screen.findByRole("dialog", { name: "sunrise.jpg" })).toBe(dialog);
+    fireEvent.touchStart(stage, { touches: [{ clientX: 100 }] });
+    fireEvent.touchEnd(stage, { changedTouches: [{ clientX: 300 }] });
+    await screen.findByRole("dialog", { name: "harbor-logo.png" });
   });
 });
 
@@ -474,6 +629,39 @@ describe("Settings: Always Load Images From", () => {
     expect(client.removeTrustedSender).toHaveBeenCalledWith("2");
     expect(within(card).getAllByRole("listitem")).toHaveLength(1);
     expect(within(card).getByRole("heading", { name: "Always Load Images From" })).toHaveFocus();
+  });
+
+  it("says which account a sender is for when there are several", async () => {
+    const client = {
+      trustedSenders: vi.fn(() =>
+        Promise.resolve([
+          sender("2", "news@harbor.example"),
+          { ...sender("1", "news@harbor.example"), accountId: "a2" },
+        ]),
+      ),
+      removeTrustedSender: vi.fn(() => Promise.resolve()),
+      accounts: vi.fn(() =>
+        Promise.resolve([
+          { id: "a1", email: "me@home.example", displayName: "Me" },
+          { id: "a2", email: "me@work.example", displayName: "Me" },
+        ]),
+      ),
+    };
+    render(<TrustedSendersCard client={client} app="web" />);
+    const card = screen.getByRole("region", { name: "Always Load Images From" });
+    expect(
+      await within(card).findByRole("button", {
+        name: "Remove news@harbor.example for me@work.example",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      within(card)
+        .getAllByRole("listitem")
+        .map((r) => r.textContent),
+    ).toEqual([
+      "news@harbor.exampleFor me@home.exampleRemove",
+      "news@harbor.exampleFor me@work.exampleRemove",
+    ]);
   });
 
   it("says when there are none, and offers Try Again after a problem", async () => {
@@ -542,6 +730,17 @@ describe("pictures in mail: the rules in the page", () => {
     expect(listHeading({ ...all, pictures: [pic()] }, false)).toBe("1 Picture In This Message");
     expect(viewerMessage(pic({ state: "too_big", width: 10_000, height: 8_000 }))?.text).toMatch(
       /^This picture is 80 megapixels \(10000 × 8000\)\./,
+    );
+    // Too big by one side only: said by its size, not in megapixels.
+    expect(viewerMessage(pic({ state: "too_big", width: 10_000, height: 100 }))?.text).toMatch(
+      /^This picture is 10000 × 100, wider or taller than WeMailIt shows\./,
+    );
+    // Within 15 MB but past the message's total.
+    expect(viewerMessage(pic({ state: "too_large", size: 9_000_000 }))?.text).toMatch(
+      /with the other pictures in this message it is more than WeMailIt shows in one message/,
+    );
+    expect(viewerMessage(pic({ state: "too_large", size: 20_000_000 }))?.text).toMatch(
+      /WeMailIt shows pictures up to 15 MB\./,
     );
     expect(viewerMessage(pic({ state: "unreadable" }))?.title).toBe("Could Not Be Read");
     expect(viewerMessage(pic({ state: "too_large" }))?.title).toBe("Too Large To Show Here");

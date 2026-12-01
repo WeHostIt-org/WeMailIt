@@ -103,16 +103,16 @@ fn only_an_existing_absolute_folder_is_written_to() {
     let files = [file(0, "a.png", PNG)];
     assert_eq!(
         save_all(Path::new("relative"), &files, later()),
-        Err(WriteError::BadTarget)
+        Err((WriteError::BadTarget, 0))
     );
     assert_eq!(
         save_all(&dir.join("missing"), &files, later()),
-        Err(WriteError::BadTarget)
+        Err((WriteError::BadTarget, 0))
     );
     std::fs::write(dir.join("plain"), b"x").unwrap();
     assert_eq!(
         save_all(&dir.join("plain"), &files, later()),
-        Err(WriteError::BadTarget)
+        Err((WriteError::BadTarget, 0))
     );
     assert_eq!(entries(&dir), ["plain"]);
     let _ = std::fs::remove_dir_all(dir);
@@ -124,9 +124,29 @@ fn a_passed_deadline_writes_nothing() {
     let past = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
     assert_eq!(
         save_all(&dir, &[file(0, "a.png", PNG)], past),
-        Err(WriteError::TimedOut)
+        Err((WriteError::TimedOut, 0))
     );
     assert_eq!(entries(&dir), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Stopping part-way says how many pictures are in the folder already (they
+/// stay, each whole).
+#[test]
+fn stopping_part_way_says_how_many_were_saved() {
+    let dir = test_dir("partly");
+    std::fs::write(dir.join("b.png"), b"0").unwrap();
+    for n in 2..=MAX_NAME_TRIES {
+        std::fs::write(dir.join(format!("b ({n}).png")), b"0").unwrap();
+    }
+    let files = [
+        file(0, "a.png", PNG),
+        file(1, "b.png", PNG),
+        file(2, "c.png", PNG),
+    ];
+    assert_eq!(save_all(&dir, &files, later()), Err((WriteError::Io, 1)));
+    assert_eq!(std::fs::read(dir.join("a.png")).unwrap(), PNG);
+    assert!(!dir.join("c.png").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 

@@ -35,6 +35,27 @@ export function TrustedSendersCard({
     };
   }, []);
 
+  // Which account each sender belongs to, shown only when the senders span several accounts
+  // (the same address can then be listed once per account). Not needed for anything else,
+  // so a failure only leaves the rows without it.
+  const [accountNames, setAccountNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const severalAccounts = new Set((senders ?? []).map((s) => s.accountId)).size > 1;
+  useEffect(() => {
+    if (!severalAccounts || !client.accounts) return;
+    let live = true;
+    client.accounts().then(
+      (list) => {
+        if (live) setAccountNames(new Map(list.map((a) => [a.id, a.email])));
+      },
+      () => {
+        // The rows stay without their account.
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, severalAccounts]);
+
   useEffect(() => {
     let live = true;
     client.trustedSenders().then(
@@ -120,22 +141,30 @@ export function TrustedSendersCard({
           </p>
         ) : (
           <ul className="sender-list" aria-labelledby={headingId}>
-            {senders.map((s) => (
-              <li key={s.id} className="sender-row">
-                <span className="sender-address">{s.address}</span>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  aria-label={`Remove ${s.address}`}
-                  disabled={removing !== null}
-                  onClick={() => {
-                    remove(s);
-                  }}
-                >
-                  {removing === s.id ? "Removing…" : "Remove"}
-                </button>
-              </li>
-            ))}
+            {senders.map((s) => {
+              const account = severalAccounts ? accountNames.get(s.accountId) : undefined;
+              return (
+                <li key={s.id} className="sender-row">
+                  <span className="sender-address">
+                    {s.address}
+                    {account && <span className="sender-account">For {account}</span>}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    aria-label={
+                      account ? `Remove ${s.address} for ${account}` : `Remove ${s.address}`
+                    }
+                    disabled={removing !== null}
+                    onClick={() => {
+                      remove(s);
+                    }}
+                  >
+                    {removing === s.id ? "Removing…" : "Remove"}
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
         {problem !== null && (

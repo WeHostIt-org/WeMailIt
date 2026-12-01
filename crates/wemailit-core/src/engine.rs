@@ -208,13 +208,41 @@ pub enum ServerUpdate {
 }
 
 /// Where the local mail store lives.
-#[derive(Debug, Clone, PartialEq, Eq)]
+// Made once per engine; the PostgreSQL settings are kept inline so the
+// server builds it without a box.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
 pub enum StoreLocation {
     /// A SQLite database file (created if missing).
     File(PathBuf),
     /// A private in-memory database, lost when the engine is dropped.
     InMemory,
+    /// A schema of a PostgreSQL database (feature `postgres`; the server).
+    /// The configuration must name the schema
+    /// ([`wemailit_sql::PgConfig::with_schema`], usually
+    /// [`crate::DEFAULT_MAIL_SCHEMA`]); it is created and migrated when the
+    /// store opens. One engine at a time may use a schema.
+    #[cfg(feature = "postgres")]
+    Postgres(wemailit_sql::PgConfig),
 }
+
+impl PartialEq for StoreLocation {
+    /// A PostgreSQL location compares by its redacted form (server, database,
+    /// user, schema; never the password).
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File(a), Self::File(b)) => a == b,
+            (Self::InMemory, Self::InMemory) => true,
+            #[cfg(feature = "postgres")]
+            (Self::Postgres(a), Self::Postgres(b)) => {
+                a.redacted() == b.redacted() && a.schema() == b.schema()
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for StoreLocation {}
 
 /// Resource and fairness limits of an engine. The defaults suit a server shared by
 /// many users; the desktop app may raise them. Start from
@@ -295,7 +323,8 @@ pub struct EngineLimits {
     /// forgotten first). Default: 1000.
     pub max_send_keys_per_account: u32,
     /// Longest search text [`OwnerHandle::search`] accepts, in characters; longer
-    /// text is refused. Default: 200.
+    /// text is refused. Default: 200; at most
+    /// [`EngineLimits::MAX_SEARCH_CHARS`].
     pub max_search_chars: usize,
     /// Most words in one search; more are refused. Default: 10.
     pub max_search_words: usize,
@@ -816,6 +845,12 @@ impl EngineLimits {
     /// Largest [`EngineLimits::html_worker_memory`].
     pub const MAX_HTML_WORKER_MEMORY: u64 = 64 * 1024 * 1024 * 1024;
 
+    /// Largest [`EngineLimits::max_search_chars`] (security review A-L9):
+    /// the search text becomes one query (a `tsquery` on PostgreSQL, an FTS5
+    /// match on SQLite) and is matched against every indexed message, so
+    /// its length stays small whatever the configuration.
+    pub const MAX_SEARCH_CHARS: usize = 1_000;
+
     fn validate_search(&self) -> Result<()> {
         for (field, value) in [
             ("limits.max_search_chars", self.max_search_chars),
@@ -824,6 +859,12 @@ impl EngineLimits {
             if value == 0 {
                 return Err(Error::invalid_config(field, "must not be 0"));
             }
+        }
+        if self.max_search_chars > Self::MAX_SEARCH_CHARS {
+            return Err(Error::invalid_config(
+                "limits.max_search_chars",
+                format!("must be at most {}", Self::MAX_SEARCH_CHARS),
+            ));
         }
         if self.max_search_results == 0 || self.max_search_results > Paging::MAX_LIMIT {
             return Err(Error::invalid_config(
@@ -1257,17 +1298,57 @@ where
 
 // ------------------------------------------------------------------- the store
 
-/// Read-only connections of a file database used beside the writer.
+/// Read-only connections of a file or PostgreSQL database used beside the
+/// writer.
 #[derive(Debug)]
 struct Readers {
-    path: PathBuf,
+    location: Arc<StoreLocation>,
     /// Bounds the open reader connections.
     slots: Arc<Semaphore>,
     idle: Mutex<Vec<Store>>,
+    /// Shared with the writer ([`Db::retry_at`]).
+    retry_at: Arc<Mutex<Option<Backoff>>>,
+}
+
+/// Opening fails at once until `until`, with the error of the failed open.
+#[derive(Debug)]
+struct Backoff {
+    until: std::time::Instant,
+    error: String,
 }
 
 /// Most read-only connections per engine.
 const MAX_READERS: usize = 4;
+
+/// A PostgreSQL connection unused for this long is checked with `SELECT 1`
+/// before the next call uses it, so the first call after a database restart
+/// gets a new connection instead of an error.
+const IDLE_CHECK: Duration = Duration::from_secs(10);
+
+/// After a failed connect to PostgreSQL, calls fail at once for this long
+/// instead of each trying (and waiting up to the connect timeout) again; they
+/// fail with the error the connect gave, so a lasting one stays visible.
+const CONNECT_BACKOFF: Duration = Duration::from_secs(2);
+
+/// PostgreSQL: the longest a store call waits for its turn behind the other
+/// calls of this engine (on the writer connection, or a read for a reader
+/// connection) before it fails as busy. The calls wait as futures, not as
+/// threads of the blocking pool (security review A-M2), so the wait costs no
+/// thread and can be as patient as SQLite's, where a call waits for the
+/// writer's mutex for as long as it takes.
+///
+/// It is longer than any one call of the engine holds the writer by design:
+/// opening the store migrates it, then may index the stored contacts and
+/// events again (the store's `REINDEX_TIME`, two minutes each), and a
+/// sync batch can take tens of seconds on a busy database. A short bound
+/// here failed the calls queued behind such a call although the database
+/// was working, which SQLite never does. Waiting for the database itself
+/// keeps its own short bounds: the schema's write lock (the store's
+/// `MAIL_LOCK_TIMEOUT`, 5 s, as SQLite's busy timeout), the
+/// connect timeout and back-off ([`CONNECT_BACKOFF`]), and TCP keepalive for
+/// a database that stopped answering; this bound only ends a wait behind a
+/// call that hangs past all of them.
+const STORE_TURN_WAIT: Duration = Duration::from_mins(5);
 
 /// Lazily opened store, shared by all clones of an [`Engine`]. SQLite work runs on
 /// Tokio's blocking pool.
@@ -1275,6 +1356,13 @@ const MAX_READERS: usize = 4;
 /// A file database has one writer connection behind a mutex and up to
 /// [`MAX_READERS`] read-only connections (WAL mode: reads do not wait for the
 /// writer). An in-memory database has the writer only.
+///
+/// On PostgreSQL the writer and the readers are connections to the server: a
+/// connection that broke (the database restarted, a rollback could not be
+/// confirmed, a call left a transaction open) is dropped after the call, one
+/// idle for [`IDLE_CHECK`] is checked first, and the next call connects
+/// again (calls fail at once for [`CONNECT_BACKOFF`] after a failed
+/// connect).
 #[derive(Clone)]
 pub(crate) struct Db {
     location: Arc<StoreLocation>,
@@ -1282,6 +1370,13 @@ pub(crate) struct Db {
     readers: Option<Arc<Readers>>,
     /// The store's identifier ([`Engine::store_id`]), read when it is opened.
     id: Arc<std::sync::OnceLock<String>>,
+    /// Opening fails at once until then (PostgreSQL: a connect failed).
+    retry_at: Arc<Mutex<Option<Backoff>>>,
+    /// PostgreSQL: one call at a time takes its turn for the writer here,
+    /// waiting as a future at most [`STORE_TURN_WAIT`] (security review
+    /// A-M2). `None` on SQLite, whose calls wait for the writer's mutex as
+    /// before.
+    gate: Option<Arc<Semaphore>>,
 }
 
 impl fmt::Debug for Db {
@@ -1298,16 +1393,82 @@ impl fmt::Debug for Db {
 /// when its guard is dropped during the unwind (one left open is rolled
 /// back here); statements are atomic; the deadline and interrupt guards
 /// reset on drop; nothing else lives in [`Store`] between calls.
+///
+/// On PostgreSQL the session is dropped instead and the next call connects
+/// again (security review A-L3): what the panic interrupted may have left
+/// session state behind (a statement timeout, a half-read result) that a
+/// new session does not have.
 fn recover_writer(lock: &Mutex<Option<Store>>) -> std::sync::MutexGuard<'_, Option<Store>> {
     lock.lock().unwrap_or_else(|poisoned| {
-        tracing::warn!("the store was in use when an operation panicked; it is used again");
         lock.clear_poison();
         let mut guard = poisoned.into_inner();
-        if let Some(store) = guard.as_mut() {
-            store.roll_back_open_transaction();
+        if guard.as_ref().is_some_and(Store::on_postgres) {
+            tracing::warn!(
+                "the store was in use when an operation panicked; its database session is \
+                 replaced"
+            );
+            *guard = None;
+        } else {
+            tracing::warn!("the store was in use when an operation panicked; it is used again");
+            if let Some(store) = guard.as_mut() {
+                store.roll_back_open_transaction();
+            }
         }
         guard
     })
+}
+
+/// Opens with `open` unless a failed open of the same database is recent
+/// (PostgreSQL, [`CONNECT_BACKOFF`]); a failed PostgreSQL open starts the
+/// back-off. Shared by the writer and the readers (code review L2).
+fn open_with_backoff(
+    retry_at: &Mutex<Option<Backoff>>,
+    postgres: bool,
+    open: impl FnOnce() -> Result<Store>,
+) -> Result<Store> {
+    {
+        let retry_at = retry_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(b) = retry_at
+            .as_ref()
+            .filter(|b| std::time::Instant::now() < b.until)
+        {
+            return Err(Error::Store(format!(
+                "the mail store's database could not be opened a moment ago ({}); try again \
+                 in a moment",
+                b.error
+            )));
+        }
+    }
+    // The lock is not held while connecting: a reader's connect never waits
+    // for the writer's.
+    let opened = open();
+    let mut retry_at = retry_at
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &opened {
+        Ok(_) => *retry_at = None,
+        Err(e) if postgres => {
+            *retry_at = Some(Backoff {
+                until: std::time::Instant::now() + CONNECT_BACKOFF,
+                error: e.to_string(),
+            });
+        }
+        Err(_) => {}
+    }
+    opened
+}
+
+/// Waits at most [`STORE_TURN_WAIT`] for a permit of `slots`.
+async fn store_turn(slots: Arc<Semaphore>) -> Result<tokio::sync::OwnedSemaphorePermit> {
+    match tokio::time::timeout(STORE_TURN_WAIT, slots.acquire_owned()).await {
+        Ok(Ok(permit)) => Ok(permit),
+        Ok(Err(_)) => Err(Error::Internal("store gate closed".into())),
+        Err(_) => Err(Error::Busy(
+            "the mail store's database is busy; try again in a moment".into(),
+        )),
+    }
 }
 
 /// A random start for an engine's change markers (`Inner::changes_base`),
@@ -1321,36 +1482,69 @@ fn random_changes_base() -> u64 {
 
 impl Db {
     fn new(location: StoreLocation) -> Self {
-        let readers = match &location {
-            StoreLocation::File(path) => Some(Arc::new(Readers {
-                path: path.clone(),
+        let location = Arc::new(location);
+        let retry_at = Arc::new(Mutex::new(None));
+        let readers = match &*location {
+            StoreLocation::File(_) => true,
+            StoreLocation::InMemory => false,
+            #[cfg(feature = "postgres")]
+            StoreLocation::Postgres(_) => true,
+        }
+        .then(|| {
+            Arc::new(Readers {
+                location: location.clone(),
                 slots: Arc::new(Semaphore::new(MAX_READERS)),
                 idle: Mutex::new(Vec::new()),
-            })),
-            StoreLocation::InMemory => None,
-        };
+                retry_at: retry_at.clone(),
+            })
+        });
+        let gate = location
+            .opens_postgres()
+            .then(|| Arc::new(Semaphore::new(1)));
         Self {
-            location: Arc::new(location),
+            location,
             store: Arc::new(Mutex::new(None)),
             readers,
             id: Arc::new(std::sync::OnceLock::new()),
+            retry_at,
+            gate,
         }
     }
 
+    /// Opens the writer now (when the engine is created). PostgreSQL work
+    /// runs on a plain thread of its own: the caller may be an async worker.
     fn open_now(&self) -> Result<()> {
+        std::thread::scope(|s| match s.spawn(|| self.writer().map(drop)).join() {
+            Ok(result) => result,
+            Err(panic) => std::panic::resume_unwind(panic),
+        })
+    }
+
+    /// The writer, opened (and on PostgreSQL connected again) as needed.
+    fn writer(&self) -> Result<std::sync::MutexGuard<'_, Option<Store>>> {
         let mut guard = recover_writer(&self.store);
+        if guard.as_mut().is_some_and(|s| !s.usable(IDLE_CHECK)) {
+            *guard = None;
+        }
         if guard.is_none() {
             *guard = Some(self.open_store()?);
         }
-        Ok(())
+        Ok(guard)
     }
 
-    /// Opens (and migrates) the store, remembering its identifier.
+    /// Opens (and migrates) the store, remembering its identifier. After a
+    /// failed open, fails at once for [`CONNECT_BACKOFF`] (PostgreSQL).
     fn open_store(&self) -> Result<Store> {
-        let store = open_store(&self.location)?;
-        let id = store.store_id()?;
+        let mut id = None;
+        let store = open_with_backoff(&self.retry_at, self.location.opens_postgres(), || {
+            let store = open_store(&self.location)?;
+            id = Some(store.store_id()?);
+            Ok(store)
+        })?;
         // Only the first open of this `Db` sets it; one `Db` is one database.
-        let _ = self.id.set(id);
+        if let Some(id) = id {
+            let _ = self.id.set(id);
+        }
         Ok(store)
     }
 
@@ -1373,15 +1567,23 @@ impl Db {
         F: FnOnce(&mut Store) -> Result<T> + Send + 'static,
     {
         let db = self.clone();
+        let turn = match &self.gate {
+            Some(gate) => Some(store_turn(gate.clone()).await?),
+            None => None,
+        };
         blocking(move || {
-            let mut guard = recover_writer(&db.store);
-            if guard.is_none() {
-                *guard = Some(db.open_store()?);
-            }
-            match guard.as_mut() {
+            let _turn = turn;
+            let mut guard = db.writer()?;
+            let result = match guard.as_mut() {
                 Some(store) => f(store),
                 None => Err(Error::Internal("store not open".into())),
+            };
+            // PostgreSQL: a broken connection, or a transaction left open
+            // (a forgotten guard), is replaced at the next call.
+            if guard.as_ref().is_some_and(Store::needs_replacing) {
+                *guard = None;
             }
+            result
         })
         .await
     }
@@ -1396,14 +1598,21 @@ impl Db {
         let Some(readers) = self.readers.clone() else {
             return self.call(move |s| s.read(f)).await;
         };
-        // Make sure the writer has created and migrated the file.
-        self.call(|_| Ok(())).await?;
-        let permit = readers
-            .slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::Internal("reader pool closed".into()))?;
+        // Make sure the writer has created and migrated the file (or the
+        // schema), once: afterwards a read never waits for the writer.
+        if self.id.get().is_none() {
+            self.call(|_| Ok(())).await?;
+        }
+        let permit = if self.gate.is_some() {
+            store_turn(readers.slots.clone()).await?
+        } else {
+            readers
+                .slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| Error::Internal("reader pool closed".into()))?
+        };
         blocking(move || {
             // The idle list only holds connections between reads: a panic
             // while it was locked leaves it whole.
@@ -1412,17 +1621,27 @@ impl Db {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .pop();
+            // PostgreSQL: one that broke or sat idle and no longer answers
+            // is dropped; a new one is connected.
+            let reused = reused.and_then(|mut s| s.usable(IDLE_CHECK).then_some(s));
             let store = match reused {
                 Some(store) => store,
-                None => Store::open_reader(&readers.path)?,
+                None => {
+                    open_with_backoff(&readers.retry_at, readers.location.is_postgres(), || {
+                        open_reader(&readers.location)
+                    })?
+                }
             };
             let result = store.read(f);
-            // At most MAX_READERS exist (the permits), so the idle list is bounded.
-            readers
-                .idle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(store);
+            // At most MAX_READERS exist (the permits), so the idle list is
+            // bounded. A broken one is dropped (PostgreSQL).
+            if !store.needs_replacing() {
+                readers
+                    .idle
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(store);
+            }
             drop(permit);
             result
         })
@@ -1436,10 +1655,48 @@ impl Db {
     }
 }
 
+impl StoreLocation {
+    fn is_postgres(&self) -> bool {
+        match self {
+            Self::File(_) | Self::InMemory => false,
+            #[cfg(feature = "postgres")]
+            Self::Postgres(_) => true,
+        }
+    }
+
+    /// Whether the store opened here is on PostgreSQL: also an in-memory
+    /// one in tests run with `WEMAILIT_TEST_ENGINE_PG=1`.
+    fn opens_postgres(&self) -> bool {
+        #[cfg(all(test, feature = "postgres"))]
+        if matches!(self, Self::InMemory) && crate::store::test_engines_on_postgres() {
+            return true;
+        }
+        self.is_postgres()
+    }
+}
+
 fn open_store(location: &StoreLocation) -> Result<Store> {
     match location {
         StoreLocation::File(path) => Store::open(path),
+        #[cfg(all(test, feature = "postgres"))]
+        StoreLocation::InMemory if crate::store::test_engines_on_postgres() => {
+            Store::open_test_postgres("engine")
+        }
         StoreLocation::InMemory => Store::open_in_memory(),
+        #[cfg(feature = "postgres")]
+        StoreLocation::Postgres(config) => Store::open_postgres(config),
+    }
+}
+
+/// A read-only connection beside the writer (file and PostgreSQL stores).
+fn open_reader(location: &StoreLocation) -> Result<Store> {
+    match location {
+        StoreLocation::File(path) => Store::open_reader(path),
+        StoreLocation::InMemory => Err(Error::Internal(
+            "an in-memory store has no reader connections".into(),
+        )),
+        #[cfg(feature = "postgres")]
+        StoreLocation::Postgres(config) => Store::open_postgres_reader(config),
     }
 }
 
@@ -4422,7 +4679,7 @@ impl Scope {
 
     pub(crate) async fn search(&self, query: SearchQuery) -> Result<SearchPage> {
         let limits = &self.inner().limits;
-        let fts = search::fts_query(
+        let terms = search::search_terms(
             &query.text,
             limits.max_search_chars,
             limits.max_search_words,
@@ -4461,7 +4718,7 @@ impl Scope {
                     }
                     None => (None, ThreadScope::Regular),
                 };
-                let Some(fts) = fts else {
+                let Some(terms) = terms else {
                     return Ok(SearchPage {
                         items: Vec::new(),
                         total: 0,
@@ -4471,7 +4728,7 @@ impl Scope {
                 s.search(
                     &owner,
                     &StoreSearch {
-                        fts: &fts,
+                        terms: &terms,
                         accounts: &accounts,
                         folder,
                         scope,
@@ -7265,6 +7522,104 @@ mod tests {
         db.call(|s| s.store_id()).await.unwrap();
     }
 
+    /// The engine's store on a PostgreSQL test schema (`None`: skipped).
+    #[cfg(feature = "postgres")]
+    fn postgres_db(label: &str) -> Option<(wemailit_sql::testing::TestDb, Db)> {
+        let t = wemailit_sql::testing::TestDb::or_skip(label)?;
+        let db = Db::new(StoreLocation::Postgres(t.config()));
+        Some((t, db))
+    }
+
+    /// Security review A-L3: on PostgreSQL a panic while holding the writer
+    /// drops its database session; the next call connects again.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn on_postgres_a_panic_holding_the_store_replaces_its_session() {
+        let Some((_t, db)) = postgres_db("pgpanicsession") else {
+            return;
+        };
+        let before = db.call(|s| s.session_id_for_tests()).await.unwrap();
+        let failed = db
+            .call(|s| -> Result<()> {
+                s.begin_and_leave_open_for_tests()?;
+                panic!("a fault while writing");
+            })
+            .await;
+        assert!(failed.is_err());
+        let after = db.call(|s| s.session_id_for_tests()).await.unwrap();
+        assert_ne!(before, after, "a new session");
+        let (idle, half_done) = db.call(|s| s.idle_and_half_done_for_tests()).await.unwrap();
+        assert!(idle);
+        assert!(!half_done, "the open transaction ended with its session");
+    }
+
+    /// Security review A-M2: on PostgreSQL a call waits for its turn on the
+    /// writer as a future, at most `STORE_TURN_WAIT`, then fails as busy
+    /// (instead of a blocking thread waiting on the store for as long as it
+    /// is held); SQLite has no such gate.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn on_postgres_a_call_waits_a_bounded_time_for_the_store() {
+        let Some((_t, db)) = postgres_db("pgcallgate") else {
+            return;
+        };
+        db.call(|_| Ok(())).await.unwrap();
+        let held = db.gate.clone().unwrap().acquire_owned().await.unwrap();
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let err = db.call(|_| Ok(())).await.unwrap_err();
+        assert!(matches!(err, Error::Busy(_)), "{err:?}");
+        assert!(started.elapsed() >= STORE_TURN_WAIT);
+        tokio::time::resume();
+        drop(held);
+        db.call(|_| Ok(())).await.unwrap();
+        assert!(Db::new(StoreLocation::File("x".into())).gate.is_none());
+    }
+
+    /// Code review L2: during the back-off after a failed open, calls fail
+    /// at once with the error the open gave (a lasting one stays visible),
+    /// readers included; afterwards the next call tries again.
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn on_postgres_the_open_back_off_keeps_the_error() {
+        let Some((t, db)) = postgres_db("pgbackoff") else {
+            return;
+        };
+        wemailit_sql::testing::off_runtime(|| {
+            t.connect()
+                .unwrap()
+                .batch("CREATE TABLE server_settings (id INT)")
+                .unwrap();
+        });
+        let first = db.call(|_| Ok(())).await.unwrap_err().to_string();
+        assert!(first.contains("server's own data"), "{first}");
+        let started = std::time::Instant::now();
+        let again = db.call(|_| Ok(())).await.unwrap_err().to_string();
+        assert!(started.elapsed() < CONNECT_BACKOFF, "at once");
+        assert!(again.contains("a moment ago"), "{again}");
+        assert!(again.contains("server's own data"), "{again}");
+        let readers = db.readers.clone().unwrap();
+        let reader = tokio::task::spawn_blocking(move || {
+            open_with_backoff(&readers.retry_at, true, || {
+                panic!("a reader must not connect during the back-off")
+            })
+            .err()
+            .unwrap()
+            .to_string()
+        })
+        .await
+        .unwrap();
+        assert!(reader.contains("server's own data"), "{reader}");
+        wemailit_sql::testing::off_runtime(|| {
+            t.connect()
+                .unwrap()
+                .batch("DROP TABLE server_settings")
+                .unwrap();
+        });
+        tokio::time::sleep(CONNECT_BACKOFF).await;
+        db.call(|_| Ok(())).await.unwrap();
+    }
+
     /// Apply To Mail Already Here: one run per owner, and at most
     /// `SCANS_ENGINE_WIDE` in the engine; each refusal is busy, and a claim
     /// dropped frees its place.
@@ -7506,7 +7861,7 @@ mod tests {
                 ..
             })
         ));
-        let bad: [fn(&mut EngineLimits); 55] = [
+        let bad: [fn(&mut EngineLimits); 56] = [
             |l| l.apply_scan_time = Duration::ZERO,
             |l| l.apply_scan_time = Duration::from_hours(2),
             |l| l.html_worker_memory = l.min_html_worker_memory() - 1,
@@ -7558,6 +7913,7 @@ mod tests {
             |l| l.account_check_interval = Duration::ZERO,
             |l| l.send_key_retention = Duration::ZERO,
             |l| l.max_search_chars = 0,
+            |l| l.max_search_chars = EngineLimits::MAX_SEARCH_CHARS + 1,
             |l| l.max_search_words = 0,
             |l| l.max_search_results = 0,
             |l| l.max_search_results = Paging::MAX_LIMIT + 1,

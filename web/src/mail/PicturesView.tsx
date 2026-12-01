@@ -162,10 +162,17 @@ async function copyPicture(src: string): Promise<void> {
 
 const FOCUSABLE = 'button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])';
 
+/** How far a finger must move sideways on the picture to show the next or previous one. */
+const SWIPE_MIN_PX = 48;
+
 /**
- * The picture viewer: a modal dialog over the reading pane (the whole screen on a phone).
- * Left and Right show the previous and next picture, Escape closes it and focus goes back
- * to the tile that opened it; Tab stays inside. A picture is never shown larger than it is.
+ * The picture viewer: a modal dialog over the reading pane (the whole screen on a phone,
+ * where a swipe shows the next or previous picture). Left and Right show the previous and
+ * next picture, Escape closes it and focus goes back to the tile that opened it; Tab stays
+ * inside. Focus never leaves it: Previous and Next stay focusable at the ends (they only
+ * say they are unavailable), a click on the picture focuses the dialog, and Escape is
+ * honoured even when the browser put the focus on the page. A picture is never shown
+ * larger than it is.
  */
 export function PictureViewer({
   pictures,
@@ -175,6 +182,7 @@ export function PictureViewer({
   onSave,
   onClose,
   container,
+  phone = false,
 }: {
   pictures: readonly Picture[];
   start: number;
@@ -187,15 +195,20 @@ export function PictureViewer({
   onClose: () => void;
   /** Where the viewer is drawn (the reading pane); the page when null. */
   container: Element | null;
+  /** The phone layout: the whole screen (drawn on the page itself), touch buttons, swipe. */
+  phone?: boolean;
 }) {
   const [position, setPosition] = useState(Math.min(Math.max(start, 0), pictures.length - 1));
   const [sources, setSources] = useState<ReadonlyMap<number, string>>(new Map());
   const [problems, setProblems] = useState<ReadonlyMap<number, string>>(new Map());
+  // Bumped by Try Again after a picture could not be had.
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const asked = useRef(new Set<number>());
+  const swipe = useRef<number | null>(null);
   const titleId = useId();
   const picture = pictures[position];
   useEffect(() => {
@@ -218,10 +231,21 @@ export function PictureViewer({
           error instanceof Error && error.message
             ? error.message
             : "This picture could not be shown.";
+        // Asked for again with Try Again (the server may only have been busy).
+        asked.current.delete(picture.index);
         setProblems((s) => new Map(s).set(picture.index, text));
       },
     );
-  }, [picture, viewable, load]);
+  }, [picture, viewable, load, attempt]);
+  const retry = () => {
+    if (index === undefined) return;
+    setProblems((s) => {
+      const next = new Map(s);
+      next.delete(index);
+      return next;
+    });
+    setAttempt((a) => a + 1);
+  };
 
   const go = useCallback(
     (step: number) => {
@@ -230,6 +254,27 @@ export function PictureViewer({
     },
     [pictures.length],
   );
+
+  // Escape when the browser moved the focus out of the viewer onto the page (it never
+  // should now, but the mail shortcuts are off while the viewer is open, so the person
+  // must always have a way out).
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    const onPageKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const active = document.activeElement;
+      if (active && dialog.current?.contains(active)) return;
+      e.preventDefault();
+      closeRef.current();
+    };
+    document.addEventListener("keydown", onPageKey);
+    return () => {
+      document.removeEventListener("keydown", onPageKey);
+    };
+  }, []);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Escape") {
@@ -287,14 +332,23 @@ export function PictureViewer({
         }
       : null;
 
+  const first = position === 0;
+  const last = position === pictures.length - 1;
   const view = (
     <div
       ref={dialog}
-      className="viewer"
+      className={phone ? "viewer viewer--phone" : "viewer"}
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
+      tabIndex={-1}
       onKeyDown={onKeyDown}
+      onMouseDown={(e) => {
+        // A press on something that cannot take the focus (the picture, the description)
+        // keeps it in the viewer instead of letting the browser drop it on the page.
+        const target = e.target as Element;
+        if (!target.closest(FOCUSABLE)) dialog.current?.focus();
+      }}
     >
       <div className="vw-head">
         <div className="ttl">
@@ -346,15 +400,28 @@ export function PictureViewer({
           <span className="vw-wide">Close</span>
         </button>
       </div>
-      <div className="vw-stage">
+      <div
+        className="vw-stage"
+        onTouchStart={(e) => {
+          swipe.current = e.touches.length === 1 ? (e.touches[0]?.clientX ?? null) : null;
+        }}
+        onTouchEnd={(e) => {
+          const startX = swipe.current;
+          swipe.current = null;
+          const endX = e.changedTouches[0]?.clientX;
+          if (startX === null || endX === undefined) return;
+          const dx = endX - startX;
+          if (Math.abs(dx) >= SWIPE_MIN_PX) go(dx < 0 ? 1 : -1);
+        }}
+      >
         <button
           type="button"
           className="vw-nav prev"
           aria-label="Previous Picture (Left Arrow)"
           title="Previous Picture (Left Arrow)"
-          disabled={position === 0}
+          aria-disabled={first}
           onClick={() => {
-            go(-1);
+            if (!first) go(-1);
           }}
         >
           <Icon name="chevronLeft" />
@@ -374,6 +441,9 @@ export function PictureViewer({
             </span>
             <h2>Could Not Be Shown</h2>
             <p>{problem}</p>
+            <button type="button" className="btn btn-secondary" onClick={retry}>
+              Try Again
+            </button>
           </div>
         ) : src ? (
           <img className="vw-pic" src={src} alt={picture.description ?? picture.filename} />
@@ -387,9 +457,9 @@ export function PictureViewer({
           className="vw-nav next"
           aria-label="Next Picture (Right Arrow)"
           title="Next Picture (Right Arrow)"
-          disabled={position === pictures.length - 1}
+          aria-disabled={last}
           onClick={() => {
-            go(1);
+            if (!last) go(1);
           }}
         >
           <Icon name="chevronRight" />
@@ -457,5 +527,8 @@ export function PictureViewer({
       </div>
     </div>
   );
-  return container ? createPortal(view, container) : view;
+  // On a phone the viewer is drawn on the page itself: the reading pane is a size container,
+  // inside which `position: fixed` would be placed within the pane, not the screen.
+  const target = phone ? document.body : container;
+  return target ? createPortal(view, target) : view;
 }

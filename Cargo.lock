@@ -5653,6 +5653,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "url",
+ "wemailit-core",
  "wemailit-sql",
  "win32job",
  "zeroize",
@@ -5692,6 +5693,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "rcgen",
  "ring",
  "rustls",
@@ -5710,6 +5712,7 @@ dependencies = [
  "utoipa",
  "wemailit-core",
  "wemailit-sql",
+ "winapi-util",
  "zeroize",
 ]
 

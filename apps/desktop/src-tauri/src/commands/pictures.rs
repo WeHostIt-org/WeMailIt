@@ -318,6 +318,7 @@ pub fn example_errors() -> Vec<CommandError> {
         too_large(),
         not_viewable(),
         not_saved(),
+        partly_saved(3, 5, "Pictures"),
         refused("Images are never loaded in Junk."),
         refused("not verified"),
     ]
@@ -530,6 +531,7 @@ async fn save_pictures(host: &MailHost, args: MessageArgs) -> Result<SaveAllView
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| folder.to_string_lossy().into_owned());
+    let count = files.len();
     let written = tokio::task::spawn_blocking(move || {
         let _held = (slot, guard);
         save_all(&folder, &files, deadline)
@@ -542,13 +544,16 @@ async fn save_pictures(host: &MailHost, args: MessageArgs) -> Result<SaveAllView
             folder: Some(shown),
             saved,
         }),
-        Err(err) => {
+        Err((err, saved)) => {
             tracing::warn!(
                 command = "mail_save_pictures",
                 code = err.code(),
+                saved,
                 "writing the pictures failed"
             );
             Err(match err {
+                // Some are in the folder already: say how many.
+                _ if saved > 0 => partly_saved(saved, count, &shown),
                 WriteError::TooLarge => too_large(),
                 WriteError::TimedOut => CommandError::new(
                     504,
@@ -567,22 +572,36 @@ async fn save_pictures(host: &MailHost, args: MessageArgs) -> Result<SaveAllView
 ///
 /// # Errors
 ///
-/// See [`WriteError`]; [`WriteError::BadTarget`] when `folder` is not an
-/// absolute path to an existing folder.
+/// The [`WriteError`] with how many pictures were written before it;
+/// [`WriteError::BadTarget`] when `folder` is not an absolute path to an
+/// existing folder.
 pub fn save_all(
     folder: &Path,
     files: &[PictureContent],
     deadline: Instant,
-) -> Result<u32, WriteError> {
+) -> Result<u32, (WriteError, u32)> {
     if !folder.is_absolute() || !folder.is_dir() {
-        return Err(WriteError::BadTarget);
+        return Err((WriteError::BadTarget, 0));
     }
     let mut saved = 0u32;
     for file in files {
-        write_new_file(folder, &file.filename, &file.data, deadline)?;
+        write_new_file(folder, &file.filename, &file.data, deadline).map_err(|e| (e, saved))?;
         saved = saved.saturating_add(1);
     }
     Ok(saved)
+}
+
+/// `500`: the pictures stopped part-way; says how many are already in the
+/// folder (they stay there).
+fn partly_saved(saved: u32, total: usize, folder: &str) -> CommandError {
+    CommandError::new(
+        500,
+        ErrorCode::Internal,
+        &format!(
+            "{saved} of {total} pictures were saved to {folder}; the others could not be saved \
+             there. Choose another folder and try again."
+        ),
+    )
 }
 
 /// Writes `data` as a **new** file in `folder` named `name` (made safe for

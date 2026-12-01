@@ -48,14 +48,17 @@ fn sweep_sent_copies_in(conn: &Conn, account: i64, at: i64) -> Result<usize> {
         params![account, at.saturating_sub(MAX_SENT_COPY_AGE)],
     )?;
     // At most `MAX_SENT_COPIES` and `MAX_SENT_COPY_BYTES`: the newest stay.
+    let row = super::sql::row_order(conn);
     gone += conn.execute(
-        "DELETE FROM draft_sent_copies WHERE rowid IN ( \
-           SELECT rowid FROM ( \
-             SELECT rowid, ROW_NUMBER() OVER w AS n, SUM(length(raw)) OVER w AS total \
-             FROM draft_sent_copies WHERE account_id = ?1 \
-             WINDOW w AS (ORDER BY created_at DESC, rowid DESC \
-                          ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) \
-           WHERE n > ?2 OR total > ?3)",
+        &format!(
+            "DELETE FROM draft_sent_copies WHERE {row} IN ( \
+               SELECT {row} FROM ( \
+                 SELECT {row}, ROW_NUMBER() OVER w AS n, SUM(length(raw)) OVER w AS total \
+                 FROM draft_sent_copies WHERE account_id = ?1 \
+                 WINDOW w AS (ORDER BY created_at DESC, {row} DESC \
+                              ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) kept \
+               WHERE n > ?2 OR total > CAST(?3 AS BIGINT))"
+        ),
         params![account, MAX_SENT_COPIES, MAX_SENT_COPY_BYTES],
     )?;
     Ok(gone)
@@ -206,7 +209,7 @@ impl Store {
     /// Remembers a copy this engine wrote, keeping at most
     /// [`MAX_DRAFT_COPIES`] live ones per account. Returns its row id.
     pub(crate) fn record_draft_copy(&mut self, copy: &NewDraftCopy<'_>) -> Result<i64> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         tx.execute(
             "INSERT INTO draft_copies (account_id, draft_id, message_id, folder_path, \
                uidvalidity, uid, revision, remove, created_at, state, size) \
@@ -232,10 +235,13 @@ impl Store {
             |r| r.get(0),
         )?;
         tx.execute(
-            "DELETE FROM draft_copies WHERE id IN ( \
-               SELECT id FROM draft_copies \
-               WHERE account_id = ?1 AND remove = 0 AND state = 0 AND id <> ?2 \
-               ORDER BY id DESC LIMIT -1 OFFSET ?3)",
+            &format!(
+                "DELETE FROM draft_copies WHERE id IN ( \
+                   SELECT id FROM draft_copies \
+                   WHERE account_id = ?1 AND remove = 0 AND state = 0 AND id <> ?2 \
+                   ORDER BY id DESC {} OFFSET ?3)",
+                super::sql::no_limit(&tx)
+            ),
             params![copy.account_id.0, row, MAX_DRAFT_COPIES - 1],
         )?;
         // The messages kept for a forgotten copy's Save To Sent go with it.
@@ -356,7 +362,7 @@ impl Store {
     /// Forgets a copy (it is gone from the server, or was kept for good), and
     /// the message kept for its Save To Sent.
     pub fn forget_draft_copy(&mut self, row: i64) -> Result<()> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         tx.execute(
             "DELETE FROM draft_sent_copies WHERE (account_id, draft_message_id) IN ( \
                SELECT account_id, message_id FROM draft_copies WHERE id = ?1)",
@@ -381,7 +387,7 @@ impl Store {
         sent_message_id: &str,
         raw: &[u8],
     ) -> Result<()> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         tx.execute(
             "INSERT INTO draft_sent_copies \
                (account_id, draft_message_id, sent_message_id, raw, created_at) \
@@ -400,7 +406,7 @@ impl Store {
     /// the per-account limits. Returns how many went. Run at each sync of
     /// the account and when the store opens.
     pub(crate) fn sweep_sent_copies(&mut self, account: AccountId, at: i64) -> Result<usize> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         let gone = sweep_sent_copies_in(&tx, account.0, at)?;
         tx.commit()?;
         Ok(gone)
@@ -413,7 +419,7 @@ impl Store {
 
     /// [`Self::sweep_sent_copies`] for every account (when the store opens).
     pub(crate) fn sweep_all_sent_copies(&mut self, at: i64) -> Result<usize> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         let accounts: Vec<i64> = {
             let mut stmt = tx.prepare("SELECT DISTINCT account_id FROM draft_sent_copies")?;
             let rows = stmt.query_map([], |r| r.get(0))?;
@@ -434,10 +440,11 @@ impl Store {
         account: AccountId,
         draft_message_id: &str,
     ) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT sent_message_id FROM draft_sent_copies \
-             WHERE account_id = ?1 AND draft_message_id = ?2 ORDER BY created_at, rowid",
-        )?;
+             WHERE account_id = ?1 AND draft_message_id = ?2 ORDER BY created_at, {}",
+            super::sql::row_order(&self.conn)
+        ))?;
         let rows = stmt.query_map(params![account.0, draft_message_id], |r| r.get(0))?;
         Ok(rows.collect::<SqlResult<_>>()?)
     }
@@ -555,9 +562,9 @@ impl Store {
                 WHERE c.account_id = m.account_id AND c.draft_message_id = m.message_id_header \
                   AND d.sent = 'kept_here') \
              {LISTED} \
-             ORDER BY latest IS NULL, latest DESC, m.id DESC \
+             ORDER BY latest DESC NULLS LAST, m.id DESC \
              LIMIT ?2 OFFSET ?3",
-            forwarded = super::FORWARDED_SQL,
+            forwarded = super::sql::forwarded(&self.conn),
         ))?;
         let rows = stmt.query_map(params![folder.0, paging.limit, paging.offset], |r| {
             Ok((

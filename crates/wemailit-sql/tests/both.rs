@@ -683,6 +683,17 @@ fn query_until_stops_early(conn: &Conn) {
     assert_eq!(read(&tx, 1000).len(), 600);
     // Two in a row in the same transaction (the cursor was closed).
     assert_eq!(read(&tx, 1), vec![0]);
+    // A later cursor with other columns (a FETCH plan from an earlier cursor
+    // must not be reused for it).
+    let mut wide = Vec::new();
+    tx.query_until("SELECT email, score FROM people ORDER BY score", (), |r| {
+        wide.push((r.get::<String>(0)?, r.get::<i64>(1)?));
+        Ok(std::ops::ControlFlow::Continue(()))
+    })
+    .unwrap();
+    assert_eq!(wide.len(), 600);
+    assert_eq!(wide[599], ("599@example.org".to_owned(), 599));
+    assert_eq!(read(&tx, 2), vec![0, 1]);
     tx.commit().unwrap();
 }
 

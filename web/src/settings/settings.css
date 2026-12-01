@@ -109,6 +109,13 @@
   overflow-wrap: anywhere;
 }
 
+/* The account a sender belongs to, when the senders span several accounts. */
+.sender-account {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
 /* Phone (under 720px): Settings keeps its top bar (Back To Mail) above the page, the
    page has the phone's side margins, and the choices are finger-sized rows. */
 .app.app--settings[data-layout="phone"] {

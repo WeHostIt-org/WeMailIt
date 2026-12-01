@@ -202,14 +202,34 @@ impl PgConn {
         // strings on (a backslash is an ordinary character); make sure the
         // server does too, whatever the role or database default says.
         conn.simple("SET standard_conforming_strings = on")?;
-        let setting = conn
+        // In the same round trip: the database's encoding. Text is UTF-8 on
+        // the client; a database in another encoding (LATIN1, SQL_ASCII)
+        // would refuse, or keep wrongly, every character it lacks, so a mail
+        // with one would fail its write on every sync.
+        let settings = conn
             .client()
-            .query_one("SHOW standard_conforming_strings", &[])
+            .query_one(
+                "SELECT current_setting('standard_conforming_strings'), \
+                        current_setting('server_encoding')",
+                &[],
+            )
             .map_err(|e| conn.error(&e))?;
-        if setting.try_get::<_, &str>(0).ok() != Some("on") {
+        if settings.try_get::<_, &str>(0).ok() != Some("on") {
             return Err(Error::Config(
                 "the server did not accept standard_conforming_strings = on".into(),
             ));
+        }
+        let encoding = settings.try_get::<_, &str>(1).unwrap_or_default();
+        if encoding != "UTF8" {
+            return Err(Error::Config(format!(
+                "the database's encoding is {}, not UTF8; WeMailIt needs a database created \
+                 with ENCODING 'UTF8' (see docs/install.md)",
+                encoding
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .take(32)
+                    .collect::<String>()
+            )));
         }
         if let Some(schema) = config.schema() {
             // Validated above: lowercase letters, digits and underscores only.
@@ -434,15 +454,34 @@ impl PgConn {
         )?;
         self.cursors.set(depth + 1);
         let fetch = format!("FETCH {CURSOR_BATCH} FROM {name}");
-        let result = (|| loop {
-            let rows = self.query(&fetch, &[])?;
-            for row in &rows {
-                if f(row)?.is_break() {
+        // Prepared here for this cursor, never cached: the text is the same
+        // for every cursor at this depth, but the columns a FETCH returns are
+        // those of the cursor it was prepared against. A cached plan from an
+        // earlier cursor would describe another statement's columns.
+        // Each result is bound to a local before `self.error` sees it: the
+        // client's `RefMut` lives to the end of the statement that borrowed
+        // it, and `error` must be able to borrow the client to tell whether
+        // the connection closed.
+        let result = (|| {
+            let prepared = {
+                let _running = self.start();
+                self.client().prepare(&fetch)
+            };
+            let stmt = prepared.map_err(|e| self.error(&e))?;
+            loop {
+                let fetched = {
+                    let _running = self.start();
+                    self.client().query(&stmt, &[])
+                };
+                let rows = fetched.map_err(|e| self.error(&e))?;
+                for row in &rows {
+                    if f(row)?.is_break() {
+                        return Ok(());
+                    }
+                }
+                if rows.len() < CURSOR_BATCH {
                     return Ok(());
                 }
-            }
-            if rows.len() < CURSOR_BATCH {
-                return Ok(());
             }
         })();
         self.cursors.set(depth);
@@ -958,6 +997,65 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.sqlstate(), Some("57014"), "{err}");
         assert!(!pc.cancel_pending());
+    }
+
+    /// Security review A-L4: a database not in UTF8 is refused at connect,
+    /// with a message that says so. Needs a role that may create databases
+    /// (the test server's `postgres`); skipped otherwise, and failed instead
+    /// with `WEMAILIT_REQUIRE_PG=1`.
+    #[test]
+    fn a_database_not_in_utf8_is_refused() {
+        /// Drops the database however the test ends.
+        struct DropDatabase<'a>(&'a PgConn, &'a str);
+        impl Drop for DropDatabase<'_> {
+            fn drop(&mut self) {
+                let _ = self
+                    .0
+                    .simple(&format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.1));
+            }
+        }
+        let Some(db) = crate::testing::TestDb::or_skip("latin1_refused") else {
+            return;
+        };
+        let name = format!(
+            "wemailit_latin1_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos() % 1_000_000_000)
+        );
+        let admin = PgConn::connect(db.base()).unwrap();
+        // From `template0` (whose encoding may differ from the server's), with
+        // the libc "C" locale, which goes with any encoding: a server whose
+        // default is the builtin provider's "C.UTF-8" (as `initdb` of
+        // PostgreSQL 18 can make it) refuses LATIN1 with that one (42809).
+        if let Err(e) = admin.simple(&format!(
+            "CREATE DATABASE {name} TEMPLATE template0 ENCODING 'LATIN1' \
+             LOCALE_PROVIDER libc LOCALE 'C'"
+        )) {
+            assert!(
+                !crate::testing::required(),
+                "a_database_not_in_utf8_is_refused: cannot create a LATIN1 database: {e}"
+            );
+            eprintln!("SKIPPED a_database_not_in_utf8_is_refused: cannot create one: {e}");
+            return;
+        }
+        let dropped = DropDatabase(&admin, &name);
+        let refused = PgConn::connect(&db.base().clone().with_database(&name));
+        let err = refused.err().expect("a LATIN1 database is refused");
+        assert!(err.to_string().contains("LATIN1, not UTF8"), "{err}");
+        drop(dropped);
+        let left: i64 = admin
+            .client()
+            .query_one(
+                "SELECT COUNT(*) FROM pg_database WHERE datname = $1",
+                &[&name],
+            )
+            .unwrap()
+            .get(0);
+        assert_eq!(left, 0, "the LATIN1 database is dropped");
+        // A UTF8 database (the test one) is taken.
+        PgConn::connect(&db.config()).unwrap();
     }
 
     #[test]

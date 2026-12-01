@@ -277,17 +277,33 @@ never replaced; a new name like `logo (2).png` is used instead).
   Pictures**, which shows them for this message, up to 15 MB each and 40 MB together.
 - **Pictures that cannot be shown** are said in a strip and in the list: types WeMailIt
   never shows (SVG and others), pictures that cannot be read, and ones too large (over
-  15 MB, or over 40 megapixels). **Save Picture** still saves the file as it came,
-  without opening it.
+  15 MB, over 40 megapixels, or more than one message shows together: a picture used
+  several times in the text counts each time, and one message shows at most 100
+  megapixels in all). **Save Picture** still saves the file as it came, without opening
+  it. In the message itself such a picture is a dashed box with the sender's description;
+  the box does not yet say why the picture is not shown.
+- **Only pictures the message places in its text are listed.** An attachment that merely
+  carries an id for that (some mail programs give one to every attachment) stays under
+  Attachments.
+- **If the list cannot be had** (for example after opening many messages quickly), a line
+  says so with **Try Again**; in Junk, **Show Pictures Sent Inside** is still offered.
 - **In Junk**, the pictures sent inside are hidden too, because junk mail often uses them
   to look like a bank or a shop: **Show Pictures Sent Inside** shows them for that
   message. Remote images are never loaded in Junk.
 - **The viewer** opens over the reading pane (the whole screen on a phone): the picture
   never larger than it is, the sender's description, **Save Picture…**, **Copy Picture**
   where the browser allows it, and small pictures to move between them. Left and Right
-  move, Escape closes it and returns to the picture you opened.
+  move (on a phone, swipe), Escape closes it and returns to the picture you opened. A
+  picture that could not be fetched (for example while two downloads are running)
+  offers **Try Again**.
 - Only PNG, JPEG, GIF and WebP are ever shown, decided by the picture's own bytes, not
-  by what the message says it is.
+  by what the message says it is. The page shows a picture from a private copy of its
+  bytes made in the page (a `data:` address rather than the `blob:` one the mockup
+  named), never from the message.
+- **Always Load From** lists each sender under **Settings → Mail → Always Load Images
+  From**; with several accounts, each row says which account it is for. In the desktop
+  app, when Save All stops part-way, the message says how many pictures are already in
+  the folder.
 
 ## Your Mail in the Desktop App
 

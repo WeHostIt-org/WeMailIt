@@ -1,4 +1,308 @@
+use super::test_support::{on_postgres, test_store, testing_postgres};
 use super::*;
+
+// Every test that does not open a file or migrate an old SQLite database
+// runs again on PostgreSQL (see `test_support`).
+on_postgres!(
+    ids_are_never_reused,
+    folder_list_is_capped,
+    threads_by_references_across_folders,
+    reply_arriving_first_and_siblings_with_missing_parent_merge,
+    merges_two_conversations_joined_by_a_later_message,
+    outsiders_cannot_merge_conversations,
+    subject_fallback_only_for_prefixed_subjects_without_references,
+    junk_and_trash_never_join_other_threads,
+    listing_ignores_messages_of_other_scopes,
+    hijacking_by_reference_or_subject_is_refused,
+    duplicate_uid_updates_flags_only,
+    flag_updates_count_only_real_changes,
+    removing_messages_cleans_up_conversations,
+    paging_and_ordering,
+    replace_folders_removes_vanished_folders_and_their_messages,
+    bodies_are_cached,
+    store_body_is_guarded_by_the_message_location,
+    nul_in_stored_text_becomes_a_replacement_character,
+    nul_in_stored_json_never_reaches_a_jsonb_read,
+    body_cache_is_bounded_per_account,
+    accounts_per_owner_are_capped,
+    send_keys_record_outcomes_and_expire,
+    a_kept_sent_message_goes_when_its_draft_copy_leaves_its_folder,
+    kept_sent_messages_are_bounded_by_age_count_and_bytes,
+    a_sync_that_keeps_a_sent_draft_leaves_the_in_sent_mark,
+    a_draft_copy_sent_twice_keeps_both_sent_messages,
+    a_new_store_has_a_lasting_random_id,
+    folders_sort_without_regard_to_ascii_case_only,
+    postgres_schema_matches_the_sqlite_schema,
+    list_members_go_with_their_list,
+);
+
+/// Columns (name, NOT NULL), foreign keys (column, parent table and
+/// column, ON DELETE) and index names of each table of `store`.
+type Shape = std::collections::BTreeMap<
+    String,
+    (
+        std::collections::BTreeSet<(String, bool)>,
+        std::collections::BTreeSet<(String, String, String, String)>,
+    ),
+>;
+
+fn sqlite_shape(store: &Store) -> (Shape, std::collections::BTreeSet<String>) {
+    let conn = &store.conn;
+    let tables: Vec<String> = conn
+        .query_map(
+            "SELECT name FROM sqlite_master WHERE type = 'table' \
+             AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'message_search%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut shape = Shape::new();
+    for table in tables {
+        let columns = conn
+            .query_map(
+                "SELECT name, \"notnull\" != 0 OR pk > 0 FROM pragma_table_info(?1)",
+                [&table],
+                |r| Ok((r.get::<String>(0)?, r.get::<bool>(1)?)),
+            )
+            .unwrap()
+            .into_iter()
+            .collect();
+        let keys = conn
+            .query_map(
+                "SELECT f.\"from\", f.\"table\", COALESCE(f.\"to\", \
+                   (SELECT p.name FROM pragma_table_info(f.\"table\") p WHERE p.pk = 1)), \
+                   f.on_delete FROM pragma_foreign_key_list(?1) f",
+                [&table],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+            .into_iter()
+            .collect();
+        shape.insert(table, (columns, keys));
+    }
+    let indexes = conn
+        .query_map(
+            "SELECT name FROM sqlite_master WHERE type = 'index' \
+             AND name NOT LIKE 'sqlite_autoindex%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+        .into_iter()
+        .collect();
+    (shape, indexes)
+}
+
+fn postgres_shape(store: &Store) -> (Shape, std::collections::BTreeSet<String>) {
+    let conn = &store.conn;
+    let tables: Vec<String> = conn
+        .query_map(
+            "SELECT table_name::text FROM information_schema.tables \
+             WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' \
+             AND table_name::text NOT IN ('message_search', 'schema_version')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let mut shape = Shape::new();
+    for table in tables {
+        let columns = conn
+            .query_map(
+                "SELECT column_name::text, is_nullable::text = 'NO' \
+                 FROM information_schema.columns \
+                 WHERE table_schema = current_schema() AND table_name::text = ?1",
+                [&table],
+                |r| Ok((r.get::<String>(0)?, r.get::<bool>(1)?)),
+            )
+            .unwrap()
+            .into_iter()
+            // The `seq` identity stands in for SQLite's `rowid`.
+            .filter(|(name, _)| name != "seq")
+            .collect();
+        let keys = conn
+            .query_map(
+                "SELECT a.attname::text, rf.relname::text, af.attname::text, \
+                   CASE c.confdeltype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' \
+                     WHEN 'r' THEN 'RESTRICT' WHEN 'd' THEN 'SET DEFAULT' \
+                     ELSE 'NO ACTION' END \
+                 FROM pg_constraint c \
+                 JOIN pg_class cl ON cl.oid = c.conrelid \
+                 JOIN pg_namespace n ON n.oid = cl.relnamespace \
+                 JOIN pg_class rf ON rf.oid = c.confrelid \
+                 CROSS JOIN LATERAL unnest(c.conkey, c.confkey) AS k(own, parent) \
+                 JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.own \
+                 JOIN pg_attribute af ON af.attrelid = c.confrelid AND af.attnum = k.parent \
+                 WHERE c.contype = 'f' AND n.nspname = current_schema() \
+                   AND cl.relname::text = ?1",
+                [&table],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap()
+            .into_iter()
+            .collect();
+        shape.insert(table, (columns, keys));
+    }
+    let indexes = conn
+        .query_map(
+            "SELECT indexname::text FROM pg_indexes WHERE schemaname = current_schema()",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+        .into_iter()
+        .collect();
+    (shape, indexes)
+}
+
+/// The PostgreSQL schema has the end state of the SQLite migrations: the
+/// same tables, columns, NOT NULL, foreign keys with their ON DELETE, and
+/// every SQLite index (PostgreSQL adds its key indexes and the search
+/// index's; `message_search` is a table of its own design, `pg_schema.rs`,
+/// and `schema_version` stands in for SQLite's `PRAGMA user_version`).
+fn postgres_schema_matches_the_sqlite_schema() {
+    assert!(testing_postgres());
+    let (lite, lite_indexes) = sqlite_shape(&Store::open_in_memory().unwrap());
+    let (pg, pg_indexes) = postgres_shape(&test_store());
+    assert_eq!(
+        lite.keys().collect::<Vec<_>>(),
+        pg.keys().collect::<Vec<_>>()
+    );
+    for (table, (columns, keys)) in &lite {
+        assert_eq!(columns, &pg[table].0, "columns of {table}");
+        assert_eq!(keys, &pg[table].1, "foreign keys of {table}");
+    }
+    let missing: Vec<_> = lite_indexes.difference(&pg_indexes).collect();
+    assert!(missing.is_empty(), "indexes missing: {missing:?}");
+}
+
+/// A list's member rows go with the list, however it is removed: its own
+/// row, its stored item, several lists at once, or its account (on
+/// PostgreSQL the key is not enforced and a statement trigger does the
+/// `ON DELETE CASCADE`, `pg_schema.rs`).
+#[test]
+fn list_members_go_with_their_list() {
+    let store = test_store();
+    let conn = &store.conn;
+    conn.execute(
+        "INSERT INTO accounts (id, config_json, created_at, owner) VALUES (1, '{}', 0, 'local')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO dav_collections (id, account_id, kind, host, href, href_key, home, \
+             discovered_at) VALUES (1, 1, 'contacts', 'h', '/b/', '/b/', '/', 0)",
+        [],
+    )
+    .unwrap();
+    for id in 1..=4i64 {
+        let href = format!("/b/{id}.vcf");
+        conn.execute(
+            "INSERT INTO dav_items (id, collection_id, account_id, href, href_key, size, \
+                 last_seen, raw) VALUES (?1, 1, 1, ?2, ?2, 1, 0, ?3)",
+            params![id, href, b"x".to_vec()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO contact_index (item_id, collection_id, account_id, is_group, name, \
+                 name_last_first, company, sort_first, sort_last, letter_first, letter_last, \
+                 name_key, name_text, search_text, member_count) \
+             VALUES (?1, 1, 1, 1, 'L', 'L', '', 'l', 'l', 'L', 'L', 'l', ' l ', ' l ', 3)",
+            [id],
+        )
+        .unwrap();
+        for position in 0..3i64 {
+            conn.execute(
+                "INSERT INTO contact_members (item_id, position, uid_key) VALUES (?1, ?2, 'u')",
+                params![id, position],
+            )
+            .unwrap();
+        }
+    }
+    let members = |item: Option<i64>| -> i64 {
+        match item {
+            Some(item) => conn
+                .query_row(
+                    "SELECT COUNT(*) FROM contact_members WHERE item_id = ?1",
+                    [item],
+                    |r| r.get(0),
+                )
+                .unwrap(),
+            None => conn
+                .query_row("SELECT COUNT(*) FROM contact_members", [], |r| r.get(0))
+                .unwrap(),
+        }
+    };
+    assert_eq!(members(None), 12);
+    // Its stored item removed (the list's row goes by the key).
+    conn.execute("DELETE FROM dav_items WHERE id = 1", [])
+        .unwrap();
+    assert_eq!((members(Some(1)), members(None)), (0, 9));
+    // Two lists' rows in one statement.
+    conn.execute("DELETE FROM contact_index WHERE item_id IN (2, 3)", [])
+        .unwrap();
+    assert_eq!(
+        (members(Some(2)), members(Some(3)), members(None)),
+        (0, 0, 3)
+    );
+    // The account removed: everything under it goes.
+    conn.execute("DELETE FROM accounts WHERE id = 1", [])
+        .unwrap();
+    assert_eq!(members(None), 0);
+    let lists: i64 = conn
+        .query_row("SELECT COUNT(*) FROM contact_index", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(lists, 0);
+}
+
+/// Every new store gets a random identifier of its own (SQLite in memory
+/// and each PostgreSQL schema alike), which does not change.
+#[test]
+fn a_new_store_has_a_lasting_random_id() {
+    let a = test_store();
+    let id = a.store_id().unwrap();
+    assert_eq!(id.len(), 32, "{id}");
+    assert_eq!(a.store_id().unwrap(), id);
+    assert_ne!(test_store().store_id().unwrap(), id);
+}
+
+/// Folder names sort folding ASCII letters only, on both back ends
+/// (SQLite's `NOCASE`; `lower` of a `COLLATE "C"` text on PostgreSQL), so
+/// `é` and `É` stay apart and sort after every ASCII letter.
+#[test]
+fn folders_sort_without_regard_to_ascii_case_only() {
+    let (mut store, account, _, _) = store_with_folders();
+    let folder = |name: &str| RemoteFolder {
+        path: name.into(),
+        name: name.into(),
+        delimiter: Some("/".into()),
+        role: None,
+        selectable: true,
+    };
+    let mut list = vec![RemoteFolder {
+        path: "INBOX".into(),
+        name: "INBOX".into(),
+        delimiter: Some("/".into()),
+        role: Some(FolderRole::Inbox),
+        selectable: true,
+    }];
+    list.extend(["zeta", "Alpha", "éclair", "beta", "Éte"].map(folder));
+    store.replace_folders(account, &list).unwrap();
+    let names: Vec<String> = store
+        .folders(&l(), account)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.name != "INBOX")
+        .map(|f| f.name)
+        .collect();
+    let mut expected = vec!["Alpha", "beta", "zeta", "éclair", "Éte"];
+    // The two non-ASCII names compare by bytes ("É" is C3 89, "é" C3 A9).
+    expected.sort_by(|a, b| {
+        a.to_ascii_lowercase()
+            .as_bytes()
+            .cmp(b.to_ascii_lowercase().as_bytes())
+    });
+    assert_eq!(names, expected);
+}
 
 /// The owner the tests store everything under.
 fn l() -> OwnerId {
@@ -22,7 +326,7 @@ impl Local for Store {
 }
 
 fn store_with_folders() -> (Store, AccountId, FolderId, FolderId) {
-    let mut store = Store::open_in_memory().unwrap();
+    let mut store = test_store();
     let account = store
         .add_account(&AccountConfig::mailcow(
             "Ada",
@@ -806,6 +1110,90 @@ fn store_body_is_guarded_by_the_message_location() {
     assert_eq!(store.cached_body_bytes(loc.account_id).unwrap(), 0);
 }
 
+/// Security review (U+0000 in JSON): JSON serialises U+0000 as the escape
+/// `\u0000`, which PostgreSQL keeps in text but refuses when the text is read
+/// as `jsonb`, failing every such query for the row. Keywords (every write
+/// of `keywords_json`) and calendar event data are stored with U+FFFD
+/// instead, and the queries that read them as `jsonb` work.
+#[test]
+fn nul_in_stored_json_never_reaches_a_jsonb_read() {
+    let (mut store, account, inbox, _) = store_with_folders();
+    store
+        .insert_messages(inbox, &[msg(1, "a@x", "One", &[], 100)])
+        .unwrap();
+    // A keyword with U+0000 from a flag update (the store's insert cleans
+    // its messages already), which `to_json` writes as `\u0000`.
+    let flags = MessageFlags {
+        keywords: vec!["$Forwarded".into(), "$K\0".into()],
+        ..MessageFlags::default()
+    };
+    store.update_flags(inbox, &[(1, flags, None)]).unwrap();
+    let keywords: String = store
+        .conn
+        .query_row(
+            "SELECT keywords_json FROM messages WHERE uid = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!keywords.contains("\\u0000"), "{keywords}");
+    assert!(keywords.contains("$K\u{FFFD}"), "{keywords}");
+    // The listing reads `keywords_json` as `jsonb` on PostgreSQL.
+    let page = store.page(inbox, Paging::first(10)).unwrap();
+    assert_eq!(page.items.len(), 1);
+
+    // A calendar event's data with the escape.
+    store
+        .conn
+        .batch(&format!(
+            "INSERT INTO dav_collections (id, account_id, kind, host, href, href_key, home, \
+                 discovered_at, sync_token, ctag, last_synced_at) \
+               VALUES (2, {}, 'calendar', 'mail.example.org', '/c/', '/c/', '/', 0, 't', 'c', 5);",
+            account.0
+        ))
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO dav_items (id, collection_id, account_id, href, href_key, size, \
+                 last_seen, raw) VALUES (7, 2, ?1, '/c/m.ics', '/c/m.ics', 1, 0, ?2)",
+            params![account.0, b"x".as_slice()],
+        )
+        .unwrap();
+    let row = crate::calendar::event::IndexRow {
+        key: "k".into(),
+        span_start: 0,
+        span_end: 10,
+        data: serde_json::json!({"al": [], "s": "x\0"}).to_string(),
+        details: serde_json::json!({"d": "y\0"}).to_string(),
+    };
+    assert!(row.data.contains("\\u0000"));
+    calendar::index_item(&store.conn, 7, 2, account.0, &[row]).unwrap();
+    let with_alarms: i64 = store
+        .conn
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM calendar_events e WHERE {}",
+                sql::json_has_key(&store.conn, "e.data", "al")
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(with_alarms, 1);
+    let (data, details): (String, String) = store
+        .conn
+        .query_row("SELECT data, details FROM calendar_events", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(
+        data.contains("x\u{FFFD}") && !data.contains("\\u0000"),
+        "{data}"
+    );
+    assert!(details.contains("y\u{FFFD}"), "{details}");
+}
+
 /// The store's own guard (`crate::nul_text`): U+0000 in a new message's texts,
 /// its body's snippet and search text, or a folder's name never fails the
 /// write (the adapter refuses it in text); it is stored as U+FFFD. A folder
@@ -1293,7 +1681,7 @@ fn indexing_again_past_its_time_leaves_the_rest_to_the_next_sync() {
 
 #[test]
 fn accounts_per_owner_are_capped() {
-    let mut store = Store::open_in_memory().unwrap();
+    let mut store = test_store();
     let config = AccountConfig::mailcow("Ada", "ada@example.org", "mail.example.org");
     let alice = OwnerId::new("user:alice").unwrap();
     assert!(store.insert_account(&alice, &config, 2).unwrap().is_some());

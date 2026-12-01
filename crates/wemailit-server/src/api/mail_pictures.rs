@@ -278,19 +278,26 @@ pub struct TrustedSendersView {
 #[schema(value_type = String, format = Binary)]
 pub struct PictureFile(Vec<u8>);
 
+/// The `413` texts: the message itself could not be downloaded (the list,
+/// Always Load From), one picture, or all of them together (Save All).
+const TOO_LARGE_MESSAGE: &str = "This message is larger than this server downloads.";
+const TOO_LARGE_PICTURE: &str = "This picture is larger than this server hands out.";
+const TOO_LARGE_PICTURES: &str = "These pictures are larger than this server hands out at once.";
+
 /// A failure of the engine as the answer, with the stored password's
-/// rejection handled.
+/// rejection handled; `too_large` is the route's own `413` text.
 async fn answer(
     mail: &MailAccess,
     account: wemailit_core::AccountId,
     e: &wemailit_core::MailError,
+    too_large: &'static str,
 ) -> AppError {
     match e.code {
         MailCode::AuthenticationFailed => mail.password_rejected(account, e).await,
         MailCode::TooLarge => AppError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             ErrorCode::MessageTooLarge,
-            "These pictures are larger than this server hands out at once.",
+            too_large,
         ),
         _ => mail_error(e),
     }
@@ -334,7 +341,7 @@ pub async fn pictures(
     let _slot = mail.picture_list_slot()?;
     match mail.mail().message_pictures(id).await {
         Ok(list) => Ok(Json(list.into())),
-        Err(e) => Err(answer(&mail, summary.account_id, &e).await),
+        Err(e) => Err(answer(&mail, summary.account_id, &e, TOO_LARGE_MESSAGE).await),
     }
 }
 
@@ -389,7 +396,7 @@ pub async fn picture(
     let slot = mail.begin_download()?;
     let content = match mail.mail().fetch_picture(id, index).await {
         Ok(c) => c,
-        Err(e) => return Err(answer(&mail, summary.account_id, &e).await),
+        Err(e) => return Err(answer(&mail, summary.account_id, &e, TOO_LARGE_PICTURE).await),
     };
     let content_type = content.content_type.unwrap_or("application/octet-stream");
     send_file(
@@ -445,7 +452,7 @@ pub async fn picture_archive(
     let slot = mail.begin_download()?;
     let archive = match mail.mail().pictures_archive(id).await {
         Ok(a) => a,
-        Err(e) => return Err(answer(&mail, summary.account_id, &e).await),
+        Err(e) => return Err(answer(&mail, summary.account_id, &e, TOO_LARGE_PICTURES).await),
     };
     send_file(
         &mail,
@@ -492,14 +499,17 @@ pub async fn trust_sender(
     let summary = mail.mail().message(id).await.map_err(|e| mail_error(&e))?;
     match mail.mail().allow_sender_images(id).await {
         Ok(sender) => {
-            if let Err(err) = mail
-                .audit_mail(
-                    "mail.image_sender_added",
-                    serde_json::json!({ "account": sender.account_id.0, "sender": sender.id }),
-                )
-                .await
-            {
-                tracing::error!(error = ?err, "recording an always-load sender failed");
+            // Only an addition is recorded (pressing it twice adds nothing).
+            if sender.added_now {
+                if let Err(err) = mail
+                    .audit_mail(
+                        "mail.image_sender_added",
+                        serde_json::json!({ "account": sender.account_id.0, "sender": sender.id }),
+                    )
+                    .await
+                {
+                    tracing::error!(error = ?err, "recording an always-load sender failed");
+                }
             }
             Ok(Json(sender.into()))
         }
@@ -513,7 +523,7 @@ pub async fn trust_sender(
                  loaded from this sender."
             },
         )),
-        Err(e) => Err(answer(&mail, summary.account_id, &e).await),
+        Err(e) => Err(answer(&mail, summary.account_id, &e, TOO_LARGE_MESSAGE).await),
     }
 }
 

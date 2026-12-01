@@ -4485,7 +4485,7 @@ export class FakeServer implements ApiClients {
       return ok({
         messageId,
         inJunk: found.inJunk,
-        pictures: pictures.map((p) => ({ ...p, label: p.kind.toUpperCase() })),
+        pictures: pictures.map((p) => ({ ...p, label: FAKE_PICTURE_LABELS[p.kind] })),
         sender: {
           address: verified ? seeded.sender.address : null,
           verified,
@@ -4518,21 +4518,23 @@ export class FakeServer implements ApiClients {
         : undefined;
       if (!picture) return notFound;
       const file = this.pictureBytes.get(`${messageId}/${index}`) ?? new Uint8Array(picture.size);
-      const viewable = ["png", "jpeg", "gif", "webp"].includes(picture.kind);
+      // As the server: the type from the bytes only, and only for what the list shows as a
+      // picture (never the declared kind).
+      const sniffed =
+        picture.state === "not_picture" || picture.state === "unreadable"
+          ? null
+          : fakeRasterType(file);
       return {
         status: 200,
         file,
-        headers: headers(
-          viewable ? `image/${picture.kind}` : "application/octet-stream",
-          picture.filename,
-        ),
+        headers: headers(sniffed ?? "application/octet-stream", picture.filename),
       };
     }
     if (parts[2] === "picture-archive" && parts.length === 3) {
-      const saved = pictures.filter((p) => p.state !== "not_picture");
-      if (saved.length === 0) return notFound;
+      // Every listed picture, as the server's Save All.
+      if (pictures.length === 0) return notFound;
       // Not a real ZIP: the page only hands the bytes to the browser.
-      const file = new TextEncoder().encode(`PK\u0003\u0004${String(saved.length)}`);
+      const file = new TextEncoder().encode(`PK\u0003\u0004${String(pictures.length)}`);
       return { status: 200, file, headers: headers("application/zip", "pictures.zip") };
     }
     return err(404, "not_found", "No such API endpoint");
@@ -4559,7 +4561,8 @@ export class FakeServer implements ApiClients {
     const record = {
       id: String(this.imageSenderSeq),
       accountId: box.account.id,
-      address: sender.address.toLowerCase(),
+      // As it was shown; only the lookup ignores case (the server's `address_key`).
+      address: sender.address,
       addedAt: this.now,
     };
     const mine = this.imageSenders.get(email) ?? [];
@@ -5815,6 +5818,26 @@ interface FakeMeta {
 }
 
 /** A picture sent inside a message, as the pictures route lists it (`PictureView`). */
+/** The server's short names of the picture kinds (`PictureKind::label`). */
+const FAKE_PICTURE_LABELS: Record<FakePicture["kind"], string> = {
+  png: "PNG",
+  jpeg: "JPEG",
+  gif: "GIF",
+  webp: "WebP",
+  svg: "SVG",
+  other: "Other",
+};
+
+/** The raster type of `bytes` by their signature, as the server's `raster_type`. */
+function fakeRasterType(bytes: Uint8Array): string | null {
+  const starts = (sig: readonly number[], from = 0) => sig.every((b, i) => bytes[from + i] === b);
+  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (starts([0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (starts([0x47, 0x49, 0x46, 0x38])) return "image/gif";
+  if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) return "image/webp";
+  return null;
+}
+
 export interface FakePicture {
   index: number;
   filename: string;

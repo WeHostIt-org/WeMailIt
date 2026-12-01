@@ -55,6 +55,10 @@ export const TILE_MAX_BYTES = 5 * 1024 * 1024;
 export const VIEW_MAX_PIXELS = 24_000_000;
 export const VIEW_MAX_BYTES = 15 * 1024 * 1024;
 
+/** The most pixels and bytes the engine shows of one picture (`too_big`, `too_large`). */
+const MAX_SHOWN_MEGAPIXELS = 40;
+const MAX_SHOWN_BYTES = 15 * 1024 * 1024;
+
 /** Whether `p`'s dimensions are known and within `pixels`, and its size within `bytes`. */
 function fitsPage(p: Picture, pixels: number, bytes: number): boolean {
   return p.width !== null && p.height !== null && p.width * p.height <= pixels && p.size <= bytes;
@@ -143,19 +147,26 @@ export function viewerSubtitleShort(p: Picture, position: number, total: number)
 export function viewerMessage(p: Picture): { title: string; text: string } | null {
   switch (p.state) {
     case "too_big": {
+      // Too many pixels, or one side too long: only the first is said in megapixels.
       const mp = p.width !== null && p.height !== null ? (p.width * p.height) / 1e6 : null;
       return {
         title: "Too Large To Show Here",
         text:
-          mp !== null && p.width !== null && p.height !== null
-            ? `This picture is ${String(Math.round(mp))} megapixels (${String(p.width)} × ${String(p.height)}). WeMailIt shows pictures up to 40 megapixels. Save Picture saves it exactly as it came.`
-            : "This picture is larger than WeMailIt shows. Save Picture saves it exactly as it came.",
+          mp !== null && mp > MAX_SHOWN_MEGAPIXELS
+            ? `This picture is ${String(Math.round(mp))} megapixels (${String(p.width)} × ${String(p.height)}). WeMailIt shows pictures up to ${String(MAX_SHOWN_MEGAPIXELS)} megapixels. Save Picture saves it exactly as it came.`
+            : p.width !== null && p.height !== null
+              ? `This picture is ${String(p.width)} × ${String(p.height)}, wider or taller than WeMailIt shows. Save Picture saves it exactly as it came.`
+              : "This picture is larger than WeMailIt shows. Save Picture saves it exactly as it came.",
       };
     }
     case "too_large":
+      // Larger than one picture may be, or past what one message may show in all.
       return {
         title: "Too Large To Show Here",
-        text: `This picture is ${fileSize(p.size)}. WeMailIt shows pictures up to 15 MB. Save Picture saves it exactly as it came.`,
+        text:
+          p.size > MAX_SHOWN_BYTES
+            ? `This picture is ${fileSize(p.size)}. WeMailIt shows pictures up to 15 MB. Save Picture saves it exactly as it came.`
+            : `This picture is ${fileSize(p.size)}; with the other pictures in this message it is more than WeMailIt shows in one message. Save Picture saves it exactly as it came.`,
       };
     case "not_picture":
       return {
@@ -239,13 +250,24 @@ export function failedStrip(pictures: readonly Picture[]): PictureStripView | nu
   };
 }
 
-/** In Junk, with `inside` pictures sent inside the message held back. */
-export function junkStrip(inside: number): PictureStripView {
+/** How many of `pictures` the frame would show (not the ones that can never be shown). */
+export function showable(pictures: readonly Picture[]): number {
+  return pictures.filter((p) => !isFailed(p)).length;
+}
+
+/**
+ * In Junk, with `inside` pictures sent inside the message held back; null when the list of
+ * pictures could not be had (the frame still holds back whatever there is).
+ */
+export function junkStrip(inside: number | null): PictureStripView {
   return {
     tone: "junk",
     icon: "imageOff",
     text: "Images are never loaded in Junk.",
-    faint: `The ${count(inside, "picture", "pictures")} sent inside the message ${inside === 1 ? "is" : "are"} hidden too, because junk mail often uses them to look like a bank or a shop.`,
+    faint:
+      inside === null
+        ? "Pictures sent inside the message are hidden too, because junk mail often uses them to look like a bank or a shop."
+        : `The ${count(inside, "picture", "pictures")} sent inside the message ${inside === 1 ? "is" : "are"} hidden too, because junk mail often uses them to look like a bank or a shop.`,
   };
 }
 

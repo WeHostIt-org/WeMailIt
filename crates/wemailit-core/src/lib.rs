@@ -168,6 +168,10 @@ pub use net::{is_cloud_metadata, ConnectPolicy, PictureDenyList, STANDARD_MAIL_P
 pub use owner::OwnerId;
 pub use remote_images::{PictureFailure, RemoteImagesReport};
 pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
+#[cfg(feature = "postgres")]
+pub use store::{DEFAULT_MAIL_SCHEMA, MAIL_IDLE_IN_TRANSACTION_TIMEOUT, MAIL_LOCK_TIMEOUT};
+#[cfg(feature = "postgres")]
+pub use wemailit_sql::PgConfig;
 
 pub(crate) use engine::Db;
 

@@ -14,6 +14,7 @@
 //! kind), never by counting items.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 use std::ops::ControlFlow;
 
@@ -155,6 +156,133 @@ impl Usage {
             bytes: self.bytes + bytes,
         }
     }
+}
+
+/// Most keys one statement of [`stored_sizes`] looks up (one bound
+/// parameter each, far under SQLite's 32,766).
+const SIZE_KEYS: usize = 500;
+
+/// Most items one statement of [`write_items`] writes (8 bound parameters
+/// each).
+const ITEM_ROWS: usize = 100;
+
+/// The stored size of each of `items` already in collection `id`, by key
+/// (inside the caller's transaction).
+fn stored_sizes(
+    tx: &Conn,
+    id: DavCollectionId,
+    items: &[NewItem<'_>],
+) -> Result<HashMap<String, i64>> {
+    let mut keys: Vec<&str> = items.iter().map(|i| i.key).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let mut out = HashMap::with_capacity(keys.len());
+    for chunk in keys.chunks(SIZE_KEYS) {
+        let mut sql = String::from(
+            "SELECT href_key, size FROM dav_items WHERE collection_id = ? AND href_key IN (",
+        );
+        for n in 0..chunk.len() {
+            sql.push_str(if n == 0 { "?" } else { ", ?" });
+        }
+        sql.push(')');
+        let mut values: Vec<wemailit_sql::Value> = Vec::with_capacity(chunk.len() + 1);
+        values.push(wemailit_sql::Value::Integer(id.0));
+        values.extend(
+            chunk
+                .iter()
+                .map(|k| wemailit_sql::Value::Text((*k).to_owned())),
+        );
+        let rows: Vec<(String, i64)> = tx
+            .prepare(&sql)?
+            .query_map(wemailit_sql::params_from_iter(values.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<SqlResult<_>>()?;
+        out.extend(rows);
+    }
+    Ok(out)
+}
+
+/// Writes (adds or replaces) the items `keep` (each with its counted size)
+/// in collection `id` of `account` at `at`, in order; returns their row
+/// ids, in the same order. Several items per statement when no key is
+/// named twice (PostgreSQL refuses a statement that changes one row twice),
+/// else one statement each, in order.
+fn write_items(
+    tx: &Conn,
+    id: DavCollectionId,
+    account: AccountId,
+    at: i64,
+    keep: &[(&NewItem<'_>, i64)],
+) -> Result<Vec<i64>> {
+    const UPSERT: &str = "ON CONFLICT (collection_id, href_key) DO UPDATE SET \
+         href = excluded.href, etag = excluded.etag, size = excluded.size, \
+         last_seen = excluded.last_seen, raw = excluded.raw";
+    let mut unique: Vec<&str> = keep.iter().map(|(i, _)| i.key).collect();
+    unique.sort_unstable();
+    unique.dedup();
+    if unique.len() < keep.len() {
+        let mut ids = Vec::with_capacity(keep.len());
+        for (item, size) in keep {
+            let item_id: i64 = tx
+                .prepare_cached(&format!(
+                    "INSERT INTO dav_items (collection_id, account_id, href, href_key, etag, \
+                         size, last_seen, raw) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) {UPSERT} RETURNING id"
+                ))?
+                .query_row(
+                    params![id.0, account.0, item.href, item.key, item.etag, size, at, item.raw],
+                    |r| r.get(0),
+                )?;
+            ids.push(item_id);
+        }
+        return Ok(ids);
+    }
+    let mut by_key: HashMap<String, i64> = HashMap::with_capacity(keep.len());
+    for chunk in keep.chunks(ITEM_ROWS) {
+        let mut sql = String::from(
+            "INSERT INTO dav_items (collection_id, account_id, href, href_key, etag, size, \
+                 last_seen, raw) VALUES ",
+        );
+        let mut values: Vec<wemailit_sql::Value> = Vec::with_capacity(chunk.len() * 8);
+        for (n, (item, size)) in chunk.iter().enumerate() {
+            sql.push_str(if n == 0 {
+                "(?, ?, ?, ?, ?, ?, ?, ?)"
+            } else {
+                ", (?, ?, ?, ?, ?, ?, ?, ?)"
+            });
+            values.extend([
+                wemailit_sql::Value::Integer(id.0),
+                wemailit_sql::Value::Integer(account.0),
+                wemailit_sql::Value::Text(item.href.to_owned()),
+                wemailit_sql::Value::Text(item.key.to_owned()),
+                item.etag.map_or(wemailit_sql::Value::Null, |e| {
+                    wemailit_sql::Value::Text(e.to_owned())
+                }),
+                wemailit_sql::Value::Integer(*size),
+                wemailit_sql::Value::Integer(at),
+                wemailit_sql::Value::Blob(item.raw.to_vec()),
+            ]);
+        }
+        let _ = write!(sql, " {UPSERT} RETURNING href_key, id");
+        let rows: Vec<(String, i64)> = if chunk.len() == ITEM_ROWS {
+            tx.prepare_cached(&sql)?
+        } else {
+            tx.prepare(&sql)?
+        }
+        .query_map(wemailit_sql::params_from_iter(values.iter()), |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<SqlResult<_>>()?;
+        by_key.extend(rows);
+    }
+    keep.iter()
+        .map(|(item, _)| {
+            by_key.get(item.key).copied().ok_or_else(|| {
+                crate::error::Error::Internal("a written item's id did not come back".into())
+            })
+        })
+        .collect()
 }
 
 /// What [`Store::store_dav_items`] did.
@@ -334,7 +462,7 @@ impl Store {
         host: &str,
         found: &[FoundCollection],
     ) -> Result<Option<Vec<DavCollection>>> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if account_host(&tx, owner, id)?.as_deref() != Some(host) {
             return Ok(None);
         }
@@ -507,7 +635,7 @@ impl Store {
         items: &[NewItem<'_>],
         caps: DavCaps,
     ) -> Result<Option<ItemsStored>> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if !collection_current(&tx, owner, account, id, host)? {
             return Ok(None);
         }
@@ -521,6 +649,13 @@ impl Store {
             .query_row([id.0], |r| r.get::<String>(0))?;
         let kind = DavKind::parse(&kind)
             .ok_or_else(|| crate::error::Error::Internal("unknown DAV kind".into()))?;
+        // The stored sizes of the items already here, a few statements for
+        // the whole batch (on PostgreSQL every statement is a round trip);
+        // kept up to date below, so an item named twice is seen as replaced
+        // the second time, as when each was looked up in turn.
+        let mut sizes = stored_sizes(&tx, id, items)?;
+        // The items to write, in order, with their counted size.
+        let mut keep: Vec<(&NewItem<'_>, i64)> = Vec::with_capacity(items.len());
         for item in items {
             // The index was read before the store was asked; it must be the
             // collection's kind.
@@ -540,12 +675,7 @@ impl Store {
             // cannot be read is kept (byte for byte) without index rows.
             let accounted = item.raw.len() + item.index.stored_bytes_at(item.key);
             let size = i64::try_from(accounted).unwrap_or(i64::MAX);
-            let old: Option<i64> = tx
-                .prepare_cached(
-                    "SELECT size FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
-                )?
-                .query_row(params![id.0, item.key], |r| r.get(0))
-                .optional()?;
+            let old: Option<i64> = sizes.get(item.key).copied();
             let (items_delta, bytes_delta) = match old {
                 Some(old) => (0, size - old),
                 None => (1, size),
@@ -568,33 +698,31 @@ impl Store {
                 done.limit.get_or_insert(limit);
                 continue;
             }
-            tx.prepare_cached(
-                "INSERT INTO dav_items (collection_id, account_id, href, href_key, etag, size, \
-                     last_seen, raw) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-                 ON CONFLICT (collection_id, href_key) DO UPDATE SET \
-                     href = excluded.href, etag = excluded.etag, size = excluded.size, \
-                     last_seen = excluded.last_seen, raw = excluded.raw",
-            )?
-            .execute(params![
-                id.0, account.0, item.href, item.key, item.etag, size, at, item.raw
-            ])?;
-            let item_id: i64 = tx
-                .prepare_cached(
-                    "SELECT id FROM dav_items WHERE collection_id = ?1 AND href_key = ?2",
-                )?
-                .query_row(params![id.0, item.key], |r| r.get(0))?;
-            match item.index {
-                ItemIndex::Contact(row) => {
-                    super::contacts::index_item(&tx, item_id, id.0, account.0, item.key, row)?;
-                }
-                ItemIndex::Events(rows) => {
-                    super::calendar::index_item(&tx, item_id, id.0, account.0, rows)?;
-                }
-            }
+            sizes.insert(item.key.to_owned(), size);
+            keep.push((item, size));
             (in_collection, in_account, in_owner) = next;
             done.stored += 1;
         }
+        // The rows' ids come back with the writes.
+        let ids = write_items(&tx, id, account, at, &keep)?;
+        // The index of each written item. Cards: all of them together, a few
+        // statements for the batch (the same rows as one card at a time).
+        let mut cards = Vec::new();
+        for ((item, _), item_id) in keep.iter().zip(&ids) {
+            match item.index {
+                ItemIndex::Contact(row) => cards.push(super::contacts::CardIndex {
+                    item: *item_id,
+                    collection: id.0,
+                    account: account.0,
+                    href_key: item.key,
+                    row,
+                }),
+                ItemIndex::Events(rows) => {
+                    super::calendar::index_item(&tx, *item_id, id.0, account.0, rows)?;
+                }
+            }
+        }
+        super::contacts::index_items(&tx, &cards)?;
         tx.commit()?;
         Ok(Some(done))
     }
@@ -609,7 +737,7 @@ impl Store {
         id: DavCollectionId,
         host: &str,
     ) -> Result<Option<i64>> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if !collection_current(&tx, owner, account, id, host)? {
             return Ok(None);
         }
@@ -642,7 +770,7 @@ impl Store {
         host: &str,
         end: &SyncEnd<'_>,
     ) -> Result<Option<u32>> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if !collection_current(&tx, owner, account, id, host)? {
             return Ok(None);
         }

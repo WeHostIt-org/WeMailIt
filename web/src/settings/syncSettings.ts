@@ -1,4 +1,4 @@
-import type { MailClient, TrustedSenderWire } from "../api/types.ts";
+import type { MailAccountWire, MailClient, TrustedSenderWire } from "../api/types.ts";
 
 /**
  * The senders whose remote images load by themselves (Always Load From …), listed in
@@ -7,6 +7,8 @@ import type { MailClient, TrustedSenderWire } from "../api/types.ts";
 export interface TrustedSendersClient {
   trustedSenders(): Promise<TrustedSenderWire[]>;
   removeTrustedSender(senderId: string): Promise<void>;
+  /** The mail accounts, to say which one a sender belongs to when there are several. */
+  accounts?(): Promise<MailAccountWire[]>;
 }
 
 /** What Settings → Mail needs of the mail client. */
@@ -24,10 +26,13 @@ export function syncSettingsClient(
   const save = client.setSyncSettings.bind(client);
   const list = client.trustedSenders?.bind(client);
   const remove = client.removeTrustedSender?.bind(client);
+  const accounts = () => client.accounts();
   return {
     syncSettings: read,
     setSyncSettings: save,
-    ...(list && remove ? { senders: { trustedSenders: list, removeTrustedSender: remove } } : {}),
+    ...(list && remove
+      ? { senders: { trustedSenders: list, removeTrustedSender: remove, accounts } }
+      : {}),
   };
 }
 

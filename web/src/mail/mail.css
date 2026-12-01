@@ -2097,7 +2097,9 @@
   right: var(--space-7);
 }
 
-.vw-nav:disabled {
+/* Still focusable at the ends (focus must never fall out of the viewer). */
+.vw-nav[aria-disabled="true"] {
+  cursor: default;
   color: var(--color-text-faint);
   border-color: var(--color-border);
 }
@@ -2200,34 +2202,37 @@
   width: calc(50% - var(--space-2));
 }
 
-.reader--phone .viewer {
+/* Drawn on the page itself (not inside the reading pane, a size container), so fixed
+   means the screen. */
+.viewer--phone {
   position: fixed;
 }
 
-.reader--phone .vw-wide,
-.reader--phone .vw-head .ttl .long,
-.reader--phone .vw-nav {
+.viewer--phone .vw-wide,
+.viewer--phone .vw-head .ttl .long,
+.viewer--phone .vw-nav {
   display: none;
 }
 
-.reader--phone .vw-head .ttl .short {
+.viewer--phone .vw-head .ttl .short {
   display: inline;
 }
 
-.reader--phone .vw-stage {
+.viewer--phone .vw-stage {
+  padding: var(--space-4);
+  touch-action: pan-y;
+}
+
+.viewer--phone .vw-foot {
   padding: var(--space-4);
 }
 
-.reader--phone .vw-foot {
-  padding: var(--space-4);
-}
-
-.reader--phone .vw-touch {
+.viewer--phone .vw-touch {
   display: flex;
   gap: var(--space-3);
 }
 
-.reader--phone .vw-touch .btn {
+.viewer--phone .vw-touch .btn {
   flex: 1;
   min-height: var(--touch-min);
 }

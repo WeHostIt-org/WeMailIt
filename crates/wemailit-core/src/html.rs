@@ -1175,7 +1175,7 @@ fn percent_decode(input: &[u8]) -> Option<Vec<u8>> {
 /// The decoded bytes of a base64 `data:` URL of at most `limit` decoded bytes.
 /// The media type it declares is ignored (the bytes decide, see
 /// [`raster_type`]); a URL that is not base64 is refused.
-fn decode_data_url(value: &str, limit: usize) -> Option<Vec<u8>> {
+pub(crate) fn decode_data_url(value: &str, limit: usize) -> Option<Vec<u8>> {
     let value = value.trim();
     let rest = value
         .get(5..)

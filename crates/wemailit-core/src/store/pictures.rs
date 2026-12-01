@@ -39,7 +39,7 @@ impl Store {
             params![id.0, host],
         )?;
         let key = address_key(address);
-        tx.execute(
+        let inserted = tx.execute(
             "INSERT INTO image_senders (account_id, host, address_key, address, added_at) \
              VALUES (?1, ?2, ?3, ?4, ?5) \
              ON CONFLICT (account_id, address_key) DO NOTHING",
@@ -47,9 +47,12 @@ impl Store {
         )?;
         let keep = i64::try_from(MAX_IMAGE_SENDERS).unwrap_or(i64::MAX);
         tx.execute(
-            "DELETE FROM image_senders WHERE id IN ( \
-                 SELECT id FROM image_senders WHERE account_id = ?1 \
-                 ORDER BY added_at DESC, id DESC LIMIT -1 OFFSET ?2)",
+            &format!(
+                "DELETE FROM image_senders WHERE id IN ( \
+                     SELECT id FROM image_senders WHERE account_id = ?1 \
+                     ORDER BY added_at DESC, id DESC {} OFFSET ?2)",
+                super::sql::no_limit(&tx)
+            ),
             params![id.0, keep],
         )?;
         let row = tx
@@ -66,6 +69,7 @@ impl Store {
             account_id: id,
             address,
             added_at,
+            added_now: inserted > 0,
         }))
     }
 
@@ -97,6 +101,7 @@ impl Store {
                 account_id: id,
                 address,
                 added_at,
+                added_now: false,
             }))
     }
 
@@ -127,6 +132,7 @@ impl Store {
                         account_id: id,
                         address,
                         added_at,
+                        added_now: false,
                     }),
             );
         }

@@ -215,6 +215,7 @@ impl Db {
         let config = server_config(config);
         let conn = off_runtime(|| -> Result<Conn> {
             let conn = connect(&config, audit_limits)?;
+            check_encoding(&conn)?;
             // Servers starting at once take turns for the migration.
             conn.set_lock_timeout(Some(wemailit_sql::DEFAULT_LOCK_TIMEOUT))?;
             migrate(&conn, &schema)?;
@@ -354,7 +355,7 @@ impl DbInner {
 
 /// Runs `f` on a plain scoped thread: the PostgreSQL client must not run on an
 /// async runtime worker thread, and this is safe from any thread.
-fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+pub(crate) fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| match s.spawn(f).join() {
         Ok(v) => v,
         Err(panic) => std::panic::resume_unwind(panic),
@@ -379,12 +380,29 @@ fn connect(config: &PgConfig, audit_limits: AuditLimits) -> Result<Conn> {
     Ok(conn)
 }
 
-fn known_version() -> Result<i32> {
+pub(crate) fn known_version() -> Result<i32> {
     Ok(i32::try_from(PG_MIGRATIONS.len())?)
 }
 
+/// Refuses a database whose encoding is not UTF-8: the server stores
+/// names, addresses and settings in every language, and PostgreSQL would
+/// refuse such text row by row with a conversion error.
+///
+/// # Errors
+///
+/// Another encoding (the message says what to do), or database errors.
+pub(crate) fn check_encoding(conn: &Conn) -> Result<()> {
+    let encoding: String = conn.query_row("SHOW server_encoding", [], |r| r.get(0))?;
+    anyhow::ensure!(
+        encoding.eq_ignore_ascii_case("UTF8"),
+        "the PostgreSQL database uses the {encoding} encoding; WeMailIt needs UTF8. Create the \
+         database with ENCODING 'UTF8' (see docs/install.md) and point WEMAILIT_DATABASE_URL at it"
+    );
+    Ok(())
+}
+
 /// The schema version (0 when the version table is empty).
-fn schema_version(conn: &Conn) -> Result<i32> {
+pub(crate) fn schema_version(conn: &Conn) -> Result<i32> {
     Ok(conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_version",
         [],
@@ -438,6 +456,76 @@ fn objects_owned_by_others(conn: &Conn, schema: &str) -> Result<i64> {
     )?)
 }
 
+/// Whether the schema holds a table (or partitioned table) named `table`.
+fn holds_table(conn: &Conn, schema: &str, table: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname::text = ?1 AND c.relname::text = ?2 AND c.relkind IN ('r', 'p'))",
+        params![schema, table],
+        |r| r.get(0),
+    )?)
+}
+
+/// Refuses a schema that holds the engine's mail store, or a version table
+/// that is not the server's (security review A-L1): both stores keep a
+/// `schema_version`, and one schema for both would make each read the other's
+/// version. `server_settings` and `message_search` are each store's own
+/// tables.
+fn check_schema_is_the_servers(conn: &Conn, schema: &str, version: i32) -> Result<()> {
+    anyhow::ensure!(
+        !holds_table(conn, schema, "message_search")?,
+        "the database schema \"{schema}\" holds the mail store's data; the server's own \
+         data needs a schema of its own (default {DEFAULT_SCHEMA})"
+    );
+    anyhow::ensure!(
+        version == 0 || holds_table(conn, schema, "server_settings")?,
+        "the database schema \"{schema}\" has a schema_version table but not the server's \
+         tables; the server's own data needs a schema of its own (default {DEFAULT_SCHEMA})"
+    );
+    Ok(())
+}
+
+/// The advisory key the migrations of `schema` (and the import of an old
+/// `server.db` into it, [`crate::import`]) run under, after checking the name.
+pub(crate) fn migrate_lock_key(schema: &str) -> Result<i64> {
+    check_schema_name(schema)?;
+    Ok(wemailit_sql::lock_key(&format!(
+        "wemailit.server.migrate/{schema}"
+    )))
+}
+
+/// Inside a transaction holding [`migrate_lock_key`]: creates the schema when
+/// it does not exist, refuses one that another role owns (or that holds
+/// objects another role owns), and creates the version table if needed. See
+/// [`migrate`].
+pub(crate) fn prepare_schema(tx: &Conn, schema: &str) -> Result<()> {
+    check_schema_name(schema)?;
+    match schema_owner_is_me(tx, schema)? {
+        None => tx.batch(&format!("CREATE SCHEMA \"{schema}\""))?,
+        Some(true) => {}
+        Some(false) => anyhow::bail!(
+            "the database schema \"{schema}\" belongs to another role; the server only \
+             uses a schema its own database user owns. Let that user own it (ALTER SCHEMA \
+             \"{schema}\" OWNER TO ...), or choose another WEMAILIT_DATABASE_SCHEMA"
+        ),
+    }
+    let others = objects_owned_by_others(tx, schema)?;
+    anyhow::ensure!(
+        others == 0,
+        "the database schema \"{schema}\" holds {others} tables or functions that belong \
+         to another role; the server only uses a schema whose contents its own database \
+         user owns"
+    );
+    tx.batch(&format!(
+        "CREATE TABLE IF NOT EXISTS \"{schema}\".schema_version (
+             version INT PRIMARY KEY,
+             applied_at BIGINT NOT NULL
+         );"
+    ))?;
+    Ok(())
+}
+
 /// Creates the schema (only when it does not exist: `CREATE SCHEMA` needs the
 /// database's `CREATE` privilege even with `IF NOT EXISTS`, which a role given
 /// a schema of its own need not have) and its version table if needed, then
@@ -448,35 +536,88 @@ fn objects_owned_by_others(conn: &Conn, schema: &str) -> Result<i64> {
 /// otherwise create `server` first, or tables that look like the server's, and
 /// read or drop what the server stores there. The schema name is checked
 /// before it is put into the SQL.
+///
+/// A schema not in use yet is set up only while holding the import lock
+/// ([`wait_for_import_lock`]): a server importing an old `server.db` into it
+/// holds that lock until its import is done, so this server waits and then
+/// finds the imported data, instead of making an empty schema next to an old
+/// file being imported (and offering First Time Setup).
 fn migrate(conn: &Conn, schema: &str) -> Result<()> {
+    let fresh = !(has_version_table(conn, schema)? && schema_version(conn)? > 0);
+    if !fresh {
+        return migrate_locked(conn, schema);
+    }
+    wait_for_import_lock(conn, schema, IMPORT_WAIT_LOG)?;
+    migrate_locked(conn, schema)?;
+    release_import_lock(conn, schema)
+}
+
+/// How often a server waiting for another's import says so in the log.
+pub(crate) const IMPORT_WAIT_LOG: Duration = Duration::from_secs(30);
+
+/// The session advisory key of the import of an old `server.db` into
+/// `schema` ([`crate::import::server`]), after checking the name.
+pub(crate) fn import_lock_key(schema: &str) -> Result<i64> {
     check_schema_name(schema)?;
-    let lock = wemailit_sql::lock_key(&format!("wemailit.server.migrate/{schema}"));
+    Ok(wemailit_sql::lock_key(&format!(
+        "wemailit.server.import/{schema}"
+    )))
+}
+
+/// Takes the import lock of `schema` for this session (released by
+/// [`release_import_lock`] or when the connection closes, also on a crash),
+/// waiting as long as another server holds it: an import of a large old file
+/// can take minutes, and giving up would leave this server unable to start.
+/// While waiting, an info line every `log_every` says why.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) fn wait_for_import_lock(conn: &Conn, schema: &str, log_every: Duration) -> Result<()> {
+    let key = import_lock_key(schema)?;
+    let mut logged: Option<Instant> = None;
+    loop {
+        let got: bool = conn
+            .query_row("SELECT pg_try_advisory_lock(?1)", params![key], |r| {
+                r.get(0)
+            })
+            .context("cannot take the import lock of the server database")?;
+        if got {
+            return Ok(());
+        }
+        if logged.is_none_or(|at| at.elapsed() >= log_every) {
+            tracing::info!(
+                schema,
+                "another WeMailIt server is importing an old server database into this \
+                 database schema; waiting for it to finish"
+            );
+            logged = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Releases what [`wait_for_import_lock`] took.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) fn release_import_lock(conn: &Conn, schema: &str) -> Result<()> {
+    let key = import_lock_key(schema)?;
+    conn.query_row("SELECT pg_advisory_unlock(?1)", params![key], |r| {
+        r.get::<bool>(0)
+    })?;
+    Ok(())
+}
+
+fn migrate_locked(conn: &Conn, schema: &str) -> Result<()> {
+    let lock = migrate_lock_key(schema)?;
     let known = known_version()?;
     loop {
         let tx = conn.write_immediate(lock)?;
-        match schema_owner_is_me(&tx, schema)? {
-            None => tx.batch(&format!("CREATE SCHEMA \"{schema}\""))?,
-            Some(true) => {}
-            Some(false) => anyhow::bail!(
-                "the database schema \"{schema}\" belongs to another role; the server only \
-                 uses a schema its own database user owns. Let that user own it (ALTER SCHEMA \
-                 \"{schema}\" OWNER TO ...), or choose another WEMAILIT_DATABASE_SCHEMA"
-            ),
-        }
-        let others = objects_owned_by_others(&tx, schema)?;
-        anyhow::ensure!(
-            others == 0,
-            "the database schema \"{schema}\" holds {others} tables or functions that belong \
-             to another role; the server only uses a schema whose contents its own database \
-             user owns"
-        );
-        tx.batch(&format!(
-            "CREATE TABLE IF NOT EXISTS \"{schema}\".schema_version (
-                 version INT PRIMARY KEY,
-                 applied_at BIGINT NOT NULL
-             );"
-        ))?;
+        prepare_schema(&tx, schema)?;
         let version = schema_version(&tx)?;
+        check_schema_is_the_servers(&tx, schema, version)?;
         anyhow::ensure!(
             version <= known,
             "the server database has schema version {version}, newer than this server ({known}); upgrade WeMailIt"
@@ -4569,7 +4710,7 @@ pub fn reseal_two_step(
     Ok(())
 }
 
-fn has_version_table(conn: &Conn, schema: &str) -> Result<bool> {
+pub(crate) fn has_version_table(conn: &Conn, schema: &str) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM pg_tables
                          WHERE schemaname::text = ?1 AND tablename = 'schema_version')",
@@ -4685,7 +4826,13 @@ pub fn audit(conn: &Conn, e: &NewAudit<'_>, now: i64) -> Result<()> {
             serde_json::to_string(&e.details)?
         ],
     )?;
-    prune_audit(conn, now)
+    prune_audit_by_age(conn, now)?;
+    prune_audit_by_count(conn, None)?;
+    // Only a new anonymous entry can take the anonymous ones past their cap.
+    if e.actor == ANONYMOUS_ACTOR {
+        prune_audit_by_count(conn, Some(ANONYMOUS_ACTOR))?;
+    }
+    Ok(())
 }
 
 /// Records an anonymous event, merging it into a recent entry with the same action
@@ -4777,6 +4924,13 @@ fn coalesce_audit(
 ///
 /// Database errors.
 pub fn prune_audit(conn: &Conn, now: i64) -> Result<()> {
+    prune_audit_by_age(conn, now)?;
+    prune_audit_by_count(conn, None)?;
+    prune_audit_by_count(conn, Some(ANONYMOUS_ACTOR))
+}
+
+/// [`prune_audit`] by age: one range lookup on `audit_log_at`.
+fn prune_audit_by_age(conn: &Conn, now: i64) -> Result<()> {
     // The limits are session settings made by `connect` (see `AUDIT_MAX_ROWS`);
     // unset (`NULL`) means no limit of that kind.
     conn.execute(
@@ -4784,24 +4938,66 @@ pub fn prune_audit(conn: &Conn, now: i64) -> Result<()> {
          WHERE at < ?1::bigint - NULLIF(current_setting('wemailit.audit_retention', true), '')::bigint",
         params![now],
     )?;
-    // By count, not by id arithmetic: identity values are never given back, so
-    // a rolled-back insert leaves a gap and `MAX(id) - max_rows` would keep
-    // fewer rows than configured.
-    conn.execute(
-        "DELETE FROM audit_log WHERE id <= (
-             SELECT id FROM audit_log ORDER BY id DESC
-             LIMIT 1 OFFSET COALESCE(
-                 NULLIF(current_setting('wemailit.audit_max_rows', true), '')::bigint,
-                 9223372036854775807))",
-        [],
+    Ok(())
+}
+
+/// [`prune_audit`] by count: all entries (cap `max_rows`), or those of one
+/// `actor` (cap `max_rows / 2`).
+///
+/// By count, not by id arithmetic: identity values are never given back, so a
+/// rolled-back insert leaves a gap and `MAX(id) - max_rows` would keep fewer
+/// rows than configured. Counting walks up to the cap's number of index
+/// entries (100,000 at the default), so it runs only when needed (code review,
+/// Part B):
+///
+/// - The entries hold distinct ids, so while `MAX(id) - MIN(id) + 1` (two
+///   index lookups) is within the cap, so is their number, and nothing more
+///   is done. For all entries this settles almost every write.
+/// - Otherwise the entry just past the cap is looked up (the walk); when there
+///   is one, the log is cut down to the cap less 1/64 of it, so the span check
+///   settles the next writes again until 1/64 of the cap has been added.
+///
+/// The log never holds more than the cap. Anonymous entries are pruned only
+/// after an anonymous write ([`audit`]); their ids are spread among the
+/// others', so their span check settles less, and an anonymous write may walk
+/// up to its cap (`max_rows / 2`) of the `audit_log_actor` index.
+fn prune_audit_by_count(conn: &Conn, actor: Option<&str>) -> Result<()> {
+    // Separate statements for the two cases, so each plan uses its index
+    // (`audit_log_actor (actor, id)` for one actor). The cap is unset (no
+    // limit) when the session setting is.
+    let (filter, and_filter, divisor) = match actor {
+        None => ("", "", 1),
+        Some(_) => ("WHERE actor = ?1", "AND actor = ?1", 2),
+    };
+    let cap = format!(
+        "(NULLIF(current_setting('wemailit.audit_max_rows', true), '')::bigint / {divisor})"
+    );
+    let args: Vec<&str> = actor.into_iter().collect();
+    let over: Option<bool> = conn.query_row(
+        &format!("SELECT MAX(id) - MIN(id) + 1 > {cap} FROM audit_log {filter}"),
+        args.as_slice(),
+        |r| r.get(0),
     )?;
+    if over != Some(true) {
+        return Ok(());
+    }
+    let past_cap: Option<i64> = conn
+        .query_row(
+            &format!("SELECT id FROM audit_log {filter} ORDER BY id DESC LIMIT 1 OFFSET {cap}"),
+            args.as_slice(),
+            |r| r.get(0),
+        )
+        .optional()?;
+    if past_cap.is_none() {
+        return Ok(());
+    }
     conn.execute(
-        "DELETE FROM audit_log WHERE actor = ?1 AND id <= (
-             SELECT id FROM audit_log WHERE actor = ?1 ORDER BY id DESC
-             LIMIT 1 OFFSET COALESCE(
-                 NULLIF(current_setting('wemailit.audit_max_rows', true), '')::bigint / 2,
-                 9223372036854775807))",
-        params![ANONYMOUS_ACTOR],
+        &format!(
+            "DELETE FROM audit_log WHERE id <= (
+                 SELECT id FROM audit_log {filter}
+                 ORDER BY id DESC LIMIT 1 OFFSET {cap} - {cap} / 64) {and_filter}"
+        ),
+        args.as_slice(),
     )?;
     Ok(())
 }

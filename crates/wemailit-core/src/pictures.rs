@@ -8,14 +8,20 @@
 //!   [`claimed_raster`]), in message order, at most [`MAX_PICTURES`]. Any
 //!   other part (SVG, another type, bytes that are not what the part claims,
 //!   or too large to check) is no picture: it stays an ordinary attachment,
-//!   and the display does not show it either. A `Content-ID` named twice is
-//!   listed once. A file name keeps the sender's name, made safe, with the
-//!   extension of the type the bytes have.
-//! - **Shown or not.** Worked out exactly as the display does
-//!   ([`crate::mime::prepare_html`]): the pictures that fit the display
-//!   limits in message order are shown; the others that fit
-//!   [`LARGE_PICTURE_BYTES`] each and [`LARGE_PICTURES_TOTAL`] together are
-//!   "not shown yet" (Show Large Pictures shows them); the rest are too large.
+//!   and the display does not show it either. So is a picture the HTML never
+//!   places with `<img src="cid:…">` (several mail programs give ordinary
+//!   attachments a Content-ID). A `Content-ID` named twice is listed once. A
+//!   file name keeps the sender's name, made safe, with the extension of the
+//!   type the bytes have.
+//! - **Shown or not.** Worked out as the display does: the parts it is given
+//!   ([`crate::mime::prepare_html`], in message order within the limits),
+//!   then its walk over the HTML's images in document order, where each use
+//!   of a picture, every `data:` picture and the pixel total
+//!   ([`MAX_MESSAGE_PIXELS`]) count again. A picture the walk reaches is
+//!   shown; one it reaches only with [`LARGE_PICTURE_BYTES`] each and
+//!   [`LARGE_PICTURES_TOTAL`] together is "not shown yet" (Show Large
+//!   Pictures shows it); the rest are too large. Only remote pictures that
+//!   Load Images fetched are not known to the list.
 //!   A picture whose header declares more than the size limits of
 //!   [`crate::html_image`] is too big to show, one whose header cannot be
 //!   read is unreadable. None of this decodes a picture.
@@ -47,8 +53,11 @@ use mail_parser::{MessageParser, PartKind};
 
 use crate::error::{Error, Result};
 use crate::file_name::{is_invisible, safe_filename, MAX_EXTENSION_CHARS, MAX_FILENAME_CHARS};
-use crate::html::image::{inspect, Inspected};
-use crate::html::{claimed_raster, content_id_of, MAX_INLINE_PARTS};
+use crate::html::image::{inspect, pixels as image_pixels, Inspected, MAX_MESSAGE_PIXELS};
+use crate::html::{
+    claimed_raster, content_id_of, decode_data_url, raster_type, MAX_IMAGE_SOURCES,
+    MAX_INLINE_PARTS,
+};
 use crate::mime::{content_type_of, header_block, header_values};
 use crate::model::{AccountId, MessageId};
 use crate::thread::clean_message_id;
@@ -266,6 +275,10 @@ pub struct TrustedSender {
     pub address: String,
     /// Unix time it was added.
     pub added_at: i64,
+    /// Whether the call that answered with it added it (false when it was
+    /// there already, and for every sender read back): only an addition is
+    /// recorded in the audit log.
+    pub added_now: bool,
 }
 
 /// How a message's frame is asked for.
@@ -279,22 +292,15 @@ pub struct FrameOptions {
     pub inside: bool,
 }
 
-/// The state and size of one listed picture from its bytes `data` (a PNG,
-/// JPEG, GIF or WebP by its signature); `fitting` the state of a readable
-/// picture within the pixel limits (shown, large or too large for the
-/// display).
-fn picture_state(data: &[u8], fitting: PictureState) -> (PictureState, Option<u32>, Option<u32>) {
-    match inspect(data) {
-        Inspected::Fits(w, h) => (fitting, Some(w), Some(h)),
-        Inspected::TooBig(w, h) => (PictureState::TooBig, Some(w), Some(h)),
-        Inspected::Unreadable => (PictureState::Unreadable, None, None),
-    }
-}
-
-/// Lists the pictures of the complete message `raw`, with the display's
-/// limits (`each` and `total` bytes) deciding which are shown, and the
-/// message's HTML read for descriptions while it is at most `max_html`
-/// bytes.
+/// Lists the pictures of the complete message `raw` that its HTML places
+/// (`<img src="cid:…">`), with the display's limits (`each` and `total`
+/// bytes) deciding which are shown exactly as the display walks the HTML:
+/// each use of a picture, every `data:` picture and the pixel total count.
+/// The HTML is read while it is at most `max_html` bytes (a larger one is
+/// not shown, so nothing is listed). Remote pictures Load Images fetched are
+/// not known here: they can still keep a later picture out of the frame.
+///
+/// The module docs ("What is listed", "Shown or not") have the rules.
 ///
 /// # Errors
 ///
@@ -308,17 +314,25 @@ pub(crate) fn list_pictures(
     let message = MessageParser::new()
         .parse(raw)
         .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
-    let descriptions = message
+    let (large_each, large_all) = (
+        LARGE_PICTURE_BYTES.max(each),
+        LARGE_PICTURES_TOTAL.max(total_limit),
+    );
+    let html = message
         .html_body()
         .find(|p| matches!(p.kind(), PartKind::Html))
         .filter(|p| p.decoded_len() <= max_html)
-        .and_then(|p| p.text().map(|t| descriptions(&t)))
+        .and_then(|p| p.text().map(|t| html_images(&t, large_each)))
         .unwrap_or_default();
-    let mut out = Vec::new();
+    let mut candidates: Vec<Candidate> = Vec::new();
     let mut listed = HashSet::new();
     let mut inline_seen = HashSet::new();
     let mut large_seen = HashSet::new();
     let (mut total, mut large_total) = (0usize, 0usize);
+    // The pictures the display is given (`prepare_html`) in normal and large
+    // mode: Content-ID to (bytes, pixels), for those it can embed at all.
+    let mut offered: HashMap<String, (usize, u64)> = HashMap::new();
+    let mut offered_large: HashMap<String, (usize, u64)> = HashMap::new();
     for (index, part) in message
         .attachments()
         .enumerate()
@@ -338,7 +352,10 @@ pub(crate) fn list_pictures(
         // Only bytes that are the raster type the part claims: the display
         // applies the same rule (`prepare_html`).
         let raster = data.and_then(|d| claimed_raster(&declared, d));
-        // The display's own choice (`prepare_html`), in normal and large mode.
+        // What the display embeds of it (the sanitiser's `judge`).
+        let pixels = raster.and(data).and_then(image_pixels);
+        // The display's own choice (`prepare_html`), in normal and large
+        // mode: every part with a Content-ID counts, placed in the HTML or not.
         let fits = |seen: &mut HashSet<String>, sum: &mut usize, each: usize, all: usize| {
             let ok = raster.is_some()
                 && size <= each
@@ -350,48 +367,102 @@ pub(crate) fn list_pictures(
             }
             ok
         };
-        let shown = fits(&mut inline_seen, &mut total, each, total_limit);
-        let large = fits(
-            &mut large_seen,
-            &mut large_total,
-            LARGE_PICTURE_BYTES.max(each),
-            LARGE_PICTURES_TOTAL.max(total_limit),
-        );
+        let len = data.map_or(0, <[u8]>::len);
+        if fits(&mut inline_seen, &mut total, each, total_limit) {
+            if let Some(p) = pixels {
+                offered.insert(key.clone(), (len, p));
+            }
+        }
+        if fits(&mut large_seen, &mut large_total, large_each, large_all) {
+            if let Some(p) = pixels {
+                offered_large.insert(key.clone(), (len, p));
+            }
+        }
         // Anything else (SVG, another type, bytes that are not what the part
-        // claims) is no picture: it stays an ordinary attachment.
+        // claims) is no picture: it stays an ordinary attachment. So is a
+        // picture the HTML never places (several mail programs give every
+        // attachment a Content-ID): the display would never show it.
         let (Some(kind), Some(data)) = (raster.and_then(PictureKind::of_raster), data) else {
             continue;
         };
-        if !listed.insert(key.clone()) {
+        if !html.places(&key) || !listed.insert(key.clone()) {
             continue;
         }
-        let fitting = if shown {
+        candidates.push(Candidate {
+            index,
+            key,
+            kind,
+            size,
+            inspected: inspect(data),
+            filename: part
+                .attachment_name()
+                .filter(|n| !n.trim().is_empty())
+                .map(str::to_owned),
+        });
+    }
+    // Each use of a picture, the `data:` pictures and the pixel total count
+    // in the display as it walks the HTML; a picture it never reaches in
+    // normal mode is "not shown yet" when large mode reaches it.
+    let shown = embedded(&html.refs, &offered, each, total_limit);
+    let shown_large = embedded(&html.refs, &offered_large, large_each, large_all);
+    Ok(candidates
+        .into_iter()
+        .enumerate()
+        .map(|(n, c)| c.into_picture(n + 1, &shown, &shown_large, &html.descriptions))
+        .collect())
+}
+
+/// One listed picture of [`list_pictures`], before the display's walk over
+/// the HTML decides whether it is shown.
+struct Candidate {
+    index: usize,
+    key: String,
+    kind: PictureKind,
+    size: usize,
+    inspected: Inspected,
+    filename: Option<String>,
+}
+
+impl Candidate {
+    /// The listed picture `number` (from 1), shown when the display's walk
+    /// in normal mode reaches it (`shown`), not shown yet when only the
+    /// large mode does (`shown_large`).
+    fn into_picture(
+        self,
+        number: usize,
+        shown: &HashSet<String>,
+        shown_large: &HashSet<String>,
+        descriptions: &HashMap<String, String>,
+    ) -> Picture {
+        let fitting = if shown.contains(&self.key) {
             PictureState::Shown
-        } else if large {
+        } else if shown_large.contains(&self.key) {
             PictureState::Large
         } else {
             PictureState::TooLarge
         };
-        let (state, width, height) = picture_state(data, fitting);
-        let number = out.len() + 1;
+        let (state, width, height) = match self.inspected {
+            Inspected::Fits(w, h) => (fitting, Some(w), Some(h)),
+            Inspected::TooBig(w, h) => (PictureState::TooBig, Some(w), Some(h)),
+            Inspected::Unreadable => (PictureState::Unreadable, None, None),
+        };
         // The sender's name, made safe, with the extension of the type the
         // bytes have (never the sender's).
-        let filename = match part.attachment_name().filter(|n| !n.trim().is_empty()) {
-            Some(name) => with_extension(&safe_filename(Some(name)), kind),
-            None => format!("picture-{number}.{}", kind.extension()),
+        let filename = match self.filename {
+            Some(name) => with_extension(&safe_filename(Some(&name)), self.kind),
+            None => format!("picture-{number}.{}", self.kind.extension()),
         };
-        out.push(Picture {
-            index: u32::try_from(index).unwrap_or(u32::MAX),
+        Picture {
+            index: u32::try_from(self.index).unwrap_or(u32::MAX),
             filename,
-            kind,
-            size: u64::try_from(size).unwrap_or(u64::MAX),
+            kind: self.kind,
+            size: u64::try_from(self.size).unwrap_or(u64::MAX),
             width,
             height,
-            description: descriptions.get(&key).cloned(),
+            description: descriptions.get(&self.key).cloned(),
             state,
-        });
+        }
     }
-    Ok(out)
 }
 
 /// `name` split before its extension: (`stem`, `.ext`), or (`name`, an empty
@@ -478,11 +549,45 @@ pub(crate) fn picture_bytes(
 
 // ------------------------------------------------------------- descriptions
 
-/// The `alt` text of every `<img src="cid:…">` of `html`, by Content-ID in
-/// lower case (the first one wins).
-fn descriptions(html: &str) -> HashMap<String, String> {
+/// One `<img src>` of a message's HTML, in document order, as the display
+/// counts it ([`crate::html`]'s `image_source`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ImageRef {
+    /// `cid:`, the Content-ID in lower case.
+    Cid(String),
+    /// A `data:` picture: its decoded bytes and pixels (`None` when the
+    /// display would never show it: not a raster type, an unreadable header,
+    /// or more than `max_data` bytes).
+    Data(Option<(usize, u64)>),
+    /// Anything else (a remote picture: not loaded when the list is made).
+    Other,
+}
+
+/// What the list needs of a message's HTML: the `alt` text of every
+/// `<img src="cid:…">` by Content-ID in lower case (the first one wins), and
+/// every image source in document order (at most
+/// [`crate::html::MAX_IMAGE_SOURCES`], as the display).
+#[derive(Debug, Default)]
+struct HtmlImages {
+    descriptions: HashMap<String, String>,
+    refs: Vec<ImageRef>,
+}
+
+impl HtmlImages {
+    /// Whether the HTML places the Content-ID `key` (lower case) anywhere.
+    fn places(&self, key: &str) -> bool {
+        self.refs
+            .iter()
+            .any(|r| matches!(r, ImageRef::Cid(id) if id == key))
+    }
+}
+
+/// Reads `html` for [`HtmlImages`]; a `data:` picture is decoded when it is
+/// at most `max_data` bytes (the larger of the two display modes' limits).
+fn html_images(html: &str, max_data: usize) -> HtmlImages {
     struct Sink {
-        found: RefCell<HashMap<String, String>>,
+        found: RefCell<HtmlImages>,
+        max_data: usize,
     }
     impl TokenSink for Sink {
         type Handle = ();
@@ -495,14 +600,23 @@ fn descriptions(html: &str) -> HashMap<String, String> {
                             .find(|a| &*a.name.local == name)
                             .map(|a| a.value.to_string())
                     };
-                    if let (Some(src), Some(alt)) = (attr("src"), attr("alt")) {
-                        if let (Some(id), Some(alt)) =
-                            (content_id_of(&src), clean_description(&alt))
-                        {
-                            let mut found = self.found.borrow_mut();
-                            if found.len() < MAX_DESCRIBED {
-                                found.entry(id.to_ascii_lowercase()).or_insert(alt);
-                            }
+                    let Some(src) = attr("src") else {
+                        return TokenSinkResult::Continue;
+                    };
+                    let mut found = self.found.borrow_mut();
+                    if found.refs.len() < MAX_IMAGE_SOURCES {
+                        let image = image_ref(&src, self.max_data);
+                        found.refs.push(image);
+                    }
+                    if let (Some(id), Some(alt)) = (
+                        content_id_of(&src),
+                        attr("alt").as_deref().and_then(clean_description),
+                    ) {
+                        if found.descriptions.len() < MAX_DESCRIBED {
+                            found
+                                .descriptions
+                                .entry(id.to_ascii_lowercase())
+                                .or_insert(alt);
                         }
                     }
                 }
@@ -511,7 +625,8 @@ fn descriptions(html: &str) -> HashMap<String, String> {
         }
     }
     let sink = Sink {
-        found: RefCell::new(HashMap::new()),
+        found: RefCell::new(HtmlImages::default()),
+        max_data,
     };
     let tokenizer = Tokenizer::new(sink, TokenizerOpts::default());
     let queue = BufferQueue::default();
@@ -519,6 +634,62 @@ fn descriptions(html: &str) -> HashMap<String, String> {
     let _ = tokenizer.feed(&queue);
     tokenizer.end();
     tokenizer.sink.found.take()
+}
+
+/// One image source as the display reads it (`image_source`).
+fn image_ref(src: &str, max_data: usize) -> ImageRef {
+    let scheme = url::Url::parse(src).ok().map(|u| u.scheme().to_owned());
+    match scheme.as_deref() {
+        Some("cid") => {
+            content_id_of(src).map_or(ImageRef::Other, |id| ImageRef::Cid(id.to_ascii_lowercase()))
+        }
+        Some("data") => ImageRef::Data(decode_data_url(src, max_data).and_then(|data| {
+            raster_type(&data)?;
+            Some((data.len(), image_pixels(&data)?))
+        })),
+        _ => ImageRef::Other,
+    }
+}
+
+/// The Content-IDs (lower case) the display embeds at least once, walking
+/// `refs` as it does: each use of a picture counts again against `total`
+/// bytes and [`MAX_MESSAGE_PIXELS`], as do `data:` pictures of at most
+/// `each` bytes; `offered` are the pictures it was given (bytes, pixels).
+fn embedded(
+    refs: &[ImageRef],
+    offered: &HashMap<String, (usize, u64)>,
+    each: usize,
+    total: usize,
+) -> HashSet<String> {
+    let (mut bytes, mut pixels) = (0usize, 0u64);
+    let mut out = HashSet::new();
+    let mut fits = |b: usize, p: u64| {
+        let (Some(nb), Some(np)) = (bytes.checked_add(b), pixels.checked_add(p)) else {
+            return false;
+        };
+        if nb > total || np > MAX_MESSAGE_PIXELS {
+            return false;
+        }
+        bytes = nb;
+        pixels = np;
+        true
+    };
+    for image in refs {
+        match image {
+            ImageRef::Cid(id) => {
+                if let Some(&(b, p)) = offered.get(id) {
+                    if fits(b, p) {
+                        out.insert(id.clone());
+                    }
+                }
+            }
+            ImageRef::Data(Some((b, p))) if *b <= each => {
+                fits(*b, *p);
+            }
+            ImageRef::Data(_) | ImageRef::Other => {}
+        }
+    }
+    out
 }
 
 /// A description as shown: control characters made spaces, invisible ones

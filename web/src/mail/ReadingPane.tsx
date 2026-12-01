@@ -47,6 +47,7 @@ import {
   isShown,
   junkStrip,
   largeStrip,
+  showable,
   shownInsideNote,
   trustedStrip,
 } from "./pictures.ts";
@@ -1486,15 +1487,16 @@ function PicturedContent({
   onNotJunk?: (() => void) | undefined;
 }) {
   const source = useMailSource();
+  // Bumped to load the list again: after Always Load or Stop Loading, and by Try Again.
   const [revision, setRevision] = useState(0);
   const loadList = useCallback(
     () => (source.getPictures ? source.getPictures(messageId) : Promise.resolve(null)),
-    // `revision`: loaded again after Always Load or Stop Loading.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [source, messageId, revision],
+    [source, messageId],
   );
-  const listState = useAsync(loadList);
+  const listState = useAsync(loadList, revision);
   const list = asyncValue(listState) ?? null;
+  const listFailed = listState.status === "error";
+  const listLoading = listState.status === "loading" && list === null;
   const [large, setLarge] = useState(false);
   const [inside, setInside] = useState(false);
   const remote = html.remoteImagesBlocked > 0 && source.loadImages !== undefined;
@@ -1512,11 +1514,32 @@ function PicturedContent({
     }
   }, [alwaysLoad, remote, state.kind, load]);
 
+  // A reload of the list (after Always Load or Stop Loading) restarts the tiles' effect, but
+  // a picture already asked for is not asked again: `loadPicture` hands back the same request.
   const pictures = useMemo(() => list?.pictures ?? [], [list]);
   const held = inJunk && !inside;
   const shownInside = pictures.filter((p) => isShown(p, large)).length;
   const loads = shown.loads;
   const src = source.frameSrc?.(messageId, { withImages: loads > 0, large, inside }) ?? shown.src;
+
+  // Each picture is asked for once, for its tile and the viewer alike (each request takes one
+  // of the person's two download slots). A failed one is forgotten, so it can be asked again.
+  const fetched = useRef(new Map<number, Promise<string>>());
+  const loadPicture = useCallback(
+    (p: { index: number }) => {
+      if (!source.pictureData)
+        return Promise.reject(new Error("This picture cannot be shown here."));
+      const known = fetched.current.get(p.index);
+      if (known) return known;
+      const asked = source.pictureData(messageId, p.index);
+      fetched.current.set(p.index, asked);
+      asked.catch(() => {
+        if (fetched.current.get(p.index) === asked) fetched.current.delete(p.index);
+      });
+      return asked;
+    },
+    [source, messageId],
+  );
 
   // The small pictures of the tiles: the shown ones within the page's limits (`hasThumbnail`),
   // one at a time, once the list is open.
@@ -1530,7 +1553,7 @@ function PicturedContent({
     const next = wanted[0];
     if (!next) return;
     let live = true;
-    source.pictureData(messageId, next.index).then(
+    loadPicture(next).then(
       (url) => {
         if (live) setThumbs((t) => new Map(t).set(next.index, url));
       },
@@ -1542,27 +1565,24 @@ function PicturedContent({
     return () => {
       live = false;
     };
-  }, [listOpen, held, pictures, large, thumbs, source, messageId]);
+  }, [listOpen, held, pictures, large, thumbs, source, loadPicture]);
 
-  const loadPicture = useCallback(
-    (p: { index: number }) =>
-      source.pictureData
-        ? source.pictureData(messageId, p.index)
-        : Promise.reject(new Error("This picture cannot be shown here.")),
-    [source, messageId],
-  );
   const [viewing, setViewing] = useState<{ start: number; tile: HTMLElement } | null>(null);
   // The reading pane the viewer is drawn over (found from the list once it is there).
   const [container, setContainer] = useState<Element | null>(null);
   const placeSection = useCallback((el: HTMLDivElement | null) => {
     if (el) setContainer(el.closest(".reader"));
   }, []);
+  const phone = container?.classList.contains("reader--phone") === true;
   const [savingAll, setSavingAll] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
+  // Always Load From or Stop Loading while its request runs (pressed once only).
+  const [trustBusy, setTrustBusy] = useState(false);
 
   const trust = async () => {
-    if (!source.trustSender) return;
+    if (!source.trustSender || trustBusy) return;
     setTrustProblem(null);
+    setTrustBusy(true);
     try {
       await source.trustSender(messageId);
       setRevision((r) => r + 1);
@@ -1572,12 +1592,15 @@ function PicturedContent({
       setTrustProblem(
         error instanceof Error && error.message ? error.message : "The sender was not added.",
       );
+    } finally {
+      setTrustBusy(false);
     }
   };
   const stopTrusting = async () => {
-    if (!list) return;
+    if (!list || trustBusy) return;
     const id = list.sender.trustedId;
     if (!id || !source.removeTrustedSender) return;
+    setTrustBusy(true);
     try {
       await source.removeTrustedSender(id);
       setRevision((r) => r + 1);
@@ -1588,6 +1611,8 @@ function PicturedContent({
       setTrustProblem(
         error instanceof Error && error.message ? error.message : "The sender was not removed.",
       );
+    } finally {
+      setTrustBusy(false);
     }
   };
   const saveAll = source.saveAllPictures
@@ -1616,9 +1641,12 @@ function PicturedContent({
     : null;
 
   const strips: ReactNode[] = [];
-  if (inJunk && pictures.length > 0 && !inside) {
+  // In Junk the frame holds the pictures back whatever the list says, so when the list could
+  // not be had Show Pictures Sent Inside is still offered (the frame decides what it shows).
+  const junkInside = listFailed ? null : showable(pictures);
+  if (inJunk && !inside && (junkInside === null || junkInside > 0)) {
     strips.push(
-      <PictureStrip key="junk" view={junkStrip(pictures.length)}>
+      <PictureStrip key="junk" view={junkStrip(junkInside)}>
         <button
           type="button"
           className="btn btn-secondary"
@@ -1638,21 +1666,42 @@ function PicturedContent({
       </PictureStrip>,
     );
   } else if (remote) {
-    const trusted =
-      alwaysLoad && state.kind === "done" && state.result.loaded > 0 ? list.sender.address : null;
-    if (trusted) {
+    // A trusted sender whose images were loaded by themselves; the loaded strip only when some
+    // came, but Stop Loading From This Sender whenever the load has finished.
+    const trusted = alwaysLoad && state.kind === "done" ? list.sender.address : null;
+    const stop = (
+      <button
+        type="button"
+        className="btn btn-ghost"
+        disabled={trustBusy}
+        aria-busy={trustBusy}
+        onClick={() => {
+          void stopTrusting();
+        }}
+      >
+        Stop Loading From This Sender
+      </button>
+    );
+    if (trusted && state.kind === "done" && state.result.loaded > 0) {
       strips.push(
         <PictureStrip key="remote" view={trustedStrip(trusted, fetchedBy)}>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => {
-              void stopTrusting();
-            }}
-          >
-            Stop Loading From This Sender
-          </button>
+          {stop}
         </PictureStrip>,
+      );
+    } else if (trusted) {
+      strips.push(
+        <ImagesStrip
+          key="remote"
+          view={imagesStrip(
+            state,
+            { remote: html.remoteImagesBlocked, removed: html.imagesRemoved },
+            fetchedBy,
+          )}
+          onLoad={() => {
+            void load();
+          }}
+          trailing={stop}
+        />,
       );
     } else {
       const view = imagesStrip(
@@ -1675,6 +1724,8 @@ function PicturedContent({
               <button
                 type="button"
                 className="link-btn"
+                disabled={trustBusy}
+                aria-busy={trustBusy}
                 onClick={() => {
                   void trust();
                 }}
@@ -1715,6 +1766,31 @@ function PicturedContent({
     );
   const note = strips.length === 0 ? imagesNote(html) : undefined;
 
+  // Said once anything is done: Stop Loading also for a message without pictures inside.
+  const saidLine = (
+    <p className="pics-said" role="status">
+      {said}
+    </p>
+  );
+  const listProblem = listFailed ? (
+    <p className="reader-error pics-problem" role="alert">
+      The pictures in this message could not be listed.{" "}
+      <button
+        type="button"
+        className="link-btn"
+        onClick={() => {
+          setRevision((r) => r + 1);
+        }}
+      >
+        Try Again
+      </button>
+    </p>
+  ) : listLoading && source.getPictures ? (
+    <p className="pics-said" aria-busy="true">
+      Looking for pictures in this message…
+    </p>
+  ) : null;
+
   const after =
     list && pictures.length > 0 && !held ? (
       <div ref={placeSection}>
@@ -1735,15 +1811,14 @@ function PicturedContent({
           }
           onExpanded={setListOpen}
         />
-        <p className="pics-said" role="status">
-          {said}
-        </p>
+        {saidLine}
         {viewing && source.pictureData && (
           <PictureViewer
             pictures={pictures}
             start={viewing.start}
             from={sender}
             container={container}
+            phone={phone}
             load={loadPicture}
             onSave={async (p) => {
               if (!source.savePicture) throw new Error("This picture cannot be saved here.");
@@ -1758,6 +1833,11 @@ function PicturedContent({
           />
         )}
       </div>
+    ) : listProblem || said ? (
+      <>
+        {listProblem}
+        {saidLine}
+      </>
     ) : null;
 
   return (
@@ -1783,11 +1863,14 @@ function ImagesStrip({
   view,
   onLoad,
   extra,
+  trailing,
 }: {
   view: ImagesStripView;
   onLoad: () => void;
   /** Another action next to Load Images (Always Load From …). */
   extra?: ReactNode;
+  /** An action shown whatever the state (Stop Loading From This Sender). */
+  trailing?: ReactNode;
 }) {
   const tone = view.tone === "plain" ? "" : ` ${view.tone}`;
   return (
@@ -1797,7 +1880,7 @@ function ImagesStrip({
         <p>{view.text}</p>
         <p className="faint">{view.faint}</p>
       </div>
-      {view.action && (
+      {(view.action || trailing) && (
         <div className="acts">
           {view.action === "load" && (
             <button type="button" className="btn btn-secondary" onClick={onLoad}>
@@ -1817,6 +1900,7 @@ function ImagesStrip({
               Try Again
             </button>
           )}
+          {trailing}
         </div>
       )}
     </div>

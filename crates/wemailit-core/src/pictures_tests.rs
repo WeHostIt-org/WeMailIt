@@ -182,7 +182,8 @@ fn the_saved_name_has_the_extension_of_the_bytes_never_the_senders() {
     let jpeg = b"\xff\xd8\xff\xe0rest".to_vec();
     let raw = message(
         FROM,
-        "<p></p>",
+        "<img src=cid:invoice.exe><img src=cid:photo.html><img src=cid:Holiday.JPEG>\
+         <img src=cid:scan.jpg><img src=cid:logo.gif><img src=cid:noext><img src=cid:ok.PNG>",
         &[
             named("invoice.exe", "image/png", PNG.to_vec()),
             named("photo.html", "image/png", PNG.to_vec()),
@@ -233,6 +234,98 @@ fn the_large_budget_and_the_display_budget_follow_message_order() {
     );
 }
 
+/// A picture the HTML never places (an ordinary attachment that only has a
+/// Content-ID) is no picture inside: the display would never show it, so it
+/// must not raise "not shown yet" or Show Large Pictures.
+#[test]
+fn a_picture_the_html_never_places_is_not_listed() {
+    let raw = message(
+        FROM,
+        "<p><img src=cid:placed></p>",
+        &[
+            part("image/png", "placed", PNG.to_vec()),
+            // Gmail-style id on a large photo attachment.
+            part("image/png", "ii_lx2", png_of(4000, 3000, 4000)),
+        ],
+    );
+    let list = list_pictures(&raw, 100, 1 << 20, 1 << 20).unwrap();
+    assert_eq!(list.iter().map(|p| p.index).collect::<Vec<_>>(), [0]);
+    assert_eq!(list[0].state, PictureState::Shown);
+}
+
+/// The frame's own outcome for `raw` with `each` and `total` image bytes:
+/// how many pictures it embedded.
+fn embedded_in_frame(raw: &[u8], each: usize, total: usize) -> usize {
+    let mut limits = crate::engine::EngineLimits::default().html_limits();
+    limits.max_image_bytes = each;
+    limits.max_images_total = total;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    match crate::mime::sanitized_html(raw, Vec::new(), limits, deadline).unwrap() {
+        crate::model::HtmlOutcome::Shown(safe) => safe.html.matches("data:image/").count(),
+        other => panic!("not shown: {other:?}"),
+    }
+}
+
+/// The list says Shown exactly for what the frame shows: a picture used
+/// several times counts each time, `data:` pictures count, and so does the
+/// pixel total (which Show Large Pictures does not raise).
+#[test]
+fn the_list_agrees_with_the_frame_on_repeated_data_and_pixel_heavy_pictures() {
+    // Bytes: a 60-byte logo used three times fills the 150-byte total, so
+    // the picture after it is left out of the frame (shown with Show Large
+    // Pictures, whose totals are larger).
+    let logo = png_of(10, 10, 60);
+    let raw = message(
+        FROM,
+        "<img src=cid:logo><img src=cid:logo><img src=cid:logo><img src=cid:after>",
+        &[
+            part("image/png", "logo", logo.clone()),
+            part("image/png", "after", png_of(10, 10, 40)),
+        ],
+    );
+    let list = list_pictures(&raw, 100, 150, 1 << 20).unwrap();
+    assert_eq!(
+        list.iter().map(|p| p.state).collect::<Vec<_>>(),
+        [PictureState::Shown, PictureState::Large]
+    );
+    // The frame: the logo twice, nothing after.
+    assert_eq!(embedded_in_frame(&raw, 100, 150), 2);
+
+    // A `data:` picture in the text counts first.
+    let data = base64::engine::general_purpose::STANDARD.encode(png_of(10, 10, 120));
+    let raw = message(
+        FROM,
+        &format!("<img src=\"data:image/png;base64,{data}\"><img src=cid:logo>"),
+        &[part("image/png", "logo", logo)],
+    );
+    let list = list_pictures(&raw, 130, 150, 1 << 20).unwrap();
+    assert_eq!(list[0].state, PictureState::Large);
+    assert_eq!(embedded_in_frame(&raw, 130, 150), 1);
+
+    // Pixels: three 36-megapixel photos pass 100 megapixels together, in
+    // both modes; the third is too large to show however it is asked for.
+    let photo = |n: usize| png_of(6000, 6000, 100 + n);
+    let raw = message(
+        FROM,
+        "<img src=cid:p1><img src=cid:p2><img src=cid:p3>",
+        &[
+            part("image/png", "p1", photo(1)),
+            part("image/png", "p2", photo(2)),
+            part("image/png", "p3", photo(3)),
+        ],
+    );
+    let list = list_pictures(&raw, 1 << 20, 1 << 20, 1 << 20).unwrap();
+    assert_eq!(
+        list.iter().map(|p| p.state).collect::<Vec<_>>(),
+        [
+            PictureState::Shown,
+            PictureState::Shown,
+            PictureState::TooLarge
+        ]
+    );
+    assert_eq!(embedded_in_frame(&raw, 1 << 20, 1 << 20), 2);
+}
+
 #[test]
 fn a_content_id_named_twice_is_listed_once_and_parts_without_one_are_not_pictures_here() {
     let mut raw = message(
@@ -274,7 +367,11 @@ fn file_names_from_the_sender_are_made_safe() {
             data: PNG.to_vec(),
         })
         .collect();
-    let raw = message(FROM, "<p>x</p>", &parts);
+    let raw = message(
+        FROM,
+        "<img src=cid:n0><img src=cid:n1><img src=cid:n2><img src=cid:n3><img src=cid:n4>",
+        &parts,
+    );
     let list = list_pictures(&raw, 1 << 20, 1 << 20, 1 << 20).unwrap();
     assert_eq!(list.len(), names.len());
     for p in &list {
@@ -936,17 +1033,20 @@ mod engine {
         let trusted = s.engine.allow_sender_images(id).await.unwrap();
         assert_eq!(trusted.address, "news@harbor.example");
         assert_eq!(trusted.account_id, s.account);
-        // Twice is the same row.
-        assert_eq!(
-            s.engine.allow_sender_images(id).await.unwrap().id,
-            trusted.id
-        );
+        assert!(trusted.added_now);
+        // Twice is the same row, and not added again (nothing more to audit).
+        let again = s.engine.allow_sender_images(id).await.unwrap();
+        assert_eq!(again.id, trusted.id);
+        assert!(!again.added_now);
         let sender = s.engine.message_pictures(id).await.unwrap().sender;
         assert!(sender.always_load && !sender.can_always_load);
         assert_eq!(sender.trusted_id, Some(trusted.id));
         assert_eq!(
             s.engine.trusted_senders().await.unwrap(),
-            vec![trusted.clone()]
+            vec![crate::pictures::TrustedSender {
+                added_now: false,
+                ..trusted.clone()
+            }]
         );
 
         s.engine.remove_trusted_sender(trusted.id).await.unwrap();

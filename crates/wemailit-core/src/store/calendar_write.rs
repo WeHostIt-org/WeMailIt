@@ -24,7 +24,7 @@ use crate::owner::OwnerId;
 
 /// The SQL condition of an event calendar (as [`super::calendar`]'s).
 const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND (c.components = '' \
-     OR (',' || c.components || ',') LIKE '%,VEVENT,%')";
+     OR upper(',' || c.components || ',') LIKE '%,VEVENT,%')";
 
 /// How long a dismissed or snoozed reminder is remembered after its
 /// occurrence started.
@@ -118,9 +118,12 @@ fn purge_deleted_events(tx: &Conn, account: AccountId, now: i64, protect: i64) -
         params![account.0, now - DELETED_KEEP_SECS, protect],
     )?;
     tx.execute(
-        "DELETE FROM calendar_deleted WHERE id IN ( \
-             SELECT id FROM calendar_deleted WHERE account_id = ?1 \
-             ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC LIMIT -1 OFFSET ?2)",
+        &format!(
+            "DELETE FROM calendar_deleted WHERE id IN ( \
+                 SELECT id FROM calendar_deleted WHERE account_id = ?1 \
+                 ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC {} OFFSET ?2)",
+            super::sql::no_limit(tx)
+        ),
         params![account.0, MAX_DELETED_PER_ACCOUNT, protect],
     )?;
     tx.execute(
@@ -128,8 +131,8 @@ fn purge_deleted_events(tx: &Conn, account: AccountId, now: i64, protect: i64) -
              SELECT id FROM ( \
                  SELECT id, SUM(size) OVER ( \
                      ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC) AS running \
-                 FROM calendar_deleted WHERE account_id = ?1) \
-             WHERE running > ?2)",
+                 FROM calendar_deleted WHERE account_id = ?1) totals \
+             WHERE running > CAST(?2 AS BIGINT))",
         params![account.0, MAX_DELETED_BYTES_PER_ACCOUNT, protect],
     )?;
     Ok(())
@@ -279,7 +282,7 @@ impl Store {
         facts: &DeletedEventFacts,
         at: i64,
     ) -> Result<KeptCopy> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if !super::dav::collection_is_current(&tx, owner, c.account, c.id, &c.host)? {
             return Ok(KeptCopy::NotHere);
         }
@@ -470,7 +473,7 @@ impl Store {
         state: ReminderState,
         now: i64,
     ) -> Result<()> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         tx.execute(
             "INSERT INTO calendar_reminders (owner, event_id, occurrence, starts_at, dismissed, \
                  snoozed_until) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
@@ -490,10 +493,14 @@ impl Store {
             "DELETE FROM calendar_reminders WHERE owner = ?1 AND starts_at < ?2",
             params![owner.as_str(), now - REMINDER_STATE_KEEP_SECS],
         )?;
+        let row = super::sql::row_order(&tx);
         tx.execute(
-            "DELETE FROM calendar_reminders WHERE rowid IN ( \
-                 SELECT rowid FROM calendar_reminders WHERE owner = ?1 \
-                 ORDER BY starts_at DESC LIMIT -1 OFFSET ?2)",
+            &format!(
+                "DELETE FROM calendar_reminders WHERE {row} IN ( \
+                     SELECT {row} FROM calendar_reminders WHERE owner = ?1 \
+                     ORDER BY starts_at DESC {} OFFSET ?2)",
+                super::sql::no_limit(&tx)
+            ),
             params![owner.as_str(), MAX_REMINDER_STATES],
         )?;
         tx.commit()?;
@@ -556,12 +563,13 @@ impl Store {
              JOIN dav_collections c ON c.id = e.collection_id \
              JOIN accounts a ON a.id = c.account_id \
              WHERE a.owner = ? AND e.span_end > ? AND e.span_start < ? \
-                 AND ((json_type(e.data, '$.al') IS NOT NULL AND e.span_end > ?) \
+                 AND (({has_alarms} AND e.span_end > ?) \
                       OR EXISTS (SELECT 1 FROM calendar_reminders r \
                                  WHERE r.owner = ? AND r.event_id = e.id \
                                      AND r.snoozed_until IS NOT NULL)) \
                  AND c.shown = 1 AND c.read_only = 0 AND {EVENT_CALENDAR} AND {clause} \
-             ORDER BY e.span_start DESC, e.id DESC LIMIT ?"
+             ORDER BY e.span_start DESC, e.id DESC LIMIT ?",
+            has_alarms = super::sql::json_has_key(&self.conn, "e.data", "al"),
         ))?;
         let mut out = Vec::new();
         let mut truncated = false;
