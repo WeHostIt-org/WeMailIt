@@ -1159,8 +1159,32 @@ pub async fn transfer_event(
         .check_calendar(to)
         .await
         .map_err(|e| write_error(&e))?;
+    let mode = transfer_mode(&request, target.calendar == source.calendar)?;
+    let answer = mail
+        .mail()
+        .transfer_calendar_event(id, to, mode, request.revision)
+        .await
+        .map_err(|e| write_error(&e))?;
+    let (view, record) = transfer_view(answer);
+    if let Some(r) = record {
+        let extra = serde_json::json!({
+            "scope": "event",
+            "to": to.0,
+            "toAccount": target.account.0,
+            "outcome": r.outcome,
+            "way": r.way.map(MoveWay::as_str),
+            "copy": r.copy,
+        });
+        audit(&mail, r.action, source, extra).await;
+    }
+    Ok(Json(view).into_response())
+}
+
+/// The body's checks of a transfer: another calendar, a known mode (one `422` naming
+/// both), and a move's revision.
+fn transfer_mode(request: &TransferEventRequest, same_calendar: bool) -> ApiResult<TransferMode> {
     let mut problems = crate::settings::Errors::default();
-    if target.calendar == source.calendar {
+    if same_calendar {
         problems.add(
             "calendarId",
             "invalid",
@@ -1179,71 +1203,60 @@ pub async fn transfer_event(
     if mode == TransferMode::Move {
         revision_ok(request.revision.as_deref().unwrap_or_default())?;
     }
-    let answer = mail
-        .mail()
-        .transfer_calendar_event(id, to, mode, request.revision)
-        .await
-        .map_err(|e| write_error(&e))?;
-    let extra = |outcome: &str, way: Option<MoveWay>, copy: bool| {
-        serde_json::json!({
-            "scope": "event",
-            "to": to.0,
-            "toAccount": target.account.0,
-            "outcome": outcome,
-            "way": way.map(MoveWay::as_str),
-            "copy": copy,
-        })
-    };
-    let moved = "mail.calendar_event_moved";
-    let view = match answer {
-        EventTransfer::Moved { event, way, copy } => {
-            audit(
-                &mail,
-                moved,
-                source,
-                extra("moved", Some(way), copy.is_some()),
-            )
-            .await;
+    Ok(mode)
+}
+
+/// What a transfer is recorded as (a change written on the mail server, or maybe written).
+struct TransferRecord {
+    action: &'static str,
+    outcome: &'static str,
+    way: Option<MoveWay>,
+    copy: bool,
+}
+
+/// The answer of a transfer, and what it is recorded as (nothing when nothing was written).
+fn transfer_view(answer: EventTransfer) -> (EventTransferView, Option<TransferRecord>) {
+    const MOVED: &str = "mail.calendar_event_moved";
+    match answer {
+        EventTransfer::Moved { event, way, copy } => (
             EventTransferView {
                 outcome: "moved".into(),
                 event_id: event.map(|e| e.0.to_string()),
                 way: Some(way.as_str().into()),
                 deleted_id: copy.map(|c| c.to_string()),
                 ..EventTransferView::default()
-            }
-        }
+            },
+            Some(TransferRecord {
+                action: MOVED,
+                outcome: "moved",
+                way: Some(way),
+                copy: copy.is_some(),
+            }),
+        ),
         EventTransfer::Copied {
             event,
             without_people,
-        } => {
-            audit(
-                &mail,
-                "mail.calendar_event_copied",
-                source,
-                extra("copied", None, false),
-            )
-            .await;
+        } => (
             EventTransferView {
                 outcome: "copied".into(),
                 event_id: event.map(|e| e.0.to_string()),
                 without_people,
                 ..EventTransferView::default()
-            }
-        }
+            },
+            Some(TransferRecord {
+                action: "mail.calendar_event_copied",
+                outcome: "copied",
+                way: None,
+                copy: false,
+            }),
+        ),
+        // The copy was written: recorded as a move that stopped half way.
         EventTransfer::Half {
             event,
             original,
             why,
             copy,
-        } => {
-            // The copy was written: recorded as a move that stopped half way.
-            audit(
-                &mail,
-                moved,
-                source,
-                extra(why.as_str(), Some(MoveWay::CopyThenRemove), copy.is_some()),
-            )
-            .await;
+        } => (
             EventTransferView {
                 outcome: "half_done".into(),
                 event_id: event.map(|e| e.0.to_string()),
@@ -1252,39 +1265,52 @@ pub async fn transfer_event(
                 original_event_id: Some(original.0.to_string()),
                 deleted_id: copy.map(|c| c.to_string()),
                 ..EventTransferView::default()
-            }
-        }
-        EventTransfer::Changed(current) => EventTransferView {
-            outcome: "changed".into(),
-            current: current.map(|e| editor_view(*e)),
-            ..EventTransferView::default()
-        },
-        EventTransfer::Gone => EventTransferView {
-            outcome: "gone".into(),
-            ..EventTransferView::default()
-        },
-        EventTransfer::CopyNotKept => EventTransferView {
-            outcome: "copy_not_kept".into(),
-            ..EventTransferView::default()
-        },
-        EventTransfer::Unavailable { copy } => {
-            // No answer: it may have moved.
-            audit(
-                &mail,
-                moved,
-                source,
-                extra("unavailable", Some(MoveWay::ServerMove), copy.is_some()),
-            )
-            .await;
+            },
+            Some(TransferRecord {
+                action: MOVED,
+                outcome: why.as_str(),
+                way: Some(MoveWay::CopyThenRemove),
+                copy: copy.is_some(),
+            }),
+        ),
+        EventTransfer::Changed(current) => (
+            EventTransferView {
+                outcome: "changed".into(),
+                current: current.map(|e| editor_view(*e)),
+                ..EventTransferView::default()
+            },
+            None,
+        ),
+        EventTransfer::Gone => (
+            EventTransferView {
+                outcome: "gone".into(),
+                ..EventTransferView::default()
+            },
+            None,
+        ),
+        EventTransfer::CopyNotKept => (
+            EventTransferView {
+                outcome: "copy_not_kept".into(),
+                ..EventTransferView::default()
+            },
+            None,
+        ),
+        // No answer: it may have moved.
+        EventTransfer::Unavailable { copy } => (
             EventTransferView {
                 outcome: "unavailable".into(),
                 way: Some(MoveWay::ServerMove.as_str().into()),
                 deleted_id: copy.map(|c| c.to_string()),
                 ..EventTransferView::default()
-            }
-        }
-    };
-    Ok(Json(view).into_response())
+            },
+            Some(TransferRecord {
+                action: MOVED,
+                outcome: "unavailable",
+                way: Some(MoveWay::ServerMove),
+                copy: copy.is_some(),
+            }),
+        ),
+    }
 }
 
 /// Events under Recently Deleted (30 days), newest first.

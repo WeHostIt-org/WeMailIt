@@ -107,11 +107,11 @@ async fn calendar_move_asks_the_server_to_move_and_keeps_a_copy_first() {
     else {
         panic!("{answer:?}");
     };
-    let moves = requests(&env, "MOVE");
-    assert_eq!(moves.len(), 1);
-    assert_eq!(moves[0].if_match.as_deref(), Some(rev.as_str()));
-    assert_eq!(moves[0].overwrite.as_deref(), Some("F"));
-    assert!(moves[0]
+    let sent = requests(&env, "MOVE");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].if_match.as_deref(), Some(rev.as_str()));
+    assert_eq!(sent[0].overwrite.as_deref(), Some("F"));
+    assert!(sent[0]
         .destination
         .as_deref()
         .unwrap()

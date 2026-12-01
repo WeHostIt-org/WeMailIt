@@ -283,7 +283,7 @@ pub fn copy_as_own(
         if let Some(note) = &note_value {
             match doc.first(c, "DESCRIPTION") {
                 Some(i) => {
-                    let existing = doc.prop(i).map(|p| p.value.clone()).unwrap_or_default();
+                    let existing = doc.prop(i).map_or_default(|p| p.value.clone());
                     let value = if existing.trim().is_empty() {
                         note.clone()
                     } else {
