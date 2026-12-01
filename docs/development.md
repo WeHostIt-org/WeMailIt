@@ -3980,6 +3980,67 @@ sign-ins, audit pruning across id gaps, replacing a connection it cannot trust,
 and the bounded wait for the connection. The role test creates a login role
 named after its schema and drops it at the end.
 
+### People And Devices
+
+Administration · People and Devices (`design/mockups/people-and-devices.html`,
+the 23 approved decisions): block a person, add a person from a Mailcow mailbox,
+and lock, unlock or unlink linked desktop apps. The desktop side of linking is
+in [desktop-link.md](desktop-link.md).
+
+- **Tables** (migration `PEOPLE_AND_DEVICES` in `store_pg_schema.rs`):
+  `person_states` (one row per person: last activity, `blocked_at`, `blocked_by`,
+  the Mailcow sign-in state and its failure); `devices` (one per linked app, the token's SHA-256 only,
+  unique; lock and unlink are timestamps, never a delete) and
+  `device_link_requests` (the poll token's SHA-256 only; the code is never
+  stored). Store functions are in `store/people.rs`.
+- **Routes** (`api/people.rs`, `api/devices.rs`, tags `people` and `devices`):
+  - administrator only: `GET /admin/people`, `GET /admin/people/{userId}`,
+    `POST /admin/people` (Add Person from a mailbox),
+    `POST /admin/people/{userId}/block | unblock`,
+    `POST /admin/people/{userId}/mailcow/block | allow`, `GET /admin/devices`,
+    `POST /admin/devices/{deviceId}/lock | unlock | unlink`;
+  - a signed-in person: `GET /account/devices` (own list, read-only),
+    `GET /device-links/{requestId}`, `POST .../approve | deny`;
+  - public, limited per address: `POST /device-links`,
+    `POST /device-links/{requestId}/poll`;
+  - device token (`Access::Device`): `POST /device/check-in`,
+    `POST /device/sign-in-requests`.
+- **Rules.** Every admin route checks the administrator role on the server.
+  Block, Unblock, Add Person and the Mailcow calls need Confirm It Is You
+  (`403 confirm_required`, asked only when the server asks). Every
+  read-decide-write runs in `store::write_tx`: the last administrator cannot be
+  blocked, an administrator cannot block themselves (`409 conflict`), and a
+  link request is collected once. Block ends the person's sessions, refuses
+  sign-in and Mailbox Login, deletes their saved mail passwords and locks their
+  devices at the next request. People are never deleted.
+- **Mailcow** (`mailcow_control.rs`): the `MailcowControl` trait (read the
+  mailboxes, block or allow sign-in with `active: 2`, which keeps mail
+  delivered). The server's default is `NotSetUp`: every call says Mailcow
+  control is not set up, and Block Person still blocks WeMailIt sign-in and says
+  so. There is no real Mailcow client yet; tests use
+  `tests/common/mailcow_fake.rs`. A Mailcow block is not instant: open sessions
+  stay, and Mailcow may accept a cached sign-in for about 5 minutes.
+- **Audit**: `person.blocked`, `person.unblocked`, `person.mailcow_blocked`,
+  `person.mailcow_allowed`, `person.mailcow_block_failed`,
+  `person.mailcow_allow_failed`, `person.added`, `device.link_approved`, `device.link_cancelled`,
+  `device.linked`, `device.signed_in_again`, `device.locked`, `device.unlocked`,
+  `device.unlinked`, `device.checked_in_after_lock`, `device.unlink_delivered`.
+  No token, code or hash is ever written there.
+- **Limits** (`throttle.rs`): link requests and polls per client address,
+  requests per device, link lookups, approvals and cancels per person.
+- **Web**: `web/src/admin/PeoplePage.tsx`, `DevicesPage.tsx`,
+  `PeopleDialogs.tsx`, `DeviceDialogs.tsx`, `LinkDevicePage.tsx` (the
+  `/link-device` page) and `LinkedDevicesCard.tsx` (on Account Security); the
+  client is `HttpPeopleClient` in `api/http.ts`, the fake `api/fakePeople.ts`.
+- **Not done yet**: Link Mailbox (area A), single sign-on self-link (area E),
+  Administration · Mailcow (setting up the connection), and the desktop screens.
+
+Tests: `tests/people.rs` and `tests/devices.rs` (against PostgreSQL) check every
+route as anonymous, an ordinary person, an administrator, a blocked person and
+the wrong person, the last-administrator and enrolment-code races, the audit
+rows, and that only hashes are stored; `web/src/admin/PeoplePage.test.tsx` and
+`DevicesPage.test.tsx` cover the mockup's screen states.
+
 ### Mail Filters: Sieve And ManageSieve
 
 Mail filters (`design/mockups/filters.html`, user page [Filters](filters.md)): the
