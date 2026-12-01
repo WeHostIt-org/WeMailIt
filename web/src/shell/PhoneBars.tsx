@@ -1,4 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 
 import { clock } from "../mail/format.ts";
 import type { SourceStatus } from "../mail/model.ts";
@@ -256,12 +263,23 @@ export function StatusLine({
  * Clear. Back ends the search; the keyboard's Search key searches at once and closes the
  * keyboard; Clear empties the field and keeps the keyboard.
  */
-export function PhoneSearchBar({ chrome }: { chrome: PhoneChrome }) {
+export function PhoneSearchBar({
+  chrome,
+  id = "phone-search",
+  inputRef,
+}: {
+  chrome: Pick<PhoneChrome, "search" | "onCloseSearch">;
+  /** The field's id (Calendar's search screen has its own). */
+  id?: string;
+  /** Calendar: the field, so Up from the first result comes back to it. */
+  inputRef?: RefObject<HTMLInputElement | null>;
+}) {
   const search = chrome.search;
-  const input = useRef<HTMLInputElement>(null);
+  const own = useRef<HTMLInputElement>(null);
+  const input = inputRef ?? own;
   useLayoutEffect(() => {
     input.current?.focus();
-  }, []);
+  }, [input]);
   if (!search) return null;
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
@@ -272,6 +290,9 @@ export function PhoneSearchBar({ chrome }: { chrome: PhoneChrome }) {
     } else if (e.key === "Escape") {
       e.preventDefault();
       chrome.onCloseSearch();
+    } else if (e.key === "ArrowDown" && search.onDown) {
+      e.preventDefault();
+      search.onDown();
     }
   };
   return (
@@ -285,16 +306,17 @@ export function PhoneSearchBar({ chrome }: { chrome: PhoneChrome }) {
       >
         <Icon name="arrowLeft" size="lg" />
       </button>
-      <label className="visually-hidden" htmlFor="phone-search">
-        Search All Mail
+      <label className="visually-hidden" htmlFor={id}>
+        {search.label ?? "Search All Mail"}
       </label>
       <input
         ref={input}
-        id="phone-search"
+        id={id}
         className="appbar-search"
         type="search"
         enterKeyHint="search"
-        placeholder="Search Mail"
+        placeholder={search.placeholder ?? "Search Mail"}
+        aria-controls={search.controls}
         autoComplete="off"
         autoCapitalize="off"
         autoCorrect="off"

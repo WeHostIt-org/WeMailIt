@@ -20,6 +20,8 @@ import type {
   EventPersonWire,
   EventRepeatWire,
   EventRuleWire,
+  EventSearchField,
+  EventSearchHitWire,
   EventStatus,
   EventTransferWire,
   EventWire,
@@ -28,6 +30,7 @@ import type {
   ReminderWire,
 } from "./types.ts";
 import { editProblems, instantOf, knownZone, sameFields, wallText } from "../calendar/eventEdit.ts";
+import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 
 type Answer = { status: number; body?: unknown; headers?: Record<string, string> };
 
@@ -48,6 +51,19 @@ const fields = (field: string, code: string, message: string): Answer =>
   err(422, "validation_failed", "Some values need attention.", {
     fields: [{ field, code, message }],
   });
+
+/** How far a search looks either way (`calendar::search`), in days. */
+const SEARCH_DAYS = 731;
+
+/** The server's order of search results: upcoming soonest first, then past newest first. */
+function searchOrder(a: EventSearchHitWire, b: EventSearchHitWire): number {
+  if (a.upcoming !== b.upcoming) return a.upcoming ? -1 : 1;
+  const byTime = a.upcoming
+    ? a.occurrence.start - b.occurrence.start
+    : b.occurrence.start - a.occurrence.start;
+  if (byTime !== 0) return byTime;
+  return a.occurrence.key < b.occurrence.key ? -1 : a.occurrence.key > b.occurrence.key ? 1 : 0;
+}
 
 /** The server's limits (`calendar::MAX_*`). */
 export const CALENDAR_LIMITS = {
@@ -756,6 +772,8 @@ export class FakeCalendar {
   failEvents: number | null = null;
   /** Tests: range answers say that some occurrences were left out. */
   truncate = false;
+  /** Tests: searches fail with this status (500: an internal error). */
+  failSearch: number | null = null;
   private readonly people = new Map<string, CalendarOf>();
   private readonly clock: () => number;
 
@@ -2495,6 +2513,78 @@ export class FakeCalendar {
   }
 
   /**
+   * POST calendars/search, as the server: the stored events of the shown calendars, two
+   * years either way, matched by the mail search's rule (every word, the last one also as
+   * the start of a word); each event once (a series at its next day, else its latest).
+   */
+  private search(of: CalendarOf, body: unknown): Answer {
+    if (this.failSearch !== null)
+      return err(this.failSearch, "internal", "Something went wrong on the server.");
+    if (
+      typeof body !== "object" ||
+      body === null ||
+      Object.keys(body).some((k) => !["q", "timeZone", "showDeclined"].includes(k))
+    )
+      return err(400, "invalid_body", "The request body could not be read.");
+    const b = body as { q?: unknown; timeZone?: unknown; showDeclined?: unknown };
+    const q = typeof b.q === "string" ? b.q : "";
+    if (q.trim() === "") return fields("q", "required", "Enter something to search for.");
+    const problem = searchProblem(q);
+    if (problem !== null) return fields("q", "too_long", problem);
+    const zone = typeof b.timeZone === "string" ? b.timeZone : "";
+    if (zone === "" || zone.length > CALENDAR_LIMITS.zoneChars || !/^[A-Za-z0-9_+\-/]+$/.test(zone))
+      return fields("timeZone", "invalid", "Use a time zone name such as Europe/Berlin.");
+    const now = this.clock();
+    const from = now - SEARCH_DAYS * 86_400;
+    const to = now + SEARCH_DAYS * 86_400;
+    const terms = parseSearch(q);
+    const best = new Map<string, EventSearchHitWire>();
+    if (terms.phrases.length > 0) {
+      for (const o of this.range(of, from, to, b.showDeclined === true)) {
+        const e = of.events.find((x) => x.id === o.eventId);
+        if (!e) continue;
+        const people = [e.organizer, ...(e.attendees ?? [])]
+          .filter((p): p is EventPersonWire => p !== undefined)
+          .map((p) => [p.name, p.address].filter((x) => typeof x === "string").join(" "));
+        const texts = { title: e.summary, place: e.location, notes: e.description };
+        if (!matches([texts.title, texts.place, texts.notes, ...people], terms)) continue;
+        const hit = (t: string) => terms.phrases.some((p) => matches([t], { phrases: [p] }));
+        const matched: EventSearchField[] = [];
+        if (hit(texts.title)) matched.push("title");
+        if (hit(texts.place)) matched.push("place");
+        if (hit(texts.notes)) matched.push("notes");
+        const person = people.find(hit);
+        if (person !== undefined) matched.push("people");
+        const excerpt = matched.includes("title")
+          ? null
+          : matched.includes("notes")
+            ? texts.notes.slice(0, 160)
+            : (person ?? null);
+        const found: EventSearchHitWire = {
+          occurrence: o,
+          upcoming: o.end > now,
+          matched,
+          excerpt,
+        };
+        const key = e.seriesOf ?? e.id;
+        const kept = best.get(key);
+        if (!kept || searchOrder(found, kept) < 0) best.set(key, found);
+      }
+    }
+    const all = [...best.values()].sort(searchOrder);
+    const upcoming = all.filter((h) => h.upcoming);
+    const past = all.filter((h) => !h.upcoming);
+    return ok({
+      from,
+      to,
+      now,
+      timeZone: zone,
+      results: [...upcoming.slice(0, 100), ...past.slice(0, 100)],
+      truncated: upcoming.length > 100 || past.length > 100,
+    });
+  }
+
+  /**
    * The calendar routes below `/mail` for `owner` (`parts`: the path after `/mail/`,
    * `query`: after `?`), or null when the path is not a calendar route.
    */
@@ -2520,6 +2610,7 @@ export class FakeCalendar {
     const of = this.of(owner);
     const notFound = err(404, "not_found", "Not found.");
     const path = `${method} ${parts.join("/")}`;
+    if (path === "POST calendars/search") return this.search(of, body);
     const written = this.writeRoute(of, method, parts, query, body);
     if (written) return written;
     if (path === "GET calendars") {

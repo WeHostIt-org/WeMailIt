@@ -22,6 +22,7 @@ import {
   type EventFieldsWire,
   type EventRangeRequest,
   type EventRangeWire,
+  type EventSearchHitWire,
   type EventWire,
   type OccurrenceWire,
 } from "../api/types.ts";
@@ -41,7 +42,10 @@ import { replyStateOf, replyText } from "./meetingWords.ts";
 import { defaultStart, knownZone, newEventFields, occurrenceNumber } from "./eventEdit.ts";
 import { realOf, shownDate, shownOccurrences } from "./shownZone.ts";
 import { isTauri } from "../engine.ts";
+import { PhoneSearchBar } from "../shell/PhoneBars.tsx";
 import type { CalendarStatusInfo } from "../shell/StatusBar.tsx";
+import { EventSearchPanel } from "./EventSearch.tsx";
+import { EVENT_SEARCH_ID, type EventSearchControl } from "./eventSearchModel.ts";
 import type { DrawerButton } from "../shell/TopBar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import type { CalendarClient } from "./calendarClient.ts";
@@ -141,6 +145,8 @@ export interface CalendarViewProps {
   show?: { eventId: string; occurrence: number; start: number; n: number } | null;
   /** Counted up when Settings → Calendar was saved: the settings are read again. */
   settingsRev?: number;
+  /** Searching events (calendar-next.html, view 3): the top bar's box; absent: no search. */
+  eventSearch?: EventSearchControl | undefined;
   /** Tests: the clock, the week's first day (0 = Sunday), 12-hour times, the zone. */
   now?: () => Date;
   weekStart?: number;
@@ -352,6 +358,7 @@ export function CalendarView({
   discard = 0,
   show,
   settingsRev = 0,
+  eventSearch,
   now: nowOf = () => new Date(),
   weekStart: weekStartProp,
   hour12: hour12Prop,
@@ -1444,9 +1451,12 @@ export function CalendarView({
 
   // A reminder's Open: its day is shown, and the event opened once the days are read.
   const [showSeen, setShowSeen] = useState(0);
-  const [pendingShow, setPendingShow] = useState<{ eventId: string; occurrence: number } | null>(
-    null,
-  );
+  const [pendingShow, setPendingShow] = useState<{
+    eventId: string;
+    occurrence: number;
+    /** A search result: the occurrence's own key. */
+    key?: string;
+  } | null>(null);
   if (show && show.n !== showSeen) {
     setShowSeen(show.n);
     setPendingShow({ eventId: show.eventId, occurrence: show.occurrence });
@@ -1454,7 +1464,7 @@ export function CalendarView({
   }
   // Once the days are read, the event is opened (during render: state of this view only).
   if (pendingShow && events.data) {
-    const key = `${pendingShow.eventId}@${String(pendingShow.occurrence)}`;
+    const key = pendingShow.key ?? `${pendingShow.eventId}@${String(pendingShow.occurrence)}`;
     const occ =
       occs.find((o) => o.key === key) ?? occs.find((o) => o.eventId === pendingShow.eventId);
     if (occ) {
@@ -1465,6 +1475,71 @@ export function CalendarView({
       setOpen({ occ, focusId: id });
     }
   }
+
+  // ---------------------------------------------------------------- searching events
+
+  // A result chosen: the calendar jumps to its day and opens it; the results stay.
+  const chooseHit = (hit: EventSearchHitWire) => {
+    const o = hit.occurrence;
+    setPendingShow({ eventId: o.eventId, occurrence: o.start, key: o.key });
+    const day = o.allDay ? fromDayKey(o.startDate) : null;
+    setAnchor(day ?? shownDate(o.start, shown));
+  };
+  // What is stored changed (a sync ended): an open search runs again.
+  const [wasRunning, setWasRunning] = useState(running);
+  const [syncsEnded, setSyncsEnded] = useState(0);
+  if (wasRunning !== running) {
+    setWasRunning(running);
+    if (!running) setSyncsEnded((n) => n + 1);
+  }
+  const hiddenCals = useMemo(() => calendars.filter((c) => !c.shown), [calendars]);
+  const shownCals = calendars.length - hiddenCals.length;
+  const shownKey = calendars
+    .filter((c) => c.shown)
+    .map((c) => c.id)
+    .join(",");
+  // Search It Too: the hidden calendars are shown (each starts a sync of its account).
+  const searchHidden = () => {
+    for (const c of hiddenCals) if (!shownBusy.has(c.id)) setShown(c, true);
+  };
+  const phoneSearchRef = useRef<HTMLInputElement>(null);
+  const searchListId = EVENT_SEARCH_ID;
+  const searching = eventSearch && client.searchEvents ? eventSearch : null;
+  // (Called while rendering below, once the status words are known.)
+  const searchPanel = (bar?: ReactNode) =>
+    searching && client.searchEvents ? (
+      <EventSearchPanel
+        search={client.searchEvents}
+        control={
+          phone
+            ? {
+                ...searching,
+                onFocusBox: () => {
+                  phoneSearchRef.current?.focus();
+                },
+              }
+            : searching
+        }
+        zone={zone}
+        shownZone={shown}
+        showDeclined={showDeclined}
+        hour12={hour12}
+        now={now}
+        cals={cals}
+        shownCount={shownCals}
+        hidden={hiddenCals}
+        onSearchHidden={searchHidden}
+        hiddenBusy={shownBusy.size > 0}
+        online={online}
+        local={isTauri()}
+        syncedClock={syncedClock}
+        rerun={`${String(syncsEnded)}:${shownKey}`}
+        onChoose={chooseHit}
+        phone={phone}
+        listId={searchListId}
+        bar={bar}
+      />
+    ) : null;
 
   // ---------------------------------------------------------------- moving events
 
@@ -1826,6 +1901,7 @@ export function CalendarView({
             </div>
           )}
           {whole}
+          {!phone && searching?.open && searchPanel()}
         </section>
         {liveRegion}
       </main>
@@ -2416,12 +2492,36 @@ export function CalendarView({
     // The editor's full-screen sheet is modal: the calendar behind it is inert (no Tab, no
     // screen-reader cursor) until it closes.
     const behindSheet = writeStep?.kind === "edit" ? true : undefined;
+    // Search fills the screen (view 3, phone); an event opened from it comes over it, and
+    // Back from the event returns to the results.
+    const searchScreen = searching?.open === true && open === null;
     return (
       <main className="calendar calendar--phone" id={mainId} hidden={!visible} onKeyDown={onKey}>
+        {searching &&
+          searchScreen &&
+          searchPanel(
+            <PhoneSearchBar
+              id={`${searchListId}-box`}
+              inputRef={phoneSearchRef}
+              chrome={{
+                onCloseSearch: searching.onClose,
+                search: {
+                  value: searching.text,
+                  onChange: searching.onChange,
+                  onSubmit: searching.onSubmit,
+                  onEscape: searching.onClose,
+                  onDown: searching.onDown,
+                  placeholder: "Search Events",
+                  label: "Search Events",
+                  controls: searchListId,
+                },
+              }}
+            />,
+          )}
         <section
           className="cal-main"
           aria-label="Calendar"
-          hidden={open !== null}
+          hidden={open !== null || searchScreen}
           ref={bodyRef}
           inert={behindSheet}
         >
@@ -2431,6 +2531,17 @@ export function CalendarView({
             sub={phoneView === "agenda" ? spanText(range) : statusText}
             right={
               <>
+                {searching && (
+                  <button
+                    type="button"
+                    className="icon-btn tap"
+                    aria-label="Search Events"
+                    title="Search Events (/)"
+                    onClick={searching.onOpen}
+                  >
+                    <Icon name="search" size="lg" />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-ghost tap-text"
@@ -2561,6 +2672,7 @@ export function CalendarView({
         {banners.length > 0 && <div className="cal-banner">{banners}</div>}
         {softError && <div className="cal-banner">{softError}</div>}
         <div className="cal-body">{body}</div>
+        {searching?.open && searchPanel()}
       </section>
       {detailsPane}
       {writeDialogs}

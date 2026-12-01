@@ -74,6 +74,8 @@ import {
   type CalendarsWire,
   type EventRangeRequest,
   type EventRangeWire,
+  type EventSearchRequest,
+  type EventSearchWire,
   type EventWire,
   type CalendarSettingsWire,
   type DeletedEventWire,
@@ -2189,6 +2191,7 @@ export interface MailExchange {
   setCalendarShown(calendarId: string, request: { shown: boolean }): Promise<Reply>;
   events(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
   event(eventId: string, options?: ReadOptions): Promise<Reply>;
+  searchEvents(request: EventSearchRequest): Promise<Reply>;
   eventEditor(eventId: string, occurrence: number | null): Promise<Reply>;
   createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply>;
   updateEvent(eventId: string, request: EventChangeWire): Promise<Reply>;
@@ -2669,6 +2672,15 @@ class HttpMailExchange implements MailExchange {
       undefined,
       options,
     );
+  }
+
+  searchEvents(request: EventSearchRequest): Promise<Reply> {
+    // A POST only so the words travel in the body, never in the URL.
+    return this.http.request("POST", "/mail/calendars/search", "session", {
+      q: request.q,
+      timeZone: request.timeZone,
+      ...(request.showDeclined === true ? { showDeclined: true } : {}),
+    });
   }
 
   eventEditor(eventId: string, occurrence: number | null): Promise<Reply> {
@@ -4066,6 +4078,39 @@ export class ReplyMailClient implements MailClient {
     )
       throw new ApiError("Unexpected events from the server", 200);
     return body as unknown as EventRangeWire;
+  }
+
+  /** POST /mail/calendars/search `{ q, timeZone, showDeclined? }` → 200 `EventSearchView`. */
+  async searchEvents(request: EventSearchRequest): Promise<EventSearchWire> {
+    const reply = await this.exchange.searchEvents(request);
+    if (reply.status === 422) {
+      // The words were refused (too long, too many): the server's own words.
+      const first = isObject(reply.body) ? objects(reply.body.fields)?.[0] : undefined;
+      const message =
+        typeof first?.message === "string" ? first.message : "This search cannot be run.";
+      throw new ApiError(message, 422, errorCode(reply.body));
+    }
+    if (reply.status !== 200) throw calendarFailure(reply, "Searching the events", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      typeof body.truncated !== "boolean" ||
+      typeof body.from !== "number" ||
+      typeof body.to !== "number" ||
+      typeof body.now !== "number" ||
+      !(
+        objects(body.results)?.every(
+          (h) =>
+            typeof h.upcoming === "boolean" &&
+            Array.isArray(h.matched) &&
+            (h.excerpt === undefined || h.excerpt === null || typeof h.excerpt === "string") &&
+            isObject(h.occurrence) &&
+            isOccurrence(h.occurrence),
+        ) ?? false
+      )
+    )
+      throw new ApiError("Unexpected search results from the server", 200);
+    return body as unknown as EventSearchWire;
   }
 
   /** GET /mail/calendars/events/{id} → 200 `EventView`. */

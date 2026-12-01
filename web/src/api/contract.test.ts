@@ -258,6 +258,7 @@ describe("contract with api/openapi.json", () => {
       "/mail/calendars/events/{eventId}/editor",
       "/mail/calendars/events/{eventId}/delete",
       "/mail/calendars/events/{eventId}/answer",
+      "/mail/calendars/search",
       "/mail/messages/{messageId}/invitation",
       "/mail/messages/{messageId}/invitation/answer",
       "/mail/messages/{messageId}/invitation/update",
@@ -345,7 +346,8 @@ describe("contract with api/openapi.json", () => {
     // calendar and from a message), brings an updated one into the calendar and removes a
     // cancelled one; each only on a button press, never when a message is opened. Moving an
     // event to another calendar keeps a copy under Recently Deleted first; copying makes a new
-    // event without people.
+    // event without people. Searching events is a POST only so its words travel in the body;
+    // it changes nothing.
     // Drafts (round one): saving writes only the person's own draft into their Drafts
     // folder (replacing the copy it saved before); the Drafts-folder choice creates or
     // remembers one folder, only when the person asks. The vacation reply is written into
@@ -370,6 +372,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/events/{eventId}/delete",
       "POST /mail/calendars/events/{eventId}/transfer",
       "POST /mail/calendars/reminders/state",
+      "POST /mail/calendars/search",
       "POST /mail/calendars/transfers/{transferId}",
       "POST /mail/calendars/{calendarId}/events",
       "POST /mail/calendars/{calendarId}/shown",
@@ -2688,6 +2691,37 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.syncCalendars?.("a1")).rejects.toMatchObject({ status: 429 });
     fake.calendar.forbidden = true;
     await expect(mail.calendars?.()).rejects.toMatchObject({ status: 403 });
+    expectContract(fake);
+  });
+
+  it("calendar search: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    const found = await mail.searchEvents?.({ q: "stand", timeZone: "Europe/Berlin" });
+    expect(found?.timeZone).toBe("Europe/Berlin");
+    expect(found?.to).toBe((found?.now ?? 0) + 731 * 86_400);
+    const stand = found?.results.filter((r) => r.occurrence.summary === "Daily Stand-Up") ?? [];
+    // A repeating event shows once.
+    expect(stand.length).toBe(1);
+    expect(stand[0]?.matched).toContain("title");
+    // The words travel in the body, never in the address.
+    const last = fake.exchanges.at(-1);
+    expect(last?.path).not.toContain("stand");
+    await mail.searchEvents?.({ q: "stand", timeZone: "UTC", showDeclined: true });
+    expect(
+      await mail.searchEvents?.({ q: "nothing-like-this-anywhere", timeZone: "UTC" }),
+    ).toMatchObject({ results: [], truncated: false });
+    await expect(mail.searchEvents?.({ q: "  ", timeZone: "UTC" })).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(
+      mail.searchEvents?.({ q: "x".repeat(201), timeZone: "UTC" }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.searchEvents?.({ q: "stand", timeZone: "Not A Zone!" }),
+    ).rejects.toMatchObject({ status: 422 });
     expectContract(fake);
   });
 

@@ -32,6 +32,7 @@ import {
 } from "../calendar/calendarClient.ts";
 import { hour12Of, viewerZone } from "../calendar/calendarModel.ts";
 import { CalendarView } from "../calendar/CalendarView.tsx";
+import { EVENT_SEARCH_ID, type EventSearchControl } from "../calendar/eventSearchModel.ts";
 import { Reminders } from "../calendar/Reminders.tsx";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
@@ -502,6 +503,89 @@ export function AppShell({
       )
     : undefined;
 
+  // Searching events (calendar-next.html, view 3): in Calendar the box searches events.
+  const [eventText, setEventText] = useState("");
+  const [eventQuery, setEventQuery] = useState("");
+  const [eventOpen, setEventOpen] = useState(false);
+  const [eventFocus, setEventFocus] = useState(0);
+  useEffect(() => {
+    const text = eventText.trim();
+    if (text === "") return;
+    const timer = window.setTimeout(() => {
+      setEventQuery(text);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [eventText]);
+  const eventsSearchable = calendarClient?.searchEvents !== undefined;
+  // The top bar's box (by its id: these run from the results' keys, never while rendering).
+  const focusSearchBox = () => {
+    document.getElementById("search-input")?.focus();
+  };
+  const closeEventSearch = useCallback(() => {
+    setEventText("");
+    setEventQuery("");
+    setEventOpen(false);
+  }, []);
+  const eventSearch: EventSearchControl | undefined = eventsSearchable
+    ? {
+        text: eventText,
+        query: eventQuery,
+        open: eventOpen,
+        focusResults: eventFocus,
+        onChange: (value) => {
+          setEventText(value);
+          if (value.trim() === "") {
+            setEventQuery("");
+            // On a phone the search screen stays open with the box empty.
+            if (layout.mode !== "phone") setEventOpen(false);
+          } else setEventOpen(true);
+        },
+        onSubmit: () => {
+          setEventQuery(eventText.trim());
+          if (eventText.trim() !== "") setEventOpen(true);
+        },
+        onClose: () => {
+          const wasOpen = eventOpen;
+          closeEventSearch();
+          // Escape from the results: back to the box (Escape there again leaves it).
+          if (layout.mode !== "phone" && wasOpen) focusSearchBox();
+        },
+        onOpen: () => {
+          setEventOpen(true);
+        },
+        onDown: () => {
+          setEventFocus((n) => n + 1);
+        },
+        onFocusBox: focusSearchBox,
+      }
+    : undefined;
+  const eventSearchBox: SearchBox | undefined = eventSearch
+    ? {
+        value: eventText,
+        onChange: eventSearch.onChange,
+        onSubmit: eventSearch.onSubmit,
+        onEscape: eventSearch.onClose,
+        onDown: eventSearch.onDown,
+        placeholder: "Search Events",
+        label: "Search Events",
+        hint: "Ctrl E",
+        controls: eventOpen ? EVENT_SEARCH_ID : undefined,
+      }
+    : undefined;
+  // Ctrl+E or / in Calendar: the Search Events box (on a phone, the search screen).
+  const goToEventSearch = useEffectEvent((e: KeyboardEvent): boolean => {
+    if (module !== "calendar" || !eventsSearchable) return false;
+    e.preventDefault();
+    if (layout.mode === "phone") setEventOpen(true);
+    else {
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    }
+    return true;
+  });
+
   // Ctrl+K goes to search: the search box, or on a phone the search screen.
   const goToSearch = useEffectEvent(() => {
     if (layout.mode === "phone" && source.search) {
@@ -520,7 +604,17 @@ export function AppShell({
     const onKey = (e: KeyboardEvent) => {
       // Handled already, for example Ctrl+K (Insert Link) in the composer's text.
       if (e.defaultPrevented) return;
+      // "/" (not while typing) and Ctrl+E: Search Events in Calendar.
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const t = e.target instanceof HTMLElement ? e.target : null;
+        const typing =
+          "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='dialog']";
+        if (t?.closest(typing)) return;
+        goToEventSearch(e);
+        return;
+      }
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() === "e" && goToEventSearch(e)) return;
       if (e.key.toLowerCase() === "k") {
         e.preventDefault();
         goToSearch();
@@ -649,7 +743,9 @@ export function AppShell({
                         overview={overview}
                         prefs={prefs}
                         searchRef={searchRef}
-                        search={searchBox}
+                        search={
+                          module === "calendar" && eventSearchBox ? eventSearchBox : searchBox
+                        }
                         account={guardedAccount}
                         sync={sync}
                         password={password}
@@ -752,6 +848,7 @@ export function AppShell({
                         discard={calendarDiscard}
                         show={calendarShow}
                         settingsRev={calendarSettingsRev}
+                        eventSearch={eventSearch}
                       />
                     )}
 

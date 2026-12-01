@@ -53,6 +53,7 @@ import {
   type ChooseDraftCopyRequestWire,
   type DraftsFolderRequestWire,
   type EventRangeRequest,
+  type EventSearchRequest,
   type SaveDraftRequestWire,
   type FilterApplyRequestWire,
   type FiltersSaveRequestWire,
@@ -621,6 +622,16 @@ export class TauriMailExchange implements MailExchange {
 
   event(eventId: string): Promise<Reply> {
     return this.call("mail_calendar_event", () => ({ eventId: id(eventId) }));
+  }
+
+  searchEvents(request: EventSearchRequest): Promise<Reply> {
+    return this.call("mail_calendar_search", () => ({
+      request: {
+        q: request.q,
+        timeZone: request.timeZone,
+        ...(request.showDeclined === true ? { showDeclined: true } : {}),
+      },
+    }));
   }
 
   eventEditor(eventId: string, occurrence: number | null): Promise<Reply> {
