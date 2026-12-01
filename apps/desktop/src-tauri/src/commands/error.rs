@@ -66,6 +66,14 @@ pub enum ErrorCode {
     DraftsFolderMissing,
     /// The mailbox is full; the draft was not saved on the mail server.
     MailboxFull,
+    /// A linked app is locked: no mail, account or attachment command
+    /// answers (`403`, as the server refuses mail to a session that may not
+    /// open it).
+    Forbidden,
+    /// Desktop only, for the WeMailIt server commands (`link_*`, no server
+    /// route): the WeMailIt server could not be reached or did not answer
+    /// as the contract says.
+    ServerUnreachable,
     /// Something went wrong inside WeMailIt.
     Internal,
 }
@@ -93,6 +101,8 @@ impl ErrorCode {
             Self::FilterServiceFailed => "filter_service_failed",
             Self::DraftsFolderMissing => "drafts_folder_missing",
             Self::MailboxFull => "mailbox_full",
+            Self::Forbidden => "forbidden",
+            Self::ServerUnreachable => "server_unreachable",
             Self::Internal => "internal",
         }
     }
@@ -232,6 +242,25 @@ impl CommandError {
             ErrorCode::Internal,
             "Something went wrong in WeMailIt.",
         )
+    }
+
+    /// `403 forbidden`: this linked app is locked (`crate::server_link`).
+    pub fn locked() -> Self {
+        Self::new(
+            403,
+            ErrorCode::Forbidden,
+            "This app is locked. The mail on this computer is locked, not deleted.",
+        )
+    }
+
+    /// `409 conflict` with `message`.
+    pub fn conflict(message: &str) -> Self {
+        Self::new(409, ErrorCode::Conflict, message)
+    }
+
+    /// `502 server_unreachable` with `message` (the `link_*` commands).
+    pub fn server_unreachable(message: &str) -> Self {
+        Self::new(502, ErrorCode::ServerUnreachable, message)
     }
 
     /// `500 internal`: the mail engine did not start (the start-up status says

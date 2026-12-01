@@ -187,6 +187,10 @@ struct Inner {
     /// in use), so two saves never interleave and the file and the choice in
     /// use always end as the same, the last one.
     saving_choice: tokio::sync::Mutex<()>,
+    /// Set while a linked app is locked (`crate::server_link`): every mail,
+    /// account and attachment command, the mail frame and background sync
+    /// refuse ([`MailHost::check_unlocked`]).
+    locked: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -321,8 +325,51 @@ impl MailHost {
                 sync_choice: Mutex::new(SyncChoice::default()),
                 settings_file: OnceLock::new(),
                 saving_choice: tokio::sync::Mutex::new(()),
+                locked: std::sync::atomic::AtomicBool::new(false),
             }),
         }
+    }
+
+    /// Locks or unlocks the mail (a linked app the server locked, or one
+    /// offline too long; see `crate::server_link`). While locked, every mail,
+    /// account and attachment command and the mail frame refuse with
+    /// [`CommandError::locked`], and background sync syncs nothing.
+    pub fn set_locked(&self, locked: bool) {
+        self.inner
+            .locked
+            .store(locked, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the mail is locked ([`Self::set_locked`]).
+    pub fn is_locked(&self) -> bool {
+        self.inner.locked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `Err(locked)` while the mail is locked. Called first by every command
+    /// dispatcher, and again by [`Self::engine`], through which every mail
+    /// operation goes.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::locked`] while locked.
+    pub fn check_unlocked(&self) -> Result<(), CommandError> {
+        if self.is_locked() {
+            Err(CommandError::locked())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// How many mail accounts there are, for a linked app's check-in (a count
+    /// only, never which). Read also while locked: it opens no mail.
+    pub async fn account_count(&self) -> Option<usize> {
+        let engine = self.inner.engine.as_ref()?;
+        engine
+            .for_owner(OwnerId::local())
+            .accounts()
+            .await
+            .ok()
+            .map(|a| a.len())
     }
 
     /// Sends, Sent copies and actions that are running: the app does not exit
@@ -332,6 +379,7 @@ impl MailHost {
     }
 
     pub(super) fn engine(&self) -> Result<&Engine, CommandError> {
+        self.check_unlocked()?;
         self.inner
             .engine
             .as_ref()
@@ -721,7 +769,11 @@ fn to_record(
 ///
 /// The command's error; `not_found` for a name that is not a mail command.
 pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
-    let result = run(host, name, args).await;
+    // A locked app answers nothing, before the arguments are read.
+    let result = match host.check_unlocked() {
+        Ok(()) => run(host, name, args).await,
+        Err(err) => Err(err),
+    };
     if let Err(err) = &result {
         // The command and the code only: never arguments or content.
         if err.status >= 500 {

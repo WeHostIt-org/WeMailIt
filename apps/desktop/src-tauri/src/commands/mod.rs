@@ -41,6 +41,11 @@
 //!   Changes?" while a contact has changes not saved; and
 //!   `window_request_attention`, which flashes the taskbar button when a
 //!   reminder is due while the window is not in front; see [`window`].
+//! - The WeMailIt server commands ([`link::LINK_COMMANDS`]): linking to a
+//!   WeMailIt server, its state, Sign In Again; see [`link`] and
+//!   `crate::server_link`. They answer while the app is locked; every mail,
+//!   account and attachment command refuses then (`403 forbidden`,
+//!   [`MailHost::check_unlocked`]).
 
 pub mod accounts;
 pub mod attachments;
@@ -53,6 +58,7 @@ pub mod drafts;
 pub mod error;
 pub mod filters;
 pub mod limits;
+pub mod link;
 pub mod mail;
 pub mod pictures;
 pub mod send;
@@ -160,6 +166,14 @@ pub const COMMANDS: &[&str] = &[
     "window_close_guard",
     "window_close",
     "window_request_attention",
+    "link_state",
+    "link_check_address",
+    "link_start",
+    "link_wait",
+    "link_open_browser",
+    "link_cancel",
+    "link_sign_in_again",
+    "link_check_now",
 ];
 
 /// Returns the engine name and version. Works also when the engine did not start.
@@ -361,6 +375,40 @@ attachment_commands!(
     mail_save_pictures,
 );
 
+/// One Tauri command per link command, each a thin wrapper over
+/// [`link::dispatch`].
+macro_rules! link_commands {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[doc = concat!("The `", stringify!($name), "` command (see [`link`]).")]
+            #[doc = ""]
+            #[doc = "# Errors"]
+            #[doc = ""]
+            #[doc = "The command's error, in the server's error shape."]
+            #[tauri::command]
+            pub async fn $name(
+                host: State<'_, crate::server_link::LinkHost>,
+                request: Request<'_>,
+            ) -> Result<Value, CommandError> {
+                let args = arguments(&request)?;
+                let host = host.inner().clone();
+                link::dispatch(&host, stringify!($name), args).await
+            }
+        )*
+    };
+}
+
+link_commands!(
+    link_state,
+    link_check_address,
+    link_start,
+    link_wait,
+    link_open_browser,
+    link_cancel,
+    link_sign_in_again,
+    link_check_now,
+);
+
 /// The `window_close_guard` command (see [`window`]): while `guarded`,
 /// closing the main window is held and the page told through
 /// `on_close_requested`.
@@ -417,8 +465,8 @@ pub fn window_request_attention(window: tauri::Window) {
 #[cfg(test)]
 mod tests {
     use super::{
-        accounts::ACCOUNT_COMMANDS, attachments::ATTACHMENT_COMMANDS, mail::MAIL_COMMANDS,
-        window::WINDOW_COMMANDS, COMMANDS,
+        accounts::ACCOUNT_COMMANDS, attachments::ATTACHMENT_COMMANDS, link::LINK_COMMANDS,
+        mail::MAIL_COMMANDS, window::WINDOW_COMMANDS, COMMANDS,
     };
 
     #[test]
@@ -464,7 +512,9 @@ mod tests {
             &COMMANDS[accounts_end..attachments_end],
             ATTACHMENT_COMMANDS
         );
-        assert_eq!(&COMMANDS[attachments_end..], WINDOW_COMMANDS);
+        let window_end = attachments_end + WINDOW_COMMANDS.len();
+        assert_eq!(&COMMANDS[attachments_end..window_end], WINDOW_COMMANDS);
+        assert_eq!(&COMMANDS[window_end..], LINK_COMMANDS);
     }
 
     /// The window may call the app's own commands and nothing else: no

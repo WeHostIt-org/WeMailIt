@@ -70,6 +70,9 @@ pub struct EngineHost {
     engine: Engine,
     paths: DataPaths,
     html_worker: HtmlWorker,
+    /// The bound Credential Manager store, for a linked app's device token
+    /// (`None` with another store: tests).
+    device_tokens: Option<Arc<CredentialManagerStore>>,
     _lock: InstanceLock,
 }
 
@@ -106,6 +109,14 @@ impl EngineHost {
     /// The data directory.
     pub fn paths(&self) -> &DataPaths {
         &self.paths
+    }
+
+    /// Where a linked app keeps its device token: the same Credential Manager
+    /// store as the account passwords, bound to this mail database.
+    pub fn device_tokens(&self) -> Option<Arc<dyn crate::secrets::DeviceTokenStore>> {
+        self.device_tokens
+            .clone()
+            .map(|s| s as Arc<dyn crate::secrets::DeviceTokenStore>)
     }
 }
 
@@ -320,6 +331,7 @@ pub fn open_with_hooks(
             format!("could not open the mail database: {err}"),
         )
     })?;
+    let device_tokens = to_bind.clone();
     if let Some(store) = to_bind {
         // Bound before the engine is handed to anyone: no operation can reach
         // the store unbound (it would refuse anyway).
@@ -342,6 +354,7 @@ pub fn open_with_hooks(
         engine,
         paths,
         html_worker,
+        device_tokens,
         _lock: lock,
     })
 }

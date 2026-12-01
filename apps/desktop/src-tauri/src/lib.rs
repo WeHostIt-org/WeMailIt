@@ -15,6 +15,8 @@
 //!   frame.
 //! - [`links`]: where the window may go, and links clicked in mail.
 //! - [`build_guard`]: builds that refuse to start as the app.
+//! - [`server_link`]: linking to a WeMailIt server (check-in, lock, Sign In
+//!   Again); the lock is enforced in the mail commands.
 
 pub mod build_guard;
 pub mod commands;
@@ -24,6 +26,7 @@ pub mod logging;
 pub mod mail_frame;
 pub mod paths;
 pub mod secrets;
+pub mod server_link;
 pub mod worker;
 
 use std::process::ExitCode;
@@ -197,6 +200,22 @@ pub fn run() -> ExitCode {
             mail.set_save_dialog(Arc::new(NativeSaveDialog::new(app.handle().clone())));
             mail.set_folder_dialog(Arc::new(NativeFolderDialog::new(app.handle().clone())));
             mail.set_server_confirm(Arc::new(NativeServerConfirm::new(app.handle().clone())));
+            // The link to a WeMailIt server: read before anything can call a
+            // mail command, so a locked app is locked from the first call.
+            let (tokens, link_file) = match &state {
+                EngineState::Running(host) => (
+                    host.device_tokens(),
+                    Some(host.paths().dir().join(server_link::saved::LINK_FILE)),
+                ),
+                EngineState::Failed(_) => (None, None),
+            };
+            let link = server_link::LinkHost::open(server_link::LinkConfig::app(
+                mail.clone(),
+                tokens,
+                link_file,
+            ));
+            tauri::async_runtime::spawn(link.clone().run());
+            app.manage(link);
             // Stopped before the app exits (see the exit hold below).
             mail.start_background_sync(
                 commands::mail::background_sync_config(),
@@ -299,6 +318,14 @@ pub fn run() -> ExitCode {
             commands::window_close_guard,
             commands::window_close,
             commands::window_request_attention,
+            commands::link_state,
+            commands::link_check_address,
+            commands::link_start,
+            commands::link_wait,
+            commands::link_open_browser,
+            commands::link_cancel,
+            commands::link_sign_in_again,
+            commands::link_check_now,
         ])
         // Closing the main window while the page has a contact with changes
         // not saved: held, and the page asks "Discard Your Changes?"

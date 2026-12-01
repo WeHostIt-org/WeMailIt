@@ -302,6 +302,154 @@ impl SecretStore for CredentialManagerStore {
     }
 }
 
+/// The device token of a linked app (`docs/desktop-link.md`) and the server it
+/// belongs to: one entry per mail database, kept only in the operating
+/// system's secret store. Synchronous and may block, like [`SecretStore`].
+pub trait DeviceTokenStore: Send + Sync + fmt::Debug + 'static {
+    /// The stored token and the server address it was issued by, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be read.
+    fn device_token(&self) -> Result<Option<StoredDeviceToken>>;
+
+    /// Stores `token` for `server`, replacing what was there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be written.
+    fn set_device_token(&self, server: &str, token: Secret) -> Result<()>;
+
+    /// Removes the token (a missing one is not an error).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be written.
+    fn delete_device_token(&self) -> Result<()>;
+}
+
+/// What [`DeviceTokenStore::device_token`] returns.
+#[derive(Debug, Clone)]
+pub struct StoredDeviceToken {
+    /// The server address (`https://host[:port]`) that issued the token.
+    pub server: String,
+    /// The token.
+    pub token: Secret,
+}
+
+/// The serialised device-token entry.
+#[derive(Serialize, Deserialize)]
+struct DeviceEntry {
+    v: u8,
+    server: String,
+    token: Zeroizing<String>,
+}
+
+impl CredentialManagerStore {
+    /// The target name of the device-token entry:
+    /// `<prefix>/<store id>/device-link`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] while the store is not bound to a database yet.
+    pub fn device_target(&self) -> Result<String> {
+        let store = self.store_id.get().ok_or_else(|| {
+            store_error("the password store is not ready yet (no mail database is open)")
+        })?;
+        Ok(format!("{}/{store}/device-link", self.prefix))
+    }
+}
+
+impl DeviceTokenStore for CredentialManagerStore {
+    fn device_token(&self) -> Result<Option<StoredDeviceToken>> {
+        let target = self.device_target()?;
+        let session = backend::session();
+        let Some(blob) = session.read(&target)? else {
+            return Ok(None);
+        };
+        let mut entry: DeviceEntry = serde_json::from_slice(&blob)
+            .map_err(|_| store_error("the WeMailIt server entry could not be read"))?;
+        if entry.v != ENTRY_VERSION {
+            return Err(store_error("the WeMailIt server entry could not be read"));
+        }
+        Ok(Some(StoredDeviceToken {
+            server: std::mem::take(&mut entry.server),
+            token: Secret::new(std::mem::take(&mut *entry.token)),
+        }))
+    }
+
+    fn set_device_token(&self, server: &str, token: Secret) -> Result<()> {
+        let target = self.device_target()?;
+        let entry = DeviceEntry {
+            v: ENTRY_VERSION,
+            server: server.to_owned(),
+            token: Zeroizing::new(token.expose().to_owned()),
+        };
+        let blob = Zeroizing::new(
+            serde_json::to_vec(&entry)
+                .map_err(|_| store_error("the device token could not be prepared for storing"))?,
+        );
+        if blob.len() > MAX_ENTRY_BYTES {
+            return Err(store_error(
+                "the device token is too long for Windows Credential Manager",
+            ));
+        }
+        backend::session().write(&target, &blob)
+    }
+
+    fn delete_device_token(&self) -> Result<()> {
+        let target = self.device_target()?;
+        backend::session().delete(&target)
+    }
+}
+
+/// A [`DeviceTokenStore`] in process memory (tests).
+#[cfg(test)]
+#[derive(Default)]
+pub struct MemoryDeviceTokenStore {
+    entry: std::sync::Mutex<Option<(String, Secret)>>,
+    /// Every write fails while set.
+    pub fail: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl fmt::Debug for MemoryDeviceTokenStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("MemoryDeviceTokenStore")
+    }
+}
+
+#[cfg(test)]
+impl DeviceTokenStore for MemoryDeviceTokenStore {
+    fn device_token(&self) -> Result<Option<StoredDeviceToken>> {
+        Ok(self
+            .entry
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|(server, token)| StoredDeviceToken {
+                server: server.clone(),
+                token: token.clone(),
+            }))
+    }
+
+    fn set_device_token(&self, server: &str, token: Secret) -> Result<()> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(store_error("test: the store refuses writes"));
+        }
+        *self.entry.lock().unwrap() = Some((server.to_owned(), token));
+        Ok(())
+    }
+
+    fn delete_device_token(&self) -> Result<()> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(store_error("test: the store refuses writes"));
+        }
+        *self.entry.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
 /// Windows Credential Manager through `keyring`'s native backend.
 #[cfg(windows)]
 mod backend {
