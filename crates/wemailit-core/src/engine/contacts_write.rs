@@ -41,10 +41,7 @@ use crate::store::{ExportText, ItemIndex, KeptCopy, NewItem, StoredCollection, W
 /// How long a change waits for a running sync of the account.
 const CLAIM_WAIT: Duration = Duration::from_secs(3);
 
-/// The content type of a card written.
-const VCARD: &str = "text/vcard; charset=utf-8";
-
-fn refused(why: NotEditable) -> Error {
+pub(super) fn refused(why: NotEditable) -> Error {
     Error::Refused(why.reason().to_owned())
 }
 
@@ -74,7 +71,9 @@ fn book_not_found(id: DavCollectionId) -> Error {
 }
 
 /// Runs `f` on the blocking pool; a panic in it is an internal error.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+pub(super) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T> {
     tokio::task::spawn_blocking(move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)))
         .await
         .map_err(|_| Error::Internal("writing a card stopped".into()))?
@@ -82,7 +81,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
 }
 
 /// What a `PUT` of a card did.
-enum Put {
+pub(super) enum Put {
     /// Written; the card as fetched again (if it could be).
     Done {
         fetched: Option<Fetched>,
@@ -207,9 +206,9 @@ impl Scope {
         .await
     }
 
-    /// `PUT`s `body` at `href` of `book` under `condition`, then fetches the
-    /// card again.
-    async fn put_card(
+    /// `PUT`s `body` at `href` of `book` under `condition` (as a SOGo list
+    /// or a vCard, by its first line), then fetches the card again.
+    pub(super) async fn put_card(
         &self,
         book: &StoredCollection,
         href: &str,
@@ -217,12 +216,13 @@ impl Scope {
         condition: Condition,
     ) -> Result<Put> {
         let book_href = book.public.href.clone();
+        let content_type = crate::contacts::lists::content_type(&body);
         self.in_session(
             book.public.account,
             &book.host,
             async |session: &mut DavSession| {
                 let url = session.endpoint().url(href)?;
-                Ok(match session.put(url, body, VCARD, condition).await? {
+                Ok(match session.put(url, body, content_type, condition).await? {
                     WriteOutcome::Done { etag } => Put::Done {
                         fetched: fetch_one(session, &book_href, href).await,
                         etag,
@@ -282,7 +282,7 @@ impl Scope {
 
     /// The contact `id` looked up for a change (404 for anything not the
     /// owner's in the accounts the scope sees).
-    async fn writable(&self, id: DavItemId) -> Result<WritableContact> {
+    pub(super) async fn writable(&self, id: DavItemId) -> Result<WritableContact> {
         let visible = self.visible().await?;
         let owner = self.owner.clone();
         self.db()
@@ -293,7 +293,7 @@ impl Scope {
 
     /// Address book `id` of the owner (shown, on an account the scope sees,
     /// on its current host).
-    async fn contacts_book(&self, id: DavCollectionId) -> Result<StoredCollection> {
+    pub(super) async fn contacts_book(&self, id: DavCollectionId) -> Result<StoredCollection> {
         let stored = self
             .stored_collection(id)
             .await
@@ -318,7 +318,7 @@ impl Scope {
     /// the contact's id here for a change (`None`: a new card). The write
     /// happened: a failure to store it here is `kept: false`, never an
     /// error (which would invite saving a second card).
-    async fn saved(
+    pub(super) async fn saved(
         &self,
         book: &StoredCollection,
         href: &str,
@@ -517,7 +517,7 @@ impl Scope {
     }
 
     /// Removes the stored card of `c` (gone from the server).
-    async fn forget_card(&self, c: &WritableContact) -> Result<()> {
+    pub(super) async fn forget_card(&self, c: &WritableContact) -> Result<()> {
         let owner = self.owner.clone();
         let (account, book, host, key) = (c.account, c.book, c.host.clone(), c.key.clone());
         self.db()
@@ -590,9 +590,8 @@ impl Scope {
         for id in &unique {
             contacts.push(self.writable(*id).await?);
         }
-        if contacts.iter().any(|c| c.list) {
-            return Err(refused(NotEditable::List));
-        }
+        // Lists are deleted the same way (round four): their members are
+        // other cards and stay as they are.
         if contacts.iter().any(|c| c.read_only) {
             return Err(refused(NotEditable::ReadOnlyBook));
         }
@@ -656,6 +655,7 @@ impl Scope {
                 id: c.id,
                 account: c.account,
                 outcome: outcomes.remove(&c.id).unwrap_or(DeleteOutcome::NotTried),
+                list: c.list,
             })
             .collect())
     }

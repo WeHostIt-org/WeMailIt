@@ -103,6 +103,8 @@ pub(crate) struct Logged {
     pub if_none_match: Option<String>,
     /// `Schedule-Reply` of a delete (RFC 6638).
     pub schedule_reply: Option<String>,
+    /// `Content-Type` of a request with a body.
+    pub content_type: Option<String>,
 }
 
 /// One calendar or address book.
@@ -457,6 +459,7 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
         if_match: request.header("if-match").map(str::to_owned),
         if_none_match: request.header("if-none-match").map(str::to_owned),
         schedule_reply: request.header("schedule-reply").map(str::to_owned),
+        content_type: request.header("content-type").map(str::to_owned),
     });
     if let Some(canned) = s
         .canned

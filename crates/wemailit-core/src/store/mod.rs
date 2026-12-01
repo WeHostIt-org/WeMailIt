@@ -36,7 +36,9 @@ pub(crate) use calendar::{RangeRow, RangeRows};
 pub(crate) use calendar_write::{
     DeletedEventFacts, ReminderState, WritableCalendar, WritableEvent,
 };
-pub(crate) use contacts::{DeletedCopy, ExportText, KeptCopy, Visible, WritableContact};
+pub(crate) use contacts::{
+    DeletedCopy, ExportText, KeptCopy, Visible, WritableContact,
+};
 #[cfg(test)]
 pub(crate) use dav::ItemsStored;
 pub(crate) use dav::{Cap, DavCaps, ItemIndex, NewItem, StoredCollection, SyncEnd, SyncState};

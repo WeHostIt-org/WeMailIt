@@ -440,6 +440,39 @@ async fn attempt(
                 .await
                 .map(drop),
         ],
+        Operation::CreateList => vec![
+            handle
+                .create_list(ids.address_book, "Team".to_owned(), Vec::new())
+                .await
+                .map(drop),
+            // Another owner's contact as a member of one's own list.
+            handle
+                .create_list(
+                    ids.dav_collection,
+                    "Team".to_owned(),
+                    vec![crate::contacts::lists::NewMember::Contact(ids.contact)],
+                )
+                .await
+                .map(drop),
+        ],
+        Operation::UpdateList => vec![handle
+            .update_list(
+                ids.contact,
+                Some("\"any\"".to_owned()),
+                Some("Team".to_owned()),
+                Vec::new(),
+                Vec::new(),
+            )
+            .await
+            .map(drop)],
+        Operation::UndoListChange => {
+            vec![handle.undo_list_change(ids.deleted).await.map(drop)]
+        }
+        Operation::CopyList => vec![handle
+            .copy_list(ids.contact, ids.address_book)
+            .await
+            .map(drop)],
+        Operation::ContactLists => vec![handle.contact_lists(ids.contact).await.map(drop)],
         Operation::SyncCalendars => vec![handle
             .sync_calendars(ids.account, Duration::from_millis(10))
             .await

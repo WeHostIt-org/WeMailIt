@@ -921,5 +921,6 @@ pub(super) fn delete_account_dav(tx: &Conn, id: AccountId) -> Result<()> {
         [id.0],
     )?;
     tx.execute("DELETE FROM contact_deleted WHERE account_id = ?1", [id.0])?;
+    tx.execute("DELETE FROM contact_list_undo WHERE account_id = ?1", [id.0])?;
     Ok(())
 }
