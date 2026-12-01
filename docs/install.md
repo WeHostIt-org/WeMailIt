@@ -8,11 +8,23 @@
 
 Requirements: Docker with Compose v2 (BuildKit is on by default).
 
+`compose.yaml` runs two containers: `wemailit` (the server and web UI) and `db`
+(PostgreSQL 18, `postgres:18-alpine`), which holds WeMailIt's data. Upgrading an
+installation that still keeps its data in `server.db` and `mail.db`? Follow
+[Upgrading To PostgreSQL](#upgrading-to-postgresql) instead.
+
 ```sh
 git clone https://git.wehostit.org/wehostit_public/wemailit.git
 cd wemailit
+# The database password, made once, kept in this file only (see Database below).
+mkdir -p secrets && chmod 700 secrets
+openssl rand -hex 32 > secrets/db_password && chmod 644 secrets/db_password
 docker compose up -d --build
 ```
+
+Without `openssl`, `head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >
+secrets/db_password` makes the same kind of password. Never print the file or paste it
+anywhere; `secrets/` is ignored by Git and by the image build.
 
 Open <http://localhost:8080>. A new server shows the setup wizard (see
 [First Start](#first-start)). You can check that the server is healthy from the command
@@ -160,8 +172,8 @@ Set these environment variables in `compose.yaml`:
 |---|---|---|
 | `WEMAILIT_BIND` | `0.0.0.0:8080` | Address and port inside the container |
 | `WEMAILIT_WEB_DIR` | `/usr/share/wemailit/web` | Location of the built web UI |
-| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Mail database (`mail.db`) and generated master key (a volume) |
-| `WEMAILIT_DATABASE_URL`, `WEMAILIT_DATABASE_PASSWORD_FILE`, `WEMAILIT_DATABASE_SCHEMA` | unset (required), unset, `server` | The PostgreSQL 18 database of the server's own data. See [Database](#database). |
+| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Generated master key, the mail database (`mail.db`) until the mail engine moves to PostgreSQL, and renamed old files after an upgrade (a volume) |
+| `WEMAILIT_DATABASE_URL`, `WEMAILIT_DATABASE_PASSWORD_FILE`, `WEMAILIT_DATABASE_SCHEMA` | unset (required), unset, `server` | The PostgreSQL 18 database. `compose.yaml` sets the first two for its `db` service. See [Database](#database). |
 | `WEMAILIT_SECRET_KEY`, `WEMAILIT_SECRET_KEY_FILE` | unset (a key is generated in the data directory) | Master key for stored secrets |
 | `WEMAILIT_PUBLIC_URL` | unset | Public address, e.g. `https://webmail.example.com`. Needed for Single Sign-On: its redirect URL is made from it. |
 | `WEMAILIT_TRUSTED_PROXIES` | unset; `compose.yaml` sets `10.252.57.1` | Reverse proxy addresses whose `X-Forwarded-For` is believed. Required with an `https://` public URL. See [Reverse Proxy Layouts](#reverse-proxy-layouts). |
@@ -175,31 +187,152 @@ All sign-in and key variables, including key changes, are described in
 #### Database
 
 The server keeps its own data (people, sessions, sign-in settings, stored secrets, the
-audit log) in PostgreSQL 18. The shipped `compose.yaml` does not start a database yet;
-until it does, point the server at one you run:
+audit log) in PostgreSQL 18, in the schema `server`. The mail engine's data (each
+person's synced mail) moves into the same database, schema `mail`, with the same
+settings; until the version that does this, it stays in `mail.db` in the data volume.
+PostgreSQL is the only database engine of the server: there is no SQLite fallback.
+
+**With the shipped `compose.yaml`** there is nothing to set up beyond the password
+file (see [Web Client (Docker)](#web-client-docker)):
+
+- The `db` service runs `postgres:18-alpine` with a database and role both named
+  `wemailit`. Its data is in the named volume `wemailit-db`, mounted at
+  `/var/lib/postgresql` (PostgreSQL 18 images keep their data in
+  `/var/lib/postgresql/18/docker` and no longer use `/var/lib/postgresql/data`; a
+  volume mounted at the old path makes the 18 image refuse to start).
+- The password is read from `secrets/db_password` on the host, mounted into both
+  containers as the Compose secret `/run/secrets/wemailit_db_password`. It is never in
+  `compose.yaml` or in an environment variable. Compose mounts the file as it is (the
+  `uid`, `gid` and `mode` options of a secret are ignored for a file), so it must be
+  readable by PostgreSQL's user (UID 70) and WeMailIt's (UID 10001): mode `644` on the
+  file, and `chmod 700` on `secrets/` to keep other users of the host out.
+- PostgreSQL is reachable only on the internal network `wemailit-db`, which has no
+  route out of the host, and is not published on any host port. To reach it for
+  maintenance, use `docker compose exec db psql -U wemailit -d wemailit`.
+- `wemailit` starts only when `db` answers `pg_isready` over TCP (its health check).
+  If the database is down later, requests that need it fail until it is back; the
+  server reconnects by itself.
+- The connection uses `sslmode=disable`: no TLS between the two containers. The
+  password is never sent (PostgreSQL 18 checks it with SCRAM-SHA-256), but the data
+  itself crosses the `wemailit-db` network unencrypted. That network exists only
+  inside this host's Docker, and only these two containers are on it; reading it takes
+  control of this host's Docker, which gives the volumes anyway. Do not attach other
+  containers to
+  `wemailit-db`. Because `db` is a single-label Compose service name, the server does
+  not warn about this; it does warn for `sslmode=disable` towards any other host.
+- PostgreSQL's own role `wemailit` is the database cluster's superuser (the image makes
+  `POSTGRES_USER` one). That is acceptable for a cluster that holds nothing else and is
+  reached only by WeMailIt; for a shared PostgreSQL, use
+  [An External PostgreSQL](#an-external-postgresql) with a role that is not a superuser.
+
+The database is created on the first start with an empty `wemailit-db` volume: UTF-8,
+with the built-in `C.UTF-8` locale. The password file is read only then.
+
+##### Changing The Database Password
+
+Changing `secrets/db_password` alone does not change the password: PostgreSQL keeps the
+one it was created with, and WeMailIt would then fail to connect. Change both, without
+printing the new password:
+
+```sh
+openssl rand -hex 32 > secrets/db_password.new && chmod 644 secrets/db_password.new
+printf "ALTER ROLE wemailit PASSWORD '%s';\n" "$(cat secrets/db_password.new)" \
+  | docker compose exec -T db psql -X -q -v ON_ERROR_STOP=1 -U wemailit -d wemailit \
+  && mv secrets/db_password.new secrets/db_password \
+  && docker compose up -d --force-recreate wemailit
+```
+
+`printf` is built into the shell, so the password goes to `psql` on its standard input
+and does not appear in the process list or the shell history (a hex password has no
+quote that could break the statement). If the `psql` line fails, the old password
+still applies and nothing else changed: delete `secrets/db_password.new` and try
+again. The `db` container keeps running throughout; it reads the file only when a new
+database is created.
+
+##### An External PostgreSQL
+
+To use a PostgreSQL 18 you already run instead of the `db` service, remove the `db`
+service, the `depends_on` of `wemailit`, the `wemailit-db` network (also from the
+`networks` of `wemailit`) and the `wemailit-db` volume from your copy of
+`compose.yaml`, and point the server at your
+database:
 
 | Variable | Meaning |
 |---|---|
-| `WEMAILIT_DATABASE_URL` | `postgres://user@host:5432/database`. TLS with the server's certificate checked (`sslmode=verify-full`) is the default; `sslmode=require` encrypts without checking the certificate; `sslmode=disable` sends everything, the password included, in plain text and is only for a private network such as a Compose network (the server warns otherwise). Other parameters: `sslrootcert`, `application_name`, `connect_timeout`. |
+| `WEMAILIT_DATABASE_URL` | `postgres://user@host:5432/database`. TLS with the server's certificate checked (`sslmode=verify-full`) is the default; `sslmode=require` encrypts without checking the certificate; `sslmode=disable` sends all data in plain text (and the password too, if the database asks for it in plain text instead of SCRAM) and is only for a private network such as the Compose network (the server warns otherwise). Other parameters: `sslrootcert` (a PEM file of the certificate authority to trust instead of the system's; needs `verify-full`), `application_name`, `connect_timeout` (seconds, default 10). |
 | `WEMAILIT_DATABASE_PASSWORD_FILE` | A file holding the database password (a Docker or Compose secret). Preferred: a password inside the URL is accepted but warned about. |
 | `WEMAILIT_DATABASE_PASSWORD` | The password itself, when no file is used. |
 | `WEMAILIT_DATABASE_SCHEMA` | The schema for the server's data, default `server`. Not `public` or `information_schema`. |
 
-Give WeMailIt a database of its own (or at least one no untrusted role can connect to),
-and a role of its own. The role needs to own the schema: either let it create the schema
-on first start (it then needs `CREATE` on the database), or create the schema for it and
-grant nothing more:
+For example:
 
-```sql
-CREATE ROLE wemailit LOGIN PASSWORD '...';
-CREATE DATABASE wemailit OWNER wemailit;
--- or, in an existing database, a schema the role owns:
-CREATE SCHEMA server AUTHORIZATION wemailit;
+```yaml
+    environment:
+      WEMAILIT_DATABASE_URL: "postgres://wemailit@pg.example.com:5432/wemailit"
+      WEMAILIT_DATABASE_PASSWORD_FILE: /run/secrets/wemailit_db_password
 ```
 
-The server refuses a schema, or tables in it, that belong to another role. Do not put a
-connection pooler in transaction mode between WeMailIt and PostgreSQL: the server relies
-on settings of its own session.
+**Database and role.** Give WeMailIt a database of its own (or at least one no
+untrusted role can connect to: advisory locks are shared by every role of the
+database, and a role holding WeMailIt's lock keys makes its writes fail as busy), and a
+login role of its own that is **not** a superuser. The role must own its schemas
+(`server`, and `mail` once the mail engine has moved) and everything in them. Either
+let it create them at first start, which needs `CREATE` on the database:
+
+```sql
+-- As a superuser or a role with CREATEROLE and CREATEDB:
+CREATE ROLE wemailit LOGIN PASSWORD 'from-your-password-manager';
+CREATE DATABASE wemailit OWNER wemailit
+  ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' TEMPLATE template0;
+```
+
+or create the schemas for it and grant nothing on the database beyond `CONNECT`:
+
+```sql
+-- In an existing database:
+GRANT CONNECT ON DATABASE maildb TO wemailit;
+CREATE SCHEMA server AUTHORIZATION wemailit;
+CREATE SCHEMA mail AUTHORIZATION wemailit;   -- for the mail engine's move
+```
+
+The server creates a schema only when it is missing. It refuses to start on a schema
+that belongs to another role ("belongs to another role; the server only uses a schema
+its own database user owns"), or one holding tables or functions of another role, so
+that no other role can plant or read tables there. No extension is needed.
+
+**TLS.** Keep the default, `sslmode=verify-full`: the connection is encrypted and the
+database's certificate must match the host name in the URL and be signed by a
+certificate authority the system trusts. For your own certificate authority, mount its
+certificate into the container and name it:
+
+```yaml
+    environment:
+      WEMAILIT_DATABASE_URL: "postgres://wemailit@pg.example.com:5432/wemailit?sslrootcert=/run/secrets/pg_ca.pem"
+    secrets:
+      - wemailit_db_password
+      - pg_ca.pem
+```
+
+(with `pg_ca.pem: { file: ./secrets/pg_ca.pem }` under the top-level `secrets`, and the
+file readable by UID 10001, for example mode `644`). With
+TLS, WeMailIt requires SCRAM channel binding, which ties the password check to that TLS
+connection: the database's certificate must be signed with RSA or ECDSA (an Ed25519
+certificate cannot be bound and is refused), and the role's password must be stored as
+SCRAM-SHA-256 (the default since PostgreSQL 14). `sslmode=require` encrypts but does not
+check the certificate, so anyone who can intercept the connection can read it; use it
+only while you set up a proper certificate. `allow`, `prefer` and `verify-ca` are not
+accepted.
+
+**No connection pooler in transaction mode.** Connect WeMailIt to PostgreSQL directly,
+or through a pooler in session mode only (for example PgBouncer with
+`pool_mode = session`). WeMailIt keeps settings of its own session and holds session
+advisory locks (one WeMailIt server per database); a pooler in transaction or statement
+mode hands the session to other clients between transactions and breaks both. (The
+single-server lock arrives with the mail engine's move; the session settings apply
+now.)
+
+**Backups** of an external database are yours to make: `pg_dump -Fc` of the whole
+database, together with the master key (see [Data And Backups](#data-and-backups)).
 
 #### Mail Limits
 
@@ -305,17 +438,203 @@ minutes). Ticking **Private Network** is the caller's own statement: anyone hold
 the Setup Code can use Detect Settings to see whether those four ports answer on hosts
 of your private network, so keep the Setup Code to yourself and finish setup promptly.
 
-#### Data and Backups
+#### Data And Backups
 
-The data volume holds `server.db` (people, settings, encrypted secrets including
-mailbox passwords, audit log), `mail.db` (each person's synced mail, no passwords) and,
-unless you configured one, the master key `secret.key`.
+WeMailIt's data is in two places:
 
-The container runs as an unprivileged user (UID 10001) with a read-only filesystem and
-has a built-in health check (`wemailit-server --healthcheck`). Its only writable
-location is the data volume (`wemailit-data` in `compose.yaml`, mounted at
-`/var/lib/wemailit`). Back it up, `server.db` and `mail.db` from the same time, together
-with the master key: see [Data and Backups](sign-in.md#data-and-backups).
+- **The database** (volume `wemailit-db` with the shipped `compose.yaml`): people,
+  settings, encrypted secrets including mailbox passwords, the audit log (schema
+  `server`) and, once the mail engine has moved, each person's synced mail (schema
+  `mail`).
+- **The data volume** (`wemailit-data`, mounted at `/var/lib/wemailit`): the master key
+  `secret.key` unless you configured one, `mail.db` until the mail engine has moved,
+  and after an upgrade the old SQLite files, renamed to `*.imported-<time>`.
+
+The `wemailit` container runs as an unprivileged user (UID 10001) with a read-only
+filesystem and has a built-in health check (`wemailit-server --healthcheck`); the data
+volume is its only writable location.
+
+**Back up the database and the master key together.** The database alone cannot open
+the stored secrets; anyone with both can. Keep backups as private as the server.
+
+Back up the database while everything runs (one consistent snapshot of all schemas):
+
+```sh
+mkdir -p backup && chmod 700 backup
+docker compose exec -T db pg_dump -U wemailit -d wemailit -Fc \
+  > backup/wemailit-db-$(date +%F).dump
+```
+
+`-T` matters: without it the terminal mangles the binary dump. Back up the data volume
+(the key, and `mail.db` until the mail engine has moved):
+
+```sh
+docker run --rm -v wemailit_wemailit-data:/data:ro -v "$PWD/backup":/backup alpine \
+  tar czf /backup/wemailit-data-$(date +%F).tar.gz -C /data .
+```
+
+The volume's full name starts with the Compose project name (by default the
+directory's name, `wemailit`); `docker volume ls | grep wemailit-data` shows it. Copy
+`mail.db` this way only while the server is stopped (`docker compose stop wemailit`), or
+see [Data and Backups](sign-in.md#data-and-backups) for a snapshot while it runs.
+
+**Restoring the database.** This replaces what is in the database with the backup:
+everything written since the backup is lost.
+
+```sh
+docker compose stop wemailit
+docker compose exec -T db pg_restore -U wemailit -d wemailit --clean --if-exists \
+  --single-transaction --exit-on-error < backup/wemailit-db-2026-11-30.dump
+docker compose start wemailit
+```
+
+Restore the master key from the same time (or keep the one you have, if it has not
+changed). `--single-transaction` means a restore that fails changes nothing.
+
+**PostgreSQL updates.** `postgres:18-alpine` follows PostgreSQL 18's minor releases
+(18.1, 18.2, ...), which need nothing but a pull and a restart: `docker compose pull db
+&& docker compose up -d db`. A new **major** version (19 and later) cannot open an 18
+data directory. Do not just change the image tag. Make a `pg_dump` backup as above, then
+either restore it into a new, empty database of the new version (a new volume, with the
+tag changed in `compose.yaml`), or run `pg_upgrade`. The 18 data stays in its own
+directory (`/var/lib/postgresql/18/docker`) until you remove it. WeMailIt supports the
+PostgreSQL versions its release notes name; today that is 18.
+
+**Deleted data lingers in the database files for a while.** SQLite's `secure_delete`,
+which overwrote deleted rows at once, has no PostgreSQL equivalent: replaced password
+hashes and encrypted values stay in the database files and its write-ahead log until
+PostgreSQL vacuums and recycles them. They are hashes or ciphertexts only, but protect
+the `wemailit-db` volume and its backups like the server.
+
+**Never remove the volumes without a backup.** `docker compose down -v` and
+`docker volume rm` delete the database or the data volume for good. `docker compose
+down` (without `-v`) keeps them.
+
+#### Upgrading To PostgreSQL
+
+Earlier versions kept the server's data in `server.db` and the mail in `mail.db`, in
+the data volume. The first version with PostgreSQL brings them into the database by
+itself at its first start.
+
+> **Depends on the automatic import.** The import arrives in its own step. A version
+> without it **refuses to start** while the data volume holds `server.db` and the
+> database is empty ("This version cannot import it: keep running the previous
+> version"): nothing is changed, and you go back to the previous image as in step 8.
+> Upgrade with the release that names the import in its release notes. The import
+> of `mail.db` likewise needs the mail engine's move to PostgreSQL; until then
+> `mail.db` stays where it is and keeps being used.
+
+Try it on a copy of your data first if you can (a second Compose project with a copy
+of the volume); the steps are the same.
+
+1. **Note the image you run now**, for going back:
+
+   ```sh
+   docker image tag wemailit-web:local wemailit-web:before-postgres
+   ```
+
+   (If you run a released image, note its tag instead.)
+
+2. **Stop WeMailIt and back up the data volume.** The import never changes or deletes
+   the old files, but a backup costs little:
+
+   ```sh
+   docker compose stop wemailit
+   mkdir -p backup && chmod 700 backup
+   docker volume ls | grep wemailit-data      # the full volume name
+   docker run --rm -v wemailit_wemailit-data:/data:ro -v "$PWD/backup":/backup alpine \
+     tar czf /backup/wemailit-data-before-postgres.tar.gz -C /data .
+   ls -l backup/
+   ```
+
+   The archive holds `secret.key` and every stored secret: keep it private.
+
+3. **Get the new version** (`git pull`, or the new release's tag).
+
+4. **Make the database password file** (once):
+
+   ```sh
+   mkdir -p secrets && chmod 700 secrets
+   openssl rand -hex 32 > secrets/db_password && chmod 644 secrets/db_password
+   ```
+
+   Keep your own changes to `compose.yaml` (ports, `WEMAILIT_PUBLIC_URL`,
+   `WEMAILIT_TRUSTED_PROXIES`, key settings): the new file only adds the `db` service,
+   the `wemailit-db` network and volume, the two `WEMAILIT_DATABASE_*` variables and the
+   secret. The data volume keeps its name and mount point.
+
+5. **Start.**
+
+   ```sh
+   docker compose up -d --build
+   docker compose logs -f wemailit
+   ```
+
+   `db` starts first and creates an empty database; `wemailit` starts when it is
+   ready. On this first start the server, before it listens:
+
+   - copies `server.db` (and `mail.db`, once supported) into its schemas, table by
+     table, logging its progress, and checks the row counts against the files;
+   - commits only when everything matches. If anything fails, the database stays empty,
+     the files stay untouched, no setup code is issued, and the server stops with the
+     reason; the next start tries again from scratch;
+   - after the commit, renames each file to `server.db.imported-<unix time>` (and
+     `mail.db.imported-<unix time>`, with their `-wal` and `-shm` files), and logs the
+     new names. **They are never deleted by WeMailIt.**
+
+   A large `mail.db` can take minutes. The health check gives it 5 minutes before
+   failures count; if `docker compose ps` shows `unhealthy` while the log still shows
+   progress, wait.
+
+6. **Check.**
+
+   ```sh
+   curl http://localhost:8080/api/v1/health
+   docker compose exec wemailit ls -l /var/lib/wemailit
+   docker compose exec db psql -U wemailit -d wemailit -c '\dn'
+   ```
+
+   The health answer is `{"status":"ok",...}`; the data volume shows the
+   `*.imported-<time>` files and `secret.key`; the schema list shows `server` (and
+   `mail`). Sign in with your existing administrator account (and two-step
+   verification), open Admin and check your people, and open some mail. No setup code
+   appears in the log: if one does, stop and see step 8.
+
+7. **Back up the database** (see [Data And Backups](#data-and-backups)). Once you are
+   satisfied, delete the renamed files yourself: they still hold password hashes and
+   encrypted mailbox passwords.
+
+8. **Going back.** If the new version does not work for you, go back to the previous
+   image with the untouched old files. What was changed in WeMailIt since the upgrade
+   (new sessions, settings, drafts saved on the server) is not in them.
+
+   ```sh
+   docker compose stop wemailit
+   docker run --rm -v wemailit_wemailit-data:/data alpine sh -c \
+     'cd /data && for f in *.imported-*; do mv -n "$f" "${f%.imported-*}"; done && ls -l'
+   docker image tag wemailit-web:before-postgres wemailit-web:local
+   git checkout <the commit or tag you ran before> -- compose.yaml
+   docker compose up -d --no-build wemailit
+   ```
+
+   The `image tag` line puts the image from step 1 back under the name the old
+   `compose.yaml` uses, and `--no-build` keeps Compose from building the new source
+   again. The `db` container may keep
+   running; the old version does not use it (`docker compose stop db` stops it). If
+   the renamed files are missing, restore the archive from step 2 into the volume
+   instead.
+
+   **Before upgrading again**, the database must be empty, or the server ignores the
+   old files (the import runs only into an empty database, and only once). Back up
+   the database first, then, with `wemailit` stopped:
+
+   ```sh
+   docker compose exec -T db pg_dump -U wemailit -d wemailit -Fc > backup/before-retry.dump
+   docker compose exec db psql -U wemailit -d wemailit \
+     -c 'DROP SCHEMA IF EXISTS server CASCADE' -c 'DROP SCHEMA IF EXISTS mail CASCADE'
+   ```
+
+   **This deletes everything in the database**; your SQLite files are not touched.
 
 #### Locked Out Of Two-Step Verification
 
