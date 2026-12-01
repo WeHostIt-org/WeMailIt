@@ -1,20 +1,41 @@
-# WeMailIt web client.
+# WeMailIt web client with its PostgreSQL 18 database.
+#
+# Before the first start, make the database password file (once; never commit
+# it, never print it):
+#   mkdir -p secrets && chmod 700 secrets
+#   openssl rand -hex 32 > secrets/db_password && chmod 644 secrets/db_password
+# Then:
 #   docker compose up -d --build
 #   docker compose logs wemailit | grep "Setup Code"
 # Then open http://localhost:8080 and enter the setup code. Put a TLS-terminating
 # reverse proxy in front of it before exposing it beyond this machine: exposing
 # WeMailIt directly to the internet is not supported (see docs/install.md).
+# Upgrading an existing installation that still has server.db and mail.db in
+# its data volume: follow "Upgrading To PostgreSQL" in docs/install.md, and
+# back up the volume first.
 services:
   wemailit:
     build: .
     image: wemailit-web:local
     restart: unless-stopped
+    depends_on:
+      db:
+        # pg_isready over TCP (below), so the server never starts against the
+        # temporary socket-only server PostgreSQL runs while it initialises.
+        condition: service_healthy
     ports:
       # Loopback only by default; change to "8080:8080" to listen on all interfaces.
       - "127.0.0.1:8080:8080"
     environment:
       WEMAILIT_LOG: info
       WEMAILIT_LOG_FORMAT: json
+      # The database below, on the private "wemailit-db" network only. No TLS
+      # on that network (it never leaves this host; see "Database" in
+      # docs/install.md for the trade-off); the password itself is checked
+      # with SCRAM-SHA-256 and never sent. The host name "db" is a Compose
+      # service, so the server does not warn about sslmode=disable.
+      WEMAILIT_DATABASE_URL: "postgres://wemailit@db:5432/wemailit?sslmode=disable"
+      WEMAILIT_DATABASE_PASSWORD_FILE: /run/secrets/wemailit_db_password
       # Who may tell WeMailIt the real client address (X-Forwarded-For). The
       # documented layout: a reverse proxy on this machine connects to
       # 127.0.0.1:8080, and Docker hands the connection to the container from the
@@ -32,11 +53,17 @@ services:
       # WEMAILIT_AUDIT_RETENTION_DAYS: "365"
       # To keep the master key outside the data volume (see docs/sign-in.md):
       # WEMAILIT_SECRET_KEY_FILE: /run/secrets/wemailit_key
+    secrets:
+      - wemailit_db_password
     volumes:
-      # server.db and, unless a key is configured above, the generated secret.key.
+      # The generated secret.key (unless a key is configured above), mail.db
+      # until the mail engine also keeps its data in PostgreSQL, and, after an
+      # upgrade from an earlier version, the old SQLite files renamed to
+      # *.imported-<time> (kept until you delete them).
       - wemailit-data:/var/lib/wemailit
     networks:
       - wemailit
+      - wemailit-db
     read_only: true
     cap_drop:
       - ALL
@@ -50,6 +77,55 @@ services:
     # the server.
     mem_limit: 2g
 
+  # PostgreSQL 18 for the server's data (schema "server") and, once the mail
+  # engine has moved too, its data (schema "mail"). Not published on any host port: only the wemailit
+  # service reaches it. Back it up with pg_dump (docs/install.md, "Data And
+  # Backups").
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: wemailit
+      POSTGRES_DB: wemailit
+      # Read once, when the database is first created in an empty volume.
+      # Changing the file later does not change the password (see "Changing
+      # The Database Password" in docs/install.md).
+      POSTGRES_PASSWORD_FILE: /run/secrets/wemailit_db_password
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
+    secrets:
+      - wemailit_db_password
+    volumes:
+      # PostgreSQL 18 images keep their data in /var/lib/postgresql/18/docker
+      # and declare /var/lib/postgresql as the volume (not .../data as before
+      # 18), so the volume goes here. A later major version gets its own
+      # directory beside it.
+      - wemailit-db:/var/lib/postgresql
+    networks:
+      - wemailit-db
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "127.0.0.1", "-p", "5432", "-U", "wemailit", "-d", "wemailit"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+    # Room for parallel queries (Docker's default /dev/shm is 64 MiB).
+    shm_size: 256mb
+    mem_limit: 1g
+    # A clean shutdown instead of a kill after 10 s (which would make the next
+    # start run crash recovery).
+    stop_grace_period: 60s
+
+secrets:
+  # Made by you before the first start (see the top of this file). Compose
+  # mounts the file as it is on the host, so it must be readable inside both
+  # containers (the PostgreSQL user, UID 70, and WeMailIt's, UID 10001): mode
+  # 644 on the file, and chmod 700 on the secrets directory keeps other users
+  # of this host out.
+  wemailit_db_password:
+    file: ./secrets/db_password
+
 networks:
   # A network of its own with a fixed gateway, so the trusted proxy address
   # above is known. If 10.252.57.0/28 is already used on this machine, pick
@@ -60,6 +136,14 @@ networks:
       config:
         - subnet: 10.252.57.0/28
           gateway: 10.252.57.1
+  # Between WeMailIt and its database only. Internal: no route out of this
+  # host and no published ports.
+  wemailit-db:
+    internal: true
 
 volumes:
   wemailit-data:
+  # The database. Never remove it (docker compose down -v would) without a
+  # pg_dump backup: it holds the server's data (people, settings, sealed
+  # secrets).
+  wemailit-db:

@@ -149,7 +149,8 @@ rust:clippy:
     - cargo clippy --workspace --exclude wemailit-desktop --all-targets --locked -- -D warnings
 
 # A throwaway PostgreSQL 18 for the PostgreSQL half of the wemailit-sql tests
-# and for the server's tests, whose store lives in PostgreSQL
+# and for the server's tests, whose store lives in PostgreSQL (all of them
+# need it; tests/pg_schema.rs would otherwise print SKIPPED)
 # (docs/development.md, "Testing With PostgreSQL"). WEMAILIT_REQUIRE_PG makes
 # a test fail, instead of printing SKIPPED, when the database is missing, so
 # a green job proves those tests ran. max_connections leaves room for one to
@@ -393,7 +394,12 @@ desktop:windows:
 
 # Checks that the server image builds and starts with the compose.yaml
 # settings (scripts/smoke-image.sh). Branches only: the release job builds
-# the published image.
+# the published image. The server needs PostgreSQL to start: the script runs
+# postgres:18-alpine beside it inside this job's Docker-in-Docker daemon, on
+# an internal network of their own, with a random password in a Docker
+# volume (not a bind mount: the daemon cannot see this job's files). It is
+# not a GitLab service because the image under test runs inside the dind
+# daemon, which a job service cannot be reached from by name.
 images:
   extends: .docker
   # Uses no other job's artifacts.
