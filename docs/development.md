@@ -4592,12 +4592,17 @@ import; two servers at once; a schema in use; both old files in one start, and a
 failed mail import keeping the server's; a view, unknown and changed triggers, the
 search index's view and FTS5 table changed, a virtual table, an endless CHECK stopped
 by the time budget, a value and a file above the limits, a non-database, a directory,
-a newer version, a hard link (and a symbolic link on Unix); and a store the engine
-made through the API (mail with accents, a cached body, a draft, contacts with a
-list, a calendar series) exported to `mail.db`, the schema emptied, the server
-restarted: every folder, conversation, body, search (accents, phrases), contact,
-list, calendar and the draft read the same. No fixture value and no mailbox password
-may appear in a log or an error.
+a newer version, a hard link (and a symbolic link on Unix); and two round trips
+through the API (mail with accents, a cached body, a draft, contacts with a list, a
+calendar series): a store the SQLite engine itself wrote (the server opens its store
+in a SQLite file through the test-only `TestHooks::with_sqlite_store`, never in a
+release build), which becomes `mail.db` and is imported at the next start, every
+table compared with the file's rows; and a PostgreSQL store exported to `mail.db`,
+the schema emptied, the server restarted. In both, every folder, conversation, body,
+search (accents, phrases), contact, list, calendar and the draft read the same.
+Vacation Reply is not in the store (it is the mail server's Sieve script). No
+fixture value and no mailbox password may appear in a log or an error, and the
+import's own lines carry no address, subject, body, contact or event text.
 
 ### Mail Filters: Sieve And ManageSieve
 
