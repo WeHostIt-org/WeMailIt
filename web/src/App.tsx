@@ -35,6 +35,7 @@ import { VacationClientContext } from "./settings/vacationClientContext.ts";
 import { WebSettings } from "./settings/WebSettings.tsx";
 import type { SyncStatusSource } from "./shell/useSyncStatus.ts";
 import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
+import { DesktopLinkGate } from "./link/DesktopLinkGate.tsx";
 import { WebSetup } from "./setup/web/WebSetup.tsx";
 import type { AccountPage } from "./shell/AccountMenu.tsx";
 import { AppShell } from "./shell/AppShell.tsx";
@@ -465,6 +466,7 @@ export function App({
                                 onVacationSaved={vac.onVacationSaved}
                                 startPage={vac.startPage}
                                 startAccountId={vac.startAccountId}
+                                link={desktop.link}
                                 calendar={localMail ? (calendarOfClient?.write ?? null) : null}
                                 onCalendarSaved={onCalendarSaved}
                                 onSyncSaved={onSyncSaved}
@@ -525,6 +527,15 @@ export function App({
       );
       break;
   }
+
+  // A desktop app linked to a WeMailIt server shows only the lock screen while locked
+  // (the app's commands refuse mail meanwhile); unlocked, the start is asked again.
+  if (runtime === "desktop" && desktop?.link)
+    screen = (
+      <DesktopLinkGate client={desktop.link} onUnlocked={recheck}>
+        {screen}
+      </DesktopLinkGate>
+    );
 
   return (
     <BackContext value={back}>

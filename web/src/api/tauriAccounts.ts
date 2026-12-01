@@ -147,8 +147,8 @@ function fieldProblems(value: unknown): FieldProblem[] {
   );
 }
 
-/** A rejection as an `AccountError`. */
-function toError(err: unknown): AccountError {
+/** A rejection as an `AccountError` (also used by the link commands, `tauriLink.ts`). */
+export function toError(err: unknown): AccountError {
   if (
     isObject(err) &&
     typeof err.status === "number" &&

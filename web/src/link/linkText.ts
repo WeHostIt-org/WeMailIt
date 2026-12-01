@@ -1,0 +1,85 @@
+/**
+ * Texts of the WeMailIt server screens in the desktop app (Settings → WeMailIt Server and
+ * the lock screens), kept in one place so the screens and their tests agree.
+ */
+
+import type { LinkState, LockReason } from "../api/tauriLink.ts";
+import { formatDay, formatWhen } from "../twostep/text.ts";
+
+/** Said on every lock screen: locking never removes anything. */
+export const LOCKED_NOT_DELETED =
+  "Your mail, contacts and calendar stay on this computer. They are locked, not deleted.";
+
+/** The lock screen's title and text for each reason. */
+export function lockTexts(state: LinkState): { title: string; text: string } {
+  const server = state.server ? serverName(state.server) : "your WeMailIt server";
+  const reason: LockReason = state.lock?.reason ?? "administrator";
+  switch (reason) {
+    case "person_blocked":
+      return {
+        title: "Your Account Has Been Blocked",
+        text: `Your administrator blocked your account on ${server}, so this app is locked. Only your administrator can unblock it.`,
+      };
+    case "sign_in_required":
+      return {
+        title: "Sign In Again To Keep Using This App",
+        text: `Your administrator asked you to sign in to ${server} again. Press Sign In Again: your browser opens, and you type the code this app shows.`,
+      };
+    case "offline": {
+      const days = state.offline ? Math.round(state.offline.limitSeconds / 86400) : 7;
+      return {
+        title: "This App Needs To Reach Your WeMailIt Server",
+        text: `WeMailIt has not reached ${server} for ${String(days)} days, so it locked itself, as your administrator set it up. It unlocks as soon as it reaches the server again. Check that this computer is online, then press Try Again.`,
+      };
+    }
+    case "unknown_to_server":
+      return {
+        title: "Your WeMailIt Server No Longer Knows This App",
+        text: `${server} did not accept this app's sign-in, so the app is locked. Link it again to the same server to unlock it. Ask your administrator if this keeps happening.`,
+      };
+    case "administrator":
+      return {
+        title: "This App Has Been Locked By Your Administrator",
+        text: `Your administrator locked WeMailIt on this computer from ${server}. Only your administrator can unlock it.`,
+      };
+  }
+}
+
+/** `https://webmail.example.com/` → `webmail.example.com` (the port stays when there is one). */
+export function serverName(address: string): string {
+  try {
+    return new URL(address).host;
+  } catch {
+    return address;
+  }
+}
+
+/** A date and time for "Last Check-In" and the countdown. */
+export function when(unixSeconds: number | null, nowMs = Date.now()): string {
+  return unixSeconds === null ? "Not yet" : formatWhen(unixSeconds, nowMs);
+}
+
+export function day(unixSeconds: number): string {
+  return formatDay(unixSeconds);
+}
+
+/** "2 days and 4 hours", "3 hours", "less than an hour". */
+export function timeLeft(seconds: number): string {
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const plural = (n: number, one: string, many: string) => `${String(n)} ${n === 1 ? one : many}`;
+  if (days > 0)
+    return hours > 0
+      ? `${plural(days, "day", "days")} and ${plural(hours, "hour", "hours")}`
+      : plural(days, "day", "days");
+  if (hours > 0) return plural(hours, "hour", "hours");
+  return "less than an hour";
+}
+
+/** The person the app is linked for, as "Name (email)". */
+export function signedInAs(state: LinkState): string {
+  if (!state.person) return "Not known yet";
+  return state.person.name && state.person.name !== state.person.email
+    ? `${state.person.name} (${state.person.email})`
+    : state.person.email;
+}

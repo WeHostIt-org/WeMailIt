@@ -63,6 +63,7 @@ import {
   type SyncChoice,
 } from "./types.ts";
 import { TauriAccountsClient, type DesktopAccountsClient } from "./tauriAccounts.ts";
+import { TauriLinkClient, type DesktopLinkClient } from "./tauriLink.ts";
 
 /** Calls one command; resolves with its result, rejects with its error. */
 export type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -867,6 +868,11 @@ export interface DesktopHost {
    * (`window_request_attention`). Never throws.
    */
   requestAttention?: (() => Promise<void>) | undefined;
+  /**
+   * The link to a WeMailIt server (`tauriLink.ts`): Settings → WeMailIt Server and the
+   * lock screens. Left out: the app is used standalone only.
+   */
+  link?: DesktopLinkClient | undefined;
 }
 
 const NO_ANSWER: StartupStatusWire = {
@@ -902,6 +908,7 @@ export function createDesktopHost(invoke: Invoke = tauriInvoke): DesktopHost {
     mail: new TauriMailClient(invoke),
     accounts: new TauriAccountsClient(invoke),
     windowClose: createWindowCloseGuard(invoke),
+    link: new TauriLinkClient(invoke),
     async requestAttention() {
       try {
         await invoke("window_request_attention", {});
