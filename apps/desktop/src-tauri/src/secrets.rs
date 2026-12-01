@@ -504,11 +504,19 @@ pub struct MemoryDeviceTokenStore {
 #[cfg(test)]
 impl MemoryDeviceTokenStore {
     /// Removes the seal (someone deleted its entry).
+    ///
+    /// # Panics
+    ///
+    /// When a test panicked while holding the store.
     pub fn delete_seal(&self) {
         *self.seal.lock().unwrap() = None;
     }
 
     /// The guard as stored.
+    ///
+    /// # Panics
+    ///
+    /// When a test panicked while holding the store.
     pub fn guard(&self) -> Option<String> {
         self.seal
             .lock()

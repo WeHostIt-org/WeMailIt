@@ -380,7 +380,7 @@ impl LinkHost {
             .ok_or_else(|| unexpected_error(&shown))?;
         // Counted by this app's steady clock from now: the server's clock and
         // this computer's may differ.
-        let life = created
+        let lasts = created
             .expires_in_seconds
             .map_or(MAX_REQUEST_LIFE, |s| s.min(MAX_REQUEST_LIFE));
         let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -394,7 +394,7 @@ impl LinkHost {
             expires_at: created.expires_at,
             poll_seconds: created.poll_seconds.unwrap_or(3).clamp(1, 30),
             browser,
-            give_up: self.inner.clock.monotonic() + Duration::from_secs(life) + EXPIRY_GRACE,
+            give_up: self.inner.clock.monotonic() + Duration::from_secs(lasts) + EXPIRY_GRACE,
             generation,
             link_gen,
             finishing: false,
@@ -463,21 +463,21 @@ impl LinkHost {
     /// own error, such as `500` when the token could not be stored.
     pub async fn wait(&self) -> Result<WaitOutcome, CommandError> {
         let mut results = self.inner.results.subscribe();
-        let target = {
-            let live = lock(&self.inner.live);
-            match &live.pending {
-                Some(p) => p.generation,
-                None => {
-                    let latest = self.inner.generation.load(Ordering::SeqCst);
-                    let kept: Finished = results.borrow().clone();
-                    return match kept {
-                        Some((generation, result)) if generation == latest => result,
-                        _ => Err(CommandError::conflict(
-                            "Nothing is waiting for the browser.",
-                        )),
-                    };
-                }
-            }
+        let pending = lock(&self.inner.live)
+            .pending
+            .as_ref()
+            .map(|p| p.generation);
+        let Some(target) = pending else {
+            // A request's result is kept under `live` as it ends, so a
+            // request seen ended has its result kept already.
+            let latest = self.inner.generation.load(Ordering::SeqCst);
+            let kept: Finished = results.borrow().clone();
+            return match kept {
+                Some((generation, result)) if generation == latest => result,
+                _ => Err(CommandError::conflict(
+                    "Nothing is waiting for the browser.",
+                )),
+            };
         };
         loop {
             let seen: Finished = results.borrow_and_update().clone();
@@ -681,10 +681,9 @@ impl LinkHost {
             CHECK_IN_BOUNDS,
         );
         let kind = pending.kind;
-        let device_id = poll
-            .device_id
-            .map(|id| saved::clean_text(&id, saved::MAX_DEVICE_ID))
-            .unwrap_or_default();
+        let device_id = poll.device_id.map_or_else(String::new, |id| {
+            saved::clean_text(&id, saved::MAX_DEVICE_ID)
+        });
         let person = poll.person.map(Owner::bounded);
         let mut written = false;
         self.commit(|live| {

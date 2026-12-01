@@ -595,7 +595,10 @@ async fn the_whole_link_flow_keeps_the_token_only_in_the_secret_store() {
     );
     assert!(ask.authorization.is_none());
     // The person confirmed this server in the native dialog first.
-    assert_eq!(*app.confirm.asked.lock().unwrap(), [fake.url.clone()]);
+    assert_eq!(
+        *app.confirm.asked.lock().unwrap(),
+        std::slice::from_ref(&fake.url)
+    );
 
     // Waiting: polls with the poll token until the person approves.
     let waiter = {
@@ -1167,11 +1170,13 @@ fn the_saved_file_round_trips_sealed_and_a_damaged_one_reads_as_unreadable() {
     let path = dir.join(LINK_FILE);
     let key = saved::new_key().unwrap();
     assert_eq!(saved::load(&path, Some(&key)), saved::Loaded::Missing);
-    let mut value = saved::Saved::default();
-    value.link = Some(saved::SavedLink::recovered(
-        "https://webmail.example.com",
-        START,
-    ));
+    let value = saved::Saved {
+        link: Some(saved::SavedLink::recovered(
+            "https://webmail.example.com",
+            START,
+        )),
+        ..saved::Saved::default()
+    };
     saved::store(&path, &value, Some(&key)).unwrap();
     assert_eq!(
         saved::load(&path, Some(&key)),
@@ -1589,7 +1594,10 @@ async fn nothing_is_sent_until_the_person_confirms_the_server() {
         .unwrap_err();
     assert_eq!(err.status, 409);
     assert!(err.message.contains("Nothing was sent"), "{}", err.message);
-    assert_eq!(*app.confirm.asked.lock().unwrap(), [fake.url.clone()]);
+    assert_eq!(
+        *app.confirm.asked.lock().unwrap(),
+        std::slice::from_ref(&fake.url)
+    );
     assert!(fake.seen("/device-links").is_empty());
     assert!(app.browser.opened.lock().unwrap().is_empty());
     assert_eq!(app.state().await["state"], "standalone");
@@ -1745,8 +1753,8 @@ async fn a_late_401_for_the_old_token_leaves_the_new_link_alone() {
     fake.approve();
     assert_eq!(app.host.wait().await.unwrap(), WaitOutcome::Linked);
     assert_eq!(stale.await.unwrap(), CheckIn::Superseded);
-    let state = app.state().await;
-    assert_eq!(state["state"], "linked", "{state}");
+    let after = app.state().await;
+    assert_eq!(after["state"], "linked", "{after}");
     fake.lock().check_in_delay = None;
 }
 

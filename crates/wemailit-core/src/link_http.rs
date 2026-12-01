@@ -524,14 +524,14 @@ mod tests {
     async fn a_client_refuses_http_unless_allowed() {
         let client = LinkHttp::default();
         let url = Url::parse("http://127.0.0.1:9/").unwrap();
-        assert_eq!(
+        assert!(matches!(
             client.post_json(&url, "/api/v1/x", None, b"{}").await,
             Err(LinkHttpError::Address)
-        );
+        ));
         let url = Url::parse("https://example.com/path").unwrap();
-        assert_eq!(
+        assert!(matches!(
             client.post_json(&url, "/api/v1/x", None, b"{}").await,
             Err(LinkHttpError::Address)
-        );
+        ));
     }
 }

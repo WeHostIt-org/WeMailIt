@@ -23504,6 +23504,7 @@
           "pollToken",
           "code",
           "expiresAt",
+          "expiresInSeconds",
           "linkPath",
           "pollSeconds"
         ],
@@ -23515,7 +23516,12 @@
           "expiresAt": {
             "type": "integer",
             "format": "int64",
-            "description": "When the request (and the code) stop working."
+            "description": "When the request (and the code) stop working, by the server's clock.\nFor display: the app's own clock may differ."
+          },
+          "expiresInSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many seconds from now the request stops working. The app counts\nthis with its own steady clock, so a computer clock that is wrong\ndoes not end the wait too early or too late."
           },
           "linkPath": {
             "type": "string",

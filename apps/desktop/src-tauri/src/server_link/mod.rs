@@ -894,15 +894,12 @@ impl LinkHost {
         if server.is_none() && !unknown {
             return CheckIn::NotLinked;
         }
-        let stored = match self.read_token().await {
-            Ok(stored) => stored,
-            Err(()) => {
-                self.commit(|live| {
-                    live.unreachable = true;
-                    false
-                });
-                return CheckIn::NotReached;
-            }
+        let Ok(stored) = self.read_token().await else {
+            self.commit(|live| {
+                live.unreachable = true;
+                false
+            });
+            return CheckIn::NotReached;
         };
         let token = match (server, stored) {
             // The secret store could be read again at last.
@@ -1004,6 +1001,7 @@ impl LinkHost {
 
     /// Applies a `200` check-in made for link generation `generation`;
     /// `false` when the link changed meanwhile (nothing applied).
+    #[allow(clippy::too_many_lines)] // One verdict, applied in one commit.
     async fn apply_check_in(&self, generation: u64, answer: CheckInAnswer) -> bool {
         let now = self.inner.clock.wall();
         if answer.status == "unlinked" {
