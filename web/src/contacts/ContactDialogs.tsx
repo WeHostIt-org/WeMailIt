@@ -51,6 +51,10 @@ export interface DeleteItem {
   bookId: string;
   bookName: string;
   accountEmail: string;
+  /** A list (B4): its members are not deleted. */
+  list?: boolean;
+  /** A list's member count. */
+  members?: number;
 }
 
 /** "Delete Mira Okafor?" / "Delete 3 Contacts?": names the book and what is kept. */
@@ -70,6 +74,49 @@ export function DeleteDialog({
   const first = items[0];
   const books = [...new Set(items.map((i) => i.bookId))];
   const oneBook = books.length === 1 && first;
+  if (one && first?.list) {
+    const members = first.members ?? 0;
+    return (
+      <Modal titleId={`${id}-t`} onClose={onCancel} role="alertdialog">
+        <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
+          Delete The List “{first.name}”?
+        </h2>
+        <p className="dlg-text">
+          {members === 1
+            ? "Its 1 member is not deleted"
+            : `Its ${String(members)} members are not deleted`}
+          : only the list goes from <b>{first.bookName}</b>
+          {first.accountEmail ? (
+            <>
+              {" "}
+              on the mail server of <b>{first.accountEmail}</b>
+            </>
+          ) : (
+            " on the mail server"
+          )}
+          , so it disappears in SOGo and on phones that sync this book too.
+        </p>
+        <ul className="dlg-list">
+          <li className="keep">
+            <Icon name="checkCircle" size="sm" />
+            <span>
+              A copy is kept for 30 days under <b>Recently Deleted</b>, where Restore puts it back
+              with the same members.
+            </span>
+          </li>
+        </ul>
+        <div className="acts">
+          <button type="button" className="btn btn-secondary" data-autofocus onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="button" className="btn btn-danger" disabled={busy} onClick={onDelete}>
+            <Icon name={busy ? "loader" : "trash"} size="sm" />
+            Delete List
+          </button>
+        </div>
+      </Modal>
+    );
+  }
   return (
     <Modal titleId={`${id}-t`} onClose={onCancel} role="alertdialog">
       <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>

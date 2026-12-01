@@ -94,7 +94,11 @@ import {
   type CompletionWire,
   type ContactCardWire,
   type ContactListWire,
+  type ContactListEntryWire,
   type ContactSummaryWire,
+  type ListChangeWire,
+  type ListMemberRequestWire,
+  type ListSaveWire,
   type RecipientsWire,
   type ContactDeleteResultWire,
   type ContactFieldsWire,
@@ -1853,6 +1857,14 @@ export interface MailExchange {
   deletedContacts(options?: ReadOptions): Promise<Reply>;
   restoreContacts(request: { ids: string[] }): Promise<Reply>;
   exportContacts(request: ContactsExportTarget): Promise<Reply>;
+  createList(
+    bookId: string,
+    request: { name: string; members: ListMemberRequestWire[] },
+  ): Promise<Reply>;
+  updateList(listId: string, request: ListChangeWire): Promise<Reply>;
+  undoListChange(undoId: string): Promise<Reply>;
+  copyList(listId: string, request: { bookId: string }): Promise<Reply>;
+  contactLists(contactId: string, options?: ReadOptions): Promise<Reply>;
   calendars(options?: ReadOptions): Promise<Reply>;
   syncCalendars(accountId: string): Promise<Reply>;
   calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply>;
@@ -2192,6 +2204,54 @@ class HttpMailExchange implements MailExchange {
 
   exportContacts(request: ContactsExportTarget): Promise<Reply> {
     return this.http.request("POST", "/mail/contacts/export", "session", request);
+  }
+
+  createList(
+    bookId: string,
+    request: { name: string; members: ListMemberRequestWire[] },
+  ): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/address-books/${encodeURIComponent(bookId)}/lists`,
+      "session",
+      request,
+    );
+  }
+
+  updateList(listId: string, request: ListChangeWire): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/lists/${encodeURIComponent(listId)}`,
+      "session",
+      request,
+    );
+  }
+
+  undoListChange(undoId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/list-changes/${encodeURIComponent(undoId)}/undo`,
+      "session",
+    );
+  }
+
+  copyList(listId: string, request: { bookId: string }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/lists/${encodeURIComponent(listId)}/copy`,
+      "session",
+      request,
+    );
+  }
+
+  contactLists(contactId: string, options?: ReadOptions): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/contacts/${encodeURIComponent(contactId)}/lists`,
+      "none",
+      undefined,
+      options,
+    );
   }
 
   calendars(options?: ReadOptions): Promise<Reply> {
@@ -3310,6 +3370,7 @@ export class ReplyMailClient implements MailClient {
       bookName: d.bookName as string,
       account: typeof d.account === "string" ? d.account : "",
       deletedAt: d.deletedAt as number,
+      list: d.list === true,
     }));
   }
 
@@ -3369,6 +3430,62 @@ export class ReplyMailClient implements MailClient {
       count: body.count,
       skipped,
     };
+  }
+
+  /**
+   * POST /mail/address-books/{id}/lists `{ name, members }` → 200 `ListSaveView`; 422
+   * `validation_failed` is a `FieldsError` (`name`, `add.0`), `mail_action_refused` a
+   * read-only book.
+   */
+  async createList(
+    bookId: string,
+    name: string,
+    members: ListMemberRequestWire[],
+  ): Promise<ListSaveWire> {
+    const reply = await this.exchange.createList(bookId, { name, members });
+    if (reply.status === 200) return listSaveOf(reply.body);
+    throw listWriteFailure(reply, "Saving the list", this.texts, "book");
+  }
+
+  /** PUT /mail/lists/{id} `{ revision?, name?, add?, remove? }` → 200 `ListSaveView`. */
+  async updateList(listId: string, change: ListChangeWire): Promise<ListSaveWire> {
+    const reply = await this.exchange.updateList(listId, change);
+    if (reply.status === 200) return listSaveOf(reply.body);
+    throw listWriteFailure(reply, "Saving the list", this.texts, "list");
+  }
+
+  /** POST /mail/list-changes/{id}/undo → 200 `ListSaveView`. */
+  async undoListChange(undoId: string): Promise<ListSaveWire> {
+    const reply = await this.exchange.undoListChange(undoId);
+    if (reply.status === 200) return listSaveOf(reply.body);
+    throw listWriteFailure(reply, "Undoing the change", this.texts, "undo");
+  }
+
+  /** POST /mail/lists/{id}/copy `{ bookId }` → 200 `ListSaveView`. */
+  async copyList(listId: string, bookId: string): Promise<ListSaveWire> {
+    const reply = await this.exchange.copyList(listId, { bookId });
+    if (reply.status === 200) return listSaveOf(reply.body);
+    throw listWriteFailure(reply, "Copying the list", this.texts, "list");
+  }
+
+  /** GET /mail/contacts/{id}/lists → 200 `{ lists }`. */
+  async contactLists(contactId: string, options?: ReadOptions): Promise<ContactListEntryWire[]> {
+    const reply = await this.exchange.contactLists(contactId, options);
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading the lists", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.lists : null);
+    if (
+      !list?.every(
+        (l) =>
+          isObject(l.list) &&
+          isContactSummary(l.list) &&
+          (l.memberKey === null || l.memberKey === undefined || typeof l.memberKey === "string"),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((l) => ({
+      list: summaryOf(l.list as ContactSummaryWire),
+      memberKey: typeof l.memberKey === "string" ? l.memberKey : null,
+    }));
   }
 
   /** GET /mail/calendars → 200 `CalendarsView`. */
@@ -4269,19 +4386,22 @@ function contactOf(body: unknown): ContactWire {
   const b = body as Record<string, unknown>;
   const fields = fieldsOf(b.fields);
   const hasRevision = typeof b.revision === "string" && b.revision !== "";
+  const list = listOf(b.list);
+  const summary = summaryOf(view.summary);
   return {
     ...view,
     revision: hasRevision ? (b.revision as string) : null,
     // The editor starts from the server's `fields` and sends them back as `base`: no
-    // fields, no editing.
-    editable: b.editable === true && hasRevision && fields !== null,
+    // fields, no editing. A list has no fields: Edit List changes it by member keys.
+    editable:
+      b.editable === true && hasRevision && (summary.list ? list !== null : fields !== null),
     notEditable: typeof b.notEditable === "string" ? b.notEditable : null,
     fields,
     lockedFields: Array.isArray(b.lockedFields)
       ? b.lockedFields.filter((f): f is string => typeof f === "string")
       : [],
-    summary: summaryOf(view.summary),
-    list: listOf(b.list),
+    summary,
+    list,
   };
 }
 
@@ -4386,6 +4506,66 @@ function contactSaveOf(body: unknown): ContactSaveWire {
     };
   if (body.outcome === "gone") return { outcome: "gone" };
   throw new ApiError("Unexpected answer from the server", 200);
+}
+
+/** A `ListSaveView`, checked on its shape; throws on anything else. */
+function listSaveOf(body: unknown): ListSaveWire {
+  if (!isObject(body)) throw new ApiError("Unexpected answer from the server", 200);
+  const undoId = typeof body.undoId === "string" ? body.undoId : null;
+  if (body.outcome === "saved") {
+    const contact = contactOf(body.contact);
+    if (body.kept === false)
+      return {
+        outcome: "saved",
+        kept: false,
+        undoId,
+        contact: { ...contact, editable: false, notEditable: "not_kept", revision: null },
+      };
+    return { outcome: "saved", contact, kept: true, undoId };
+  }
+  if (body.outcome === "changed")
+    return {
+      outcome: "changed",
+      contact: body.contact === null || body.contact === undefined ? null : contactOf(body.contact),
+    };
+  if (body.outcome === "gone") return { outcome: "gone" };
+  throw new ApiError("Unexpected answer from the server", 200);
+}
+
+/** A failed change of a list as an `ApiError` whose message can be shown as it is. */
+function listWriteFailure(
+  reply: Reply,
+  action: string,
+  texts: MailTexts,
+  what: "book" | "list" | "undo",
+): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "validation_failed")
+    return new FieldsError(
+      "Some members or the name need attention. Nothing was saved.",
+      422,
+      code,
+      errorFields(reply.body),
+    );
+  if (reply.status === 422 && code === "mail_action_refused")
+    return new ApiError(
+      "This address book is read-only, or WeMailIt cannot change this list safely. Nothing was changed.",
+      422,
+      code,
+    );
+  if (reply.status === 404)
+    return new ApiError(
+      what === "book"
+        ? "This address book, or a contact you chose, is no longer available. Sync contacts to bring the list up to date."
+        : what === "undo"
+          ? "This change can no longer be undone."
+          : "This list, or a contact you chose, is no longer available. Sync contacts to bring the list up to date.",
+      404,
+      code,
+    );
+  if (reply.status === 413)
+    return new ApiError("This list is larger than WeMailIt saves.", 413, code);
+  return contactWriteFailure(reply, action, texts, "contact");
 }
 
 /** A file name for the browser's download: plain characters only, ending in `.vcf`. */
@@ -4505,6 +4685,8 @@ function listOf(v: unknown): ContactListWire | null {
       contactId: m.contactId as string | null,
       name: m.name as string,
       address: m.address as string | null,
+      // An older server sent no keys: its lists cannot be changed member by member.
+      key: typeof m.key === "string" ? m.key : null,
     })),
     notFound: v.notFound,
     // An older server counted lists inside a list as not found and sent no `nested`.

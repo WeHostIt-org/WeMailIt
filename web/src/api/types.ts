@@ -1926,7 +1926,7 @@ export interface ContactSummaryWire {
   email?: string | null;
   company: string;
   readOnly: boolean;
-  /** A contact list (a vCard of kind `group`), not a person: read-only in this version. */
+  /** A contact list (a vCard group, an Apple group or a SOGo list), not a person. */
   list: boolean;
   /** A list's members (0 for a person). */
   members: number;
@@ -1999,7 +1999,8 @@ export interface ContactWire {
   /**
    * Why not: `read_only_book`, `unreadable`, `old_version`, `undecodable`, `no_version`,
    * `too_large` (more lines than WeMailIt changes safely) or `not_kept` (saved on the mail
-   * server, not kept here until the next sync) or `list` (lists are read-only in this version).
+   * server, not kept here until the next sync). A list that is `editable` is changed with
+   * `updateList`, never `updateContact`.
    */
   notEditable?: string | null;
   /**
@@ -2031,6 +2032,37 @@ export interface ListMemberWire {
   name: string;
   /** The address used; null: no email address (left out when sending). */
   address: string | null;
+  /** The member's key: name it in `remove` of `updateList` to take the member out. */
+  key?: string | null;
+}
+
+/** A member to add to a list: a contact of the list's own address book, or a plain address. */
+export type ListMemberRequestWire = { contactId: string } | { address: string; name?: string };
+
+/** A change to a list; each part optional. */
+export interface ListChangeWire {
+  /** The `revision` of the list as read; needed with a new `name`. */
+  revision?: string | null;
+  name?: string | null;
+  /** At most 500; one already in the list is skipped. */
+  add?: ListMemberRequestWire[];
+  /** Member keys to take out (at most 1,000). */
+  remove?: string[];
+}
+
+/** Wire: `ListSaveView`: what saving a list (new, changed, copied, or undone) ended with. */
+export type ListSaveWire =
+  /** `undoId`: a saved change, undone with `undoListChange` within two minutes. */
+  | { outcome: "saved"; contact: ContactWire; kept: boolean; undoId: string | null }
+  /** Changed on the server first: nothing written; `contact` is the newer version. */
+  | { outcome: "changed"; contact: ContactWire | null }
+  | { outcome: "gone" };
+
+/** Wire: `ContactListView`: a list of a contact's address book. */
+export interface ContactListEntryWire {
+  list: ContactSummaryWire;
+  /** The contact's member key in the list; null: not a member. */
+  memberKey: string | null;
 }
 
 /** Wire: `ListView`: the members, looked up in the list's own address book only. */
@@ -2129,6 +2161,8 @@ export interface DeletedContactWire {
   account: string;
   /** Unix seconds. */
   deletedAt: number;
+  /** A list (shown with a list mark); Restore puts it back with the same members. */
+  list?: boolean;
 }
 
 /** What Export ended with: a file for the browser to download, or saved by the desktop app. */
@@ -2903,6 +2937,21 @@ export interface ContactsMethods {
   restoreContacts?(ids: string[]): Promise<ContactRestoreResultWire[]>;
   /** Exports cards as one vCard file. */
   exportContacts?(target: ContactsExportTarget): Promise<ContactsExportWire>;
+  // Round four: contact lists.
+  /** Makes a new list in a writable address book. */
+  createList?(
+    bookId: string,
+    name: string,
+    members: ListMemberRequestWire[],
+  ): Promise<ListSaveWire>;
+  /** Changes a list: a new name, members added and taken out. */
+  updateList?(listId: string, change: ListChangeWire): Promise<ListSaveWire>;
+  /** Undoes a list change (its `undoId`, within two minutes). */
+  undoListChange?(undoId: string): Promise<ListSaveWire>;
+  /** Copies a list into a writable address book, its members as plain addresses. */
+  copyList?(listId: string, bookId: string): Promise<ListSaveWire>;
+  /** The lists of a contact's address book, each with the contact's member key. */
+  contactLists?(contactId: string, options?: ReadOptions): Promise<ContactListEntryWire[]>;
 }
 
 export interface ApiClients {

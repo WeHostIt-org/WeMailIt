@@ -28,9 +28,12 @@ import {
   type ContactsSyncWire,
   type ContactShow,
   type ContactSort,
+  type ContactListEntryWire,
   type ContactSummaryWire,
   type ContactWire,
   type DeletedContactWire,
+  type ListChangeWire,
+  type ListSaveWire,
 } from "../api/types.ts";
 import {
   addedText,
@@ -61,7 +64,10 @@ import {
 import { ContactEditor, type BookChoice } from "./ContactEditor.tsx";
 import type { ContactPrefill, ContactsClient, ContactsDraft } from "./contactsClient.ts";
 import { defaultBook, plural, syncedAt, syncProblem, triedText } from "./contactsModel.ts";
+import { AddToListDialog } from "./AddToListDialog.tsx";
 import { ListCard } from "./ListCard.tsx";
+import { addedToText, LIST_MAX_ADD, LIST_UNDO_MS, listProblemText } from "./listEdit.ts";
+import { ListEditor, type ListEditorSave, type ListEditorTrouble } from "./ListEditor.tsx";
 import { MoreMenu } from "./MoreMenu.tsx";
 import "./contacts.css";
 
@@ -143,12 +149,22 @@ type Editing =
       bookId: string | null;
       n: number;
     }
-  | { kind: "edit"; contact: ContactWire; base: ContactFieldsWire; n: number };
+  | { kind: "edit"; contact: ContactWire; base: ContactFieldsWire; n: number }
+  /** Edit List (`list`) or New List (null), B2–B5. */
+  | {
+      kind: "list";
+      list: ContactWire | null;
+      bookId: string | null;
+      start: ContactSummaryWire[];
+      n: number;
+    };
 
 /** The question shown over the window. */
 type Dialog =
   | { kind: "discard"; then: (() => void) | null }
   | { kind: "delete"; items: ContactSummaryWire[] }
+  /** Add To List… (B6): people of one address book. */
+  | { kind: "addToList"; people: ContactSummaryWire[] }
   | {
       kind: "conflict";
       contactId: string;
@@ -166,6 +182,8 @@ interface Toast {
   text: string;
   /** Recently Deleted copies that Undo puts back. */
   undo: string[] | null;
+  /** List changes that Undo takes back (B7); the note goes after 10 seconds. */
+  listUndo: string[] | null;
   n: number;
 }
 
@@ -358,6 +376,17 @@ export function ContactsView({
   const [deletedError, setDeletedError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [copyBusy, setCopyBusy] = useState(false);
+  // Lists (B1–B7): why the list editor's last save did not go through, what it sent, the
+  // newer version a conflict found, Add To List's error, and the shown person's lists.
+  const [listTrouble, setListTrouble] = useState<ListEditorTrouble | null>(null);
+  const listLast = useRef<ListEditorSave | null>(null);
+  const listNewer = useRef<ContactWire | null>(null);
+  const [addError, setAddError] = useState<string | null>(null);
+  const [cardLists, setCardLists] = useState<{
+    id: string;
+    entries: ContactListEntryWire[] | null;
+    error: string | null;
+  } | null>(null);
 
   useEffect(() => {
     alive.current = true;
@@ -733,6 +762,25 @@ export function ContactsView({
     };
   }, [client, openId, listRev]);
 
+  // The Lists section of a person's card: the lists of the book they are in (B6).
+  const personId =
+    contact && !contact.summary.list && contact.summary.id !== "" ? contact.summary.id : null;
+  useEffect(() => {
+    if (personId === null) return;
+    let live = true;
+    client.contactLists(personId, { byItself: true }).then(
+      (entries) => {
+        if (live) setCardLists({ id: personId, entries, error: null });
+      },
+      (e: unknown) => {
+        if (live) setCardLists({ id: personId, entries: [], error: errorOf(e).message });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, personId, listRev]);
+
   const closePhoneCard = () => {
     setPhoneCard(false);
     if (openId !== null) setFocusAsk((f) => ({ id: openId, n: (f?.n ?? 0) + 1 }));
@@ -865,12 +913,16 @@ export function ContactsView({
     if (key === "Delete" && !ctrl && !e.altKey) {
       e.preventDefault();
       const list = choosing ? sel : [c];
-      if (!blocked && list.every((x) => !x.readOnly && !x.list)) askDelete(list);
+      // A list too: the question names it and says its members stay (B4).
+      if (!blocked && list.every((x) => !x.readOnly)) askDelete(list);
       return;
     }
     if (key === "Enter" && !phone && !choosing && contact?.summary.id === c.id) {
       e.preventDefault();
-      if (contact.editable && !c.readOnly) openEdit();
+      if (contact.editable && !c.readOnly) {
+        if (c.list) openEditList();
+        else openEdit();
+      }
       return;
     }
     if (key === "Enter" && phone) {
@@ -965,9 +1017,14 @@ export function ContactsView({
   );
   const newBlocked = blocked ?? (choices.length === 0 ? "No Address Book To Save In" : null);
 
-  const say = (text: string, undo: string[] | null = null) => {
+  const say = (text: string, undo: string[] | null = null, listUndo: string[] | null = null) => {
     toastN.current += 1;
-    setToast({ text, undo, n: toastN.current });
+    setToast({
+      text,
+      undo,
+      listUndo: listUndo && listUndo.length > 0 ? listUndo : null,
+      n: toastN.current,
+    });
   };
 
   const setDirty = useCallback((d: boolean) => {
@@ -980,6 +1037,7 @@ export function ContactsView({
     setDirty(false);
     setSaveProblems(null);
     setSaveError(null);
+    setListTrouble(null);
   };
 
   /** Runs `fn` once the editor is out of the way: asks first when it has changes. */
@@ -1024,12 +1082,262 @@ export function ContactsView({
     });
   };
 
+  // ---------------------------------------------------------------- lists (B1–B7)
+
+  /** New List (with `start`: New List With These…, all of one book). */
+  const openNewList = (start: ContactSummaryWire[] = []) => {
+    if (newBlocked) return;
+    guard(() => {
+      editN.current += 1;
+      setDialog(null);
+      const inBook = choices.some((c) => c.books.some((b) => b.id === book));
+      const first = choices[0];
+      setEditing({
+        kind: "list",
+        list: null,
+        bookId:
+          start[0]?.bookId ??
+          (inBook ? book : first ? (personalBook(first.books)?.id ?? null) : null),
+        start,
+        n: editN.current,
+      });
+    });
+  };
+
+  const openEditList = () => {
+    if (blocked || !contact?.summary.list || !contact.editable) return;
+    const c = contact;
+    guard(() => {
+      editN.current += 1;
+      setEditing({ kind: "list", list: c, bookId: c.summary.bookId, start: [], n: editN.current });
+    });
+  };
+
+  /** Save List: a new list, or the change as a diff (names by key, B2). */
+  const saveList = async (save: ListEditorSave, revision?: string) => {
+    const ed = editing;
+    if (ed?.kind !== "list" || saving) return;
+    listLast.current = save;
+    const isNew = ed.list === null;
+    if (!isNew && !save.nameChanged && save.add.length === 0 && save.remove.length === 0) {
+      closeEditor();
+      return;
+    }
+    setSaving(true);
+    setListTrouble(null);
+    try {
+      let r: ListSaveWire;
+      if (ed.list === null) {
+        r = await client.createList(save.bookId, save.name, save.add);
+      } else {
+        const change: ListChangeWire = {
+          revision: revision ?? ed.list.revision ?? null,
+          ...(save.nameChanged ? { name: save.name } : {}),
+          ...(save.add.length > 0 ? { add: save.add } : {}),
+          ...(save.remove.length > 0 ? { remove: save.remove } : {}),
+        };
+        r = await client.updateList(ed.list.summary.id, change);
+      }
+      if (!alive.current) return;
+      if (r.outcome === "saved") {
+        listNewer.current = null;
+        const where = r.contact.bookName || bookOf(save.bookId)?.book.name || "its address book";
+        const text = isNew
+          ? `List “${save.name}” saved to ${where} on the mail server.`
+          : `List “${save.name}” saved.`;
+        showSaved(r.contact, text, r.kept, r.undoId ? [r.undoId] : null);
+      } else if (r.outcome === "changed") {
+        listNewer.current = r.contact;
+        setListTrouble({ kind: "changed" });
+      } else {
+        setListTrouble({
+          kind: "error",
+          message: isNew
+            ? "This address book is no longer on the mail server. Nothing was saved."
+            : "This list is no longer on the mail server (deleted in SOGo or on a phone). Nothing was saved.",
+        });
+      }
+    } catch (e) {
+      if (!alive.current) return;
+      if (e instanceof FieldsError)
+        setListTrouble({
+          kind: "error",
+          message: e.message,
+          problems: e.fields.map((p) => listProblemText(p.field, p.message)),
+        });
+      else setListTrouble({ kind: "error", message: errorOf(e).message });
+    } finally {
+      if (alive.current) setSaving(false);
+    }
+  };
+
+  /** "This List Changed On The Server": the same change, against the newer version. */
+  const applyNewerList = () => {
+    const newer = listNewer.current;
+    const last = listLast.current;
+    if (!last) return;
+    if (!newer?.revision) {
+      setListTrouble({
+        kind: "error",
+        message:
+          "WeMailIt could not read the new version of this list. Nothing was saved. Sync contacts, then try again.",
+      });
+      return;
+    }
+    void saveList(last, newer.revision);
+  };
+
+  const discardMyList = () => {
+    const newer = listNewer.current;
+    closeEditor();
+    listNewer.current = null;
+    if (newer) {
+      setContact(newer);
+      setOpenId(newer.summary.id);
+      if (phone) setPhoneCard(true);
+    }
+    say("Your changes were discarded. This is the version on the server now.");
+    setListRev((n) => n + 1);
+  };
+
+  /** Undo of list changes (B7), within 10 seconds of the note. */
+  const undoListChanges = async (ids: string[]) => {
+    if (blocked || ids.length === 0 || busy) return;
+    setBusy(true);
+    try {
+      let undone = 0;
+      let changed = 0;
+      let gone = 0;
+      let last: ContactWire | null = null;
+      for (const id of ids) {
+        const r = await client.undoListChange(id);
+        if (r.outcome === "saved") {
+          undone += 1;
+          last = r.contact;
+        } else if (r.outcome === "changed") changed += 1;
+        else gone += 1;
+      }
+      if (!alive.current) return;
+      const parts: string[] = [];
+      if (undone > 0) parts.push(undone === ids.length ? "Undone." : `${String(undone)} undone.`);
+      if (changed > 0)
+        parts.push(
+          `${plural(changed, "list", "lists")} changed on the server since, so ${changed === 1 ? "it was" : "they were"} not undone.`,
+        );
+      if (gone > 0)
+        parts.push(
+          `${plural(gone, "change", "changes")} could not be undone: too late, or the list is no longer on the mail server.`,
+        );
+      say(parts.join(" "));
+      if (last && contact?.summary.id === last.summary.id) setContact(last);
+      forgetSenderFacts(client);
+      void loadBooks(true).then(() => {
+        if (alive.current) setListRev((n) => n + 1);
+      });
+    } catch (e) {
+      if (alive.current) say(errorOf(e).message);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  /** Add To List…: the people are added to each ticked list (one change per list). */
+  const addToLists = async (people: ContactSummaryWire[], lists: ContactSummaryWire[]) => {
+    if (blocked || busy || lists.length === 0) return;
+    setBusy(true);
+    setAddError(null);
+    const undo: string[] = [];
+    const done: string[] = [];
+    const failed: string[] = [];
+    let firstError: string | null = null;
+    try {
+      for (const l of lists) {
+        try {
+          const r = await client.updateList(l.id, {
+            add: people.map((p) => ({ contactId: p.id })),
+          });
+          if (r.outcome === "saved") {
+            done.push(l.name || "a list");
+            if (r.undoId) undo.push(r.undoId);
+          } else {
+            failed.push(l.name || "a list");
+            firstError ??=
+              r.outcome === "changed"
+                ? "The list changed on the server meanwhile. Try again."
+                : "The list is no longer on the mail server.";
+          }
+        } catch (e) {
+          failed.push(l.name || "a list");
+          firstError ??= errorOf(e).message;
+        }
+      }
+      if (!alive.current) return;
+      if (done.length === 0) {
+        setAddError(firstError ?? "Nothing was added. Try again.");
+        return;
+      }
+      setDialog(null);
+      const text =
+        failed.length > 0
+          ? `${addedToText(people.length, done)} Not added to ${failed.join(", ")}: ${firstError ?? ""}`
+          : addedToText(people.length, done);
+      say(text, null, undo);
+      setLive(text);
+      void loadBooks(true).then(() => {
+        if (alive.current) setListRev((n) => n + 1);
+      });
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  /** The card's Lists section: Remove From This List (B6), with Undo. */
+  const removeFromList = async (entry: ContactListEntryWire) => {
+    if (blocked || busy || entry.memberKey === null) return;
+    setBusy(true);
+    try {
+      const r = await client.updateList(entry.list.id, { remove: [entry.memberKey] });
+      if (!alive.current) return;
+      const name = entry.list.name || "the list";
+      if (r.outcome === "saved") say(`Removed from ${name}.`, null, r.undoId ? [r.undoId] : null);
+      else if (r.outcome === "changed")
+        say(`${name} changed on the server meanwhile, so nothing was removed. Try again.`);
+      else say(`${name} is no longer on the mail server.`);
+      void loadBooks(true).then(() => {
+        if (alive.current) setListRev((n) => n + 1);
+      });
+    } catch (e) {
+      if (alive.current) say(errorOf(e).message);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
+  /** Add To List… is offered for people of one writable address book, at most 500. */
+  const addToListBlocked = (people: ContactSummaryWire[]): string | null => {
+    if (people.length === 0 || people.some((c) => c.list)) return "Choose People Only";
+    if (people.some((c) => c.readOnly)) return "Some Are In Read-Only Address Books";
+    if (new Set(people.map((c) => c.bookId)).size > 1) return "Choose People Of One Address Book";
+    if (people.length > LIST_MAX_ADD) return "At Most 500 At A Time";
+    return blocked;
+  };
+  const askAddToList = (people: ContactSummaryWire[]) => {
+    if (addToListBlocked(people) !== null) return;
+    setAddError(null);
+    setDialog({ kind: "addToList", people });
+  };
+
   /**
    * After a save: the editor closes and the saved contact is shown. `kept: false`: saved
    * on the mail server but not kept here, so it is shown as written and not editable; the
    * list catches up at the next sync (nothing is offered that would save it twice).
    */
-  const showSaved = (c: ContactWire, text: string, kept = true) => {
+  const showSaved = (
+    c: ContactWire,
+    text: string,
+    kept = true,
+    listUndo: string[] | null = null,
+  ) => {
     closeEditor();
     setDialog(null);
     setContact(c);
@@ -1038,7 +1346,7 @@ export function ContactsView({
     setSel([]);
     anchor.current = c.summary.id;
     if (phone) setPhoneCard(true);
-    say(kept ? text : `${text} It shows in the list after the next sync.`);
+    say(kept ? text : `${text} It shows in the list after the next sync.`, null, listUndo);
     forgetSenderFacts(client);
     void loadBooks(true).then(() => {
       // Not kept: the stored copy is the old one (or none), so it is not read again.
@@ -1048,7 +1356,7 @@ export function ContactsView({
 
   const saveEditor = async (draft: Draft, bookId: string | null) => {
     const ed = editing;
-    if (!ed || saving) return;
+    if (!ed || ed.kind === "list" || saving) return;
     const { fields, rows } = fieldsOfDraft(draft);
     setSaving(true);
     setSaveProblems(null);
@@ -1166,6 +1474,7 @@ export function ContactsView({
         bookId: c.bookId,
         bookName: at?.book.name ?? "its address book",
         accountEmail: at?.account.email ?? "",
+        ...(c.list ? { list: true, members: c.members } : {}),
       };
     });
 
@@ -1192,6 +1501,8 @@ export function ContactsView({
         .map((r) => r.deletedId)
         .filter((x): x is string => typeof x === "string");
       if (editing?.kind === "edit" && gone.has(editing.contact.summary.id)) closeEditor();
+      if (editing?.kind === "list" && editing.list && gone.has(editing.list.summary.id))
+        closeEditor();
       const deletedCount = results.filter((r) => r.outcome === "deleted").length;
       const count = (o: ContactDeleteResultWire["outcome"]) =>
         results.filter((r) => r.outcome === o).length;
@@ -1199,9 +1510,11 @@ export function ContactsView({
       const parts: string[] = [];
       if (deletedCount > 0)
         parts.push(
-          list.length === 1 && first
-            ? `${rowText(first).name} deleted from ${bookOf(first.bookId)?.book.name ?? "its address book"}. A copy is kept in Recently Deleted for 30 days.`
-            : `${plural(deletedCount, "contact", "contacts")} deleted. A copy is kept in Recently Deleted for 30 days.`,
+          list.length === 1 && first?.list
+            ? `List “${rowText(first).name}” deleted. Its members were not changed. A copy is kept in Recently Deleted for 30 days.`
+            : list.length === 1 && first
+              ? `${rowText(first).name} deleted from ${bookOf(first.bookId)?.book.name ?? "its address book"}. A copy is kept in Recently Deleted for 30 days.`
+              : `${plural(deletedCount, "contact", "contacts")} deleted. A copy is kept in Recently Deleted for 30 days.`,
         );
       const sentences: [ContactDeleteResultWire["outcome"], (n: number) => string][] = [
         [
@@ -1342,6 +1655,29 @@ export function ContactsView({
       if (alive.current) setCopyBusy(false);
     }
   };
+  /** Copy List To My Contacts (B4): a new list of the members' addresses. */
+  const copyListToMine = async (c: ContactWire) => {
+    const to = copyTarget(c);
+    if (!to || blocked || copyBusy) return;
+    setCopyBusy(true);
+    try {
+      const r = await client.copyList(c.summary.id, to.id);
+      if (!alive.current) return;
+      if (r.outcome === "saved")
+        showSaved(
+          r.contact,
+          `Copied to ${r.contact.bookName || to.name}, where you can change it. The members were copied as addresses.`,
+          r.kept,
+        );
+      else if (r.outcome === "changed")
+        say("The list changed on the server meanwhile, so it was not copied. Try again.");
+      else say("The list could not be copied: it is no longer on the mail server.");
+    } catch (e) {
+      if (alive.current) say(errorOf(e).message);
+    } finally {
+      if (alive.current) setCopyBusy(false);
+    }
+  };
 
   /** Export; `of`: how many contacts were asked for when a limit left some out. */
   const doExport = async (target: ContactsExportTarget, of: number | null = null) => {
@@ -1406,13 +1742,16 @@ export function ContactsView({
     }
   };
 
-  // A note without Undo goes by itself.
+  // A note without Undo goes by itself; one with a list change's Undo after 10 seconds.
   useEffect(() => {
     if (!toast || toast.undo) return;
     const n = toast.n;
-    const t = window.setTimeout(() => {
-      setToast((x) => (x?.n === n ? null : x));
-    }, TOAST_MS);
+    const t = window.setTimeout(
+      () => {
+        setToast((x) => (x?.n === n ? null : x));
+      },
+      toast.listUndo ? LIST_UNDO_MS : TOAST_MS,
+    );
     return () => {
       window.clearTimeout(t);
     };
@@ -1424,7 +1763,9 @@ export function ContactsView({
     editing && dirty
       ? editing.kind === "edit"
         ? editing.contact.summary.name || rowText(editing.contact.summary).name
-        : ""
+        : editing.kind === "list"
+          ? (editing.list?.summary.name ?? "")
+          : ""
       : null;
   useEffect(() => {
     onDraft?.(draftName === null ? null : { name: draftName });
@@ -1445,6 +1786,7 @@ export function ContactsView({
       setDirtyState(false);
       setSaveProblems(null);
       setSaveError(null);
+      setListTrouble(null);
       if (dialog?.kind === "discard" || dialog?.kind === "conflict") setDialog(null);
     }
   }
@@ -1595,18 +1937,25 @@ export function ContactsView({
 
   // A list counts as one: its members are added when the message opens (view 4).
   const withMail = sel.filter((c) => c.email || c.list).length;
-  const deleteBlocked = sel.some((c) => c.list)
-    ? "Lists Are Read-Only In This Version"
-    : sel.some((c) => c.readOnly)
-      ? "Some Are In Read-Only Address Books"
-      : sel.length > 100
-        ? "At Most 100 At A Time"
-        : blocked;
+  const deleteBlocked = sel.some((c) => c.readOnly)
+    ? "Some Are In Read-Only Address Books"
+    : sel.length > 100
+      ? "At Most 100 At A Time"
+      : blocked;
+  const addBlocked = addToListBlocked(sel);
   const listMenu = (
     <MoreMenu
       label="More List Actions"
       phone={phone}
       items={[
+        {
+          icon: "list",
+          label: "New List…",
+          disabled: newBlocked,
+          onSelect: () => {
+            openNewList();
+          },
+        },
         {
           icon: "download",
           label: "Export As vCard File…",
@@ -1630,6 +1979,35 @@ export function ContactsView({
       New Contact
     </button>
   );
+  const newListButton = !phone && (
+    <button
+      type="button"
+      className="btn btn-secondary"
+      disabled={newBlocked !== null}
+      title={newBlocked ?? undefined}
+      onClick={() => {
+        openNewList();
+      }}
+    >
+      <Icon name="list" size="sm" />
+      New List
+    </button>
+  );
+  const addToListButton = (cls: string) =>
+    addBlocked !== "Choose People Only" && (
+      <button
+        type="button"
+        className={cls}
+        disabled={addBlocked !== null}
+        title={addBlocked ?? undefined}
+        onClick={() => {
+          askAddToList(sel);
+        }}
+      >
+        <Icon name="list" size="sm" />
+        Add To List…
+      </button>
+    );
   const chooseBar = choosing && (
     <div className="c-choose" role="region" aria-label="Chosen Contacts">
       <span className="c-choose-count">{sel.length} Chosen</span>
@@ -1639,6 +2017,7 @@ export function ContactsView({
           New Message
         </button>
       )}
+      {addToListButton("btn btn-ghost")}
       <button
         type="button"
         className="btn btn-ghost c-danger"
@@ -1714,6 +2093,7 @@ export function ContactsView({
       )}
       <div className="c-tools">
         {newButton}
+        {newListButton}
         <label className="visually-hidden" htmlFor={`${listHeadingId}-q`}>
           Search Contacts
         </label>
@@ -1856,43 +2236,87 @@ export function ContactsView({
     : undefined;
 
   const editBook = editing?.kind === "edit" ? bookOf(editing.contact.summary.bookId) : null;
-  const editor = editing && (
-    <ContactEditor
-      key={`${editing.kind}-${String(editing.n)}-${editing.kind === "new" && editing.start ? "m" : ""}`}
-      isNew={editing.kind === "new"}
-      base={editing.base}
-      start={editing.kind === "new" ? editing.start : undefined}
-      fromCard={editing.kind === "edit"}
-      choices={choices}
-      bookId={editing.kind === "new" ? editing.bookId : null}
-      bookLine={editing.kind === "edit" ? (editBook?.book.name ?? editing.contact.bookName) : ""}
-      accountEmail={editing.kind === "edit" ? (editBook?.account.email ?? "") : ""}
-      photo={editing.kind === "edit" ? editing.contact.card?.photo : null}
-      keptCount={editing.kind === "edit" ? (editing.contact.card?.unknownCount ?? 0) : 0}
-      phone={phone}
-      online={online}
-      busy={saving}
-      problems={saveProblems}
-      error={saveError}
-      onDirty={setDirty}
-      onSave={(draft, bookId) => {
-        void saveEditor(draft, bookId);
-      }}
-      onCancel={() => {
-        if (dirtyRef.current) setDialog({ kind: "discard", then: null });
-        else closeEditor();
-      }}
-      onDelete={
-        editing.kind === "edit"
-          ? () => {
-              askDelete([editing.contact.summary]);
-            }
-          : undefined
-      }
-      paused={dialog !== null}
-      locked={editing.kind === "edit" ? (editing.contact.lockedFields ?? []) : []}
-    />
-  );
+  const listEditBook =
+    editing?.kind === "list" && editing.list ? bookOf(editing.list.summary.bookId) : null;
+  const editor =
+    editing?.kind === "list" ? (
+      <ListEditor
+        key={`list-${String(editing.n)}`}
+        client={client}
+        list={editing.list}
+        choices={choices}
+        bookId={editing.bookId}
+        bookLine={[
+          listEditBook?.book.name ?? editing.list?.bookName ?? "",
+          listEditBook?.account.email ?? "",
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+        start={editing.start}
+        phone={phone}
+        online={online}
+        busy={saving}
+        trouble={listTrouble}
+        onDirty={setDirty}
+        onSave={(save) => {
+          void saveList(save);
+        }}
+        onCancel={() => {
+          if (dirtyRef.current) setDialog({ kind: "discard", then: null });
+          else closeEditor();
+        }}
+        onDelete={
+          editing.list
+            ? () => {
+                if (editing.list) askDelete([editing.list.summary]);
+              }
+            : undefined
+        }
+        onApplyNewer={applyNewerList}
+        onDiscardMine={discardMyList}
+        paused={dialog !== null}
+      />
+    ) : (
+      editing && (
+        <ContactEditor
+          key={`${editing.kind}-${String(editing.n)}-${editing.kind === "new" && editing.start ? "m" : ""}`}
+          isNew={editing.kind === "new"}
+          base={editing.base}
+          start={editing.kind === "new" ? editing.start : undefined}
+          fromCard={editing.kind === "edit"}
+          choices={choices}
+          bookId={editing.kind === "new" ? editing.bookId : null}
+          bookLine={
+            editing.kind === "edit" ? (editBook?.book.name ?? editing.contact.bookName) : ""
+          }
+          accountEmail={editing.kind === "edit" ? (editBook?.account.email ?? "") : ""}
+          photo={editing.kind === "edit" ? editing.contact.card?.photo : null}
+          keptCount={editing.kind === "edit" ? (editing.contact.card?.unknownCount ?? 0) : 0}
+          phone={phone}
+          online={online}
+          busy={saving}
+          problems={saveProblems}
+          error={saveError}
+          onDirty={setDirty}
+          onSave={(draft, bookId) => {
+            void saveEditor(draft, bookId);
+          }}
+          onCancel={() => {
+            if (dirtyRef.current) setDialog({ kind: "discard", then: null });
+            else closeEditor();
+          }}
+          onDelete={
+            editing.kind === "edit"
+              ? () => {
+                  askDelete([editing.contact.summary]);
+                }
+              : undefined
+          }
+          paused={dialog !== null}
+          locked={editing.kind === "edit" ? (editing.contact.lockedFields ?? []) : []}
+        />
+      )
+    );
 
   const cardPane = (() => {
     if (editor) return editor;
@@ -1946,6 +2370,7 @@ export function ContactsView({
                   New Message To All {withMail}
                 </button>
               )}
+              {addToListButton("btn btn-secondary")}
               <button
                 type="button"
                 className="btn btn-danger"
@@ -1959,6 +2384,16 @@ export function ContactsView({
                 <Icon name="trash" size="sm" />
                 Delete {sel.length} Contacts…
               </button>
+              {addBlocked && addBlocked !== "Choose People Only" && addBlocked !== blocked && (
+                <p className="c-help">
+                  Add To List:{" "}
+                  {addBlocked === "Choose People Of One Address Book"
+                    ? "a list holds people of its own address book, so choose people of one book."
+                    : addBlocked === "At Most 500 At A Time"
+                      ? "add at most 500 people at a time."
+                      : "people in address books shared with you cannot be added to their lists."}
+                </p>
+              )}
               <button
                 type="button"
                 className="btn btn-ghost"
@@ -1972,13 +2407,11 @@ export function ContactsView({
             </div>
             {deleteBlocked && (
               <p className="c-help" id={`${listHeadingId}-delwhy`}>
-                {deleteBlocked === "Lists Are Read-Only In This Version"
-                  ? "Lists are read-only in this version: change them in SOGo. Choose people only to delete them."
-                  : deleteBlocked === "Some Are In Read-Only Address Books"
-                    ? "Some chosen contacts are in address books shared with you, which only their owner can change."
-                    : deleteBlocked === "Needs A Connection"
-                      ? "Deleting needs a connection to the mail server."
-                      : "Delete at most 100 contacts at a time."}
+                {deleteBlocked === "Some Are In Read-Only Address Books"
+                  ? "Some chosen contacts are in address books shared with you, which only their owner can change."
+                  : deleteBlocked === "Needs A Connection"
+                    ? "Deleting needs a connection to the mail server."
+                    : "Delete at most 100 contacts at a time."}
               </p>
             )}
             {sel.some((c) => c.list) && canMail && (
@@ -2022,6 +2455,20 @@ export function ContactsView({
           }}
           onCopy={copy}
           onBack={closePhoneCard}
+          actions={{
+            sharedBook: openBook?.b.readOnly ?? contact.summary.readOnly,
+            blocked,
+            onEdit: openEditList,
+            onDelete: () => {
+              askDelete([contact.summary]);
+            },
+            onCopyToMine: copyTarget(contact)
+              ? () => {
+                  void copyListToMine(contact);
+                }
+              : null,
+            copyBusy,
+          }}
         />
       );
     if (openId !== null && contact && contact.summary.id === openId)
@@ -2051,7 +2498,37 @@ export function ContactsView({
             onExport: () => {
               void doExport({ ids: [contact.summary.id] });
             },
+            onAddToList:
+              openBook?.b.readOnly || contact.summary.readOnly
+                ? null
+                : () => {
+                    askAddToList([contact.summary]);
+                  },
           }}
+          lists={
+            cardLists?.id === contact.summary.id
+              ? {
+                  entries: cardLists.entries,
+                  error: cardLists.error,
+                  onOpen: (id) => {
+                    guard(() => {
+                      setSel([]);
+                      setOpenId(id);
+                      setFocusId(id);
+                      anchor.current = id;
+                    });
+                  },
+                  onRemove:
+                    openBook?.b.readOnly || contact.summary.readOnly
+                      ? null
+                      : (entry) => {
+                          void removeFromList(entry);
+                        },
+                  busy,
+                  blocked,
+                }
+              : undefined
+          }
         />
       );
     if (openId !== null && contactError?.id === openId)
@@ -2093,8 +2570,11 @@ export function ContactsView({
           name={
             editing?.kind === "edit"
               ? editing.contact.summary.name || rowText(editing.contact.summary).name
-              : ""
+              : editing?.kind === "list"
+                ? (editing.list?.summary.name ?? "")
+                : ""
           }
+          fallback={editing?.kind === "list" ? "the new list" : "the new contact"}
           onKeep={() => {
             setDialog(null);
           }}
@@ -2135,9 +2615,42 @@ export function ContactsView({
           }}
         />
       )}
+      {dialog?.kind === "addToList" && (
+        <AddToListDialog
+          client={client}
+          people={dialog.people}
+          phone={phone}
+          busy={busy}
+          error={addError}
+          blocked={blocked}
+          onCancel={() => {
+            if (!busy) setDialog(null);
+          }}
+          onAdd={(lists) => {
+            void addToLists(dialog.people, lists);
+          }}
+          onNewList={() => {
+            openNewList(dialog.people);
+          }}
+        />
+      )}
       {toast && (
         <div className="toast c-toast" role="status" key={toast.n}>
           <span>{toast.text}</span>
+          {toast.listUndo && (
+            <button
+              type="button"
+              className="link-btn"
+              disabled={busy || blocked !== null}
+              onClick={() => {
+                const ids = toast.listUndo ?? [];
+                setToast(null);
+                void undoListChanges(ids);
+              }}
+            >
+              Undo
+            </button>
+          )}
           {toast.undo && (
             <button
               type="button"
@@ -2379,13 +2892,20 @@ function DeletedList({
           const name = d.name || d.email || "No Name";
           return (
             <li key={d.id} className="c-del-row">
-              <ContactPicture name={name} size="md" />
+              {d.list ? (
+                <span className="avatar c-avatar c-list-avatar" aria-hidden="true">
+                  <Icon name="list" size="sm" />
+                </span>
+              ) : (
+                <ContactPicture name={name} size="md" />
+              )}
               <span className="c-row-main">
                 <span className="c-row-name">
                   <span className="c-row-name-text">{name}</span>
+                  {d.list && <span className="tag c-tag">List</span>}
                 </span>
                 <span className="c-row-sub">
-                  {[d.email ?? "", `From ${d.bookName}`, emailOf(d.account)]
+                  {[d.list ? "" : (d.email ?? ""), `From ${d.bookName}`, emailOf(d.account)]
                     .filter(Boolean)
                     .join(" · ")}
                 </span>
@@ -2583,7 +3103,7 @@ function ContactList({
           <EmptyBox
             icon="list"
             title="No Lists Here"
-            text="Lists are made in SOGo for now; WeMailIt shows them and sends to them."
+            text="Make one with New List, or choose people and use Add To List."
           />
         ) : (
           <EmptyBox

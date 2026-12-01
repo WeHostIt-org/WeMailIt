@@ -663,6 +663,121 @@ a.c-val {
   color: var(--color-text);
 }
 
+/* ---------- Changing lists (B2–B7) ---------- */
+.c-member-remove {
+  flex: none;
+}
+
+.c-lists-line {
+  margin: var(--space-0) var(--space-0) var(--space-3);
+  font-size: var(--font-size-sm);
+}
+
+.c-add-member {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.c-add-member > label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+}
+
+.c-add-member .help {
+  margin: var(--space-0);
+}
+
+.c-add-results {
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+}
+
+.c-add-results .c-help {
+  margin: var(--space-2);
+}
+
+.c-options {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  list-style: none;
+}
+
+.c-options-head {
+  display: block;
+  padding: var(--space-3) var(--space-3) var(--space-1);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  letter-spacing: var(--letter-spacing-caps);
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+.c-option {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-h);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.c-option:hover {
+  background: var(--color-surface-hover);
+}
+
+.c-option--active,
+.c-option--active:hover {
+  background: var(--color-accent-soft);
+}
+
+.c-option[aria-disabled="true"] {
+  color: var(--color-text-faint);
+  cursor: not-allowed;
+}
+
+.c-option[aria-disabled="true"] .c-member-sub {
+  color: var(--color-text-faint);
+}
+
+.c-option-main {
+  flex: 1;
+  min-width: var(--space-0);
+  display: flex;
+  flex-direction: column;
+}
+
+.c-ed-sum-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+}
+
+.c-tick-list {
+  margin: var(--space-0);
+  padding: var(--space-0);
+  border: none;
+}
+
+.c-tick {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: var(--control-h);
+  padding: var(--space-2) var(--space-0);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  cursor: pointer;
+}
+
+.c-sheet-body {
+  padding: var(--space-0) var(--gutter-touch) var(--space-6);
+}
+
 /* ---------- Whole-window states ---------- */
 .c-wide {
   min-height: var(--space-0);
