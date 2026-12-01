@@ -201,6 +201,51 @@ The server refuses a schema, or tables in it, that belong to another role. Do no
 connection pooler in transaction mode between WeMailIt and PostgreSQL: the server relies
 on settings of its own session.
 
+#### Upgrading To PostgreSQL
+
+Earlier versions kept the server's own data in `server.db` in the data directory. When
+this version starts and finds `server.db` there while the PostgreSQL schema has no
+server data yet, it carries everything over before it starts serving: people, password
+hashes, sessions (nobody is signed out), two-step verification, single sign-on links,
+settings, stored mail passwords and the audit log. The start-up log says
+`importing the old server database into PostgreSQL`, one line per table with its row
+count, then `imported the old server database into PostgreSQL and checked every row`.
+Every row is read back and compared before anything is kept. It takes seconds.
+
+Before you upgrade, stop the old server and back up the data volume.
+
+**Afterwards**, the old file is renamed in the same directory, never deleted:
+
+```text
+/var/lib/wemailit/server.db.imported-20261130T120000Z
+```
+
+(the time is the import's, in UTC; `-journal`, `-wal` or `-shm` files next to it are
+renamed the same way). The start-up log names it at every start, and from 30 days
+after the import on warns that it is still there: it holds password hashes, sealed
+mailbox passwords and authenticator secrets. Once the new version has run well, delete
+it yourself, or move it where only administrators can read it.
+
+**If the import fails**, nothing is changed: the schema stays empty, `server.db` keeps
+its name and contents, and the server refuses to start with a message saying why (a
+table, column and row number, never a value). It does not start empty, because that
+would offer First Time Setup to whoever opens it first. Fix the cause and start again,
+or go back to the previous version until then. A damaged file (text with a NUL
+character, a broken reference, a file newer than this version) needs the previous
+version, or a backup.
+
+**Going back** to the previous version after a successful import: stop WeMailIt, rename
+`server.db.imported-...` (and its side files, if any) back to `server.db`, and start
+the previous version. It never used PostgreSQL. Changes made since the import (new
+people, sign-ins, settings) exist only in PostgreSQL and are not in the old file. To
+import again later, empty the schema first (`DROP SCHEMA server CASCADE;` as the
+database owner, after a backup): the server imports only into a schema without server
+data, and never twice.
+
+If the schema already holds server data that was not imported (you started the new
+version on an empty data directory first), a `server.db` put there later is ignored
+with a warning.
+
 #### Mail Limits
 
 The server syncs each person's mail with the mail server (see [Mail sync](mail-sync.md)).
@@ -307,15 +352,17 @@ of your private network, so keep the Setup Code to yourself and finish setup pro
 
 #### Data and Backups
 
-The data volume holds `server.db` (people, settings, encrypted secrets including
-mailbox passwords, audit log), `mail.db` (each person's synced mail, no passwords) and,
-unless you configured one, the master key `secret.key`.
+The server's own data (people, settings, encrypted secrets including mailbox passwords,
+audit log) is in PostgreSQL (see [Database](#database)). The data volume holds `mail.db`
+(each person's synced mail, no passwords), unless you configured one, the master key
+`secret.key`, and after an upgrade the renamed old `server.db.imported-...` (see
+[Upgrading To PostgreSQL](#upgrading-to-postgresql)).
 
 The container runs as an unprivileged user (UID 10001) with a read-only filesystem and
 has a built-in health check (`wemailit-server --healthcheck`). Its only writable
 location is the data volume (`wemailit-data` in `compose.yaml`, mounted at
-`/var/lib/wemailit`). Back it up, `server.db` and `mail.db` from the same time, together
-with the master key: see [Data and Backups](sign-in.md#data-and-backups).
+`/var/lib/wemailit`). Back it up together with a dump of the PostgreSQL database from
+the same time and the master key: see [Data and Backups](sign-in.md#data-and-backups).
 
 #### Locked Out Of Two-Step Verification
 

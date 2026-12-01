@@ -101,7 +101,9 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
 | `store.rs` | PostgreSQL (schema `server`, see [Server Store On PostgreSQL](#server-store-on-postgresql)): the connection, the write lock, migrations, all SQL (including `mail_secrets`), audit log limits and coalescing |
 | `store_pg_schema.rs` | The PostgreSQL schema: the baseline (tables, then indexes and triggers) and the list of migrations |
-| `legacy_sqlite.rs` | The old SQLite `server.db` migrations, kept for the import of an old data directory (a later step) and its tests |
+| `legacy_sqlite.rs` | The old SQLite `server.db` migrations, kept for the import of an old data directory and its tests |
+| `import/mod.rs` | The generic parts of carrying an old SQLite file over into PostgreSQL (file copy, checks, row copy, sequences, verification, the import record, the rename); see [Importing An Old server.db](#importing-an-old-serverdb) |
+| `import/server.rs` | The import of an old `server.db` at start: the table list, the order of steps, the start-up reminder |
 | `crypto.rs` | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash |
 | `password.rs` | Password rules and Argon2id hashing on the blocking pool, in three lanes (sign-in, recovery, signed-in work) with bounded queues |
 | `throttle.rs` | In-memory limits: per-address windows (IPv6 per /64 and /48), per-(account, address) locks, per-account budgets, the server-wide ceiling, remembered addresses; bounded tables with expiry sweeps |
@@ -3952,10 +3954,12 @@ How `store.rs` uses the database:
   (`wemailit.audit_max_rows`, `wemailit.audit_retention`), set at connect. The row
   limit is applied by count (identity values are never given back, so ids have
   gaps).
-- **An old `server.db`**: when the data directory still holds one (or the path
-  cannot be checked) and the schema is empty, the server refuses to start (the
-  import comes in a later step); once the schema is in use, the file is ignored
-  with a warning that it still holds secrets.
+- **An old `server.db`**: when the data directory still holds one and the schema
+  has no server data yet, the server imports it before anything else uses the
+  schema (see [Importing An Old server.db](#importing-an-old-serverdb)); if that
+  fails, or the path cannot be checked, it refuses to start. Once the schema is in
+  use without an import, the file is ignored with a warning that it still holds
+  secrets.
 
 SQL differences from the SQLite version, for anyone adding queries: flags are
 `BOOLEAN` (`TRUE`, `FALSE`, `NOT disabled`); a parameter that stands alone in an
@@ -3979,6 +3983,116 @@ lock between two servers and its isolation, the people cap under concurrent
 sign-ins, audit pruning across id gaps, replacing a connection it cannot trust,
 and the bounded wait for the connection. The role test creates a login role
 named after its schema and drops it at the end.
+
+### Importing An Old server.db
+
+`AppState::open` calls `import::server::import_at_start` before the store is
+opened. With no `server.db` (and no side file) in the data directory it returns at
+once. Otherwise, on a plain thread:
+
+1. **One importer per schema.** It connects and takes a session advisory lock
+   (`wemailit.server.import/<schema>`), held until the rename is done and released
+   when the connection closes, also on a crash. A second server starting at once
+   waits (up to 60 s), then finds the import done.
+2. **Decide.** The schema holds server data (version table, version above 0) and an
+   `import_log` row for `server.db`: the import is done; only the rename is
+   finished or checked. Server data without an `import_log` row: the file is
+   ignored with a warning, as before. No server data and the file is there: import.
+3. **Copy, never touch.** The file and its `-journal` and `-wal` are copied byte for
+   byte (read-only, regular files only, links refused) into `<data
+   dir>/import-tmp/` (owner-only on Unix), hashing the main file (SHA-256); size and
+   modification time are compared before and after, so a file still being written is
+   refused. SQLite never opens the original: opening it, even read-only, could roll
+   back a hot journal, replay a WAL or create a `-shm`. The copy is opened
+   read-write (SQLite applies a hot journal or WAL to the copy only) with
+   `SQLITE_DBCONFIG_DEFENSIVE` on and `trusted_schema` off, checked with `PRAGMA
+   quick_check`, and brought to the last SQLite version with
+   `legacy_sqlite::migrate`.
+4. **Check the source** (`import::check_source`): every table of the fixed list
+   `import::server::TABLES` is a table (not a view) with exactly the described
+   columns, and `pragma_foreign_key_check` finds nothing. Tables the list does not
+   know are counted in a warning, never named (names come from the file).
+5. **One transaction** under the migrations' lock: `prepare_schema` (create or check
+   ownership, version table), the version re-checked under the lock, the baseline's
+   tables, every row of every table in foreign-key order (`import::copy_table`), the
+   sequences (`import::reset_sequences`), the baseline's indexes and triggers
+   (created after the load, so `sso_person_created` cannot delete invitations while
+   people are loaded), the verification of every table (`import::verify_table`), the
+   later migrations, the schema version rows, and the `import_log` row; then the
+   commit. The copy in `import-tmp` is removed afterwards.
+6. **Rename after the commit** (`import::finish_renames`): `server.db` becomes
+   `server.db.imported-<UTC time, YYYYMMDDTHHMMSSZ>` in the same directory, then its
+   `-journal`, `-wal` and `-shm` follow with the same suffixes, so SQLite still pairs
+   them if someone opens the renamed file. A file at the old name is renamed only
+   when its SHA-256 matches the record; nothing is overwritten (a taken new name is a
+   warning) and nothing is deleted. On Unix the renamed files are made owner-only. A
+   failed rename is a warning: the server starts and tries again at the next start.
+
+How values cross (`import::copy_table`): SQL names come only from the fixed list,
+checked as lowercase identifiers and quoted, never from the file. Rows are read in
+primary-key order (`COLLATE BINARY` in SQLite, `COLLATE "C"` in PostgreSQL: both byte
+order) and inserted in multi-row `INSERT`s (at most 200 rows or 8 MiB per batch)
+inside a savepoint; when a batch fails, its rows are tried one by one to name the
+first that PostgreSQL refuses (by its SQLite `rowid`, with the SQLSTATE and the
+constraint name). Every value is checked against its column's kind first: integers
+stay 64-bit (the extremes included), 0/1 become `BOOLEAN` (anything else is
+refused), blobs become `BYTEA` byte for byte (empty stays empty), NULL stays NULL and
+an empty string stays empty, text must be valid UTF-8 without U+0000 (these are the
+server's own values, so a NUL means a damaged file and the import is refused, naming
+the table, column and row, never the value), and `rowid` fills the `seq` columns of
+`sessions`, `pending_sign_ins` and `trusted_browsers`. Ids are kept. Each identity
+sequence is set to the largest loaded value, and for `audit_log` (`AUTOINCREMENT`) at
+least SQLite's high-water mark in `sqlite_sequence`, so no id is ever handed out
+twice; an empty table's sequence starts at 1. The two one-row tables the baseline
+already fills (`setup_state`, `two_step_settings`) are replaced on conflict of `id`.
+
+Verification: each table is read back from PostgreSQL in the same key order and
+must give the same row count and the same SHA-256 over every value (a kind tag, a
+length and the bytes; flags as 0/1) as the rows read from SQLite. A difference rolls
+everything back. Foreign keys and unique constraints are checked by PostgreSQL as
+the rows arrive.
+
+`import_log` (made by the import, not by a migration; a fresh schema has none):
+`source`, `source_bytes`, `source_sha256` (of the file as found), `legacy_version`
+(its SQLite version before its own migrations), `tables` (JSON row counts),
+`renamed_to`, `finished_at`. Written in the import's transaction, it is the marker:
+present means "imported, never again"; its `renamed_to` is the name to finish.
+
+| A crash or failure... | Leaves | Next start |
+|---|---|---|
+| before the transaction (copy, SQLite checks) | schema empty, file untouched, maybe a copy in `import-tmp` | removes the old copy, imports |
+| inside the transaction (any table, sequences, verification) | rollback: schema empty, file untouched | imports from scratch |
+| after the commit, before the rename | schema complete with `import_log`, file at its old name | renames (if the SHA-256 matches); never imports again |
+| between the main file's rename and its side files' | schema complete, `server.db` renamed, side files at the old names | renames the side files |
+| after the renames | done | the reminder only |
+
+The reminder (`import::server::remind`, after the store opened): while the renamed
+file is there, the start-up log names it; from 30 days after the import on, as a
+warning that it still holds password hashes, sealed mail passwords and authenticator
+secrets. WeMailIt never deletes it.
+
+For the mail store import (`mail.db`, to come), the same module gives the generic
+steps: describe the tables as `import::Table` values, then `Scratch::create`,
+`copy_file_set`, `open_copy` (bring the copy up with the engine's own SQLite
+migrations), `check_source`, and in one transaction `copy_table`, `reset_sequences`,
+`verify_table`, `ensure_import_log` and `record_import`; after the commit
+`finish_renames`. `import_log` lives in each schema, keyed by source file name.
+
+Not built: a dry-run command (the plan has none); a `COPY`-based load (the server's
+tables are small; for `mail.db` binary `COPY` through the adapter may be worth it).
+
+Tests (`tests/import.rs`, PostgreSQL required): the table list against both schemas;
+every row identical from the latest schema (edge values in every table) and from
+schemas 3 and 6; changes still in a WAL; sequences continue (after the largest id,
+the `AUTOINCREMENT` mark, the rowids); triggers in force afterwards; a failure after
+several tables and just before the commit, a crash after the commit, and one between
+the renames, each followed by a restart; two importers at once; a schema in use
+ignores the file; NUL, invalid UTF-8, a flag of 2, a value a PostgreSQL CHECK
+refuses, a view, an injected column name, a newer version, a non-database file and a
+directory are all refused with nothing changed; and the whole server on imported
+data: no setup code, the old session works, the administrator signs in with password
+and two-step code, a person with their password. A subscriber captures every log
+line of the test binary, and no fixture value may appear in a log or an error.
 
 ### Mail Filters: Sieve And ManageSieve
 

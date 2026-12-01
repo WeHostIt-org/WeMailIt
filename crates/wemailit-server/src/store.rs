@@ -354,7 +354,7 @@ impl DbInner {
 
 /// Runs `f` on a plain scoped thread: the PostgreSQL client must not run on an
 /// async runtime worker thread, and this is safe from any thread.
-fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+pub(crate) fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| match s.spawn(f).join() {
         Ok(v) => v,
         Err(panic) => std::panic::resume_unwind(panic),
@@ -379,12 +379,12 @@ fn connect(config: &PgConfig, audit_limits: AuditLimits) -> Result<Conn> {
     Ok(conn)
 }
 
-fn known_version() -> Result<i32> {
+pub(crate) fn known_version() -> Result<i32> {
     Ok(i32::try_from(PG_MIGRATIONS.len())?)
 }
 
 /// The schema version (0 when the version table is empty).
-fn schema_version(conn: &Conn) -> Result<i32> {
+pub(crate) fn schema_version(conn: &Conn) -> Result<i32> {
     Ok(conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_version",
         [],
@@ -438,6 +438,46 @@ fn objects_owned_by_others(conn: &Conn, schema: &str) -> Result<i64> {
     )?)
 }
 
+/// The advisory key the migrations of `schema` (and the import of an old
+/// `server.db` into it, [`crate::import`]) run under, after checking the name.
+pub(crate) fn migrate_lock_key(schema: &str) -> Result<i64> {
+    check_schema_name(schema)?;
+    Ok(wemailit_sql::lock_key(&format!(
+        "wemailit.server.migrate/{schema}"
+    )))
+}
+
+/// Inside a transaction holding [`migrate_lock_key`]: creates the schema when
+/// it does not exist, refuses one that another role owns (or that holds
+/// objects another role owns), and creates the version table if needed. See
+/// [`migrate`].
+pub(crate) fn prepare_schema(tx: &Conn, schema: &str) -> Result<()> {
+    check_schema_name(schema)?;
+    match schema_owner_is_me(tx, schema)? {
+        None => tx.batch(&format!("CREATE SCHEMA \"{schema}\""))?,
+        Some(true) => {}
+        Some(false) => anyhow::bail!(
+            "the database schema \"{schema}\" belongs to another role; the server only \
+             uses a schema its own database user owns. Let that user own it (ALTER SCHEMA \
+             \"{schema}\" OWNER TO ...), or choose another WEMAILIT_DATABASE_SCHEMA"
+        ),
+    }
+    let others = objects_owned_by_others(tx, schema)?;
+    anyhow::ensure!(
+        others == 0,
+        "the database schema \"{schema}\" holds {others} tables or functions that belong \
+         to another role; the server only uses a schema whose contents its own database \
+         user owns"
+    );
+    tx.batch(&format!(
+        "CREATE TABLE IF NOT EXISTS \"{schema}\".schema_version (
+             version INT PRIMARY KEY,
+             applied_at BIGINT NOT NULL
+         );"
+    ))?;
+    Ok(())
+}
+
 /// Creates the schema (only when it does not exist: `CREATE SCHEMA` needs the
 /// database's `CREATE` privilege even with `IF NOT EXISTS`, which a role given
 /// a schema of its own need not have) and its version table if needed, then
@@ -449,33 +489,11 @@ fn objects_owned_by_others(conn: &Conn, schema: &str) -> Result<i64> {
 /// read or drop what the server stores there. The schema name is checked
 /// before it is put into the SQL.
 fn migrate(conn: &Conn, schema: &str) -> Result<()> {
-    check_schema_name(schema)?;
-    let lock = wemailit_sql::lock_key(&format!("wemailit.server.migrate/{schema}"));
+    let lock = migrate_lock_key(schema)?;
     let known = known_version()?;
     loop {
         let tx = conn.write_immediate(lock)?;
-        match schema_owner_is_me(&tx, schema)? {
-            None => tx.batch(&format!("CREATE SCHEMA \"{schema}\""))?,
-            Some(true) => {}
-            Some(false) => anyhow::bail!(
-                "the database schema \"{schema}\" belongs to another role; the server only \
-                 uses a schema its own database user owns. Let that user own it (ALTER SCHEMA \
-                 \"{schema}\" OWNER TO ...), or choose another WEMAILIT_DATABASE_SCHEMA"
-            ),
-        }
-        let others = objects_owned_by_others(&tx, schema)?;
-        anyhow::ensure!(
-            others == 0,
-            "the database schema \"{schema}\" holds {others} tables or functions that belong \
-             to another role; the server only uses a schema whose contents its own database \
-             user owns"
-        );
-        tx.batch(&format!(
-            "CREATE TABLE IF NOT EXISTS \"{schema}\".schema_version (
-                 version INT PRIMARY KEY,
-                 applied_at BIGINT NOT NULL
-             );"
-        ))?;
+        prepare_schema(&tx, schema)?;
         let version = schema_version(&tx)?;
         anyhow::ensure!(
             version <= known,
@@ -4569,7 +4587,7 @@ pub fn reseal_two_step(
     Ok(())
 }
 
-fn has_version_table(conn: &Conn, schema: &str) -> Result<bool> {
+pub(crate) fn has_version_table(conn: &Conn, schema: &str) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM pg_tables
                          WHERE schemaname::text = ?1 AND tablename = 'schema_version')",
