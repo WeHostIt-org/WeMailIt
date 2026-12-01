@@ -269,13 +269,12 @@ describe("TauriMailClient", () => {
         eventId: "13",
         way: "server_move",
         withoutPeople: false,
-        deletedId: "4",
       },
     });
     const mail = new TauriMailClient(invoke);
     expect(
       await mail.transferEvent("12", { calendarId: "5", mode: "move", revision: '"e"' }),
-    ).toMatchObject({ outcome: "moved", eventId: "13", way: "server_move", deletedId: "4" });
+    ).toMatchObject({ outcome: "moved", eventId: "13", way: "server_move" });
     await mail.transferEvent("12", { calendarId: "5", mode: "copy" });
     expect(calls).toEqual([
       {
@@ -291,6 +290,36 @@ describe("TauriMailClient", () => {
       { status: 404 },
     );
     expect(calls).toHaveLength(2);
+  });
+  it("lists and resolves open moves with integer ids", async () => {
+    const open = {
+      id: "7",
+      account: "1",
+      fromCalendarId: "4",
+      toCalendarId: "5",
+      summary: "Stand-up",
+      why: "removal_unanswered",
+      place: "both",
+      originalEventId: "12",
+      eventId: "13",
+      canRemove: true,
+      deletedId: null,
+      startedAt: 1_700_000_000,
+    };
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_transfers: { transfers: [open] },
+      mail_calendar_transfer_resolve: { outcome: "open", transfer: open },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.openTransfers()).toMatchObject([{ id: "7", place: "both", canRemove: true }]);
+    expect(await mail.resolveTransfer("7", "check")).toMatchObject({ outcome: "open" });
+    expect(calls).toEqual([
+      { command: "mail_calendar_transfers", args: {} },
+      {
+        command: "mail_calendar_transfer_resolve",
+        args: { transferId: 7, request: { choice: "check" } },
+      },
+    ]);
   });
   it("calls one command per method, with integer ids", async () => {
     const { invoke, calls } = fakeInvoke({

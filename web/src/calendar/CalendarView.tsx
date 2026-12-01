@@ -1056,6 +1056,8 @@ export function CalendarView({
     /** How long it stays (milliseconds; 8 seconds when not said). */
     ms?: number | undefined;
   } | null>(null);
+  /** The pointer is on the toast or it has the focus: it stays. */
+  const [toastHeld, setToastHeld] = useState(false);
   const [draft, setDraftState] = useState<string | null>(null);
   const setDraft = useCallback((name: string | null) => {
     setDraftState(name);
@@ -1100,6 +1102,7 @@ export function CalendarView({
     ms?: number,
   ) => {
     setLive(text);
+    setToastHeld(false);
     setToast({ text, deleted, undo, ms });
   };
 
@@ -1427,16 +1430,17 @@ export function CalendarView({
       if (day && (day < range.from || day >= range.to)) setAnchor(day);
     }
   };
-  // The toast leaves after a while.
+  // The toast leaves after a while; not while the pointer is on it or it has the focus
+  // (Undo stays within reach, review L6): its time starts again once left.
   useEffect(() => {
-    if (!toast) return;
+    if (!toast || toastHeld) return;
     const t = window.setTimeout(() => {
       setToast(null);
     }, toast.ms ?? 8000);
     return () => {
       window.clearTimeout(t);
     };
-  }, [toast]);
+  }, [toast, toastHeld]);
 
   // A reminder's Open: its day is shown, and the event opened once the days are read.
   const [showSeen, setShowSeen] = useState(0);
@@ -1499,6 +1503,11 @@ export function CalendarView({
       if (open?.occ.eventId === eventId) setOpen(null);
     },
     dataStamp: events.data,
+    // A keyboard move past the days shown: the view follows it (review M6).
+    shows: (day) => range.days.some((d) => dayKey(d) === dayKey(day)),
+    follow: (day) => {
+      setAnchor(day);
+    },
   });
   const drawnOccs = moves.drawn(occs);
 
@@ -1557,15 +1566,17 @@ export function CalendarView({
     onOpen: openEvent,
     onFocusId: setFocusId,
     onRove: rove,
-    drag: writer
-      ? {
-          marks: moves.marks,
-          pointer: moves.pointerProps,
-          consumeClick: moves.consumeClick,
-          keyDown: moves.keyDown,
-          startKeys: moves.startKeys,
-        }
-      : undefined,
+    // Agenda is a list, not a grid of times: no dragging and no M there (review L5).
+    drag:
+      writer && current !== "agenda"
+        ? {
+            marks: moves.marks,
+            pointer: moves.pointerProps,
+            consumeClick: moves.consumeClick,
+            keyDown: moves.keyDown,
+            startKeys: moves.startKeys,
+          }
+        : undefined,
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -2129,7 +2140,7 @@ export function CalendarView({
             Delete
           </button>
         )}
-        {!cancelled && why === null && (
+        {!cancelled && why === null && current !== "agenda" && (
           <button
             type="button"
             className="btn btn-secondary"
@@ -2335,7 +2346,21 @@ export function CalendarView({
         />
       )}
       {toast && (
-        <div className="cal-toast">
+        <div
+          className="cal-toast"
+          onPointerEnter={() => {
+            setToastHeld(true);
+          }}
+          onPointerLeave={() => {
+            setToastHeld(false);
+          }}
+          onFocus={() => {
+            setToastHeld(true);
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setToastHeld(false);
+          }}
+        >
           <span>{toast.text}</span>
           {toast.deleted && (
             <button

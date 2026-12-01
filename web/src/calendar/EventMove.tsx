@@ -5,7 +5,7 @@
 
 import { useId, useState } from "react";
 
-import type { EventTransferWire, OccurrenceWire } from "../api/types.ts";
+import type { EventHalfDone, OccurrenceWire, OpenTransferWire } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
 import { clean, colorClass, titleOf } from "./calendarModel.ts";
@@ -26,6 +26,7 @@ export function MoveDialogs({ moves }: { moves: EventMoves }) {
         <MoveSeriesQuestion
           name={titleOf(ask.occ)}
           where={whereText(movedOccurrence(ask.occ, ask.change), hour12)}
+          blocked={ask.blocked}
           busy={busy}
           onCancel={answers.cancel}
           onChoose={answers.series}
@@ -48,6 +49,7 @@ export function MoveDialogs({ moves }: { moves: EventMoves }) {
           name={titleOf(ask.occ)}
           current={ask.current}
           mine={ask.fields}
+          mismatch={ask.mismatch}
           busy={busy}
           labels={{
             keep: "Cancel The Move",
@@ -84,13 +86,14 @@ export function MoveDialogs({ moves }: { moves: EventMoves }) {
       )}
       {ask?.kind === "half" && (
         <HalfDoneDialog
-          name={ask.name}
-          from={clean(ask.from?.name) || "its calendar"}
-          to={clean(ask.to?.name) || "the other calendar"}
-          why={ask.result.half ?? "not_removed"}
+          transfer={ask.transfer}
+          from={clean(calOf(ask.transfer.fromCalendarId)?.name) || "its old calendar"}
+          to={clean(calOf(ask.transfer.toCalendarId)?.name) || "the other calendar"}
           busy={busy}
-          onKeep={answers.close}
-          onRemove={answers.removeAgain}
+          onKeep={answers.keepBoth}
+          onCheck={answers.checkAgain}
+          onRemove={answers.removeOriginal}
+          onClose={answers.close}
         />
       )}
     </>
@@ -101,12 +104,15 @@ export function MoveDialogs({ moves }: { moves: EventMoves }) {
 export function MoveSeriesQuestion({
   name,
   where,
+  blocked = null,
   busy,
   onCancel,
   onChoose,
 }: {
   name: string;
   where: string;
+  /** Why All Events In The Series is not offered for this change (review H2), or null. */
+  blocked?: string | null;
   busy: boolean;
   onCancel: () => void;
   onChoose: (series: boolean) => void;
@@ -124,6 +130,12 @@ export function MoveSeriesQuestion({
         </b>{" "}
         repeats. You moved this one to {where}.
       </p>
+      {blocked && (
+        <div className="callout" role="note">
+          <Icon name="info" size="sm" />
+          <p>{blocked}</p>
+        </div>
+      )}
       <div className="radios ev-choices" role="radiogroup" aria-label="Move">
         <label className="check">
           <input
@@ -140,23 +152,25 @@ export function MoveSeriesQuestion({
             <span className="help">The other days stay where they are.</span>
           </span>
         </label>
-        <label className="check">
-          <input
-            type="radio"
-            name={`${id}-s`}
-            checked={series}
-            onChange={() => {
-              setSeries(true);
-            }}
-          />
-          <span>
-            All Events In The Series
-            <span className="help">
-              Every day of the series moves the same way. Days changed on their own keep their own
-              times.
+        {!blocked && (
+          <label className="check">
+            <input
+              type="radio"
+              name={`${id}-s`}
+              checked={series}
+              onChange={() => {
+                setSeries(true);
+              }}
+            />
+            <span>
+              All Events In The Series
+              <span className="help">
+                Every day of the series moves the same way. Days changed on their own keep their own
+                times.
+              </span>
             </span>
-          </span>
-        </label>
+          </label>
+        )}
       </div>
       <div className="acts">
         <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>
@@ -167,7 +181,7 @@ export function MoveSeriesQuestion({
           className="btn btn-primary"
           disabled={busy}
           onClick={() => {
-            onChoose(series);
+            onChoose(series && !blocked);
           }}
         >
           {busy ? "Moving…" : "Move"}
@@ -208,7 +222,7 @@ export function MoveMeetingQuestion({
         Send The {undo ? "Old" : "New"} Time To {n === 1 ? "1 Person" : `${String(n)} People`}?
       </h2>
       <p className="dlg-text">
-        You organise{" "}
+        You organize{" "}
         <b>
           <bdi>{name}</bdi>
         </b>
@@ -227,7 +241,7 @@ export function MoveMeetingQuestion({
           Cancel The Move
         </button>
         <button type="button" className="btn btn-secondary" onClick={onEdit} disabled={busy}>
-          Edit The Message First
+          Edit The Event First
         </button>
         <button type="button" className="btn btn-primary" onClick={onSend} disabled={busy}>
           {busy ? "Moving…" : "Move And Send"}
@@ -412,59 +426,144 @@ export function CrossAccountDialog({
   );
 }
 
-const HALF_WHY: Record<NonNullable<EventTransferWire["half"]>, string> = {
-  not_removed: "The original could not be removed, so it is still there.",
+/** Why the move stopped, as recorded (said only as far as it is known). */
+const HALF_WHY: Record<EventHalfDone, string> = {
+  not_removed: "The mail server did not remove the original.",
   original_changed:
-    "The original was changed on the mail server meanwhile, so it was kept. Look at both copies before removing one.",
-  removal_unanswered:
-    "The mail server did not answer when the original was removed: it may still be there.",
-  not_checked: "The new copy could not be read back to check it, so the original was kept.",
+    "The original was changed on the mail server after it was read, so it was not removed.",
+  removal_unanswered: "The mail server did not answer when the original was being removed.",
+  not_checked: "The new copy could not be read back to check it, so the original was not removed.",
+  copy_differs:
+    "The new copy read back is not the same as the event sent, so the original was not removed.",
+  copy_unanswered: "The mail server did not answer when the new copy was being saved.",
+  move_unanswered: "The mail server did not answer when the event was being moved.",
+  interrupted: "WeMailIt was closed while the event was being moved.",
 };
 
-/** "Copied To X, But Not Removed From Y" (a move that stopped half way). */
+/**
+ * A move that ended half done, without an answer, or stopped between its steps (review
+ * M5): what was read just now and why it stopped, nothing more. Remove The Original only
+ * when the server offers it (the copy was compared and the original is unchanged); Check
+ * Again reads both calendars; Keep Both (Leave It As It Is) forgets the move as it is.
+ */
 export function HalfDoneDialog({
-  name,
+  transfer,
   from,
   to,
-  why,
   busy,
   onKeep,
+  onCheck,
   onRemove,
+  onClose,
 }: {
-  name: string;
+  transfer: OpenTransferWire;
   from: string;
   to: string;
-  why: NonNullable<EventTransferWire["half"]>;
   busy: boolean;
   onKeep: () => void;
+  onCheck: () => void;
   onRemove: () => void;
+  onClose: () => void;
 }) {
   const id = useId();
+  const name = (
+    <b>
+      <bdi>{clean(transfer.summary) || "The event"}</bdi>
+    </b>
+  );
+  const both = transfer.place === "both";
+  const remove = both && transfer.canRemove;
+  const title = {
+    both: (
+      <>
+        In <bdi>{to}</bdi> And Still In <bdi>{from}</bdi>
+      </>
+    ),
+    target_only: (
+      <>
+        Moved To <bdi>{to}</bdi>
+      </>
+    ),
+    source_only: (
+      <>
+        Still In <bdi>{from}</bdi>
+      </>
+    ),
+    neither: <>Not Found In Either Calendar</>,
+    unknown: <>The Move Is Not Known Yet</>,
+  }[transfer.place];
+  const where = {
+    both: (
+      <>
+        {name} is in both <bdi>{to}</bdi> and <bdi>{from}</bdi>.
+      </>
+    ),
+    target_only: (
+      <>
+        {name} is in <bdi>{to}</bdi> and no longer in <bdi>{from}</bdi>: the move happened. Check
+        Again finishes it.
+      </>
+    ),
+    source_only: (
+      <>
+        {name} is still in <bdi>{from}</bdi> and not in <bdi>{to}</bdi>: it did not move.
+      </>
+    ),
+    neither: (
+      <>
+        {name} was found in neither <bdi>{from}</bdi> nor <bdi>{to}</bdi> just now.
+      </>
+    ),
+    unknown: (
+      <>
+        WeMailIt could not read <bdi>{from}</bdi> and <bdi>{to}</bdi> just now, so where {name} is
+        is not known.
+      </>
+    ),
+  }[transfer.place];
   return (
-    <Modal titleId={`${id}-t`} onClose={onKeep} role="alertdialog">
+    <Modal titleId={`${id}-t`} onClose={onClose} role="alertdialog">
       <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
-        Copied To <bdi>{to}</bdi>, But Not Removed From <bdi>{from}</bdi>
+        {title}
       </h2>
       <p className="dlg-text">
-        <b>
-          <bdi>{name}</bdi>
-        </b>{" "}
-        is now in both calendars. Nothing was lost. {HALF_WHY[why]} Removing it from{" "}
-        <bdi>{from}</bdi> keeps a copy under Recently Deleted, as a delete does.
+        {where} {HALF_WHY[transfer.why]}
+        {both && !transfer.canRemove
+          ? " Look at both before removing one: the copy was not checked, or the original changed."
+          : ""}
       </p>
-      <div className="acts">
+      {transfer.deletedId && (
+        <p className="dlg-text">
+          A copy of the original is kept under Recently Deleted until this is settled, because the
+          move is not finished. Once the move is finished it is no longer kept.
+        </p>
+      )}
+      <div className="acts ev-acts-wrap">
         <button
           type="button"
-          className="btn btn-secondary"
-          onClick={onKeep}
+          className="btn btn-ghost"
+          onClick={onClose}
           disabled={busy}
           data-autofocus
         >
-          Keep Both
+          Later
         </button>
-        <button type="button" className="btn btn-primary" onClick={onRemove} disabled={busy}>
-          {busy ? "Removing…" : "Try Removing It Again"}
+        <button type="button" className="btn btn-secondary" onClick={onCheck} disabled={busy}>
+          {busy ? "Checking…" : "Check Again"}
         </button>
+        <button
+          type="button"
+          className={remove ? "btn btn-secondary" : "btn btn-primary"}
+          onClick={onKeep}
+          disabled={busy}
+        >
+          {both ? "Keep Both" : "Leave It As It Is"}
+        </button>
+        {remove && (
+          <button type="button" className="btn btn-primary" onClick={onRemove} disabled={busy}>
+            {busy ? "Removing…" : "Remove The Original"}
+          </button>
+        )}
       </div>
     </Modal>
   );

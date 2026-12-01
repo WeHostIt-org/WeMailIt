@@ -9,8 +9,10 @@ type ReadMethods =
  * Round two: the editor, delete, Recently Deleted, Settings → Calendar and reminders; moving
  * and copying to another calendar when the client has it (no Move To Calendar without it).
  */
-export type CalendarWriter = Required<Omit<CalendarMethods, ReadMethods | "transferEvent">> &
-  Pick<CalendarMethods, "transferEvent">;
+type TransferMethods = "transferEvent" | "openTransfers" | "resolveTransfer";
+
+export type CalendarWriter = Required<Omit<CalendarMethods, ReadMethods | TransferMethods>> &
+  Pick<CalendarMethods, TransferMethods>;
 
 /** What the Calendar window needs of the client. */
 export type CalendarClient = Required<Pick<CalendarMethods, ReadMethods>> &
@@ -48,6 +50,8 @@ export function calendarWriter(client: MailClient | null | undefined): CalendarW
     setReminderState: client.setReminderState.bind(client),
     answerEvent: client.answerEvent.bind(client),
     ...(client.transferEvent ? { transferEvent: client.transferEvent.bind(client) } : {}),
+    ...(client.openTransfers ? { openTransfers: client.openTransfers.bind(client) } : {}),
+    ...(client.resolveTransfer ? { resolveTransfer: client.resolveTransfer.bind(client) } : {}),
   };
 }
 

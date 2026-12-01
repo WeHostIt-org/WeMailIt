@@ -24,6 +24,7 @@ import type {
   EventTransferWire,
   EventWire,
   OccurrenceWire,
+  OpenTransferWire,
   ReminderWire,
 } from "./types.ts";
 import { editProblems, instantOf, knownZone, sameFields, wallText } from "../calendar/eventEdit.ts";
@@ -1076,6 +1077,9 @@ export class FakeCalendar {
   refuseMoves = false;
   /** Tests: a move stops half way for this reason (the copy made, the original kept). */
   halfDone: EventHalfDone | null = null;
+  /** Moves that ended half done, per owner (as the engine's `calendar_transfers`). */
+  readonly openMoves: { owner: string; t: OpenTransferWire }[] = [];
+  private nextMove = 1;
   /**
    * Round three: the first calendar sync also finds the event of the "Updated" invitation,
    * and the fake mailbox gets the invitation messages (development and tests).
@@ -1424,6 +1428,32 @@ export class FakeCalendar {
         return err(422, "validation_failed", "Some values need attention.", { fields: out });
       of.settings = { ...s, workDays: [...s.workDays] };
       return ok({ ...of.settings });
+    }
+    if (path === "GET calendars/transfers")
+      return ok({
+        transfers: this.openMoves.filter((m) => m.owner === of.owner).map((m) => ({ ...m.t })),
+      });
+    const resolving = /^POST calendars\/transfers\/([^/]+)$/.exec(path);
+    if (resolving) {
+      const at = this.openMoves.findIndex(
+        (m) => m.owner === of.owner && m.t.id === decodeURIComponent(resolving[1] ?? ""),
+      );
+      const open = this.openMoves[at];
+      if (!open) return notFound;
+      const choice = record?.choice;
+      if (choice !== "check" && choice !== "remove_original" && choice !== "keep_both")
+        return fields("choice", "invalid", "Choose check, remove_original or keep_both.");
+      if (choice === "check") return ok({ outcome: "open", transfer: { ...open.t } });
+      if (choice === "keep_both") {
+        this.openMoves.splice(at, 1);
+        return ok({ outcome: "closed", transfer: null });
+      }
+      if (!open.t.canRemove) return ok({ outcome: "open", transfer: { ...open.t } });
+      const original = open.t.originalEventId;
+      of.events = of.events.filter((x) => x.id !== original && x.seriesOf !== original);
+      this.recount(of);
+      this.openMoves.splice(at, 1);
+      return ok({ outcome: "moved", transfer: null });
     }
     if (path === "GET calendars/deleted")
       return ok({
@@ -2238,9 +2268,7 @@ export class FakeCalendar {
         eventId: null,
         way: null,
         withoutPeople: false,
-        half: null,
-        originalEventId: null,
-        deletedId: null,
+        transfer: null,
         current: null,
         ...a,
       });
@@ -2309,24 +2337,32 @@ export class FakeCalendar {
     if (this.noDeletedCopy) return answer({ outcome: "copy_not_kept" });
     const way = same && !this.refuseMoves ? "server_move" : "copy_then_remove";
     if (this.halfDone) {
-      // Copied; the original stays where it was (no copy kept: it was not removed).
+      // Copied; the original stays where it was (read again: both are there).
       const copy = copies(false, null);
       this.recount(of);
-      return answer({
-        outcome: "half_done",
-        eventId: copy.id,
-        way: "copy_then_remove",
-        half: this.halfDone,
+      const t: OpenTransferWire = {
+        id: `t${String(this.nextMove++)}`,
+        account: from?.accountId ?? "",
+        fromCalendarId: whole.calendarId,
+        toCalendarId: to.id,
+        summary: whole.summary,
+        why: this.halfDone,
+        place: "both",
         originalEventId: whole.id,
-      });
+        eventId: copy.id,
+        canRemove: this.halfDone === "not_removed" || this.halfDone === "removal_unanswered",
+        deletedId: null,
+        startedAt: this.clock(),
+      };
+      this.openMoves.push({ owner: of.owner, t });
+      return answer({ outcome: "half_done", transfer: { ...t } });
     }
-    // A copy under Recently Deleted first (as a delete), then the item leaves its calendar.
-    const deletedId = `d${String(this.nextDeleted++)}`;
-    of.deleted.push({ id: deletedId, event: { ...whole }, deletedAt: this.clock() });
+    // The item leaves its calendar; nothing of it stays under Recently Deleted (the
+    // engine's safety copy is dropped once the move is confirmed).
     of.events = of.events.filter((x) => x.id !== whole.id && x.seriesOf !== whole.id);
     const moved = copies(false, null);
     this.recount(of);
-    return answer({ outcome: "moved", eventId: moved.id, way, deletedId });
+    return answer({ outcome: "moved", eventId: moved.id, way });
   }
 
   private writeFailure(): Answer {

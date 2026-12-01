@@ -370,6 +370,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/events/{eventId}/delete",
       "POST /mail/calendars/events/{eventId}/transfer",
       "POST /mail/calendars/reminders/state",
+      "POST /mail/calendars/transfers/{transferId}",
       "POST /mail/calendars/{calendarId}/events",
       "POST /mail/calendars/{calendarId}/shown",
       "POST /mail/contacts/complete",
@@ -2642,7 +2643,7 @@ describe("contract with api/openapi.json", () => {
     const { auth, mail } = fake;
     await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
     await mail.syncCalendars?.("a1");
-    // Moved by the server, a copy kept under Recently Deleted first.
+    // Moved by the server: the safety copy is gone once the move is known (review H1).
     const dentist = await mail.eventEditor?.("e7");
     const moved = await mail.transferEvent?.("e7", {
       calendarId: "k5",
@@ -2650,7 +2651,8 @@ describe("contract with api/openapi.json", () => {
       revision: dentist?.revision ?? "",
     });
     expect(moved).toMatchObject({ outcome: "moved", way: "server_move", withoutPeople: false });
-    expect(moved?.deletedId).toBeTruthy();
+    expect(moved?.transfer ?? null).toBeNull();
+    expect(await mail.deletedEvents?.()).toEqual([]);
     const movedId = moved?.eventId ?? "";
     expect(await mail.eventEditor?.(movedId)).toMatchObject({ calendarId: "k5" });
     // A server that does not move: copied, checked and removed.
@@ -2681,8 +2683,24 @@ describe("contract with api/openapi.json", () => {
         mode: "move",
         revision: budget?.revision ?? "",
       }),
-    ).toMatchObject({ outcome: "half_done", half: "removal_unanswered", originalEventId: "e5" });
+    ).toMatchObject({
+      outcome: "half_done",
+      transfer: {
+        why: "removal_unanswered",
+        place: "both",
+        originalEventId: "e5",
+        canRemove: true,
+      },
+    });
     fake.calendar.halfDone = null;
+    // Listed until resolved; Keep Both forgets it.
+    const open = await mail.openTransfers?.();
+    expect(open).toHaveLength(1);
+    expect(await mail.resolveTransfer?.(open?.[0]?.id ?? "", "keep_both")).toMatchObject({
+      outcome: "closed",
+    });
+    expect(await mail.openTransfers?.()).toEqual([]);
+    await expect(mail.resolveTransfer?.("t999", "check")).rejects.toMatchObject({ status: 404 });
     // Changed elsewhere: nothing moved, the version there now.
     expect(
       await mail.transferEvent?.("e5", { calendarId: "k5", mode: "move", revision: '"old"' }),

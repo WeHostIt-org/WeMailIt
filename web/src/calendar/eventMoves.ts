@@ -3,9 +3,10 @@
 // Copy To Calendar…, Copy To My Calendar…, or dropped on a calendar in the list; Ctrl
 // copies). A time change is saved on drop through the editor's own write path (over the
 // revision read, only the fields that changed), with Undo for 10 seconds; a repeating
-// event asks which days; a meeting you organise asks before anything is sent. Moving
-// to another calendar is the server's `transfer` (`calendar::transfer` in the engine).
-// The dialogs are drawn by `MoveDialogs` (EventMove.tsx).
+// event asks which days; a meeting you organize asks before anything is sent. Moving
+// to another calendar is the server's `transfer` (`calendar::transfer` in the engine); a
+// move that ended half done, or stopped between its steps, is shown again (Half Done) when
+// the window opens. The dialogs are drawn by `MoveDialogs` (EventMove.tsx).
 
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
@@ -13,8 +14,9 @@ import {
   ApiError,
   type EventEditorWire,
   type EventFieldsWire,
-  type EventTransferWire,
   type OccurrenceWire,
+  type OpenTransferWire,
+  type TransferChoice,
 } from "../api/types.ts";
 import type { CalendarWriter } from "./calendarClient.ts";
 import { clean, dayTitle, inAllDayRow, timeText, titleOf } from "./calendarModel.ts";
@@ -27,6 +29,7 @@ import {
   movedOccurrence,
   NO_CHANGE,
   retimedFields,
+  seriesDayProblem,
   tipText,
   UNDO_MS,
   whereText,
@@ -65,12 +68,19 @@ export interface MoveDeps {
   /** The note at the bottom (with one action), for `ms` milliseconds. */
   say: (text: string, action?: NoteAction, ms?: number) => void;
   notice: (title: string, text: string) => void;
-  /** "Edit The Message First": the full editor with the new time filled in. */
+  /** "Edit The Event First": the full editor with the new time filled in. */
   openEditor: (editor: EventEditorWire, fields: EventFieldsWire) => void;
   /** The event `eventId` left its calendar (its details close). */
   gone: (eventId: string) => void;
   /** Changes whenever the days shown were read again. */
   dataStamp: unknown;
+  /**
+   * A keyboard move went past the days shown: the view moves so `day` is shown. Absent:
+   * the arrows stop at the days shown.
+   */
+  follow?: (day: Date) => void;
+  /** Whether `day` is among the days shown (absent: every day is). */
+  shows?: (day: Date) => boolean;
 }
 
 /** The occurrence moving and how (drawn at its new place, a ghost at its old one). */
@@ -78,6 +88,8 @@ export interface MovePreview {
   occ: OccurrenceWire;
   change: TimeChange;
   via: "pointer" | "keys";
+  /** Its end moves (the resize grip): the tip says the end and the length. */
+  resize?: boolean;
   /** Let go: being saved (or saved, until the days are read again). */
   saving: boolean;
   /** Saved while the days read were these: drawn until they are read again. */
@@ -97,13 +109,20 @@ type Spot = { day: Date; minute: number | null; cal?: undefined } | { cal: strin
 
 /** The question open. */
 export type MoveAsk =
-  | { kind: "series"; occ: OccurrenceWire; change: TimeChange }
+  | {
+      kind: "series";
+      occ: OccurrenceWire;
+      change: TimeChange;
+      /** Why All Events In The Series is not offered (a change of day), or null. */
+      blocked: string | null;
+    }
   | {
       kind: "meeting";
       occ: OccurrenceWire;
       editor: EventEditorWire;
       fields: EventFieldsWire;
       target: OccurrenceWire;
+      change: TimeChange;
       undo: boolean;
     }
   | {
@@ -112,6 +131,11 @@ export type MoveAsk =
       current: EventEditorWire | null;
       fields: EventFieldsWire;
       target: OccurrenceWire;
+      /** The change asked for: Move It Anyway makes it again over `current` (review M7). */
+      change: TimeChange;
+      undo: boolean;
+      /** `current` is another part of the series than the one read: not shown side by side. */
+      mismatch: boolean;
     }
   | {
       kind: "pick";
@@ -126,10 +150,8 @@ export type MoveAsk =
   | { kind: "cross"; occ: OccurrenceWire; calendarId: string; people: number }
   | {
       kind: "half";
-      name: string;
-      result: EventTransferWire;
-      from: MoveCalendar | undefined;
-      to: MoveCalendar | undefined;
+      /** The move as recorded and as just read (only what is known is said). */
+      transfer: OpenTransferWire;
     };
 
 interface Track {
@@ -197,6 +219,19 @@ const dayOfKey = (key: string): Date => {
   return new Date(yy ?? 1970, (mm ?? 1) - 1, dd ?? 1);
 };
 
+/**
+ * The element of the occurrence `key` as drawn now; else another day of the same event (a
+ * moved event's occurrence key can follow its new start).
+ */
+function byKey(key: string): HTMLElement | undefined {
+  const all = [...document.querySelectorAll<HTMLElement>("[data-key]")];
+  const event = key.slice(0, key.lastIndexOf("@") + 1);
+  return (
+    all.find((x) => x.dataset.key === key) ??
+    (event ? all.find((x) => x.dataset.key?.startsWith(event)) : undefined)
+  );
+}
+
 /** The pointer's spot: a calendar of the list, a time grid's column, a day. */
 function locate(x: number, y: number): Spot | null {
   const hit =
@@ -237,19 +272,19 @@ function changeTo(t: Track, to: Spot | null, fine: boolean): TimeChange {
   );
 }
 
-/** The time fields of `f` (a move over a newer version keeps everything else of it). */
-function timesOf(f: EventFieldsWire): Partial<EventFieldsWire> {
-  return {
-    allDay: f.allDay,
-    startDate: f.startDate,
-    startTime: f.startTime,
-    endDate: f.endDate,
-    endTime: f.endTime,
-    startZone: f.startZone,
-    endZone: f.endZone,
-    repeat: f.repeat,
-  };
+/** The version there now is another part of the series than the one read (as the editor). */
+function otherScope(read: EventEditorWire, current: EventEditorWire | null): boolean {
+  if (!current) return false;
+  if (read.scope !== current.scope) return true;
+  return read.scope !== "occurrence" && read.eventId !== current.eventId;
 }
+
+/** The change that takes a moved event back (Undo). */
+const backOf = (c: TimeChange): TimeChange => ({
+  days: -c.days,
+  minutes: -c.minutes,
+  length: -c.length,
+});
 
 /** The controller of moving events: the preview, the pointer and keys, the questions. */
 export function useEventMoves(deps: MoveDeps) {
@@ -267,12 +302,26 @@ export function useEventMoves(deps: MoveDeps) {
     if (preview?.savedAt !== undefined && preview.savedAt !== deps.dataStamp) setPreview(null);
   }
 
+  // The move under way is the keyboard's; after its save the focus goes back to the event.
+  const keysMove = useRef(false);
+  const focusAfter = useRef<string | null>(null);
+  const refocus = (key: string) => {
+    if (keysMove.current) focusAfter.current = key;
+    keysMove.current = false;
+  };
+
   const calOf = (id: string) => calendars.find((c) => c.id === id);
   const clear = () => {
     setPreview(null);
   };
   const show = (o: OccurrenceWire, change: TimeChange, saving: boolean) => {
-    setPreview((p) => ({ occ: o, change, via: p?.via ?? "pointer", saving }));
+    setPreview((p) => ({
+      occ: o,
+      change,
+      via: p?.via ?? "pointer",
+      resize: p?.resize === true,
+      saving,
+    }));
   };
 
   // ------------------------------------------------------------- saving a new time
@@ -299,8 +348,23 @@ export function useEventMoves(deps: MoveDeps) {
         }
       }
       if (!lone) {
+        // A change of day: the series is offered only when its rule follows the start
+        // (review H2); read first, so the question can say why not.
+        let blocked: string | null = null;
+        if (change.days !== 0 || change.minutes !== 0) {
+          setBusy(true);
+          try {
+            const series = await deps.editorFor(o, true);
+            blocked = series.fields ? seriesDayProblem(series.fields, change) : null;
+          } catch (e) {
+            failed(o, change, e);
+            return;
+          } finally {
+            setBusy(false);
+          }
+        }
         show(o, change, false);
-        setAsk({ kind: "series", occ: o, change });
+        setAsk({ kind: "series", occ: o, change, blocked });
         return;
       }
       await proceed(o, change, false, lone);
@@ -330,6 +394,12 @@ export function useEventMoves(deps: MoveDeps) {
         );
         return;
       }
+      const problem = series ? seriesDayProblem(editor.fields, change) : null;
+      if (problem) {
+        clear();
+        deps.notice("The Whole Series Cannot Move To That Day", problem);
+        return;
+      }
       const fields = retimedFields(editor.fields, change);
       if (!fields) {
         clear();
@@ -343,11 +413,11 @@ export function useEventMoves(deps: MoveDeps) {
       if (editor.fields.attendees.length > 0 && editor.sendsUpdates !== false) {
         // Decision 4: nothing is sent without the person's choice.
         show(o, change, false);
-        setAsk({ kind: "meeting", occ: o, editor, fields, target, undo: false });
+        setAsk({ kind: "meeting", occ: o, editor, fields, target, change, undo: false });
         return;
       }
       setBusy(false);
-      await save(o, editor, fields, target, false, false);
+      await save(o, editor, fields, target, change, false, false);
     } catch (e) {
       failed(o, change, e);
     } finally {
@@ -361,6 +431,7 @@ export function useEventMoves(deps: MoveDeps) {
     editor: EventEditorWire,
     fields: EventFieldsWire,
     target: OccurrenceWire,
+    change: TimeChange,
     told: boolean,
     undo: boolean,
   ) => {
@@ -389,14 +460,25 @@ export function useEventMoves(deps: MoveDeps) {
             : {
                 label: "Undo",
                 run: () => {
-                  void undoTo(o, result.current ?? null, was, target);
+                  void undoTo(o, result.current ?? null, was, target, change);
                 },
               },
           undo ? undefined : UNDO_MS,
         );
+        // The keyboard move: the focus stays on the event where it is drawn now (L6).
+        refocus(o.key);
       } else if (result.outcome === "changed") {
         clear();
-        setAsk({ kind: "conflict", occ: o, current: result.current ?? null, fields, target });
+        setAsk({
+          kind: "conflict",
+          occ: o,
+          current: result.current ?? null,
+          fields,
+          target,
+          change,
+          undo,
+          mismatch: otherScope(editor, result.current ?? null),
+        });
       } else {
         clear();
         deps.gone(o.eventId);
@@ -406,7 +488,7 @@ export function useEventMoves(deps: MoveDeps) {
         );
       }
     } catch (e) {
-      failed(o, null, e, { editor, fields, target, told, undo });
+      failed(o, null, e, { editor, fields, target, change, told, undo });
     } finally {
       setBusy(false);
     }
@@ -418,6 +500,7 @@ export function useEventMoves(deps: MoveDeps) {
     current: EventEditorWire | null,
     was: EventFieldsWire,
     moved: OccurrenceWire,
+    change: TimeChange,
   ) => {
     if (!current?.fields || !current.editable) {
       deps.notice(
@@ -428,11 +511,20 @@ export function useEventMoves(deps: MoveDeps) {
     }
     // The occurrence back at its old place, as the note says it.
     const back: OccurrenceWire = { ...moved, start: o.start, end: o.end };
+    const undoChange = backOf(change);
     if (current.fields.attendees.length > 0 && current.sendsUpdates !== false) {
-      setAsk({ kind: "meeting", occ: o, editor: current, fields: was, target: back, undo: true });
+      setAsk({
+        kind: "meeting",
+        occ: o,
+        editor: current,
+        fields: was,
+        target: back,
+        change: undoChange,
+        undo: true,
+      });
       return;
     }
-    await save(o, current, was, back, false, true);
+    await save(o, current, was, back, undoChange, false, true);
   };
 
   /** A save that did not happen: the event slides back, the note says why. */
@@ -444,6 +536,7 @@ export function useEventMoves(deps: MoveDeps) {
       editor: EventEditorWire;
       fields: EventFieldsWire;
       target: OccurrenceWire;
+      change: TimeChange;
       told: boolean;
       undo: boolean;
     },
@@ -463,7 +556,15 @@ export function useEventMoves(deps: MoveDeps) {
     }
     const retry = again
       ? () => {
-          void save(o, again.editor, again.fields, again.target, again.told, again.undo);
+          void save(
+            o,
+            again.editor,
+            again.fields,
+            again.target,
+            again.change,
+            again.told,
+            again.undo,
+          );
         }
       : change
         ? () => {
@@ -509,7 +610,13 @@ export function useEventMoves(deps: MoveDeps) {
     const spot = locate(e.clientX, e.clientY);
     t.target = spot;
     t.copy = e.ctrlKey || e.metaKey;
-    setPreview({ occ: t.occ, change: changeTo(t, spot, e.altKey), via: "pointer", saving: false });
+    setPreview({
+      occ: t.occ,
+      change: changeTo(t, spot, e.altKey),
+      via: "pointer",
+      resize: t.resize,
+      saving: false,
+    });
   };
 
   /** Let go: saved where it landed (or moved to the calendar it was dropped on). */
@@ -517,8 +624,14 @@ export function useEventMoves(deps: MoveDeps) {
     endTrack();
     // The click that follows is not an open.
     dragged.current = true;
-    const spot = locate(e.clientX, e.clientY) ?? t.target;
-    if (spot?.cal !== undefined) {
+    const spot = locate(e.clientX, e.clientY);
+    if (!spot) {
+      // Let go outside the days and the calendars: nothing moves (review L2).
+      clear();
+      setAnnounce(`${quote(t.occ)} was let go outside the calendar, so it did not move.`);
+      return;
+    }
+    if (spot.cal !== undefined) {
       clear();
       if (!t.resize) dropOnCalendar(t.occ, spot.cal, e.ctrlKey || e.metaKey || t.copy);
       return;
@@ -537,6 +650,7 @@ export function useEventMoves(deps: MoveDeps) {
       return false;
     }
     t.lifted = true;
+    keysMove.current = false;
     try {
       el.setPointerCapture(t.pointerId);
     } catch {
@@ -562,12 +676,15 @@ export function useEventMoves(deps: MoveDeps) {
     document.addEventListener("pointermove", onMove, true);
     document.addEventListener("pointerup", onUp, true);
     document.addEventListener("pointercancel", onCancel, true);
+    // The press's own listeners (a let-go anywhere) go too (review L1).
+    const before = t.off;
     t.off = () => {
+      before?.();
       document.removeEventListener("pointermove", onMove, true);
       document.removeEventListener("pointerup", onUp, true);
       document.removeEventListener("pointercancel", onCancel, true);
     };
-    setPreview({ occ: t.occ, change: NO_CHANGE, via: "pointer", saving: false });
+    setPreview({ occ: t.occ, change: NO_CHANGE, via: "pointer", resize: t.resize, saving: false });
     return true;
   };
 
@@ -576,7 +693,10 @@ export function useEventMoves(deps: MoveDeps) {
     onPointerDown: (e: PointerEvent<HTMLElement>) => {
       if (resize) e.stopPropagation();
       if (!writer || (e.pointerType === "mouse" && e.button !== 0)) return;
-      if (track.current || (preview && preview.savedAt === undefined)) return;
+      if (preview && preview.savedAt === undefined) return;
+      // A press never let go here (the pointer left first): it never blocks the next.
+      if (track.current?.lifted) return;
+      if (track.current) endTrack();
       const t: Track = {
         occ: o,
         resize,
@@ -593,6 +713,20 @@ export function useEventMoves(deps: MoveDeps) {
       };
       track.current = t;
       dragged.current = false;
+      // Let go (or cancelled) anywhere before it lifted: the press ends (review L1). After
+      // the element's own handler, which says why a refused press did not move.
+      const loose = (ev: Event) => {
+        if ((ev as globalThis.PointerEvent).pointerId !== t.pointerId) return;
+        window.setTimeout(() => {
+          if (track.current === t && !t.lifted) endTrack();
+        }, 0);
+      };
+      document.addEventListener("pointerup", loose, true);
+      document.addEventListener("pointercancel", loose, true);
+      t.off = () => {
+        document.removeEventListener("pointerup", loose, true);
+        document.removeEventListener("pointercancel", loose, true);
+      };
       if (t.touch) {
         // Touch: a press and hold lifts it (a swipe or a scroll does not).
         const el = e.currentTarget;
@@ -700,6 +834,7 @@ export function useEventMoves(deps: MoveDeps) {
   const startKeys = (o: OccurrenceWire): boolean => {
     if (!writer || busy || (preview && preview.savedAt === undefined)) return false;
     if (refuse(o)) return false;
+    keysMove.current = true;
     setPreview({ occ: o, change: NO_CHANGE, via: "keys", saving: false });
     setAnnounce(keysText(o, o));
     return true;
@@ -711,6 +846,7 @@ export function useEventMoves(deps: MoveDeps) {
     // Saving: the keys wait (Enter twice saves once).
     if (preview.saving) return preview.savedAt === undefined;
     if (e.key === "Escape") {
+      keysMove.current = false;
       clear();
       setAnnounce(`The move of ${quote(o)} was cancelled.`);
       return true;
@@ -721,21 +857,75 @@ export function useEventMoves(deps: MoveDeps) {
     }
     const next = keyChange(preview.change, preview.occ, e.key, e.shiftKey, e.altKey);
     if (!next) return e.key.startsWith("Arrow");
+    const at = movedOccurrence(preview.occ, next);
+    // Past the days shown: the view follows the event (review M6); without a way to
+    // follow, the arrows stop at the days shown.
+    const day = new Date(at.start * 1000);
+    if (deps.shows && !deps.shows(day)) {
+      if (!deps.follow) return true;
+      deps.follow(day);
+    }
     setPreview({ ...preview, change: next });
-    setAnnounce(keysText(preview.occ, movedOccurrence(preview.occ, next)));
+    setAnnounce(keysText(preview.occ, at));
     return true;
   };
 
-  // Keyboard moves: the moving event keeps the focus wherever it is drawn now.
+  // Keyboard moves: the moving event keeps the focus wherever it is drawn now (the days
+  // shown may be read again after the view followed it).
   const movingKey = preview?.via === "keys" ? preview.occ.key : null;
   const movingChange = preview?.change;
+  const dataStamp = deps.dataStamp;
   useEffect(() => {
     if (!movingKey) return;
-    const el = [...document.querySelectorAll<HTMLElement>("[data-key]")].find(
-      (x) => x.dataset.key === movingKey,
-    );
+    const el = byKey(movingKey);
     if (el && document.activeElement !== el) el.focus();
-  }, [movingKey, movingChange]);
+  }, [movingKey, movingChange, dataStamp]);
+
+  // A keyboard move always has a way out (review M6): Escape from anywhere, and the focus
+  // or a click going elsewhere cancels it, said aloud. Not while a question is open (its
+  // dialog has the focus) or while it saves.
+  const keysOpen = preview?.via === "keys" && !preview.saving && !ask;
+  const movingName = preview ? quote(preview.occ) : "";
+  useEffect(() => {
+    if (!keysOpen || !movingKey) return;
+    const mine = (n: EventTarget | null) =>
+      n instanceof Element && n.closest<HTMLElement>("[data-key]")?.dataset.key === movingKey;
+    const cancel = (why: string) => {
+      keysMove.current = false;
+      setPreview((p) => (p?.via === "keys" && !p.saving ? null : p));
+      setAnnounce(why);
+    };
+    const escape = (e: globalThis.KeyboardEvent) => {
+      // On the event itself its own handler has the key.
+      if (e.key !== "Escape" || mine(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancel(`The move of ${movingName} was cancelled.`);
+    };
+    const away = (e: Event) => {
+      if (mine(e.target)) return;
+      cancel(`The move of ${movingName} was cancelled: the focus left the event.`);
+    };
+    document.addEventListener("keydown", escape, true);
+    document.addEventListener("focusin", away, true);
+    document.addEventListener("pointerdown", away, true);
+    return () => {
+      document.removeEventListener("keydown", escape, true);
+      document.removeEventListener("focusin", away, true);
+      document.removeEventListener("pointerdown", away, true);
+    };
+  }, [keysOpen, movingKey, movingName]);
+
+  // Saved with the keys: the focus goes back to the event once the days are read again
+  // (review L6).
+  useEffect(() => {
+    const key = focusAfter.current;
+    if (!key) return;
+    const el = byKey(key);
+    if (!el) return;
+    focusAfter.current = null;
+    if (document.activeElement !== el) el.focus();
+  }, [dataStamp]);
 
   // ------------------------------------------------------------- another calendar
 
@@ -815,7 +1005,8 @@ export function useEventMoves(deps: MoveDeps) {
     const to = calOf(calendarId);
     const toName = clean(to?.name) || "the other calendar";
     const fromName = clean(from?.name) || "its calendar";
-    const name = quote(o);
+    // A whole event moves: a repeating one with every day of its series (review L7).
+    const name = repeating(o) ? `${quote(o)} and all its days` : quote(o);
     setAsk(null);
     setBusy(true);
     try {
@@ -849,7 +1040,12 @@ export function useEventMoves(deps: MoveDeps) {
           );
           break;
         case "half_done":
-          setAsk({ kind: "half", name: titleOf(o), result, from, to });
+          if (result.transfer) setAsk({ kind: "half", transfer: result.transfer });
+          else
+            deps.notice(
+              "The Move Is Not Finished",
+              `WeMailIt cannot tell yet where ${name} is. The next sync shows which calendar it is in.`,
+            );
           break;
         case "changed":
           deps.notice(
@@ -870,18 +1066,25 @@ export function useEventMoves(deps: MoveDeps) {
             `WeMailIt could not keep a copy of ${name} under Recently Deleted (it is full), so the event stays in ${fromName}.`,
           );
           break;
-        case "unavailable":
-          deps.notice(
-            "The Mail Server Did Not Answer",
-            `WeMailIt cannot tell whether ${name} moved to ${toName}. A copy is kept under Recently Deleted; the next sync shows which calendar it is in.`,
-          );
-          break;
       }
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) deps.reload();
+      // A refusal (4xx) changed nothing; a failure without an answer is not known (M1).
+      const refused =
+        e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 408;
       deps.notice(
-        mode === "copy" ? `${titleOf(o)} Was Not Copied` : `${titleOf(o)} Was Not Moved`,
-        `${writeErrorText(e)}${e instanceof ApiError && e.status === 422 ? "" : ` It is still in ${fromName}.`}`,
+        !refused
+          ? "The Mail Server Did Not Answer"
+          : mode === "copy"
+            ? `${titleOf(o)} Was Not Copied`
+            : `${titleOf(o)} Was Not Moved`,
+        `${writeErrorText(e)}${
+          !refused
+            ? " WeMailIt cannot tell whether anything changed; the next sync shows where the event is."
+            : e.status === 422
+              ? ""
+              : ` It is still in ${fromName}.`
+        }`,
       );
     } finally {
       setBusy(false);
@@ -906,38 +1109,64 @@ export function useEventMoves(deps: MoveDeps) {
     );
   };
 
-  /** "Try Removing It Again": the original removed the way a delete removes it. */
-  const removeOriginal = async (result: EventTransferWire, name: string) => {
-    if (!writer || !result.originalEventId) return;
+  /**
+   * The person's choice for a half done move (review M5): Check Again reads both calendars,
+   * Remove The Original removes it only when the server offers it (the copy compared, the
+   * original unchanged), Keep Both closes it as it is. The server decides; this says what
+   * it found.
+   */
+  const resolve = async (t: OpenTransferWire, choice: TransferChoice) => {
+    const w = writer;
+    if (!w?.resolveTransfer) return;
+    const name = `“${clean(t.summary) || "The event"}”`;
+    const toName = clean(calOf(t.toCalendarId)?.name) || "the other calendar";
     setBusy(true);
     try {
-      const editor = await writer.eventEditor(result.originalEventId);
-      const done = await writer.deleteEvent(result.originalEventId, {
-        series: true,
-        revision: editor.revision ?? "",
-        tell: false,
-      });
+      const done = await w.resolveTransfer(t.id, choice);
       deps.reload();
-      if (done.outcome === "deleted") {
+      if (done.outcome === "moved") {
+        setAsk(null);
+        deps.say(`${name} is in ${toName} now; the move is finished.`);
+      } else if (done.outcome === "closed") {
         setAsk(null);
         deps.say(
-          `Removed “${name}” from its old calendar. WeMailIt keeps a copy for 30 days under Recently Deleted.`,
+          choice === "keep_both"
+            ? `${name} is left as it is. Delete the copy you do not want.`
+            : `${name} did not move; it is still in its old calendar.`,
         );
-      } else
-        deps.notice(
-          "It Is Still In Both Calendars",
-          done.outcome === "changed"
-            ? "The original was changed on the mail server meanwhile, so it was kept. Look at both copies and delete the one you do not want."
-            : done.outcome === "copy_not_kept"
-              ? "WeMailIt could not keep a copy under Recently Deleted (it is full), so the original was kept."
-              : "The mail server did not remove the original. Both copies are still there.",
-        );
+      } else if (done.transfer) {
+        setAsk({ kind: "half", transfer: done.transfer });
+        if (choice === "remove_original")
+          deps.say(`The original of ${name} was not removed. The dialog says what is known now.`);
+      }
     } catch (e) {
-      deps.notice("It Is Still In Both Calendars", writeErrorText(e));
+      if (e instanceof ApiError && e.status === 404) {
+        setAsk(null);
+        deps.reload();
+      }
+      deps.notice("The Move Is Still Open", writeErrorText(e));
     } finally {
       setBusy(false);
     }
   };
+
+  // Moves left half done, or stopped between their steps (the program closed), are shown
+  // again when the window opens (review M8): the first one, with the same choices.
+  const lookedForOpen = useRef(false);
+  const openTransfers = writer?.openTransfers;
+  useEffect(() => {
+    if (lookedForOpen.current || !openTransfers || !online) return;
+    lookedForOpen.current = true;
+    void openTransfers()
+      .then((open) => {
+        const first = open[0];
+        if (first) setAsk((a) => a ?? { kind: "half", transfer: first });
+      })
+      .catch(() => {
+        // Not read now: asked again the next time the window opens.
+        lookedForOpen.current = false;
+      });
+  }, [openTransfers, online]);
 
   // ------------------------------------------------------------- the questions' answers
 
@@ -950,7 +1179,7 @@ export function useEventMoves(deps: MoveDeps) {
     series: (series: boolean) => {
       if (ask?.kind === "series") void proceed(ask.occ, ask.change, series, null);
     },
-    /** Edit The Message First: the editor with the new time, nothing saved yet. */
+    /** Edit The Event First: the editor with the new time, nothing saved yet. */
     editFirst: () => {
       if (ask?.kind !== "meeting") return;
       setAsk(null);
@@ -960,15 +1189,27 @@ export function useEventMoves(deps: MoveDeps) {
     /** Move And Send. */
     send: () => {
       if (ask?.kind !== "meeting") return;
-      void save(ask.occ, ask.editor, ask.fields, ask.target, true, ask.undo);
+      void save(ask.occ, ask.editor, ask.fields, ask.target, ask.change, true, ask.undo);
     },
-    /** Changed elsewhere: Move It Anyway (the new times over the version there now). */
+    /**
+     * Changed elsewhere: Move It Anyway. The same change is made again over the version
+     * there now (review M7): only its times move; its repeat rule, people and the rest stay
+     * as they are there now (a repeat that follows the start's day follows it).
+     */
     anyway: () => {
-      if (ask?.kind !== "conflict" || !ask.current?.fields) return;
+      if (ask?.kind !== "conflict" || ask.mismatch || !ask.current?.fields) return;
       const current = ask.current;
       const base = current.fields;
       if (!base) return;
-      const fields = { ...base, ...timesOf(ask.fields) };
+      const fields = retimedFields(base, ask.change);
+      if (!fields) {
+        setAsk(null);
+        deps.notice(
+          "This Time Does Not Work",
+          "The new time does not fit the version on the mail server now (it would end before it starts, or the clocks skip it). Nothing was changed.",
+        );
+        return;
+      }
       if (base.attendees.length > 0 && current.sendsUpdates !== false)
         setAsk({
           kind: "meeting",
@@ -976,9 +1217,10 @@ export function useEventMoves(deps: MoveDeps) {
           editor: current,
           fields,
           target: ask.target,
-          undo: false,
+          change: ask.change,
+          undo: ask.undo,
         });
-      else void save(ask.occ, current, fields, ask.target, false, false);
+      else void save(ask.occ, current, fields, ask.target, ask.change, false, ask.undo);
     },
     /** The calendar chosen in the picker. */
     chosen: (calendarId: string, mode: "move" | "copy") => {
@@ -988,9 +1230,18 @@ export function useEventMoves(deps: MoveDeps) {
     copyWithoutPeople: () => {
       if (ask?.kind === "cross") void transfer(ask.occ, ask.calendarId, "copy", null);
     },
-    /** Try Removing It Again. */
-    removeAgain: () => {
-      if (ask?.kind === "half") void removeOriginal(ask.result, ask.name);
+    /** Half done: Remove The Original (offered only when the server says it is safe). */
+    removeOriginal: () => {
+      if (ask?.kind === "half" && ask.transfer.canRemove)
+        void resolve(ask.transfer, "remove_original");
+    },
+    /** Half done: Check Again (both calendars read again). */
+    checkAgain: () => {
+      if (ask?.kind === "half") void resolve(ask.transfer, "check");
+    },
+    /** Half done: Keep Both (or Close): the move is forgotten as it is. */
+    keepBoth: () => {
+      if (ask?.kind === "half") void resolve(ask.transfer, "keep_both");
     },
     close: () => {
       setAsk(null);
@@ -1003,7 +1254,11 @@ export function useEventMoves(deps: MoveDeps) {
   const drawn = (occs: readonly OccurrenceWire[]): readonly OccurrenceWire[] => {
     if (!preview) return occs;
     const at = occs.findIndex((x) => x.key === preview.occ.key);
-    if (at < 0) return occs;
+    // A keyboard move the view followed to other days: drawn there, among them.
+    if (at < 0)
+      return preview.via === "keys" && preview.savedAt === undefined
+        ? [...occs, movedOccurrence(preview.occ, preview.change)]
+        : occs;
     const out = [...occs];
     out[at] = movedOccurrence(preview.occ, preview.change);
     if (!isNoChange(preview.change) && preview.savedAt === undefined)
@@ -1014,7 +1269,17 @@ export function useEventMoves(deps: MoveDeps) {
     ? {
         moving: preview.occ.key,
         saving: preview.saving && preview.savedAt === undefined,
-        tip: preview.saving ? null : tipText(movedOccurrence(preview.occ, preview.change), hour12),
+        tip: preview.saving
+          ? null
+          : tipText(
+              movedOccurrence(preview.occ, preview.change),
+              hour12,
+              // The grip, or Shift with Up or Down: the end and the length.
+              preview.resize === true ||
+                (preview.change.length !== 0 &&
+                  preview.change.days === 0 &&
+                  preview.change.minutes === 0),
+            ),
       }
     : { moving: null, saving: false, tip: null };
 

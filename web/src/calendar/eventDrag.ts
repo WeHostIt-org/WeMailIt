@@ -11,6 +11,7 @@ import {
   dayKey,
   fromDayKey,
   inAllDayRow,
+  MONTHS,
   shortWeekday,
   startOfDay,
   timeText,
@@ -83,8 +84,10 @@ export function dragChange(
   if (o.allDay || to.minute === null) return resize ? NO_CHANGE : { days, minutes: 0, length: 0 };
   const moved = to.minute - from.minute;
   if (resize) {
+    // The end may go past midnight into the next day's column (and back).
     const lengthNow = (o.end - o.start) / 60;
-    const end = snap(clockMinutes(o.start) + lengthNow + moved, fine) - clockMinutes(o.start);
+    const end =
+      snap(clockMinutes(o.start) + lengthNow + moved + days * 1440, fine) - clockMinutes(o.start);
     return { days: 0, minutes: 0, length: Math.max(SHORTEST_MINUTES, end) - lengthNow };
   }
   const startMin = clockMinutes(o.start);
@@ -149,18 +152,89 @@ export function movedOccurrence(o: OccurrenceWire, c: TimeChange): OccurrenceWir
   return { ...o, start: unix(start), end: unix(end) };
 }
 
-/** Where a moved occurrence is now, in words: "Tuesday 13:00" (all-day: "Tuesday"). */
+/**
+ * Where a moved occurrence is now, in words, with its date (a move of a week or more in
+ * Month reads the same weekday): "Tuesday 3 December 13:00" (all-day: "Tuesday 3 December").
+ */
 export function whereText(o: OccurrenceWire, hour12: boolean): string {
   const d = new Date(o.start * 1000);
-  const day = WEEKDAYS[d.getDay()] ?? "";
+  const day = `${WEEKDAYS[d.getDay()] ?? ""} ${String(d.getDate())} ${MONTHS[d.getMonth()] ?? ""}`;
   return o.allDay ? day : `${day} ${timeText(d, hour12)}`;
 }
 
-/** The tip beside an event while it moves: "Tue 13:00–14:00" (all-day: "Tue 3 Dec"). */
-export function tipText(o: OccurrenceWire, hour12: boolean): string {
+/** "1 h 45 min", "45 min", "2 h" (a length in minutes). */
+export function lengthText(minutes: number): string {
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes - h * 60);
+  if (h === 0) return `${String(m)} min`;
+  return m === 0 ? `${String(h)} h` : `${String(h)} h ${String(m)} min`;
+}
+
+/**
+ * The tip beside an event while it moves: "Tue 13:00–14:00" (all-day: "Tue 3"); while it
+ * is resized, its end and length: "Ends 12:45 · 1 h 45 min" (all-day: "Ends Thu 5 · 3 days").
+ */
+export function tipText(o: OccurrenceWire, hour12: boolean, resize = false): string {
   const s = new Date(o.start * 1000);
+  const e = new Date(o.end * 1000);
+  if (resize && o.allDay) {
+    const last = new Date((o.end - 86_400) * 1000);
+    const days = Math.max(1, Math.round((o.end - o.start) / 86_400));
+    return `Ends ${shortWeekday(last)} ${String(last.getDate())} · ${String(days)} ${days === 1 ? "day" : "days"}`;
+  }
+  if (resize) return `Ends ${timeText(e, hour12)} · ${lengthText((o.end - o.start) / 60)}`;
   if (o.allDay) return `${shortWeekday(s)} ${String(s.getDate())}`;
-  return `${shortWeekday(s)} ${timeText(s, hour12)}–${timeText(new Date(o.end * 1000), hour12)}`;
+  return `${shortWeekday(s)} ${timeText(s, hour12)}–${timeText(e, hour12)}`;
+}
+
+/**
+ * Why "All Events In The Series" is not offered for `change` of the series `f` (review
+ * H2), or null when it is. Moving the series' start to another day moves every day of the
+ * series only when its rule follows the start: every day, every week on the start's own
+ * weekday, every month on the start's day of the month (up to the 28th: not every month
+ * has a later day), every year on the start's date. A rule of several weekdays (Monday,
+ * Wednesday and Friday; Monday to Friday), a weekday's place in the month or any other
+ * list would keep its days while the start moves: then only this one day moves. A change
+ * of time on the same day is always offered for the series.
+ */
+export function seriesDayProblem(f: EventFieldsWire, change: TimeChange): string | null {
+  const after = retimedFields(f, change);
+  if (!after || after.startDate === f.startDate) return null;
+  const r = after.repeat;
+  const why =
+    "This series repeats on more than one day, so moving all of it to another day would not move each of its days. Only this one moves; change the series' days in the editor.";
+  // A rule made elsewhere, kept as it is: its days are not known here.
+  if (r.kind === "kept")
+    return "WeMailIt does not know every day of this series' rule, so moving all of it to another day could leave days behind. Only this one moves.";
+  if (r.kind !== "rule") return null;
+  const byDay = r.byDay ?? [];
+  const byMonthDay = r.byMonthDay ?? [];
+  switch (r.frequency) {
+    case "daily":
+      return byDay.length > 0 || byMonthDay.length > 0 ? why : null;
+    case "weekly": {
+      if (byMonthDay.length > 0 || byDay.length > 1) return why;
+      // One weekday: the new start's own (the rule followed the start).
+      const at = fromDayKey(after.startDate);
+      const own = at ? ["SU", "MO", "TU", "WE", "TH", "FR", "SA"][at.getDay()] : undefined;
+      return byDay.length === 0 || byDay[0] === own ? null : why;
+    }
+    case "monthly": {
+      // A weekday's place in the month ("the 2nd Wednesday") is not the same number of
+      // days away in every month.
+      if (byDay.length > 0 || byMonthDay.length > 1) return why;
+      const day = Number(after.startDate.slice(8, 10));
+      if (day > 28 || Number(f.startDate.slice(8, 10)) > 28)
+        return "Not every month has this day, so the series cannot move to it. Only this one moves.";
+      return byMonthDay.length === 0 || byMonthDay[0] === day ? null : why;
+    }
+    case "yearly":
+      if (after.startDate.endsWith("-02-29") || f.startDate.endsWith("-02-29"))
+        return "Not every year has 29 February, so the series cannot move to or from it. Only this one moves.";
+      return byDay.length > 0 || byMonthDay.length > 0 ? why : null;
+    default:
+      return why;
+  }
 }
 
 /**

@@ -132,7 +132,7 @@ export function EventEditor({
   // The version the change is made on (changes after "Changed Elsewhere").
   const [stored, setStored] = useState<EventEditorWire | null>(opened);
   // `initial` with an event read: the fields shown start changed (a move's new time,
-  // "Edit The Message First"); the change is still made over the version read.
+  // "Edit The Event First"); the change is still made over the version read.
   const start = initial ?? opened?.fields;
   const [fields, setFields] = useState<EventFieldsWire | null>(start ?? null);
   const [calendarId, setCalendarId] = useState(

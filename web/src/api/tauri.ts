@@ -41,6 +41,7 @@ import {
   type EventChangeWire,
   type EventDeleteRequestWire,
   type EventTransferRequestWire,
+  type TransferChoice,
   type InvitationAnswerRequestWire,
   type InvitationChangeRequestWire,
   type EventFieldsWire,
@@ -670,6 +671,17 @@ export class TauriMailExchange implements MailExchange {
           ? {}
           : { revision: request.revision }),
       },
+    }));
+  }
+
+  openTransfers(): Promise<Reply> {
+    return this.call("mail_calendar_transfers", () => ({}));
+  }
+
+  resolveTransfer(transferId: string, request: { choice: TransferChoice }): Promise<Reply> {
+    return this.call("mail_calendar_transfer_resolve", () => ({
+      transferId: id(transferId),
+      request: { choice: request.choice },
     }));
   }
 
