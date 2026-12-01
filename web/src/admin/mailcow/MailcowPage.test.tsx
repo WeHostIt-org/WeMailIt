@@ -487,3 +487,335 @@ describe("administration: mailcow, other sections", () => {
     expect(fake.mailcowServer.changes).toHaveLength(0);
   });
 });
+
+/** The link shown once, then closed with Done. */
+async function takeLink(address: string): Promise<string> {
+  const once = await screen.findByRole("dialog", { name: `Password Link For ${address}` });
+  const link = within(once).getByLabelText("Reset link").textContent;
+  fireEvent.click(within(once).getByRole("button", { name: "Done, I Have Passed It On" }));
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  return link;
+}
+
+function useLink(fake: FakeServer, link: string) {
+  const token = link.split("#")[1] ?? "";
+  return fake.mailcowServer.publicRoute("POST", "/mailbox-password/set", {
+    token,
+    password: "A-New-Pa55phrase-Harbor",
+  });
+}
+
+const stateOf = (fake: FakeServer, address: string) =>
+  fake.mailcowServer.mailboxes.find((b) => b.address === address)?.state;
+
+describe("administration: mailcow, code review", () => {
+  it("a newer link carries a block WeMailIt set, and never lifts an administrator's", async () => {
+    const { fake } = await openMailcow("readWrite");
+    await openMailbox("Lee Chen");
+    fireEvent.click(screen.getByRole("button", { name: "Reset Password" }));
+    let dialog = await screen.findByRole("dialog", { name: "Reset Password For Lee Chen?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make Reset Link" }));
+    await confirmWithPassword();
+    await takeLink("lee.chen@example.test");
+    expect(stateOf(fake, "lee.chen@example.test")).toBe("sign_in_blocked");
+    // A second link: the block is carried and the dialog says so.
+    fireEvent.click(await screen.findByRole("button", { name: "Reset Password" }));
+    dialog = await screen.findByRole("dialog", { name: "Reset Password For Lee Chen?" });
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    expect(within(dialog).getByText("Sign-in stays blocked until the link is used.")).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make Reset Link" }));
+    const once = await screen.findByRole("dialog", {
+      name: "Password Link For lee.chen@example.test",
+    });
+    expect(within(once).getByText(/setting it allows sign-in again/)).toBeVisible();
+    const link = await takeLink("lee.chen@example.test");
+    expect(useLink(fake, link).status).toBe(204);
+    expect(stateOf(fake, "lee.chen@example.test")).toBe("allowed");
+
+    // Priya was blocked by an administrator: the link never lifts that.
+    await openMailbox("Priya Nair");
+    fireEvent.click(screen.getByRole("button", { name: "Reset Password" }));
+    dialog = await screen.findByRole("dialog", { name: "Reset Password For Priya Nair?" });
+    expect(
+      within(dialog).getByText("Sign-in stays blocked after the new password is set."),
+    ).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make Reset Link" }));
+    const priya = await screen.findByRole("dialog", {
+      name: "Password Link For priya.nair@example.net",
+    });
+    expect(within(priya).getByText(/an administrator blocked it/)).toBeVisible();
+    const second = await takeLink("priya.nair@example.net");
+    expect(useLink(fake, second).status).toBe(204);
+    expect(stateOf(fake, "priya.nair@example.net")).toBe("sign_in_blocked");
+    // Changes says what happened, in words.
+    openTab("Changes");
+    expect(
+      await screen.findByText(
+        /Made a password reset link for priya\.nair@example\.net \(sign-in stays blocked\)/,
+      ),
+    ).toBeVisible();
+    expect(
+      screen.getAllByText(/a newer link replaced it|Made a password reset link for lee/).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("a link made after an administrator's block, and one on the server's public address", async () => {
+    const { fake } = await openMailcow("readWrite", (f) => {
+      f.mailcowServer.linkBase = "https://wemailit.example.test/";
+    });
+    await openMailbox("Lee Chen");
+    fireEvent.click(screen.getByRole("button", { name: "Reset Password" }));
+    let dialog = await screen.findByRole("dialog", { name: "Reset Password For Lee Chen?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make Reset Link" }));
+    await confirmWithPassword();
+    const first = await takeLink("lee.chen@example.test");
+    expect(first).toMatch(/^https:\/\/wemailit\.example\.test\/mailbox-password#/);
+    // The administrator blocks sign-in themselves: the block is theirs now.
+    fireEvent.click(await screen.findByRole("button", { name: "Reset Password" }));
+    dialog = await screen.findByRole("dialog", { name: "Reset Password For Lee Chen?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(
+      fake.mailcowServer.adminRoute(
+        "POST",
+        "/admin/mailcow/mailboxes/lee.chen%40example.test/state",
+        ADMIN_CALLER,
+        { state: "sign_in_blocked" },
+      ).status,
+    ).toBe(200);
+    openTab("Overview");
+    await openMailbox("Lee Chen");
+    fireEvent.click(await screen.findByRole("button", { name: "Reset Password" }));
+    dialog = await screen.findByRole("dialog", { name: "Reset Password For Lee Chen?" });
+    expect(
+      within(dialog).getByText("Sign-in stays blocked after the new password is set."),
+    ).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make Reset Link" }));
+    const link = await takeLink("lee.chen@example.test");
+    expect(useLink(fake, link).status).toBe(204);
+    expect(stateOf(fake, "lee.chen@example.test")).toBe("sign_in_blocked");
+  });
+
+  it("Add Mailbox after a lost answer: Try Again goes on to the link, never adds twice", async () => {
+    const { fake } = await openMailcow("readWrite");
+    openTab("Mailboxes");
+    fireEvent.click(await screen.findByRole("button", { name: "Add Mailbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Mailbox" });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Address" }), {
+      target: { value: "sam.new" },
+    });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), {
+      target: { value: "Sam New" },
+    });
+    fake.mailcowServer.nextTroubles.push("lost");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add Mailbox" }));
+    await confirmWithPassword();
+    expect(await within(dialog).findByText("Mailcow Did Not Answer.")).toBeVisible();
+    expect(within(dialog).getByText(/it is not added twice/)).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Try Again" }));
+    const link = await takeLink("sam.new@example.test");
+    const adds = fake.mailcowServer.mailcowCalls.filter((c) =>
+      c.startsWith("mailcow.mailbox.added"),
+    );
+    expect(adds).toHaveLength(1);
+    expect(
+      fake.mailcowServer.mailboxes.filter((b) => b.address === "sam.new@example.test"),
+    ).toHaveLength(1);
+    expect(useLink(fake, link).status).toBe(204);
+    expect(stateOf(fake, "sam.new@example.test")).toBe("allowed");
+  });
+
+  it("Create App Password after a lost answer reads first and offers Turn Off", async () => {
+    const { fake } = await openMailcow("readWrite");
+    openTab("App Passwords");
+    expect(await screen.findByText("Phone Mail App")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Create App Password" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Create App Password For Test Administrator",
+    });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), {
+      target: { value: "Work Laptop" },
+    });
+    fake.mailcowServer.nextTroubles.push("lost");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await confirmWithPassword();
+    expect(await within(dialog).findByText("Mailcow Did Not Answer.")).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "Create" })).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Check In Mailcow" }));
+    expect(
+      await within(dialog).findByText("It Was Made, But Nobody Has Its Password."),
+    ).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn It Off" }));
+    expect(await within(dialog).findByText("Turned Off.")).toBeVisible();
+    const laptops = () =>
+      (fake.mailcowServer.appPasswords.get("admin@example.test") ?? []).filter(
+        (p) => p.name === "Work Laptop",
+      );
+    expect(laptops()).toHaveLength(1);
+    expect(laptops()[0]?.active).toBe(false);
+    // Create now makes a new one, shown once.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("dialog", { name: 'App Password "Work Laptop"' })).toBeVisible();
+    expect(laptops()).toHaveLength(2);
+  });
+
+  it("Create App Password after a lost answer that made nothing creates on the next press", async () => {
+    const { fake } = await openMailcow("readWrite");
+    openTab("App Passwords");
+    expect(await screen.findByText("Phone Mail App")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Create App Password" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Create App Password For Test Administrator",
+    });
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Name" }), {
+      target: { value: "Tablet" },
+    });
+    fake.mailcowServer.nextTroubles.push("timeout");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    await confirmWithPassword();
+    expect(await within(dialog).findByText("Mailcow Could Not Be Reached.")).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create" }));
+    expect(await screen.findByRole("dialog", { name: 'App Password "Tablet"' })).toBeVisible();
+  });
+
+  it("App Passwords never shows the previous mailbox's rows while the next loads", async () => {
+    await openMailcow("readWrite");
+    openTab("App Passwords");
+    expect(await screen.findByText("Phone Mail App")).toBeVisible();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "person@example.test" } });
+    expect(screen.queryByText("Phone Mail App")).toBeNull();
+    expect(await screen.findByText("This mailbox has no app passwords.")).toBeVisible();
+  });
+
+  it("Access By Protocol sends only what changed, and refuses when Mailcow moved", async () => {
+    const { fake } = await openMailcow("readWrite");
+    await openMailbox("Lee Chen");
+    const lee = () =>
+      fake.mailcowServer.mailboxes.find((b) => b.address === "lee.chen@example.test");
+    fireEvent.click(screen.getByRole("checkbox", { name: "IMAP" }));
+    // Changed in Mailcow meanwhile, on a setting the administrator left alone.
+    const box = lee();
+    if (!box) throw new Error("no mailbox");
+    box.protocols.pop3 = true;
+    fireEvent.click(screen.getByRole("button", { name: "Save Access" }));
+    await confirmWithPassword();
+    expect(await screen.findByText(/access by protocol saved/)).toBeVisible();
+    expect(box.protocols.imap).toBe(false);
+    expect(box.protocols.pop3).toBe(true);
+    // Refresh shows what Mailcow has now.
+    await waitFor(() => {
+      expect(screen.getByRole("checkbox", { name: "POP3" })).toBeChecked();
+    });
+    // The administrator changes a setting that was then changed in Mailcow too.
+    fireEvent.click(screen.getByRole("checkbox", { name: "SMTP (Sending)" }));
+    box.protocols.smtp = false;
+    const writes = fake.mailcowServer.mailcowCalls.filter((c) => !c.startsWith("get")).length;
+    fireEvent.click(screen.getByRole("button", { name: "Save Access" }));
+    expect(await screen.findByText(/changed in Mailcow since this page read them/)).toBeVisible();
+    expect(fake.mailcowServer.mailcowCalls.filter((c) => !c.startsWith("get"))).toHaveLength(
+      writes,
+    );
+  });
+
+  it("an alias with a special target can be pointed at addresses", async () => {
+    const { fake } = await openMailcow("readWrite", (f) => {
+      f.mailcowServer.aliases.push({
+        id: 9,
+        address: "void@example.test",
+        goto: [],
+        special: "discard",
+        active: true,
+      });
+      f.mailcowServer.aliases.push({
+        id: 10,
+        address: "partner@example.test",
+        goto: ["someone@elsewhere.example"],
+        special: null,
+        active: true,
+      });
+    });
+    openTab("Aliases");
+    const list = await screen.findByRole("list", { name: "Aliases" });
+    fireEvent.click(within(list).getByRole("button", { name: /partner@example\.test/ }));
+    expect(await screen.findByText(/not a mailbox in Mailcow/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Open Mailbox" })).toBeNull();
+    fireEvent.click(within(list).getByRole("button", { name: /void@example\.test/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Change Where It Goes" }));
+    const dialog = await screen.findByRole("dialog", {
+      name: "Change Where void@example.test Goes",
+    });
+    expect(within(dialog).getByText(/Addresses entered here replace that/)).toBeVisible();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "Mail Goes To" }), {
+      target: { value: "info@example.test" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save Change" }));
+    await confirmWithPassword();
+    expect(await screen.findByText(/now goes where you set/)).toBeVisible();
+    const alias = fake.mailcowServer.aliases.find((a) => a.id === 9);
+    expect(alias?.special).toBeNull();
+    expect(alias?.goto).toEqual(["info@example.test"]);
+  });
+
+  it("a shown-once link asks before Escape closes it uncopied", async () => {
+    await openMailcow("readWrite");
+    await openMailbox("Lee Chen");
+    fireEvent.click(screen.getByRole("button", { name: "Reset Password" }));
+    const dialog = await screen.findByRole("dialog", { name: "Reset Password For Lee Chen?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Make Reset Link" }));
+    await confirmWithPassword();
+    const once = await screen.findByRole("dialog", {
+      name: "Password Link For lee.chen@example.test",
+    });
+    fireEvent.keyDown(once, { key: "Escape" });
+    expect(within(once).getByText("Close without the link?")).toBeVisible();
+    fireEvent.click(within(once).getByRole("button", { name: "Keep It Open" }));
+    expect(within(once).queryByText("Close without the link?")).toBeNull();
+    expect(once).toBeInTheDocument();
+    fireEvent.keyDown(once, { key: "Escape" });
+    fireEvent.click(within(once).getByRole("button", { name: "Close Without It" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("No Limit, partly read pages, skipped mailboxes, and Withdraw Link in recovery", async () => {
+    const { fake } = await openMailcow("readWrite", (f) => {
+      const lee = f.mailcowServer.mailboxes.find((b) => b.address === "lee.chen@example.test");
+      if (lee) lee.quotaBytes = 0;
+      f.mailcowServer.skippedMailboxes = 2;
+      const q = f.mailcowServer.quarantine[0];
+      if (q) {
+        q.reasons = null;
+        q.reasonsFailed = true;
+      }
+      expect(
+        f.mailcowServer.adminRoute(
+          "POST",
+          "/admin/mailcow/mailboxes/lee.chen%40example.test/password-link",
+          ADMIN_CALLER,
+          { blockSignIn: false },
+        ).status,
+      ).toBe(200);
+      f.sessionsFromRecovery();
+    });
+    await openMailbox("Lee Chen");
+    expect(screen.getAllByText(/No Limit/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/2 more mailboxes in Mailcow are not shown/)).toBeVisible();
+    const withdraw = screen.getByRole("button", { name: "Withdraw Link" });
+    expect(withdraw).toBeDisabled();
+    expect(withdraw).toHaveAccessibleDescription(/recovery sign-in/);
+    openTab("Quarantine");
+    expect(await screen.findByText("Partly Read.")).toBeVisible();
+    expect(screen.getByText("Could not be read (Try Again)")).toBeVisible();
+    expect(fake.mailcowServer.changes.length).toBeGreaterThan(0);
+  });
+});
+
+const ADMIN_CALLER = {
+  email: "admin@example.test",
+  administrator: true,
+  recovery: false,
+  proofOk: true,
+  sessionId: "test-session",
+};

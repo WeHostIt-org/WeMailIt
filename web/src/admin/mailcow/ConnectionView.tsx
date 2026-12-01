@@ -24,6 +24,11 @@ import { clock, failureText } from "./text.ts";
 const KEY_HELP =
   "In Mailcow: System → Configuration → Access → your administrator → API. A read-only key lets WeMailIt view; a read-write key lets it make changes. Add this WeMailIt server's address to the key's allowed addresses. WeMailIt keeps the key encrypted and never shows it again.";
 
+/** The server's words for a key refused because of this server's address (not the key). */
+function addressRefused(message: string): boolean {
+  return message.includes("does not allow API access from this WeMailIt server");
+}
+
 function hostOf(address: string): string {
   return address.replace(/^https:\/\//, "").replace(/\/$/, "");
 }
@@ -299,7 +304,7 @@ export function ConnectionView({
       return (
         <p className="help mc-loading" role="status">
           <Icon name="loader" size="sm" className="spin" />
-          Testing the connection to {hostOf(fullAddress)}… This takes up to 10 seconds.
+          Testing the connection to {hostOf(fullAddress)}… This can take up to 30 seconds.
         </p>
       );
     if (test.kind === "failed") {
@@ -309,17 +314,16 @@ export function ConnectionView({
           <div className="callout bad" role="alert">
             <Icon name="alert" />
             <div>
+              {/* The server tells a wrong key from an address Mailcow does not allow,
+                  each with what to do; nothing else is guessed here. */}
               <p>
-                <strong>Mailcow Refused The Key.</strong> Nothing was saved. Check that:
+                <strong>
+                  {addressRefused(f.message)
+                    ? "Mailcow Does Not Allow This Server."
+                    : "Mailcow Refused The Key."}
+                </strong>{" "}
+                {f.message} Nothing was saved.
               </p>
-              <ul>
-                <li>the key was copied whole and still exists in Mailcow;</li>
-                <li>
-                  Mailcow allows this WeMailIt server&rsquo;s address for API access (Mailcow:
-                  System → Configuration → Access → API, &ldquo;Allow API access from these IP
-                  addresses&rdquo;).
-                </li>
-              </ul>
               <div className="acts-row">
                 <button
                   type="button"
@@ -342,7 +346,7 @@ export function ConnectionView({
             <div>
               <p>
                 <strong>Mailcow Could Not Be Reached.</strong> WeMailIt could not connect to{" "}
-                {fullAddress} within 10 seconds. {f.code === "network" ? "" : `${f.message} `}
+                {fullAddress}. {f.code === "network" ? "" : `${f.message} `}
                 Check the address, and that this server can reach it (a firewall between them is the
                 usual cause). Nothing was saved.
               </p>
@@ -405,7 +409,10 @@ export function ConnectionView({
           <>
             <b>Saved</b> · {saved.keyAccess === "read_only" ? "read-only" : "read-write"} key,
             tested {clock(saved.keyTestedAt, nowMs)}
-            {saved.keyRefused && " · refused by Mailcow"}
+            {saved.keyRefused &&
+              (saved.keyRefused.reason === "address_not_allowed"
+                ? " · Mailcow does not allow this server's address"
+                : " · refused by Mailcow")}
           </>
         ) : (
           <>

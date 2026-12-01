@@ -6,21 +6,23 @@
 
 import { useId, useState } from "react";
 
-import type {
-  AddMailboxInput,
-  ChangeDone,
-  DomainChoice,
-  MailboxAdded,
-  MailboxList,
-  MailcowFailure,
-  MailcowMailbox,
-  MailcowResult,
-  PasswordLinkCreated,
+import {
+  outcomeUnknown,
+  type AddMailboxInput,
+  type ChangeDone,
+  type DomainChoice,
+  type MailboxAdded,
+  type MailboxList,
+  type MailcowFailure,
+  type MailcowMailbox,
+  type MailcowResult,
+  type PasswordLinkCreated,
 } from "../../api/mailcow.ts";
 import { ErrorLine } from "../../twostep/parts.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { McDialog } from "./Dialog.tsx";
-import { AdminPageLink, ChangeFailure } from "./shared.tsx";
-import { bytes, firstName, GB, MIB, thousands } from "./text.ts";
+import { AdminPageLink, ChangeFailure, SAME_AGAIN } from "./shared.tsx";
+import { bytes, firstName, GB, MIB, quota as quotaText, thousands } from "./text.ts";
 
 type Run<T> = () => Promise<MailcowResult<T> | null>;
 
@@ -52,17 +54,19 @@ function Problem({
   what,
   whether,
   fields,
+  retryNote,
 }: {
   failure: MailcowFailure | null;
   what: string;
   whether: string;
   fields: string[];
+  retryNote: string;
 }) {
   if (!failure) return null;
   // Problems with a field are shown under that field.
   if (failure.code === "validation_failed" && failure.fields.every((p) => fields.includes(p.field)))
     return null;
-  return <ChangeFailure failure={failure} what={what} whether={whether} />;
+  return <ChangeFailure failure={failure} what={what} whether={whether} retryNote={retryNote} />;
 }
 
 export function AddMailboxDialog({
@@ -82,8 +86,11 @@ export function AddMailboxDialog({
   const [domain, setDomain] = useState(first?.name ?? "");
   const [name, setName] = useState("");
   const chosen: DomainChoice | undefined = list.domains.find((d) => d.name === domain);
-  const defaultGb = chosen ? Math.max(1, Math.round(chosen.defaultMailboxBytes / GB)) : 5;
-  const [quota, setQuota] = useState(String(defaultGb));
+  // A default of 0 is Mailcow's "no limit": the field starts empty instead of "0".
+  const defaultOf = (d: DomainChoice | undefined): number | null =>
+    !d ? 5 : d.defaultMailboxBytes > 0 ? Math.max(1, Math.round(d.defaultMailboxBytes / GB)) : null;
+  const defaultGb = defaultOf(chosen);
+  const [quota, setQuota] = useState(defaultGb === null ? "" : String(defaultGb));
   const [addPerson, setAddPerson] = useState(true);
   const [localError, setLocalError] = useState<string | null>(null);
   const [quotaError, setQuotaError] = useState<string | null>(null);
@@ -124,7 +131,7 @@ export function AddMailboxDialog({
             Cancel
           </button>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={submit}>
-            {busy ? "Adding…" : "Add Mailbox"}
+            {busy ? "Adding…" : failure && outcomeUnknown(failure) ? "Try Again" : "Add Mailbox"}
           </button>
         </>
       }
@@ -134,6 +141,7 @@ export function AddMailboxDialog({
         what="Adding the mailbox"
         whether="the mailbox was added"
         fields={fields}
+        retryNote="Add Mailbox again first reads Mailcow: if the mailbox was added, it is not added twice, and WeMailIt goes on to make its password link."
       />
       <div className="field">
         <label htmlFor={`${id}-l`}>Address</label>
@@ -159,7 +167,10 @@ export function AddMailboxDialog({
             onChange={(e) => {
               setDomain(e.target.value);
               const d = list.domains.find((x) => x.name === e.target.value);
-              if (d) setQuota(String(Math.max(1, Math.round(d.defaultMailboxBytes / GB))));
+              if (d) {
+                const g = defaultOf(d);
+                setQuota(g === null ? "" : String(g));
+              }
             }}
           >
             {list.domains.map((d) => (
@@ -203,7 +214,9 @@ export function AddMailboxDialog({
           <span>GB</span>
         </div>
         <p className="help" id={`${id}-q-help`}>
-          The domain&rsquo;s default is {defaultGb} GB
+          {defaultGb === null
+            ? "The domain has no default quota (No Limit)"
+            : `The domain’s default is ${String(defaultGb)} GB`}
           {chosen?.freeBytes !== null && chosen?.freeBytes !== undefined
             ? `; ${bytes(chosen.freeBytes)} of ${chosen.name}'s quota is not yet given to mailboxes.`
             : "."}
@@ -401,9 +414,15 @@ export function ResetPasswordDialog({
   onDone: (made: PasswordLinkCreated) => void;
 }) {
   const id = useId();
-  const [block, setBlock] = useState(true);
+  const [tick, setTick] = useState(true);
   const { busy, failure, run } = useChange();
   const first = firstName(box.name || box.address);
+  // What will really happen (as the server decides): only a block WeMailIt set for a
+  // link is carried to the new link and lifted when it is used; an administrator's
+  // block stays after the password is set.
+  const allowed = box.state === "allowed";
+  const block = allowed && tick;
+  const carried = box.state === "sign_in_blocked" && box.blockedForLink;
   return (
     <McDialog
       title={`Reset Password For ${box.name || box.address}?`}
@@ -422,7 +441,7 @@ export function ResetPasswordDialog({
               void run(() => make(block), onDone);
             }}
           >
-            Make Reset Link
+            {failure ? "Try Again" : "Make Reset Link"}
           </button>
         </>
       }
@@ -432,6 +451,7 @@ export function ResetPasswordDialog({
           failure={failure}
           what={`Making a reset link for ${box.address}`}
           whether={`sign-in was blocked for ${box.address}`}
+          retryNote="Try Again reads the mailbox first: if sign-in was blocked, the new link keeps it blocked until the password is set."
         />
       )}
       <p>
@@ -442,24 +462,51 @@ export function ResetPasswordDialog({
       <p className="help">
         WeMailIt cannot send mail itself, so it shows the link once to copy and pass on. Not to{" "}
         {box.address}: {first} may not be able to open it.
+        {box.resetLinkExpiresAt !== null && " The link that is open now stops working."}
       </p>
-      <div className="check">
-        <input
-          type="checkbox"
-          id={`${id}-b`}
-          checked={block}
-          data-autofocus
-          aria-describedby={`${id}-b-help`}
-          onChange={(e) => {
-            setBlock(e.target.checked);
-          }}
-        />
-        <label htmlFor={`${id}-b`}>Block Sign-In Until The New Password Is Set</label>
-        <p className="help" id={`${id}-b-help`}>
-          The old password stops working within about 5 minutes. Use this if it may be known to
-          someone else.
-        </p>
-      </div>
+      {allowed && (
+        <div className="check">
+          <input
+            type="checkbox"
+            id={`${id}-b`}
+            checked={tick}
+            data-autofocus
+            aria-describedby={`${id}-b-help`}
+            onChange={(e) => {
+              setTick(e.target.checked);
+            }}
+          />
+          <label htmlFor={`${id}-b`}>Block Sign-In Until The New Password Is Set</label>
+          <p className="help" id={`${id}-b-help`}>
+            The old password stops working within about 5 minutes. Use this if it may be known to
+            someone else. Setting the new password allows sign-in again.
+          </p>
+        </div>
+      )}
+      {carried && (
+        <div className="callout">
+          <Icon name="lock" />
+          <div>
+            <p>
+              <strong>Sign-in stays blocked until the link is used.</strong> WeMailIt blocked it for
+              an earlier link. The new link keeps it blocked, and setting the new password allows
+              sign-in again.
+            </p>
+          </div>
+        </div>
+      )}
+      {box.state === "sign_in_blocked" && !carried && (
+        <div className="callout warn">
+          <Icon name="lock" />
+          <div>
+            <p>
+              <strong>Sign-in stays blocked after the new password is set.</strong> An administrator
+              blocked it, and a reset link never lifts that. Use Allow Sign-In Again when {first}{" "}
+              may sign in.
+            </p>
+          </div>
+        </div>
+      )}
     </McDialog>
   );
 }
@@ -505,6 +552,7 @@ export function ChangeNameDialog({
         what={`Changing the name of ${box.address}`}
         whether={`the name of ${box.address} was changed`}
         fields={["name"]}
+        retryNote={SAME_AGAIN}
       />
       <div className="field">
         <label htmlFor={`${id}-n`}>Name</label>
@@ -539,7 +587,10 @@ export function ChangeQuotaDialog({
   onDone: () => void;
 }) {
   const id = useId();
-  const [gb, setGb] = useState(String(Math.round((box.quotaBytes / GB) * 10) / 10));
+  // Quota 0 is Mailcow's "no limit": the field starts empty rather than at "0".
+  const [gb, setGb] = useState(
+    box.quotaBytes > 0 ? String(Math.round((box.quotaBytes / GB) * 10) / 10) : "",
+  );
   const [local, setLocal] = useState<string | null>(null);
   const { busy, failure, run } = useChange();
   return (
@@ -576,6 +627,7 @@ export function ChangeQuotaDialog({
         what={`Changing the quota of ${box.address}`}
         whether={`the quota of ${box.address} was changed`}
         fields={["quotaMib"]}
+        retryNote={SAME_AGAIN}
       />
       <div className="field">
         <label htmlFor={`${id}-q`}>Quota</label>
@@ -595,7 +647,7 @@ export function ChangeQuotaDialog({
           <span>GB</span>
         </div>
         <p className="help" id={`${id}-q-help`}>
-          {bytes(box.usedBytes)} is used now.
+          Now: {quotaText(box.quotaBytes)}. {bytes(box.usedBytes)} is used.
           {domain?.freeBytes !== null && domain?.freeBytes !== undefined
             ? ` ${bytes(domain.freeBytes)} of ${domain.name}'s quota is not yet given to mailboxes.`
             : ""}

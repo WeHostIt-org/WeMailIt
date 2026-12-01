@@ -456,6 +456,14 @@ FOR EACH ROW EXECUTE FUNCTION sso_identity_linked();
 ///   and why it was withdrawn (Withdraw Link, Block Sign-In, Turn Off, a newer
 ///   link, the connection removed or moved). Withdrawn rows are kept, not
 ///   deleted. Never a password.
+/// - `mailcow_link_blocks`: mailboxes whose sign-in block WeMailIt set for a
+///   password link (Add Mailbox, or Reset Password with the block ticked) and
+///   that no administrator has blocked, allowed or turned off since. Only such
+///   a block is carried to the next link and lifted when a link is used; a
+///   block an administrator set is never lifted by a link. Written before the
+///   block is sent, so an unknown outcome is carried too. `add_unconfirmed`:
+///   Add Mailbox was sent but its answer has not come back yet, so Try Again
+///   reads Mailcow first and goes on to the link if the mailbox is there.
 pub const MAILCOW_CONTROL: &str = r"
 CREATE TABLE mailcow_control (
     id BIGINT PRIMARY KEY CHECK (id = 1),
@@ -494,6 +502,12 @@ CREATE TABLE mailcow_password_links (
     CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL))
 );
 CREATE INDEX mailcow_password_links_by_mailbox ON mailcow_password_links (mailbox);
+
+CREATE TABLE mailcow_link_blocks (
+    mailbox TEXT PRIMARY KEY,
+    blocked_at BIGINT NOT NULL,
+    add_unconfirmed BOOLEAN NOT NULL DEFAULT FALSE
+);
 ";
 
 /// The migrations, in order: entry `i` takes the schema from version `i` to

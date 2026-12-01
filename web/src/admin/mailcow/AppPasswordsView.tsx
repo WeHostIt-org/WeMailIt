@@ -7,14 +7,17 @@
 
 import { useId, useState } from "react";
 
-import type {
-  AppPasswordCreated,
-  AppProtocol,
-  MailcowAppPassword,
-  MailcowFailure,
-  MailcowResult,
+import {
+  outcomeUnknown,
+  type AppPasswordCreated,
+  type AppPasswordList,
+  type AppProtocol,
+  type MailcowAppPassword,
+  type MailcowFailure,
+  type MailcowResult,
 } from "../../api/mailcow.ts";
 import { ErrorLine } from "../../twostep/parts.tsx";
+import { Icon } from "../../ui/Icon.tsx";
 import { McDialog, ShownOnceDialog } from "./Dialog.tsx";
 import {
   CardHead,
@@ -52,6 +55,7 @@ export function AppPasswordsView({ section }: { section: Section }) {
     what: string;
     whether: string;
   } | null>(null);
+  const [turningOn, setTurningOn] = useState<number | null>(null);
   const { why, change, client, toast } = section;
 
   if (!boxes.data && boxes.loading) return <Loading what="the mailboxes" />;
@@ -60,13 +64,18 @@ export function AppPasswordsView({ section }: { section: Section }) {
   if (!boxes.data) return null;
   const box = boxes.data.mailboxes.find((b) => b.address === chosen) ?? null;
   const name = box?.name || chosen || "";
+  // Only rows read for the mailbox chosen now: never the previous mailbox's while loading.
+  const rows =
+    list.data && (chosen === null || list.data.mailbox === chosen) ? list.data.appPasswords : null;
 
   const turnOn = async (item: MailcowAppPassword) => {
-    if (!chosen) return;
+    if (!chosen || turningOn !== null) return;
     setFailure(null);
+    setTurningOn(item.id);
     const r = await change(`turn on app password "${item.name}"`, () =>
       client.setAppPasswordState(chosen, item.id, true),
     );
+    setTurningOn(null);
     if (!r || r.kind === "confirmRequired") return;
     if (r.kind === "ok") {
       list.reload();
@@ -106,6 +115,7 @@ export function AppPasswordsView({ section }: { section: Section }) {
             kind="btn-primary"
             icon="plus"
             why={!chosen && why === "" ? "There is no mailbox yet." : why}
+            busy={!rows}
             whyShown={false}
             onClick={() => {
               setDialog({ kind: "create" });
@@ -117,7 +127,7 @@ export function AppPasswordsView({ section }: { section: Section }) {
             <ChangeFailure failure={failure.f} what={failure.what} whether={failure.whether} />
           </div>
         )}
-        {list.failure && !list.data ? (
+        {list.failure && !rows && !list.loading ? (
           <div className="mc-card-body">
             <ReadFailure failure={list.failure} onRetry={list.reload} />
           </div>
@@ -136,21 +146,21 @@ export function AppPasswordsView({ section }: { section: Section }) {
                 </tr>
               </thead>
               <tbody>
-                {list.loading && !list.data && (
+                {!rows && (
                   <tr>
-                    <td colSpan={5} className="empty-row">
+                    <td colSpan={5} className="empty-row" role="status">
                       Reading from Mailcow…
                     </td>
                   </tr>
                 )}
-                {list.data?.appPasswords.length === 0 && (
+                {rows?.length === 0 && (
                   <tr>
                     <td colSpan={5} className="empty-row">
                       This mailbox has no app passwords.
                     </td>
                   </tr>
                 )}
-                {list.data?.appPasswords.map((p) => (
+                {rows?.map((p) => (
                   <tr key={p.id}>
                     <td>
                       <b>{p.name}</b>
@@ -171,6 +181,7 @@ export function AppPasswordsView({ section }: { section: Section }) {
                         kind="btn-ghost"
                         why={why}
                         whyShown={false}
+                        busy={turningOn !== null}
                         onClick={() => {
                           if (p.active) setDialog({ kind: "off", item: p });
                           else void turnOn(p);
@@ -197,11 +208,19 @@ export function AppPasswordsView({ section }: { section: Section }) {
         <CreateDialog
           mailbox={chosen}
           name={name}
+          known={(rows ?? []).map((p) => p.id)}
           create={(appName, protocols) =>
             change(`make an app password for ${chosen}`, () =>
               client.createAppPassword(chosen, appName, protocols),
             )
           }
+          read={() => client.appPasswords(chosen)}
+          turnOff={(item) =>
+            change(`turn off app password "${item.name}"`, () =>
+              client.setAppPasswordState(chosen, item.id, false),
+            )
+          }
+          onChanged={list.reload}
           onCancel={() => {
             setDialog(null);
           }}
@@ -261,19 +280,40 @@ export function AppPasswordsView({ section }: { section: Section }) {
   );
 }
 
+/**
+ * After Mailcow did not answer a Create, nothing is sent again until WeMailIt has read
+ * whether it was made: `unknown` (Check In Mailcow first), `orphan` (made, and nobody has
+ * its password: offer Turn Off, never delete) or `clear` (not made, or turned off: Create).
+ */
+type Outcome =
+  | { kind: "none" }
+  | { kind: "unknown" }
+  | { kind: "orphan"; item: MailcowAppPassword }
+  | { kind: "turnedOff"; item: MailcowAppPassword }
+  | { kind: "notMade" };
+
 function CreateDialog({
   mailbox,
   name,
+  known,
   create,
+  read,
+  turnOff,
+  onChanged,
   onCancel,
   onDone,
 }: {
   mailbox: string;
   name: string;
+  /** The app passwords' ids before Create. */
+  known: number[];
   create: (
     name: string,
     protocols: AppProtocol[],
   ) => Promise<MailcowResult<AppPasswordCreated> | null>;
+  read: () => Promise<MailcowResult<AppPasswordList>>;
+  turnOff: (item: MailcowAppPassword) => Promise<MailcowResult<unknown> | null>;
+  onChanged: () => void;
   onCancel: () => void;
   onDone: (created: AppPasswordCreated) => void;
 }) {
@@ -282,6 +322,8 @@ function CreateDialog({
   const [protocols, setProtocols] = useState<AppProtocol[]>(["imap", "smtp"]);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<MailcowFailure | null>(null);
+  const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
+  const [before, setBefore] = useState<number[]>(known);
   const [local, setLocal] = useState<{ field: string; message: string } | null>(null);
   const field = (f: string) =>
     (local?.field === f ? local.message : null) ??
@@ -300,12 +342,57 @@ function CreateDialog({
     }
     setBusy(true);
     setFailure(null);
+    setOutcome({ kind: "none" });
     const r = await create(appName.trim(), protocols);
     setBusy(false);
     if (!r || r.kind === "confirmRequired") return;
     if (r.kind === "ok") onDone(r.value);
+    else if (outcomeUnknown(r.failure)) setOutcome({ kind: "unknown" });
     else setFailure(r.failure);
   };
+
+  // Reads what Mailcow has now: a new app password with this name means the first
+  // Create was made, and its password was never shown to anyone.
+  const check = async () => {
+    setBusy(true);
+    setFailure(null);
+    const r = await read();
+    setBusy(false);
+    if (r.kind !== "ok") {
+      if (r.kind === "failed") setFailure(r.failure);
+      return;
+    }
+    onChanged();
+    const made = r.value.appPasswords.find(
+      (p) => !before.includes(p.id) && p.name === appName.trim(),
+    );
+    setOutcome(made ? { kind: "orphan", item: made } : { kind: "notMade" });
+  };
+
+  const turnOffOrphan = async (item: MailcowAppPassword) => {
+    setBusy(true);
+    setFailure(null);
+    const r = await turnOff(item);
+    setBusy(false);
+    if (!r || r.kind === "confirmRequired") return;
+    if (r.kind === "failed") {
+      setFailure(r.failure);
+      return;
+    }
+    onChanged();
+    setBefore((cur) => [...cur, item.id]);
+    setOutcome({ kind: "turnedOff", item });
+  };
+
+  const action =
+    outcome.kind === "unknown"
+      ? { label: "Check In Mailcow", run: check }
+      : outcome.kind === "orphan"
+        ? {
+            label: "Turn It Off",
+            run: () => turnOffOrphan(outcome.item),
+          }
+        : { label: "Create", run: submit };
 
   return (
     <McDialog
@@ -314,17 +401,17 @@ function CreateDialog({
       actions={
         <>
           <button type="button" className="btn btn-ghost" onClick={onCancel}>
-            Cancel
+            {outcome.kind === "orphan" ? "Leave It On" : "Cancel"}
           </button>
           <button
             type="button"
             className="btn btn-primary"
             disabled={busy}
             onClick={() => {
-              void submit();
+              void action.run();
             }}
           >
-            Create
+            {action.label}
           </button>
         </>
       }
@@ -333,8 +420,55 @@ function CreateDialog({
         <ChangeFailure
           failure={failure}
           what={`Making an app password for ${mailbox}`}
-          whether="the app password was made (if it was, turn it off and make a new one: its password cannot be shown)"
+          whether="the app password was made"
         />
+      )}
+      {outcome.kind === "unknown" && (
+        <div className="callout warn" role="alert">
+          <Icon name="alert" />
+          <div>
+            <p>
+              <strong>Mailcow Did Not Answer.</strong> WeMailIt cannot tell yet whether the app
+              password was made. Creating it again could make a second one, so Check In Mailcow
+              reads the app passwords first.
+            </p>
+          </div>
+        </div>
+      )}
+      {outcome.kind === "orphan" && (
+        <div className="callout warn" role="alert">
+          <Icon name="alert" />
+          <div>
+            <p>
+              <strong>It Was Made, But Nobody Has Its Password.</strong> Mailcow has the new app
+              password &ldquo;{outcome.item.name}&rdquo;, and its password was never shown because
+              Mailcow did not answer. Turn it off, then create a new one. WeMailIt never deletes it;
+              you can delete it in Mailcow.
+            </p>
+          </div>
+        </div>
+      )}
+      {outcome.kind === "turnedOff" && (
+        <div className="callout ok" role="status">
+          <Icon name="check" />
+          <div>
+            <p>
+              <strong>Turned Off.</strong> &ldquo;{outcome.item.name}&rdquo; no longer signs in.
+              Create makes a new app password and shows it once.
+            </p>
+          </div>
+        </div>
+      )}
+      {outcome.kind === "notMade" && (
+        <div className="callout" role="status">
+          <Icon name="info" />
+          <div>
+            <p>
+              <strong>It Was Not Made.</strong> Mailcow has no new app password with this name.
+              Create makes it now.
+            </p>
+          </div>
+        </div>
       )}
       <div className="field">
         <label htmlFor={`${id}-n`}>Name</label>

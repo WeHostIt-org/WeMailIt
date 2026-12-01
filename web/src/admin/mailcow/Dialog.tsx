@@ -69,20 +69,55 @@ export function ShownOnceDialog({
   onDone: () => void;
 }) {
   const [status, setStatus] = useState("");
+  const [copied, setCopied] = useState(false);
+  // Escape or a click outside never loses the secret unnoticed: until it was copied,
+  // closing that way asks first.
+  const [asking, setAsking] = useState(false);
   const id = useId();
+  const what = kind === "link" ? "link" : "password";
   return (
     <McDialog
       title={title}
-      onClose={onDone}
+      onClose={() => {
+        if (copied) onDone();
+        else setAsking(true);
+      }}
       actions={
-        <>
-          <span className="spacer" />
-          <button type="button" className="btn btn-primary" onClick={onDone}>
-            Done, I Have Passed It On
-          </button>
-        </>
+        asking ? (
+          <>
+            <span className="spacer" />
+            <button type="button" className="btn btn-ghost" onClick={onDone}>
+              Close Without It
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                setAsking(false);
+              }}
+            >
+              Keep It Open
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="spacer" />
+            <button type="button" className="btn btn-primary" onClick={onDone}>
+              Done, I Have Passed It On
+            </button>
+          </>
+        )
       }
     >
+      {asking && (
+        <div className="callout bad" role="alert">
+          <Icon name="alert" />
+          <p>
+            <strong>Close without the {what}?</strong> It was not copied, and it cannot be shown
+            again.
+          </p>
+        </div>
+      )}
       <div className="callout warn">
         <Icon name="alert" />
         <p>{warning}</p>
@@ -101,7 +136,11 @@ export function ShownOnceDialog({
           aria-describedby={`${id}-copied`}
           onClick={() => {
             void copy(value).then((done) => {
-              setStatus(done ? "Copied." : `Cannot copy here. Select the ${kind} and copy it.`);
+              setStatus(done ? "Copied." : `Cannot copy here. Select the ${what} and copy it.`);
+              if (done) {
+                setCopied(true);
+                setAsking(false);
+              }
             });
           }}
         >

@@ -33,6 +33,10 @@ pub const DKIM_PRIVATE: &str = "Dkim-Private-Key-Secret-9q8w";
 
 /// How the next answers misbehave.
 #[derive(Debug, Clone, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent test switches, each set by its own test"
+)]
 pub struct Trouble {
     /// Sleep this long before answering (longer than the client's timeout).
     pub slow: Option<Duration>,
@@ -46,6 +50,10 @@ pub struct Trouble {
     pub next_write_status: Option<u16>,
     /// Refuse every key (as after the key was deleted in Mailcow).
     pub refuse_all: bool,
+    /// Apply the next write, then lose its answer (HTTP 502), once.
+    pub lose_next_answer: bool,
+    /// Answer reads of this path with HTTP 500 (one item of a page failing).
+    pub fail_get: Option<String>,
 }
 
 /// One request as the fake saw it.
@@ -63,8 +71,9 @@ pub struct McState {
     pub trouble: Trouble,
     pub mailboxes: BTreeMap<String, Value>,
     pub app_passwords: Vec<Value>,
-    /// Aliases listed after the usual one.
-    pub extra_aliases: Vec<Value>,
+    /// The aliases (the usual one first).
+    pub aliases: Vec<Value>,
+    next_app_password: i64,
 }
 
 pub struct FakeMailcow {
@@ -136,6 +145,11 @@ impl FakeMailcow {
             "created": "2026-09-02 10:00:00", "active": "1",
             "password": "{BLF-CRYPT}must-never-be-read"
         }));
+        st.next_app_password = 8;
+        st.aliases.push(json!({
+            "id": 3, "address": "sales@example.com",
+            "goto": "dana@example.com,lee.chen@example.com", "active": "1"
+        }));
         let state = Arc::new(Mutex::new(st));
         let st = state.clone();
         let task = tokio::spawn(async move {
@@ -196,7 +210,29 @@ impl FakeMailcow {
 
     /// Lists another alias after the usual one.
     pub fn add_alias(&self, alias: Value) {
-        self.state.lock().unwrap().extra_aliases.push(alias);
+        self.state.lock().unwrap().aliases.push(alias);
+    }
+
+    /// An alias as Mailcow now has it.
+    pub fn alias(&self, id: i64) -> Value {
+        self.state
+            .lock()
+            .unwrap()
+            .aliases
+            .iter()
+            .find(|a| a["id"].as_i64() == Some(id))
+            .cloned()
+            .unwrap()
+    }
+
+    /// A mailbox as Mailcow now has it.
+    pub fn mailbox(&self, address: &str) -> Value {
+        self.state.lock().unwrap().mailboxes[address].clone()
+    }
+
+    /// The app passwords as Mailcow now has them.
+    pub fn app_passwords(&self) -> Vec<Value> {
+        self.state.lock().unwrap().app_passwords.clone()
     }
 
     /// A set-up WeMailIt server whose Mail Server is this Mailcow (stated to be
@@ -296,7 +332,10 @@ async fn handle(
     }
     if method == "POST" {
         if key == RO_KEY {
-            return reply(403, &json!({ "type": "error", "msg": "api access denied" }));
+            return reply(
+                403,
+                &json!({ "type": "error", "msg": "API read/write access denied" }),
+            );
         }
         if path == "/api/v1/edit/wemailit-key-check" {
             return reply(404, &json!({ "type": "error", "msg": "route not found" }));
@@ -311,7 +350,18 @@ async fn handle(
         if let Some(answer) = s.trouble.next_write.take() {
             return reply(200, &answer);
         }
-        return reply(200, &write(&mut s, &path, &body));
+        let answer = write(&mut s, &path, &body);
+        if std::mem::take(&mut s.trouble.lose_next_answer) {
+            // Made, but the answer never arrives whole.
+            return hyper::Response::builder()
+                .status(502)
+                .body(Full::new(Bytes::new()))
+                .unwrap();
+        }
+        return reply(200, &answer);
+    }
+    if trouble.fail_get.as_deref() == Some(path.as_str()) {
+        return reply(500, &json!({ "type": "error", "msg": "internal error" }));
     }
     if trouble.oversized {
         let big = "x".repeat(9 * 1024 * 1024);
@@ -329,14 +379,7 @@ async fn handle(
         }]),
         "/api/v1/get/alias-domain/all" => json!({}),
         "/api/v1/get/mailbox/all" => Value::Array(s.mailboxes.values().cloned().collect()),
-        "/api/v1/get/alias/all" => {
-            let mut list = vec![json!({
-                "id": 3, "address": "sales@example.com",
-                "goto": "dana@example.com,lee.chen@example.com", "active": "1"
-            })];
-            list.extend(s.extra_aliases.iter().cloned());
-            Value::Array(list)
-        }
+        "/api/v1/get/alias/all" => Value::Array(s.aliases.clone()),
         "/api/v1/get/quarantine/all" => json!([{
             "id": 11, "sender": "billing@paypa1-support.example", "rcpt": "lee.chen@example.com",
             "subject": "Your account is on hold", "score": "18.4", "action": "reject",
@@ -372,32 +415,106 @@ async fn handle(
     reply(200, &answer)
 }
 
+/// `edit/mailbox`: state, name, quota (MiB in, bytes kept) and access settings.
+fn edit_mailbox(s: &mut McState, body: &Value) -> Value {
+    let items: Vec<String> = body["items"].as_array().map_or_else(Vec::new, |a| {
+        a.iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    });
+    for item in &items {
+        let Some(m) = s.mailboxes.get_mut(item) else {
+            return json!([{ "type": "danger", "msg": ["access_denied"] }]);
+        };
+        if let Some(n) = body["attr"].get("active").and_then(num) {
+            m["active"] = json!(n);
+            m["active_int"] = json!(n);
+        }
+        if let Some(n) = body["attr"].get("name") {
+            m["name"] = n.clone();
+        }
+        if let Some(q) = body["attr"].get("quota").and_then(num) {
+            m["quota"] = json!(q * 1024 * 1024);
+        }
+        for k in [
+            "imap_access",
+            "pop3_access",
+            "smtp_access",
+            "sieve_access",
+            "sogo_access",
+            "eas_access",
+            "dav_access",
+        ] {
+            if let Some(v) = body["attr"].get(k).and_then(num) {
+                m["attributes"][k] = json!(v.to_string());
+            }
+        }
+    }
+    success(&json!(["mailbox_modified", items.join(", ")]))
+}
+
 /// Applies an `add` or `edit` like Mailcow and answers as it does.
 fn write(s: &mut McState, path: &str, body: &Value) -> Value {
     match path {
-        "/api/v1/edit/mailbox" => {
-            let items: Vec<String> = body["items"].as_array().map_or_else(Vec::new, |a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            });
-            for item in &items {
-                let Some(m) = s.mailboxes.get_mut(item) else {
+        "/api/v1/edit/mailbox" => edit_mailbox(s, body),
+        "/api/v1/add/alias" => {
+            let id = 100 + i64::try_from(s.aliases.len()).unwrap();
+            let goto = alias_goto(body, None);
+            s.aliases.push(json!({
+                "id": id, "address": body["address"], "goto": goto, "active": "1"
+            }));
+            success(&json!(["alias_added", body["address"]]))
+        }
+        "/api/v1/edit/alias" => {
+            let ids: Vec<i64> = body["items"]
+                .as_array()
+                .map_or_else(Vec::new, |a| a.iter().filter_map(num).collect());
+            for id in &ids {
+                let Some(a) = s.aliases.iter_mut().find(|a| num(&a["id"]) == Some(*id)) else {
                     return json!([{ "type": "danger", "msg": ["access_denied"] }]);
                 };
-                if let Some(a) = body["attr"].get("active") {
-                    let n = a
-                        .as_i64()
-                        .or_else(|| a.as_str().and_then(|t| t.parse().ok()))
-                        .unwrap();
-                    m["active"] = json!(n);
-                    m["active_int"] = json!(n);
-                }
-                if let Some(n) = body["attr"].get("name") {
-                    m["name"] = n.clone();
+                // Like Mailcow: a goto_* flag wins over typed targets; with
+                // neither, the targets stay.
+                let now = a["goto"].as_str().map(str::to_owned);
+                a["goto"] = json!(alias_goto(&body["attr"], now));
+                if let Some(on) = body["attr"].get("active").and_then(num) {
+                    a["active"] = json!(on.to_string());
                 }
             }
-            success(&json!(["mailbox_modified", items.join(", ")]))
+            success(&json!(["alias_modified", ids]))
+        }
+        "/api/v1/edit/app-passwd" => {
+            let ids: Vec<i64> = body["items"]
+                .as_array()
+                .map_or_else(Vec::new, |a| a.iter().filter_map(num).collect());
+            let attr = &body["attr"];
+            for id in &ids {
+                let Some(i) = s
+                    .app_passwords
+                    .iter()
+                    .position(|p| num(&p["id"]) == Some(*id))
+                else {
+                    return json!([{ "type": "danger", "msg": ["access_denied"] }]);
+                };
+                if attr.get("username").and_then(Value::as_str).is_none() {
+                    // Mailcow moves an app password edited without its mailbox.
+                    s.app_passwords.remove(i);
+                    continue;
+                }
+                let p = &mut s.app_passwords[i];
+                if let Some(n) = attr.get("app_name") {
+                    p["name"] = n.clone();
+                }
+                if let Some(list) = attr.get("protocols").and_then(Value::as_array) {
+                    for k in APP_PROTOCOLS {
+                        p[k] = json!(i64::from(list.iter().any(|v| v.as_str() == Some(k))));
+                    }
+                }
+                if let Some(on) = attr.get("active").and_then(num) {
+                    p["active"] = json!(on.to_string());
+                }
+            }
+            success(&json!(["app_passwd_modified", ids]))
         }
         "/api/v1/add/mailbox" => {
             let local = body["local_part"].as_str().unwrap_or_default();
@@ -413,12 +530,52 @@ fn write(s: &mut McState, path: &str, body: &Value) -> Value {
             success(&json!(["mailbox_added", address]))
         }
         "/api/v1/add/app-passwd" => {
-            s.app_passwords.push(json!({
-                "id": 8, "name": body["app_name"], "imap_access": 1, "smtp_access": 1,
-                "created": "2026-11-30 12:00:00", "active": 1
-            }));
-            success(&json!(["app_passwd_added", 8]))
+            let id = s.next_app_password;
+            s.next_app_password += 1;
+            let mut p = json!({
+                "id": id, "name": body["app_name"],
+                "created": "2026-11-30 12:00:00", "active": body["active"].clone()
+            });
+            let list = body["protocols"].as_array().cloned().unwrap_or_default();
+            for k in APP_PROTOCOLS {
+                p[k] = json!(i64::from(list.iter().any(|v| v.as_str() == Some(k))));
+            }
+            s.app_passwords.push(p);
+            success(&json!(["app_passwd_added", id]))
         }
         _ => success(&json!(["ok"])),
+    }
+}
+
+const APP_PROTOCOLS: [&str; 6] = [
+    "imap_access",
+    "smtp_access",
+    "dav_access",
+    "eas_access",
+    "pop3_access",
+    "sieve_access",
+];
+
+/// A number Mailcow may send as a number or a string.
+fn num(v: &Value) -> Option<i64> {
+    v.as_i64()
+        .or_else(|| v.as_str().and_then(|t| t.parse().ok()))
+}
+
+/// An alias's `goto` after an add or edit: a `goto_*` flag wins, then typed
+/// targets, then what it had.
+fn alias_goto(attr: &Value, now: Option<String>) -> String {
+    for (flag, target) in [
+        ("goto_null", "null@localhost"),
+        ("goto_spam", "spam@localhost"),
+        ("goto_ham", "ham@localhost"),
+    ] {
+        if attr.get(flag).and_then(num) == Some(1) {
+            return target.to_owned();
+        }
+    }
+    match attr.get("goto").and_then(Value::as_str) {
+        Some(g) if !g.is_empty() => g.to_owned(),
+        _ => now.unwrap_or_default(),
     }
 }

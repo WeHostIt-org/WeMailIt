@@ -9,7 +9,7 @@ import type { Attention } from "../../api/mailcow.ts";
 import { Icon, type IconName } from "../../ui/Icon.tsx";
 import { CardHead, Loading, Meter, ReadFailure, type Section } from "./shared.tsx";
 import { useRead } from "./useRead.ts";
-import { ago, bytes, clock, percent } from "./text.ts";
+import { ago, bytes, clock, percent, quota } from "./text.ts";
 
 export function OverviewView({ section }: { section: Section }) {
   const id = useId();
@@ -55,12 +55,15 @@ export function OverviewView({ section }: { section: Section }) {
       icon: "gauge",
       k: "Quota Used",
       v: bytes(data.usedBytes),
-      s: (
-        <>
-          <Meter value={percent(data.usedBytes, data.domainQuotaBytes)} />
-          <span>of {bytes(data.domainQuotaBytes)} given to domains</span>
-        </>
-      ),
+      s:
+        data.domainQuotaBytes > 0 ? (
+          <>
+            <Meter value={percent(data.usedBytes, data.domainQuotaBytes)} />
+            <span>of {bytes(data.domainQuotaBytes)} given to domains</span>
+          </>
+        ) : (
+          "No Limit on the domains"
+        ),
     },
     {
       icon: "queue",
@@ -127,7 +130,7 @@ function AttentionItem({ a, nowMs, open }: { a: Attention; nowMs: number; open: 
         <li>
           <Icon name="gauge" />
           <span>
-            <b>{a.address}</b> is at {a.percent}% of its {bytes(a.quotaBytes)} quota.{" "}
+            <b>{a.address}</b> is at {a.percent}% of its {quota(a.quotaBytes)} quota.{" "}
             <button
               type="button"
               className="link-btn"

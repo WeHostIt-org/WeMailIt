@@ -16,6 +16,7 @@ import {
   ChangeButton,
   ChangeFailure,
   Loading,
+  PartlyRead,
   ReadFailure,
   type Section,
   WhyLine,
@@ -25,6 +26,7 @@ import { bytes, when } from "./text.ts";
 
 function reasonsText(item: QuarantineItem): string {
   if (item.virus) return "A virus was found";
+  if (item.reasonsFailed) return "Could not be read (Try Again)";
   if (!item.reasons) return "Not read (only the newest are)";
   if (item.reasons.length === 0) return "No reason given";
   return item.reasons.map((r) => r.name.replace(/_/g, " ").toLowerCase()).join(" · ");
@@ -83,6 +85,14 @@ export function QuarantineView({ section }: { section: Section }) {
             />
           </label>
         </CardHead>
+        {data.incomplete && (
+          <div className="mc-card-body">
+            <PartlyRead
+              what="Why some messages were held could not be read in time; they are marked. The rest is shown."
+              onRetry={reload}
+            />
+          </div>
+        )}
         <div className="mc-tbl-wrap">
           <table className="mc-t">
             <thead>
@@ -255,7 +265,8 @@ function ReleaseDialog({
         <ChangeFailure
           failure={failure}
           what="Releasing the message"
-          whether="the message was released (look in the quarantine: a released message is gone from it)"
+          whether="the message was released"
+          retryNote="Refresh the quarantine first: a released message is gone from it, so there is nothing to release again."
         />
       )}
       <p>
@@ -330,7 +341,8 @@ export function QueueView({ section }: { section: Section }) {
             <ChangeFailure
               failure={rowFailure}
               what="Retrying the message"
-              whether="Mailcow is retrying the message (retrying twice does no harm)"
+              whether="Mailcow is retrying the message"
+              retryNote="Retrying twice does no harm."
             />
           </div>
         )}
@@ -468,7 +480,8 @@ function RetryAllDialog({
         <ChangeFailure
           failure={failure}
           what="Retrying the mail queue"
-          whether="Mailcow is retrying (retrying twice does no harm)"
+          whether="Mailcow is retrying"
+          retryNote="Retrying twice does no harm."
         />
       )}
       <p>

@@ -182,6 +182,26 @@ export function ReadFailure({
   );
 }
 
+/** A page that loaded but not whole: what is missing is marked, with Try Again. */
+export function PartlyRead({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <div className="callout warn" role="status">
+      <Icon name="alert" />
+      <div>
+        <p>
+          <strong>Partly Read.</strong> {what}
+        </p>
+        <div className="acts-row">
+          <button type="button" className="btn btn-secondary" onClick={onRetry}>
+            <Icon name="refresh" size="sm" />
+            Try Again
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function Loading({ what }: { what: string }) {
   return (
     <p className="help mc-loading" role="status">
@@ -192,26 +212,42 @@ export function Loading({ what }: { what: string }) {
 }
 
 /**
+ * What Try Again does after an unknown outcome, for a change that sets a value (a name,
+ * a quota, access, an alias's targets): sending it again leaves Mailcow the same.
+ */
+export const SAME_AGAIN =
+  "Try Again sends the same change again, which leaves Mailcow the same if the first one was made.";
+
+/** For a change the server reads first (sign-in, turn off, Add Mailbox, a reset link). */
+export const READS_FIRST =
+  "Try Again first reads it from Mailcow, so the change is not made twice.";
+
+/**
  * A change that did not go through. `what` says what was asked ("Blocking sign-in for
  * lee.chen@example.com"); `whether` is the question when the outcome is unknown ("sign-in
- * was blocked for lee.chen@example.com").
+ * was blocked for lee.chen@example.com"); `retryNote` says truly what Try Again does
+ * then for this change (`READS_FIRST` by default).
  */
 export function ChangeFailure({
   failure,
   what,
   whether,
   onRetry,
+  retryNote = READS_FIRST,
+  retryLabel = "Try Again",
 }: {
   failure: MailcowFailure;
   what: string;
   whether: string;
   onRetry?: () => void;
+  retryNote?: string;
+  retryLabel?: string;
 }) {
   const retry = onRetry && (
     <div className="acts-row">
       <button type="button" className="btn btn-secondary" onClick={onRetry}>
         <Icon name="refresh" size="sm" />
-        Try Again
+        {retryLabel}
       </button>
     </div>
   );
@@ -234,8 +270,8 @@ export function ChangeFailure({
         <Icon name="alert" />
         <div>
           <p>
-            <strong>Mailcow Did Not Answer.</strong> WeMailIt cannot tell yet whether {whether}. Try
-            Again first reads it from Mailcow, so the change is never made twice.
+            <strong>Mailcow Did Not Answer.</strong> WeMailIt cannot tell yet whether {whether}.{" "}
+            {retryNote}
           </p>
           {retry}
         </div>

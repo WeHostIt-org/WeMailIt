@@ -1544,7 +1544,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Domains and domain aliases (read-only in WeMailIt), with each domain's DKIM\nkey length and selector (never the key). Two reads and one per domain (at\nmost 50).",
+        "summary": "Domains and domain aliases (read-only in WeMailIt), with each domain's DKIM\nkey length and selector (never the key). Two reads and one per domain (at\nmost 50; three at once, at most 20 s in all). A DKIM read that fails is\nmarked (`dkimFailed`); the list is still shown.",
         "operationId": "get_domains",
         "responses": {
           "200": {
@@ -2467,7 +2467,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Makes a one-time Reset Password link (24 hours; earlier unused links of the\nmailbox stop working). With `blockSignIn`, sign-in is blocked (`active: 2`)\nnow and allowed again when the password is set. A turned-off mailbox gets no\nlink. WeMailIt never sees or keeps the password.",
+        "summary": "Makes a one-time Reset Password link (24 hours; earlier unused links of the\nmailbox stop working). With `blockSignIn`, an allowed mailbox's sign-in is\nblocked (`active: 2`) now and allowed again when the password is set. A\nmailbox already blocked by WeMailIt for a link (Add Mailbox or an earlier\nlink) keeps that block on the new link, so using it allows sign-in; a block\nan administrator set stays (`staysBlocked`). A turned-off mailbox gets no\nlink. WeMailIt never sees or keeps the password.",
         "operationId": "password_link",
         "parameters": [
           {
@@ -2605,7 +2605,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Withdraws the mailbox's open Reset Password link: it stops working at once\n(the row is kept for the record). Does not contact Mailcow, so it works\nalso with changes switched off; a sign-in block the link made stays until\nan administrator allows sign-in or makes a new link. `already` when no link\nwas open.",
+        "summary": "Withdraws the mailbox's open Reset Password link: it stops working at once\n(the row is kept for the record). Does not contact Mailcow, so it works\nalso with changes switched off. A sign-in block the link made stays: a new\nlink carries it (using that link allows sign-in), or an administrator\nallows sign-in. `already` when no link was open.",
         "operationId": "withdraw_password_link",
         "parameters": [
           {
@@ -3035,7 +3035,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "The quarantine: sender, recipient, subject, score and the spam filter's\nreasons. Reasons come only with the whole message in Mailcow's answer, so\nthe server reads each of the newest 25 items, keeps only the reasons and\ndrops the rest of the answer (the message is never stored, logged or sent\nto the browser).",
+        "summary": "The quarantine: sender, recipient, subject, score and the spam filter's\nreasons. Reasons come only with the whole message in Mailcow's answer, so\nthe server reads the newest 25 items (3 at once, at most 20 s and 24 MiB in\nall), keeps only the reasons and drops the rest of the answer (the message\nis never stored, logged or sent to the browser). An item that cannot be read\nis marked (`reasonsFailed`); the list is still shown.",
         "operationId": "get_quarantine",
         "responses": {
           "200": {
@@ -17438,6 +17438,7 @@
         "required": [
           "domains",
           "aliasDomains",
+          "incomplete",
           "readAt"
         ],
         "properties": {
@@ -17454,6 +17455,10 @@
               "$ref": "#/components/schemas/DomainView"
             },
             "description": "Domains."
+          },
+          "incomplete": {
+            "type": "boolean",
+            "description": "Some domains' DKIM keys could not be read (`dkimFailed`)."
           },
           "readAt": {
             "type": "integer",
@@ -17474,7 +17479,8 @@
           "maxAliases",
           "usedBytes",
           "givenBytes",
-          "maxBytes"
+          "maxBytes",
+          "dkimFailed"
         ],
         "properties": {
           "active": {
@@ -17491,7 +17497,11 @@
               "string",
               "null"
             ],
-            "description": "The DKIM key in words, `null` when there is none."
+            "description": "The DKIM key in words, `null` when there is none or it was not read."
+          },
+          "dkimFailed": {
+            "type": "boolean",
+            "description": "Reading the DKIM key failed or ran out of time (Try Again may get it)."
           },
           "givenBytes": {
             "type": "integer",
@@ -21073,6 +21083,13 @@
             "type": "string",
             "description": "The address."
           },
+          "linkBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server's configured public address to build the link on (`null`:\nnone configured)."
+          },
           "linkExpiresAt": {
             "type": "integer",
             "format": "int64",
@@ -21149,6 +21166,7 @@
         "description": "The mailboxes.",
         "required": [
           "mailboxes",
+          "skipped",
           "domains",
           "domainCount",
           "readAt"
@@ -21171,12 +21189,17 @@
             "items": {
               "$ref": "#/components/schemas/MailboxView"
             },
-            "description": "Every mailbox."
+            "description": "Every mailbox WeMailIt can show and change."
           },
           "readAt": {
             "type": "integer",
             "format": "int64",
             "description": "When this was read."
+          },
+          "skipped": {
+            "type": "integer",
+            "description": "Mailboxes Mailcow listed that WeMailIt cannot show (an address it does\nnot accept, or an unknown state); they are managed in Mailcow.",
+            "minimum": 0
           }
         }
       },
@@ -21293,12 +21316,17 @@
           "usedBytes",
           "messages",
           "lastSignIn",
-          "protocols"
+          "protocols",
+          "blockedForLink"
         ],
         "properties": {
           "address": {
             "type": "string",
             "description": "The address."
+          },
+          "blockedForLink": {
+            "type": "boolean",
+            "description": "Sign-in is blocked by WeMailIt for a password link (Add Mailbox or\nReset Password), not by an administrator: a new link keeps the block and\nallows sign-in when used."
           },
           "domain": {
             "type": "string",
@@ -22010,21 +22038,33 @@
         "required": [
           "linkToken",
           "expiresAt",
-          "blockedSignIn"
+          "blockedSignIn",
+          "staysBlocked"
         ],
         "properties": {
           "blockedSignIn": {
             "type": "boolean",
-            "description": "Sign-in is blocked until the password is set."
+            "description": "Sign-in is blocked until this link is used, and using it allows sign-in\nagain (a block this link made, or one WeMailIt made for an earlier link\nor Add Mailbox and carried forward)."
           },
           "expiresAt": {
             "type": "integer",
             "format": "int64",
             "description": "When it ends (24 hours)."
           },
+          "linkBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server's configured public address (`WEMAILIT_PUBLIC_URL`) to build\nthe link on, so it works for the person whatever address the\nadministrator uses; `null` when none is configured."
+          },
           "linkToken": {
             "type": "string",
             "description": "The link's token, **shown once**: the person opens\n`/mailbox-password#<token>`."
+          },
+          "staysBlocked": {
+            "type": "boolean",
+            "description": "An administrator blocked sign-in: it stays blocked after the password\nis set, until an administrator allows it."
           }
         }
       },
@@ -22447,9 +22487,14 @@
         "description": "The quarantine.",
         "required": [
           "items",
+          "incomplete",
           "readAt"
         ],
         "properties": {
+          "incomplete": {
+            "type": "boolean",
+            "description": "Some items' reasons could not be read (`reasonsFailed`)."
+          },
           "items": {
             "type": "array",
             "items": {
@@ -22474,7 +22519,8 @@
           "subject",
           "action",
           "virus",
-          "created"
+          "created",
+          "reasonsFailed"
         ],
         "properties": {
           "action": {
@@ -22500,6 +22546,10 @@
               "$ref": "#/components/schemas/Reason"
             },
             "description": "The spam filter's main reasons (`null`: not read for this item)."
+          },
+          "reasonsFailed": {
+            "type": "boolean",
+            "description": "Reading this item's reasons failed or ran out of time (Try Again may\nget them); `false` for items past the newest 25, which are not read."
           },
           "recipient": {
             "type": "string",

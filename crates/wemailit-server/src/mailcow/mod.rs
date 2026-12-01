@@ -681,7 +681,7 @@ pub async fn write(
             Ok(WriteOutcome::Refused(r)) => Err(MailcowError::Refused(r)),
             Err(_) => Err(MailcowError::OutcomeUnknown),
         },
-        403 => {
+        403 if client::is_read_only_refusal(&answer.body) => {
             let now = state.clock().now();
             state
                 .db()
@@ -691,8 +691,10 @@ pub async fn write(
         }
         s if s >= 500 => Err(MailcowError::OutcomeUnknown),
         s => {
-            tracing::warn!(status = s, "Mailcow answered a change unexpectedly");
-            Err(MailcowError::Unreachable(Unreachable::NotMailcow))
+            // 400, 403 for another reason, 404, 405...: Mailcow turned the
+            // request away before acting on it.
+            tracing::warn!(status = s, "Mailcow did not accept a change");
+            Err(MailcowError::Refused(client::not_accepted(s)))
         }
     }
 }
@@ -748,7 +750,7 @@ pub async fn test(state: &AppState, target: &Target) -> Result<Tested, MailcowEr
     )
     .await?;
     let access = match answer.status {
-        403 => KeyAccess::ReadOnly,
+        403 if client::is_read_only_refusal(&answer.body) => KeyAccess::ReadOnly,
         404 => KeyAccess::ReadWrite,
         s => {
             tracing::warn!(status = s, "Mailcow answered the key check unexpectedly");

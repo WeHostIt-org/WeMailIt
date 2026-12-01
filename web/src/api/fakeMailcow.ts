@@ -168,8 +168,18 @@ export class FakeMailcow {
   readonly appPasswords = new Map<string, MailcowAppPassword[]>();
   readonly quarantine: QuarantineItem[];
   readonly queue: QueueItem[];
+  /** The server's public address links are built on (`linkBase`); null: none configured. */
+  linkBase: string | null = null;
+  /** Tests: mailboxes Mailcow lists whose address WeMailIt cannot read (`skipped`). */
+  skippedMailboxes = 0;
   /** One-time password links by token (the server keeps only a hash). */
   private readonly links = new Map<string, Link>();
+  /**
+   * As the server's `mailcow_link_blocks`: mailboxes whose sign-in WeMailIt blocked for a
+   * password link (true: an Add Mailbox not yet confirmed). A link carries such a block
+   * and lifts it when used; an administrator's own block is never in here.
+   */
+  private readonly linkBlocks = new Map<string, boolean>();
   private readonly confirmed = new Set<string>();
   private refusals: number[] = [];
   private nextId = 100;
@@ -241,6 +251,7 @@ export class FakeMailcow {
         givenBytes: 27 * GB,
         maxBytes: 100 * GB,
         dkim: '2048-bit key, selector "dkim"',
+        dkimFailed: false,
       },
       {
         name: "example.net",
@@ -253,6 +264,7 @@ export class FakeMailcow {
         givenBytes: 5 * GB,
         maxBytes: 20 * GB,
         dkim: null,
+        dkimFailed: false,
       },
     ];
     this.appPasswords.set("admin@example.test", [
@@ -285,6 +297,7 @@ export class FakeMailcow {
           { name: "PHISHING", score: 9 },
           { name: "DMARC_POLICY_QUARANTINE", score: 4.5 },
         ],
+        reasonsFailed: false,
       },
       {
         id: 2,
@@ -296,6 +309,7 @@ export class FakeMailcow {
         virus: false,
         created: now - 86_400,
         reasons: [{ name: "MIME_BAD_ATTACHMENT", score: 8 }],
+        reasonsFailed: false,
       },
     ];
     this.queue = [
@@ -386,13 +400,7 @@ export class FakeMailcow {
       const reason: KeyRefusal = key.startsWith("deny-") ? "address_not_allowed" : "wrong_key";
       if (this.connection && this.connection.key === key)
         this.connection.keyRefused = { at: this.now, reason };
-      return err(
-        409,
-        "mailcow_key_refused",
-        reason === "wrong_key"
-          ? "Mailcow refused the API key. Check that it was copied whole and still exists in Mailcow, then test it or save another key under Connection."
-          : "Mailcow does not allow API access from this WeMailIt server's address.",
-      );
+      return this.keyRefusedAnswer(reason);
     }
     if (change && trouble === "lost") return "lost";
     if (change && trouble === "refused") return "refused";
@@ -460,7 +468,11 @@ export class FakeMailcow {
           "mail_server_unavailable",
           "The mail server cannot take a new password right now. Ask your administrator.",
         );
-      if (link.blocked && box.state === "sign_in_blocked") box.state = "allowed";
+      // Only a block WeMailIt set for a link is lifted, never an administrator's.
+      if (link.blocked && this.linkBlocks.has(box.address) && box.state === "sign_in_blocked") {
+        box.state = "allowed";
+        this.linkBlocks.delete(box.address);
+      }
       link.used = true;
       this.record("anonymous", "mailcow.mailbox.password_set", {
         target: box.address,
@@ -500,6 +512,7 @@ export class FakeMailcow {
           this.connection = null;
           this.confirmed.clear();
           for (const l of this.links.values()) l.used = true;
+          this.linkBlocks.clear();
         }
         return ok(this.status(caller));
       case "GET overview":
@@ -517,12 +530,17 @@ export class FakeMailcow {
             aliasDomains: [
               { aliasDomain: "example.org", targetDomain: "example.test", active: true },
             ],
+            incomplete: this.domains.some((d) => d.dkimFailed),
             readAt: this.now,
           }),
         );
       case "GET quarantine":
         return this.read(() =>
-          ok({ items: this.quarantine.map((q) => ({ ...q })), readAt: this.now }),
+          ok({
+            items: this.quarantine.map((q) => ({ ...q })),
+            incomplete: this.quarantine.some((q) => q.reasonsFailed),
+            readAt: this.now,
+          }),
         );
       case "GET queue":
         return this.read(() => ok({ items: this.queue.map((q) => ({ ...q })), readAt: this.now }));
@@ -606,7 +624,7 @@ export class FakeMailcow {
       "mailcow_key_refused",
       reason === "wrong_key"
         ? "Mailcow refused the API key. Check that it was copied whole and still exists in Mailcow, then test it or save another key under Connection."
-        : "Mailcow does not allow API access from this WeMailIt server's address.",
+        : 'Mailcow does not allow API access from this WeMailIt server\'s address. Add it in Mailcow (System → Configuration → Access → API, "Allow API access from these IP addresses"), then test the key under Connection.',
     );
   }
 
@@ -636,18 +654,31 @@ export class FakeMailcow {
     return then();
   }
 
-  /** Sends one change: `null` when Mailcow made it, else the answer (and the record). */
-  private send(caller: MailcowCaller, action: string, target: string): Answer | null {
+  /**
+   * Sends one change: `null` when Mailcow made it, else the answer (and the record).
+   * `apply` makes the change in the pretend Mailcow: when it answered, and also when
+   * its answer was lost (the change was made; WeMailIt cannot tell).
+   */
+  private send(
+    caller: MailcowCaller,
+    action: string,
+    target: string,
+    apply: () => void = () => undefined,
+  ): Answer | null {
     const c = this.connection;
     if (!c) return err(409, "mailcow_not_set_up", "Mailcow control is not set up.");
     const trouble = this.contact(c.key, `${action} ${target}`, true);
-    if (trouble === null) return null;
+    if (trouble === null) {
+      apply();
+      return null;
+    }
     if (trouble === "lost") {
+      apply();
       this.record(caller.email, action, { target, result: "unknown", reason: "no_answer" });
       return err(
         502,
         "mailcow_outcome_unknown",
-        "Mailcow did not answer, so WeMailIt cannot tell yet whether the change was made. Try Again reads it from Mailcow first.",
+        "Mailcow did not answer, so WeMailIt cannot tell yet whether the change was made. Check what Mailcow has now before trying again.",
       );
     }
     if (trouble === "refused") {
@@ -852,12 +883,14 @@ export class FakeMailcow {
       protocols: { ...b.protocols },
       person: this.person(b.address),
       resetLinkExpiresAt: link ? link.expiresAt : null,
+      blockedForLink: b.state === "sign_in_blocked" && this.linkBlocks.has(b.address),
     };
   }
 
   private mailboxList(): Answer {
     return ok({
       mailboxes: this.mailboxes.map((b) => this.view(b)),
+      skipped: this.skippedMailboxes,
       domains: this.domains.map((d) => ({
         name: d.name,
         defaultMailboxBytes: 5 * GB,
@@ -955,29 +988,57 @@ export class FakeMailcow {
     )
       return badBody();
     const local = body.localPart.trim().toLowerCase();
-    if (!/^[a-z0-9._+-]{1,64}$/.test(local))
-      return invalid("localPart", "invalid", "Use letters, digits, dots, dashes or underscores.");
+    // Mailcow's own rule for a new mailbox's local part.
+    if (!/^[a-z0-9._-]{1,64}$/.test(local))
+      return invalid("localPart", "invalid", "Use letters, digits, dots, dashes and underscores.");
     if (!this.domains.some((d) => d.name === body.domain))
       return invalid("domain", "invalid", "Choose one of Mailcow's domains.");
     if (body.name.trim() === "") return invalid("name", "required", "Enter a name.");
     if (body.quotaMib < 1) return invalid("quotaMib", "invalid", "Enter a quota.");
     const address = `${local}@${body.domain}`;
-    if (this.mailboxes.some((b) => b.address === address))
-      return err(422, "mailcow_refused", "Mailcow already has this mailbox.");
-    const sent = this.send(caller, "mailcow.mailbox.added", address);
-    if (sent) return sent;
-    this.mailboxes.push({
-      address,
-      name: body.name.trim(),
-      state: "sign_in_blocked",
-      quotaBytes: body.quotaMib * MIB,
-      usedBytes: 0,
-      messages: 0,
-      lastSignIn: [],
-      protocols: { ...ALL_ON },
-    });
-    this.done(caller, "mailcow.mailbox.added", address);
+    const found = this.mailboxes.find((b) => b.address === address);
+    if (found && this.linkBlocks.get(address) === true && found.state === "sign_in_blocked") {
+      // Try Again after an unknown outcome: the first Add worked. Go on to the link.
+      this.done(caller, "mailcow.mailbox.added", address, {
+        quotaMib: body.quotaMib,
+        foundOnTryAgain: true,
+      });
+    } else {
+      if (found) {
+        this.linkBlocks.delete(address);
+        this.record(caller.email, "mailcow.mailbox.added", {
+          target: address,
+          result: "refused",
+          reason: "object_exists",
+        });
+        return err(422, "mailcow_refused", "That address already exists in Mailcow.");
+      }
+      // Recorded before Add is sent, as the server does.
+      this.linkBlocks.set(address, true);
+      const name = body.name.trim();
+      const quotaBytes = body.quotaMib * MIB;
+      const sent = this.send(caller, "mailcow.mailbox.added", address, () => {
+        this.mailboxes.push({
+          address,
+          name,
+          state: "sign_in_blocked",
+          quotaBytes,
+          usedBytes: 0,
+          messages: 0,
+          lastSignIn: [],
+          protocols: { ...ALL_ON },
+        });
+      });
+      if (sent) {
+        if (sent.body && (sent.body as { code?: string }).code !== "mailcow_outcome_unknown")
+          this.linkBlocks.delete(address);
+        return sent;
+      }
+      this.done(caller, "mailcow.mailbox.added", address, { quotaMib: body.quotaMib });
+    }
+    this.linkBlocks.set(address, false);
     const token = this.newLink(address, true);
+    this.done(caller, "mailcow.mailbox.password_link", address, { blockedSignIn: true });
     let personAdded = false;
     let personNotAdded: string | null = null;
     if (body.addPerson === true) {
@@ -988,6 +1049,7 @@ export class FakeMailcow {
       address,
       linkToken: token,
       linkExpiresAt: this.now + LINK_SECONDS,
+      linkBase: this.linkBase,
       personAdded,
       personNotAdded,
     });
@@ -1017,6 +1079,8 @@ export class FakeMailcow {
           : "mailcow.mailbox.turned_off";
     // Like the server: Block Sign-In and Turn Off withdraw open links first,
     // also when Mailcow already had that state.
+    // Allowing is the administrator's decision too: a later block is never a link's.
+    if (state === "allowed") this.linkBlocks.delete(box.address);
     const withdrawn =
       state === "allowed"
         ? 0
@@ -1026,15 +1090,18 @@ export class FakeMailcow {
             state === "sign_in_blocked" ? "sign_in_blocked" : "turned_off",
           );
     if (box.state === state) return ok({ result: "already", linksWithdrawn: withdrawn });
-    const sent = this.send(caller, action, box.address);
+    const sent = this.send(caller, action, box.address, () => {
+      box.state = state;
+    });
     if (sent) return sent;
-    box.state = state;
     this.done(caller, action, box.address);
     return ok({ result: "done", linksWithdrawn: withdrawn });
   }
 
   /** Marks the mailbox's open links withdrawn (kept, never deleted); audited when any. */
   private withdrawLinks(caller: MailcowCaller, mailbox: string, why: string): number {
+    // An administrator's Block Sign-In or Turn Off: the block is theirs from now on.
+    if (why !== "withdrawn") this.linkBlocks.delete(mailbox);
     let n = 0;
     for (const l of this.links.values())
       if (l.mailbox === mailbox && !l.used && l.expiresAt > this.now) {
@@ -1065,11 +1132,15 @@ export class FakeMailcow {
       return invalid("name", "required", "Enter a name.");
     if (body.quotaMib !== undefined && (typeof body.quotaMib !== "number" || body.quotaMib < 1))
       return invalid("quotaMib", "invalid", "Enter a quota.");
-    const sent = this.send(caller, "mailcow.mailbox.changed", box.address);
+    const sent = this.send(caller, "mailcow.mailbox.changed", box.address, () => {
+      if (typeof body.name === "string") box.name = body.name.trim();
+      if (typeof body.quotaMib === "number") box.quotaBytes = body.quotaMib * MIB;
+    });
     if (sent) return sent;
-    if (typeof body.name === "string") box.name = body.name.trim();
-    if (typeof body.quotaMib === "number") box.quotaBytes = body.quotaMib * MIB;
-    this.done(caller, "mailcow.mailbox.changed", box.address);
+    this.done(caller, "mailcow.mailbox.changed", box.address, {
+      ...(typeof body.name === "string" ? { name: true } : {}),
+      ...(typeof body.quotaMib === "number" ? { quotaMib: body.quotaMib } : {}),
+    });
     return ok({ result: "done", linksWithdrawn: 0 });
   }
 
@@ -1077,13 +1148,14 @@ export class FakeMailcow {
     const keys = ["imap", "pop3", "smtp", "sieve", "sogo", "eas", "dav"];
     if (!fieldsOnly(body, keys)) return badBody();
     if (!box) return this.noMailbox();
-    const sent = this.send(caller, "mailcow.mailbox.protocols_changed", box.address);
+    const sent = this.send(caller, "mailcow.mailbox.protocols", box.address, () => {
+      for (const k of keys) {
+        const v = body[k];
+        if (typeof v === "boolean") box.protocols[k as keyof Protocols] = v;
+      }
+    });
     if (sent) return sent;
-    for (const k of keys) {
-      const v = body[k];
-      if (typeof v === "boolean") box.protocols[k as keyof Protocols] = v;
-    }
-    this.done(caller, "mailcow.mailbox.protocols_changed", box.address);
+    this.done(caller, "mailcow.mailbox.protocols", box.address);
     return ok({ result: "done", linksWithdrawn: 0 });
   }
 
@@ -1096,15 +1168,41 @@ export class FakeMailcow {
     if (!box) return this.noMailbox();
     if (box.state === "turned_off")
       return err(409, "conflict", "This mailbox is turned off. Turn it on first.");
-    const block = body.blockSignIn && box.state === "allowed";
-    if (block) {
-      const sent = this.send(caller, "mailcow.mailbox.password_link", box.address);
-      if (sent) return sent;
-      box.state = "sign_in_blocked";
+    // As the server: a block WeMailIt set for a link (Add Mailbox, an earlier link, or
+    // a block whose answer was lost) is carried to the new link and lifted when it is
+    // used; a block an administrator set is never lifted by a link.
+    const wasBlocked = box.state === "sign_in_blocked";
+    let blocks: boolean;
+    if (wasBlocked) blocks = this.linkBlocks.has(box.address);
+    else if (body.blockSignIn) {
+      this.linkBlocks.set(box.address, false);
+      const sent = this.send(caller, "mailcow.mailbox.sign_in_blocked", box.address, () => {
+        box.state = "sign_in_blocked";
+      });
+      if (sent) {
+        if ((sent.body as { code?: string } | undefined)?.code !== "mailcow_outcome_unknown")
+          this.linkBlocks.delete(box.address);
+        return sent;
+      }
+      this.done(caller, "mailcow.mailbox.sign_in_blocked", box.address, { for: "password_link" });
+      blocks = true;
+    } else {
+      this.linkBlocks.delete(box.address);
+      blocks = false;
     }
-    const token = this.newLink(box.address, block);
-    this.done(caller, "mailcow.mailbox.password_link", box.address, { blockedSignIn: block });
-    return ok({ linkToken: token, expiresAt: this.now + LINK_SECONDS, blockedSignIn: block });
+    const staysBlocked = wasBlocked && !blocks;
+    const token = this.newLink(box.address, blocks);
+    this.done(caller, "mailcow.mailbox.password_link", box.address, {
+      blockedSignIn: blocks,
+      staysBlocked,
+    });
+    return ok({
+      linkToken: token,
+      expiresAt: this.now + LINK_SECONDS,
+      blockedSignIn: blocks,
+      staysBlocked,
+      linkBase: this.linkBase,
+    });
   }
 
   private targets(
@@ -1114,11 +1212,14 @@ export class FakeMailcow {
     if (!goto.every((g): g is string => typeof g === "string")) return badBody();
     const special = (body.special ?? null) as SpecialTarget | null;
     const cleaned = goto.map((g) => g.trim().toLowerCase()).filter((g) => g !== "");
+    // Mailcow keeps a special target and drops addresses sent with it.
+    if (special !== null && cleaned.length > 0)
+      return invalid("goto", "invalid", "Choose either addresses or a special target, not both.");
     if (special === null && cleaned.length === 0)
       return invalid("goto", "required", "Enter at least one address.");
     if (cleaned.some((g) => !/^[^@\s]+@[^@\s]+\.[^@\s.]+$/.test(g)))
-      return invalid("goto", "invalid", "Each target must be an email address.");
-    return { goto: cleaned, special };
+      return invalid("goto", "invalid", "Enter email addresses separated by commas.");
+    return { goto: [...new Set(cleaned)], special };
   }
 
   private addAlias(caller: MailcowCaller, body: unknown): Answer {
@@ -1132,15 +1233,16 @@ export class FakeMailcow {
       return invalid("address", "invalid", "Use an address in one of Mailcow's domains.");
     const t = this.targets(body);
     if ("status" in t) return t;
-    const sent = this.send(caller, "mailcow.alias.added", address);
-    if (sent) return sent;
-    this.aliases.push({
-      id: this.nextId++,
-      address,
-      goto: t.goto,
-      special: t.special,
-      active: true,
+    const sent = this.send(caller, "mailcow.alias.added", address, () => {
+      this.aliases.push({
+        id: this.nextId++,
+        address,
+        goto: t.goto,
+        special: t.special,
+        active: true,
+      });
     });
+    if (sent) return sent;
     this.done(caller, "mailcow.alias.added", address);
     return ok({ result: "done", linksWithdrawn: 0 });
   }
@@ -1150,10 +1252,11 @@ export class FakeMailcow {
     if (!alias) return err(404, "not_found", "Mailcow does not have that alias.");
     const t = this.targets(body);
     if ("status" in t) return t;
-    const sent = this.send(caller, "mailcow.alias.changed", alias.address);
+    const sent = this.send(caller, "mailcow.alias.changed", alias.address, () => {
+      alias.goto = t.special === null ? t.goto : [];
+      alias.special = t.special;
+    });
     if (sent) return sent;
-    alias.goto = t.goto;
-    alias.special = t.special;
     this.done(caller, "mailcow.alias.changed", alias.address);
     return ok({ result: "done", linksWithdrawn: 0 });
   }
@@ -1168,9 +1271,11 @@ export class FakeMailcow {
     if (!alias) return err(404, "not_found", "Mailcow does not have that alias.");
     if (alias.active === body.active) return ok({ result: "already", linksWithdrawn: 0 });
     const action = body.active ? "mailcow.alias.turned_on" : "mailcow.alias.turned_off";
-    const sent = this.send(caller, action, alias.address);
+    const active = body.active;
+    const sent = this.send(caller, action, alias.address, () => {
+      alias.active = active;
+    });
     if (sent) return sent;
-    alias.active = body.active;
     this.done(caller, action, alias.address);
     return ok({ result: "done", linksWithdrawn: 0 });
   }
@@ -1185,20 +1290,21 @@ export class FakeMailcow {
     if (!box) return this.noMailbox();
     const name = body.name.trim();
     if (name === "") return invalid("name", "required", "Enter a name.");
-    const protocols = body.protocols as AppProtocol[];
+    const protocols = [...new Set(body.protocols as AppProtocol[])];
     if (protocols.length === 0)
       return invalid("protocols", "required", "Tick at least one protocol.");
-    const sent = this.send(caller, "mailcow.app_password.created", box.address);
-    if (sent) return sent;
-    const list = this.appPasswords.get(box.address) ?? [];
-    list.push({
-      id: this.nextId++,
-      name,
-      protocols: [...protocols],
-      created: "2026-11-30 12:00:00",
-      active: true,
+    const sent = this.send(caller, "mailcow.app_password.created", box.address, () => {
+      const list = this.appPasswords.get(box.address) ?? [];
+      list.push({
+        id: this.nextId++,
+        name,
+        protocols: [...protocols],
+        created: "2026-11-30 12:00:00",
+        active: true,
+      });
+      this.appPasswords.set(box.address, list);
     });
-    this.appPasswords.set(box.address, list);
+    if (sent) return sent;
     this.done(caller, "mailcow.app_password.created", box.address, { name, protocols });
     const n = this.nextAppPassword++;
     const password = `Q7mR-2vXk-9pLt-H${String(n).padStart(3, "0")}`;
@@ -1219,9 +1325,11 @@ export class FakeMailcow {
     const action = body.active
       ? "mailcow.app_password.turned_on"
       : "mailcow.app_password.turned_off";
-    const sent = this.send(caller, action, box.address);
+    const active = body.active;
+    const sent = this.send(caller, action, box.address, () => {
+      p.active = active;
+    });
     if (sent) return sent;
-    p.active = body.active;
     this.done(caller, action, box.address, { name: p.name });
     return ok({ result: "done", linksWithdrawn: 0 });
   }
@@ -1230,11 +1338,17 @@ export class FakeMailcow {
     const i = this.quarantine.findIndex((q) => q.id === id);
     const item = this.quarantine[i];
     if (!item) return err(404, "not_found", "Mailcow does not have that message.");
-    const sent = this.send(caller, "mailcow.quarantine.released", item.recipient);
-    if (sent) return sent;
     // Mailcow delivers it, trains the spam filter and takes it out of the quarantine.
-    this.quarantine.splice(i, 1);
-    this.done(caller, "mailcow.quarantine.released", item.recipient, { subject: item.subject });
+    const sent = this.send(
+      caller,
+      "mailcow.quarantine.released",
+      `quarantine:${String(id)}`,
+      () => {
+        this.quarantine.splice(i, 1);
+      },
+    );
+    if (sent) return sent;
+    this.done(caller, "mailcow.quarantine.released", `quarantine:${String(id)}`);
     return ok({ result: "done", linksWithdrawn: 0 });
   }
 
@@ -1243,9 +1357,10 @@ export class FakeMailcow {
     const id = isObject(body) && typeof body.queueId === "string" ? body.queueId : null;
     if (id !== null && !this.queue.some((q) => q.queueId === id))
       return err(404, "not_found", "Mailcow does not have that message.");
-    const sent = this.send(caller, "mailcow.queue.retried", id ?? "all");
+    const target = `queue:${id ?? "all"}`;
+    const sent = this.send(caller, "mailcow.queue.retried", target);
     if (sent) return sent;
-    this.done(caller, "mailcow.queue.retried", id ?? "all");
+    this.done(caller, "mailcow.queue.retried", target);
     return ok({ result: "done", linksWithdrawn: 0 });
   }
 }

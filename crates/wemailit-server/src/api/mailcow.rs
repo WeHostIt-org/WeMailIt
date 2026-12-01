@@ -136,7 +136,7 @@ fn api_error(e: MailcowError) -> AppError {
             StatusCode::BAD_GATEWAY,
             ErrorCode::MailcowOutcomeUnknown,
             "Mailcow did not answer, so WeMailIt cannot tell yet whether the change was made. \
-             Try Again reads it from Mailcow first.",
+             Check what Mailcow has now before trying again.",
         ),
         MailcowError::Refused(r) => AppError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -372,6 +372,30 @@ pub struct TestResult {
     pub domains: usize,
 }
 
+/// Save Connection's test result: a failed test, or a read-only key with
+/// changes asked, is recorded (a Save that did not save) and refused.
+async fn refuse_unsaved(
+    state: &AppState,
+    who: &Actor,
+    address: &str,
+    changes_asked: bool,
+    tested: Result<mailcow::Tested, MailcowError>,
+    now: i64,
+) -> ApiResult<mailcow::Tested> {
+    let error = match tested {
+        Ok(t) if changes_asked && t.access != KeyAccess::ReadWrite => MailcowError::ReadOnlyKey,
+        Ok(t) => return Ok(t),
+        Err(e) => e,
+    };
+    let outcome = error.audit();
+    let (w, a) = (who.clone(), address.to_owned());
+    state
+        .db()
+        .call(move |c| audit_plain(c, &w, "mailcow.connection.saved", &a, Err(outcome), now))
+        .await?;
+    Err(api_error(error))
+}
+
 /// Resolves the address and key of a Test or Save, in the database only.
 async fn candidate(
     state: &AppState,
@@ -593,12 +617,17 @@ pub async fn put_connection(
         }
     }
     let (target, _) = candidate(&state, &input).await?;
-    let tested = mailcow::test(&state, &target).await.map_err(api_error)?;
-    if input.changes_allowed && tested.access != KeyAccess::ReadWrite {
-        return Err(api_error(MailcowError::ReadOnlyKey));
-    }
     let who = actor(&current, ip);
     let address = target.address().origin();
+    let tested = refuse_unsaved(
+        &state,
+        &who,
+        &address,
+        input.changes_allowed,
+        mailcow::test(&state, &target).await,
+        now,
+    )
+    .await?;
     let key = if new_key {
         Some(state.keys().seal(API_KEY_SLOT, target.key_bytes())?)
     } else {
@@ -647,6 +676,15 @@ pub async fn put_connection(
                     &who,
                     "mailcow.changes.allowed",
                     json!({ "target": address, "result": "done" }),
+                    now,
+                )?;
+            }
+            if !changes && before.as_ref().is_some_and(|b| b.changes_allowed) {
+                audit_detail(
+                    &tx,
+                    &who,
+                    "mailcow.changes.turned_off",
+                    json!({ "target": address, "result": "done", "via": "save" }),
                     now,
                 )?;
             }
@@ -870,13 +908,15 @@ async fn finish<T: Send + 'static>(
     result: Result<T, MailcowError>,
 ) -> ApiResult<T> {
     let now = state.clock().now();
-    let outcome: Option<Result<(), (&'static str, String)>> = match &result {
-        Ok(_) => Some(Ok(())),
-        Err(MailcowError::Database(_)) => None,
-        Err(e) => Some(Err(e.audit())),
+    let outcome: Result<(), (&'static str, String)> = match &result {
+        Ok(_) => Ok(()),
+        // `failed`: WeMailIt's own database failed around the change. Recorded
+        // when the database lets it (best effort below).
+        Err(e) => Err(e.audit()),
     };
-    if let Some(outcome) = outcome {
-        state
+    let db_failed = matches!(result, Err(MailcowError::Database(_)));
+    {
+        let recorded = state
             .db()
             .call(move |c| {
                 let mut details = json!({ "target": target });
@@ -894,7 +934,14 @@ async fn finish<T: Send + 'static>(
                 }
                 audit_detail(c, &who, action, details, now)
             })
-            .await?;
+            .await;
+        if let Err(e) = recorded {
+            if !db_failed {
+                return Err(e.into());
+            }
+            // The database already failed: the original error is the answer.
+            tracing::warn!("a failed Mailcow change could not be recorded");
+        }
     }
     result.map_err(api_error)
 }
@@ -963,6 +1010,16 @@ async fn withdraw_mailbox_links(
         })
         .await?;
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+/// Forgets that WeMailIt blocked this mailbox's sign-in for a link.
+async fn forget_link_block(state: &AppState, mailbox: &str) -> ApiResult<()> {
+    let mailbox = mailbox.to_owned();
+    state
+        .db()
+        .call(move |c| mstore::clear_link_block(c, &mailbox))
+        .await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1238,6 +1295,10 @@ pub struct MailboxView {
     pub person: Option<PersonRef>,
     /// An unused Reset Password link ends then.
     pub reset_link_expires_at: Option<i64>,
+    /// Sign-in is blocked by WeMailIt for a password link (Add Mailbox or
+    /// Reset Password), not by an administrator: a new link keeps the block and
+    /// allows sign-in when used.
+    pub blocked_for_link: bool,
 }
 
 /// A domain a mailbox can be added in.
@@ -1256,8 +1317,11 @@ pub struct DomainChoice {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MailboxList {
-    /// Every mailbox.
+    /// Every mailbox WeMailIt can show and change.
     pub mailboxes: Vec<MailboxView>,
+    /// Mailboxes Mailcow listed that WeMailIt cannot show (an address it does
+    /// not accept, or an unknown state); they are managed in Mailcow.
+    pub skipped: usize,
     /// Domains turned on, for Add Mailbox.
     pub domains: Vec<DomainChoice>,
     /// Domains in all.
@@ -1285,18 +1349,25 @@ pub struct MailboxList {
 )]
 pub async fn get_mailboxes(State(state): State<AppState>) -> ApiResult<Json<MailboxList>> {
     let loaded = loaded_for_read(&state).await?;
-    let boxes: Vec<Mailbox> = client::elements(&read(&state, &loaded, Read::Mailboxes).await?)
-        .into_iter()
-        .filter_map(Mailbox::of)
-        .collect();
+    let read_boxes = read(&state, &loaded, Read::Mailboxes).await?;
+    let rows = client::elements(&read_boxes);
+    let row_count = rows.len();
+    let boxes: Vec<Mailbox> = rows.into_iter().filter_map(Mailbox::of).collect();
+    let skipped = row_count - boxes.len();
     let domains: Vec<Domain> = client::elements(&read(&state, &loaded, Read::Domains).await?)
         .into_iter()
         .filter_map(Domain::of)
         .collect();
     let read_at = touch(&state, None).await?;
-    let (people, links) = state
+    let (people, links, link_blocks) = state
         .db()
-        .call(move |c| Ok((mstore::people_by_email(c)?, mstore::open_links(c, read_at)?)))
+        .call(move |c| {
+            Ok((
+                mstore::people_by_email(c)?,
+                mstore::open_links(c, read_at)?,
+                mstore::link_blocks(c)?,
+            ))
+        })
         .await?;
     let links: std::collections::HashMap<String, i64> = links.into_iter().collect();
     let mut mailboxes: Vec<MailboxView> = boxes
@@ -1319,6 +1390,8 @@ pub async fn get_mailboxes(State(state): State<AppState>) -> ApiResult<Json<Mail
                         name: name.clone(),
                     }),
                 reset_link_expires_at: links.get(&m.address).copied(),
+                blocked_for_link: m.state == MailboxState::SignInBlocked
+                    && link_blocks.contains(&m.address),
                 address: m.address,
                 name: m.name,
                 domain: m.domain,
@@ -1334,6 +1407,7 @@ pub async fn get_mailboxes(State(state): State<AppState>) -> ApiResult<Json<Mail
     mailboxes.sort_by_key(|m| m.name.to_lowercase());
     Ok(Json(MailboxList {
         mailboxes,
+        skipped,
         domain_count: domains.len(),
         domains: domains
             .iter()
@@ -1447,8 +1521,10 @@ pub struct DomainView {
     pub given_bytes: i64,
     /// The domain's quota, bytes.
     pub max_bytes: i64,
-    /// The DKIM key in words, `null` when there is none.
+    /// The DKIM key in words, `null` when there is none or it was not read.
     pub dkim: Option<String>,
+    /// Reading the DKIM key failed or ran out of time (Try Again may get it).
+    pub dkim_failed: bool,
 }
 
 /// A domain alias.
@@ -1471,13 +1547,16 @@ pub struct DomainList {
     pub domains: Vec<DomainView>,
     /// Domain aliases.
     pub alias_domains: Vec<AliasDomainView>,
+    /// Some domains' DKIM keys could not be read (`dkimFailed`).
+    pub incomplete: bool,
     /// When this was read.
     pub read_at: i64,
 }
 
 /// Domains and domain aliases (read-only in WeMailIt), with each domain's DKIM
 /// key length and selector (never the key). Two reads and one per domain (at
-/// most 50).
+/// most 50; three at once, at most 20 s in all). A DKIM read that fails is
+/// marked (`dkimFailed`); the list is still shown.
 #[utoipa::path(
     get,
     path = "/admin/mailcow/domains",
@@ -1508,18 +1587,32 @@ pub async fn get_domains(State(state): State<AppState>) -> ApiResult<Json<Domain
             active: a.active,
         })
         .collect();
+    let names: Vec<String> = domains.iter().take(50).map(|d| d.name.clone()).collect();
+    // `Some(None)`: no DKIM key; `None`: not read (failed or out of time).
+    let dkims = read_each(names, |name| {
+        let (state, loaded) = (&state, &loaded);
+        async move {
+            match mailcow::read_bytes(state, &loaded.target, &Read::Dkim(name)).await {
+                Ok(body) => Some(client::dkim_summary(&body)),
+                Err(MailcowError::NotFound) => Some(None),
+                Err(_) => None,
+            }
+        }
+    })
+    .await;
+    let incomplete = dkims.iter().any(Option::is_none);
+    let mut dkims = dkims.into_iter();
     let mut views = Vec::new();
     for (i, d) in domains.into_iter().enumerate() {
-        let dkim = if i < 50 {
-            match mailcow::read_bytes(&state, &loaded.target, &Read::Dkim(d.name.clone())).await {
-                Ok(body) => client::dkim_summary(&body),
-                Err(MailcowError::NotFound) => None,
-                Err(e) => return Err(api_error(e)),
-            }
+        let read = if i < 50 {
+            dkims.next().flatten()
         } else {
-            None
+            Some(None)
         };
+        let dkim_failed = read.is_none();
+        let dkim = read.flatten();
         views.push(DomainView {
+            dkim_failed,
             name: d.name,
             active: d.active,
             mailboxes: d.mailboxes,
@@ -1536,6 +1629,7 @@ pub async fn get_domains(State(state): State<AppState>) -> ApiResult<Json<Domain
     Ok(Json(DomainList {
         domains: views,
         alias_domains,
+        incomplete,
         read_at,
     }))
 }
@@ -1692,6 +1786,9 @@ pub struct QuarantineView {
     pub created: i64,
     /// The spam filter's main reasons (`null`: not read for this item).
     pub reasons: Option<Vec<Reason>>,
+    /// Reading this item's reasons failed or ran out of time (Try Again may
+    /// get them); `false` for items past the newest 25, which are not read.
+    pub reasons_failed: bool,
 }
 
 /// The quarantine.
@@ -1700,15 +1797,18 @@ pub struct QuarantineView {
 pub struct QuarantineList {
     /// Newest first.
     pub items: Vec<QuarantineView>,
+    /// Some items' reasons could not be read (`reasonsFailed`).
+    pub incomplete: bool,
     /// When this was read.
     pub read_at: i64,
 }
 
 /// The quarantine: sender, recipient, subject, score and the spam filter's
 /// reasons. Reasons come only with the whole message in Mailcow's answer, so
-/// the server reads each of the newest 25 items, keeps only the reasons and
-/// drops the rest of the answer (the message is never stored, logged or sent
-/// to the browser).
+/// the server reads the newest 25 items (3 at once, at most 20 s and 24 MiB in
+/// all), keeps only the reasons and drops the rest of the answer (the message
+/// is never stored, logged or sent to the browser). An item that cannot be read
+/// is marked (`reasonsFailed`); the list is still shown.
 #[utoipa::path(
     get,
     path = "/admin/mailcow/quarantine",
@@ -1732,21 +1832,45 @@ pub async fn get_quarantine(State(state): State<AppState>) -> ApiResult<Json<Qua
             .filter_map(QuarantineItem::of)
             .collect();
     items.sort_by_key(|q| std::cmp::Reverse(q.created));
+    let ids: Vec<i64> = items
+        .iter()
+        .take(client::QUARANTINE_REASONS_READ)
+        .map(|q| q.id)
+        .collect();
+    // Each item's answer carries the whole message: a few at once, within an
+    // overall time and size budget. An item that fails is marked, not the page.
+    let budget = std::sync::atomic::AtomicUsize::new(ITEM_READS_BYTES);
+    let read_reasons = read_each(ids, |id| {
+        let (state, loaded, budget) = (&state, &loaded, &budget);
+        async move {
+            if budget.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                return None;
+            }
+            let body = mailcow::read_bytes(state, &loaded.target, &Read::QuarantineItem(id))
+                .await
+                .ok()?;
+            let left = budget.load(std::sync::atomic::Ordering::Relaxed);
+            budget.store(
+                left.saturating_sub(body.len()),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+            Some(client::quarantine_reasons(&body))
+        }
+    })
+    .await;
+    let incomplete = read_reasons.iter().any(Option::is_none);
+    let mut read_reasons = read_reasons.into_iter();
     let mut views = Vec::with_capacity(items.len());
     for (i, q) in items.into_iter().enumerate() {
-        let reasons = if i < client::QUARANTINE_REASONS_READ {
-            match mailcow::read_bytes(&state, &loaded.target, &Read::QuarantineItem(q.id)).await {
-                Ok(body) => Some(client::quarantine_reasons(&body)),
-                // An item too large to read, or gone since the list: no reasons.
-                Err(MailcowError::Unreachable(Unreachable::TooLarge) | MailcowError::NotFound) => {
-                    None
-                }
-                Err(e) => return Err(api_error(e)),
-            }
+        let tried = i < client::QUARANTINE_REASONS_READ;
+        let reasons = if tried {
+            read_reasons.next().flatten()
         } else {
             None
         };
+        let reasons_failed = tried && reasons.is_none();
         views.push(QuarantineView {
+            reasons_failed,
             id: q.id,
             sender: q.sender,
             recipient: q.recipient,
@@ -1761,8 +1885,45 @@ pub async fn get_quarantine(State(state): State<AppState>) -> ApiResult<Json<Qua
     let read_at = touch(&state, None).await?;
     Ok(Json(QuarantineList {
         items: views,
+        incomplete,
         read_at,
     }))
+}
+
+/// How long the per-item reads of one page (quarantine reasons, DKIM) may take
+/// in all; items not read by then are marked.
+const ITEM_READS_SECONDS: u64 = 20;
+/// Bytes the quarantine item reads of one page may pull through the server.
+const ITEM_READS_BYTES: usize = 24 * 1024 * 1024;
+/// Runs `read` for every key, three at once (Mailcow is asked at most four
+/// things at once in all), within [`ITEM_READS_SECONDS`].
+/// `None` for a key whose read failed or was not reached in time.
+async fn read_each<K, T, F, Fut>(keys: Vec<K>, read: F) -> Vec<Option<T>>
+where
+    K: Clone,
+    F: Fn(K) -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(ITEM_READS_SECONDS);
+    let next = AtomicUsize::new(0);
+    let out: std::sync::Mutex<Vec<Option<T>>> =
+        std::sync::Mutex::new((0..keys.len()).map(|_| None).collect());
+    let worker = || async {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(k) = keys.get(i) else { break };
+            let r = tokio::time::timeout_at(deadline, read(k.clone()))
+                .await
+                .ok()
+                .flatten();
+            out.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)[i] = r;
+        }
+    };
+    tokio::join!(worker(), worker(), worker());
+    out.into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A recipient of a queued message and why it waits.
@@ -1986,6 +2147,9 @@ pub struct MailboxAdded {
     pub link_token: String,
     /// When the link ends.
     pub link_expires_at: i64,
+    /// The server's configured public address to build the link on (`null`:
+    /// none configured).
+    pub link_base: Option<String>,
     /// A WeMailIt person was added.
     pub person_added: bool,
     /// Why the person was not added, when asked (`email_taken`).
@@ -2025,7 +2189,11 @@ pub async fn add_mailbox(
     let domain = input.domain.trim().to_ascii_lowercase();
     let address = format!("{local}@{domain}");
     let name: String = input.name.trim().chars().take(200).collect();
-    if !client::valid_mailbox(&address) {
+    // Mailcow's own rule for a new mailbox's local part.
+    let local_ok = local
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !local_ok || !client::valid_mailbox(&address) {
         return Err(field(
             "localPart",
             "invalid",
@@ -2038,39 +2206,90 @@ pub async fn add_mailbox(
     check_quota(input.quota_mib)?;
     let loaded = require_change(&state, &current, ip).await?;
     let who = actor(&current, ip);
-    // A random password nobody sees: sign-in stays blocked until the link is used.
-    let unseen = Zeroizing::new(b64url(&random_bytes::<24>()?) + "-Aa1");
-    let body = json!({
-        "local_part": local,
-        "domain": domain,
-        "name": name,
-        "quota": input.quota_mib,
-        "password": unseen.as_str(),
-        "password2": unseen.as_str(),
-        "active": MailboxState::SignInBlocked.active(),
-        "force_pw_update": 0,
-    });
-    drop(unseen);
-    let result = mailcow::write(&state, &loaded, Write::AddMailbox, &body).await;
-    drop(body);
-    finish(
-        &state,
-        who.clone(),
-        "mailcow.mailbox.added",
-        address.clone(),
-        json!({ "quotaMib": input.quota_mib }),
-        result,
-    )
-    .await?;
+    let key = client::normalise_address(&address);
+    let _lock = state.mailcow().lock_mailbox(&key).await;
+    // Try Again after an unknown outcome: read first. If the mailbox is there
+    // (still blocked, as WeMailIt adds it), the first attempt worked: go on to
+    // the link instead of adding it twice.
+    let k2 = key.clone();
+    let pending = state
+        .db()
+        .call(move |c| mstore::link_block(c, &k2))
+        .await?
+        .is_some_and(|b| b.add_unconfirmed);
+    let found_on_try_again = if pending {
+        match current_mailbox(&state, &loaded, &key).await {
+            Ok(m) if m.state == MailboxState::SignInBlocked => true,
+            Ok(_) => {
+                // Changed since (in Mailcow): not WeMailIt's block any more.
+                forget_link_block(&state, &key).await?;
+                return Err(api_error(MailcowError::Refused(client::Refusal {
+                    key: "object_exists".into(),
+                    text: "That address already exists in Mailcow.".into(),
+                })));
+            }
+            Err(MailcowError::NotFound) => false,
+            Err(e) => return Err(api_error(e)),
+        }
+    } else {
+        false
+    };
+    if found_on_try_again {
+        finish(
+            &state,
+            who.clone(),
+            "mailcow.mailbox.added",
+            address.clone(),
+            json!({ "quotaMib": input.quota_mib, "foundOnTryAgain": true }),
+            Ok(()),
+        )
+        .await?;
+    } else {
+        // Recorded before Add is sent: an unknown outcome is then found by
+        // Try Again, and the link carries the block (it lifts it when used).
+        let (k2, now) = (key.clone(), state.clock().now());
+        state
+            .db()
+            .call(move |c| mstore::set_link_block(c, &k2, true, now))
+            .await?;
+        // A random password nobody sees: sign-in stays blocked until the link is used.
+        let unseen = Zeroizing::new(b64url(&random_bytes::<24>()?) + "-Aa1");
+        let body = json!({
+            "local_part": local,
+            "domain": domain,
+            "name": name,
+            "quota": input.quota_mib,
+            "password": unseen.as_str(),
+            "password2": unseen.as_str(),
+            "active": MailboxState::SignInBlocked.active(),
+            "force_pw_update": 0,
+        });
+        drop(unseen);
+        let result = mailcow::write(&state, &loaded, Write::AddMailbox, &body).await;
+        drop(body);
+        if matches!(result, Err(ref e) if !matches!(e, MailcowError::OutcomeUnknown)) {
+            forget_link_block(&state, &key).await?;
+        }
+        finish(
+            &state,
+            who.clone(),
+            "mailcow.mailbox.added",
+            address.clone(),
+            json!({ "quotaMib": input.quota_mib }),
+            result,
+        )
+        .await?;
+    }
     let now = state.clock().now();
     let token = Token::generate()?;
     let hash = token.hash;
     let add_person = input.add_person;
-    let (a2, n2, who2) = (address.clone(), name.clone(), who.clone());
+    let (a2, n2, who2) = (key.clone(), name.clone(), who.clone());
     let (person_added, person_not_added) = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            mstore::set_link_block(&tx, &a2, false, now)?;
             mstore::insert_link(
                 &tx,
                 &hash,
@@ -2124,6 +2343,7 @@ pub async fn add_mailbox(
         address,
         link_token: token.value.to_string(),
         link_expires_at: now + mailcow::LINK_SECONDS,
+        link_base: state.public_origin().map(str::to_owned),
         person_added,
         person_not_added,
     }))
@@ -2189,9 +2409,13 @@ pub async fn set_mailbox_state(
     // Blocking or turning off takes every open link away first, whatever
     // Mailcow answers (also when it is already so): a link made earlier must
     // not undo the administrator's block.
-    let links_withdrawn = match withdraw {
-        Some(why) => withdraw_mailbox_links(&state, actor(&current, ip), &mailbox, why).await?,
-        None => 0,
+    let links_withdrawn = if let Some(why) = withdraw {
+        withdraw_mailbox_links(&state, actor(&current, ip), &mailbox, why).await?
+    } else {
+        // Allowing sign-in is the administrator's decision too: a block
+        // set later is never taken for a link's.
+        forget_link_block(&state, &mailbox).await?;
+        0
     };
     let result = async {
         let m = current_mailbox(&state, &loaded, &mailbox).await?;
@@ -2231,9 +2455,9 @@ pub async fn set_mailbox_state(
 
 /// Withdraws the mailbox's open Reset Password link: it stops working at once
 /// (the row is kept for the record). Does not contact Mailcow, so it works
-/// also with changes switched off; a sign-in block the link made stays until
-/// an administrator allows sign-in or makes a new link. `already` when no link
-/// was open.
+/// also with changes switched off. A sign-in block the link made stays: a new
+/// link carries it (using that link allows sign-in), or an administrator
+/// allows sign-in. `already` when no link was open.
 #[utoipa::path(
     post,
     path = "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
@@ -2410,6 +2634,28 @@ pub async fn set_protocols(
         return Err(field("imap", "required", "Choose the access to save."));
     }
     let loaded = require_change(&state, &current, ip).await?;
+    // Only settings this Mailcow reports (ActiveSync and CalDAV/CardDAV from
+    // 2026-01): an older one may answer success and do nothing.
+    let m = current_mailbox(&state, &loaded, &mailbox)
+        .await
+        .map_err(api_error)?;
+    for (name, sent, reported) in [
+        ("imap", input.imap, m.protocols.imap),
+        ("pop3", input.pop3, m.protocols.pop3),
+        ("smtp", input.smtp, m.protocols.smtp),
+        ("sieve", input.sieve, m.protocols.sieve),
+        ("sogo", input.sogo, m.protocols.sogo),
+        ("eas", input.eas, m.protocols.eas),
+        ("dav", input.dav, m.protocols.dav),
+    ] {
+        if sent.is_some() && reported.is_none() {
+            return Err(field(
+                name,
+                "not_reported",
+                "This Mailcow does not report this setting, so WeMailIt does not change it.",
+            ));
+        }
+    }
     let extra = Value::Object(attr.clone());
     let body = json!({ "items": [mailbox], "attr": attr });
     let result = mailcow::write(&state, &loaded, Write::EditMailbox, &body).await;
@@ -2442,13 +2688,25 @@ pub struct PasswordLinkCreated {
     pub link_token: String,
     /// When it ends (24 hours).
     pub expires_at: i64,
-    /// Sign-in is blocked until the password is set.
+    /// Sign-in is blocked until this link is used, and using it allows sign-in
+    /// again (a block this link made, or one WeMailIt made for an earlier link
+    /// or Add Mailbox and carried forward).
     pub blocked_sign_in: bool,
+    /// An administrator blocked sign-in: it stays blocked after the password
+    /// is set, until an administrator allows it.
+    pub stays_blocked: bool,
+    /// The server's configured public address (`WEMAILIT_PUBLIC_URL`) to build
+    /// the link on, so it works for the person whatever address the
+    /// administrator uses; `null` when none is configured.
+    pub link_base: Option<String>,
 }
 
 /// Makes a one-time Reset Password link (24 hours; earlier unused links of the
-/// mailbox stop working). With `blockSignIn`, sign-in is blocked (`active: 2`)
-/// now and allowed again when the password is set. A turned-off mailbox gets no
+/// mailbox stop working). With `blockSignIn`, an allowed mailbox's sign-in is
+/// blocked (`active: 2`) now and allowed again when the password is set. A
+/// mailbox already blocked by WeMailIt for a link (Add Mailbox or an earlier
+/// link) keeps that block on the new link, so using it allows sign-in; a block
+/// an administrator set stays (`staysBlocked`). A turned-off mailbox gets no
 /// link. WeMailIt never sees or keeps the password.
 #[utoipa::path(
     post,
@@ -2491,27 +2749,56 @@ pub async fn password_link(
             "This mailbox is turned off. Turn it on first.",
         ));
     }
-    // Blocked by this link only when it was allowed before: a mailbox an
-    // administrator blocked stays blocked after the password is set.
-    let blocks = input.block_sign_in && m.state == MailboxState::Allowed;
-    if blocks {
-        let result = mailcow::write(
-            &state,
-            &loaded,
-            Write::EditMailbox,
-            &client::mailbox_active(&mailbox, MailboxState::SignInBlocked.active()),
-        )
-        .await;
-        finish(
-            &state,
-            who.clone(),
-            "mailcow.mailbox.sign_in_blocked",
-            mailbox.clone(),
-            json!({ "for": "password_link" }),
-            result,
-        )
-        .await?;
-    }
+    // Whose block is it? A block WeMailIt set for a link (Add Mailbox, an
+    // earlier link, or a block write whose answer was lost) is carried to the
+    // new link and lifted when it is used; a block an administrator set is
+    // never lifted by a link.
+    let m2 = mailbox.clone();
+    let link_block = state.db().call(move |c| mstore::link_block(c, &m2)).await?;
+    let blocks = match m.state {
+        MailboxState::SignInBlocked => link_block.is_some(),
+        _ if input.block_sign_in => {
+            // Recorded before the block is sent, so an unknown outcome is
+            // carried by Try Again.
+            let (m2, now) = (mailbox.clone(), state.clock().now());
+            state
+                .db()
+                .call(move |c| mstore::set_link_block(c, &m2, false, now))
+                .await?;
+            let result = mailcow::write(
+                &state,
+                &loaded,
+                Write::EditMailbox,
+                &client::mailbox_active(&mailbox, MailboxState::SignInBlocked.active()),
+            )
+            .await;
+            if matches!(
+                result,
+                Err(ref e) if !matches!(e, MailcowError::OutcomeUnknown)
+            ) {
+                // Known not sent or refused: the mailbox is not blocked.
+                forget_link_block(&state, &mailbox).await?;
+            }
+            finish(
+                &state,
+                who.clone(),
+                "mailcow.mailbox.sign_in_blocked",
+                mailbox.clone(),
+                json!({ "for": "password_link" }),
+                result,
+            )
+            .await?;
+            true
+        }
+        _ => {
+            // Allowed: an old link block is stale.
+            if link_block.is_some() {
+                forget_link_block(&state, &mailbox).await?;
+            }
+            false
+        }
+    };
+    let stays_blocked = m.state == MailboxState::SignInBlocked && !blocks;
     let now = state.clock().now();
     let token = Token::generate()?;
     let hash = token.hash;
@@ -2533,7 +2820,10 @@ pub async fn password_link(
                 &tx,
                 &who,
                 "mailcow.mailbox.password_link",
-                json!({ "target": m2, "result": "done", "blockedSignIn": blocks }),
+                json!({
+                    "target": m2, "result": "done", "blockedSignIn": blocks,
+                    "staysBlocked": stays_blocked
+                }),
                 now,
             )?;
             Ok(tx.commit()?)
@@ -2542,7 +2832,9 @@ pub async fn password_link(
     Ok(Json(PasswordLinkCreated {
         link_token: token.value.to_string(),
         expires_at: now + mailcow::LINK_SECONDS,
-        blocked_sign_in: blocks || m.state == MailboxState::SignInBlocked,
+        blocked_sign_in: blocks,
+        stays_blocked,
+        link_base: state.public_origin().map(str::to_owned),
     }))
 }
 
@@ -2582,6 +2874,15 @@ fn targets(
 ) -> ApiResult<serde_json::Map<String, Value>> {
     let mut attr = serde_json::Map::new();
     if let Some(s) = special {
+        // Mailcow keeps the special target and drops typed addresses sent
+        // with it: never report a change that would be dropped.
+        if goto.iter().any(|t| !t.trim().is_empty()) {
+            return Err(field(
+                "goto",
+                "invalid",
+                "Choose either addresses or a special target, not both.",
+            ));
+        }
         attr.insert(s.flag().into(), 1.into());
         return Ok(attr);
     }
@@ -2591,11 +2892,11 @@ fn targets(
         if t.is_empty() {
             continue;
         }
-        if !client::valid_mailbox(&t) {
+        if !client::valid_target(&t) {
             return Err(field(
                 "goto",
                 "invalid",
-                "Enter addresses separated by commas.",
+                "Enter email addresses separated by commas.",
             ));
         }
         if !list.contains(&t) {
@@ -2911,8 +3212,12 @@ pub async fn create_app_password(
     if name.is_empty() {
         return Err(field("name", "required", "Enter a name."));
     }
-    let mut protocols = input.protocols.clone();
-    protocols.dedup();
+    let mut protocols: Vec<AppProtocol> = Vec::new();
+    for p in &input.protocols {
+        if !protocols.contains(p) {
+            protocols.push(*p);
+        }
+    }
     if protocols.is_empty() {
         return Err(field("protocols", "required", "Tick at least one."));
     }
@@ -2987,6 +3292,15 @@ pub async fn set_app_password_state(
         .ok_or_else(|| not_found("app password"))?;
     if app.active == input.active {
         return Ok(already());
+    }
+    if !app.name_whole {
+        // The edit must send the name again; never one WeMailIt changed.
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "WeMailIt cannot send this app password's name back unchanged, so it does not \
+             change it. Turn it off or on in Mailcow.",
+        ));
     }
     let body = json!({
         "items": [id],
@@ -3323,13 +3637,17 @@ pub async fn set_password(
     // In order with Block Sign-In, Turn Off and Withdraw Link for this mailbox.
     let _lock = state.mailcow().lock_mailbox(&peek.mailbox).await;
     let now = state.clock().now();
-    let link = state
+    let (link, link_block) = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
             let link = mstore::claim_link(&tx, &hash, now)?;
+            let block = match &link {
+                Some(l) => mstore::link_block(&tx, &l.mailbox)?.is_some(),
+                None => false,
+            };
             tx.commit()?;
-            Ok(link)
+            Ok(link.map(|l| (l, block)))
         })
         .await?
         .ok_or_else(link_gone)?;
@@ -3371,7 +3689,9 @@ pub async fn set_password(
     attr.insert("password".into(), input.password.expose().into());
     attr.insert("password2".into(), input.password.expose().into());
     attr.insert("force_pw_update".into(), 0.into());
-    let unblocks = link.blocked_sign_in && m.state == MailboxState::SignInBlocked;
+    // Only a block WeMailIt set for a link is lifted: an administrator's
+    // Block Sign-In (here or from People) forgot the link block.
+    let unblocks = link.blocked_sign_in && link_block && m.state == MailboxState::SignInBlocked;
     if unblocks {
         attr.insert("active".into(), MailboxState::Allowed.active().into());
     }
@@ -3388,6 +3708,12 @@ pub async fn set_password(
         .call(move |c| {
             let tx = store::write_tx(c)?;
             let withdrawn = if spend {
+                if unblocks && outcome.is_ok() {
+                    // Sign-in is allowed again: the block is over. (After an
+                    // unknown outcome it is kept: a new link still lifts it,
+                    // and an allowed mailbox drops it at the next link.)
+                    mstore::clear_link_block(&tx, &mailbox)?;
+                }
                 mstore::use_link(&tx, &hash, now)?
             } else {
                 mstore::release_link(&tx, &hash)?;

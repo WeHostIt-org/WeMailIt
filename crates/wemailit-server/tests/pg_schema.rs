@@ -38,7 +38,7 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         &c,
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
-    assert_eq!(tables, 28, "27 tables and schema_version");
+    assert_eq!(tables, 29, "28 tables and schema_version");
     // The one-row tables have their row.
     assert_eq!(count(&c, "SELECT COUNT(*) FROM setup_state"), 1);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM two_step_settings"), 1);

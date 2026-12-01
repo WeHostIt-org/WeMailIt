@@ -199,6 +199,26 @@ pub fn valid_mailbox(address: &str) -> bool {
         && valid_domain(domain)
 }
 
+/// Whether `address` may be an alias target. Targets go only into a request
+/// body (never a path), so the local part may use any character an email
+/// address allows without quoting (`o'neil`, `a/b`), except the comma that
+/// separates targets. At most 254 characters.
+pub fn valid_target(address: &str) -> bool {
+    let Some((local, domain)) = address.rsplit_once('@') else {
+        return false;
+    };
+    address.len() <= 254
+        && !local.is_empty()
+        && local.len() <= 64
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && local
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-/=?^_`{|}~.".contains(&b))
+        && valid_domain(domain)
+}
+
 /// A lowercase domain name of at least two labels.
 pub fn valid_domain(domain: &str) -> bool {
     let labels: Vec<&str> = domain.split('.').collect();
@@ -294,8 +314,38 @@ pub fn parse_write(body: &[u8]) -> Result<WriteOutcome, BadAnswer> {
     if any_success {
         Ok(WriteOutcome::Done)
     } else {
-        // Only warnings or notes: Mailcow did not say it made the change.
-        Ok(WriteOutcome::Refused(refusal(items[0].get("msg"))))
+        // Only warnings or notes: Mailcow said neither that it made the change
+        // nor that it refused it, so the outcome is not known.
+        Err(BadAnswer)
+    }
+}
+
+/// Whether a 403 answer is Mailcow's refusal of a read-only key
+/// (`API read/write access denied`); other 403 answers (a pending setup, a
+/// proxy) say nothing about the key.
+pub fn is_read_only_refusal(body: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    let msg = match value.get("msg") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .first()
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        _ => String::new(),
+    };
+    msg.trim()
+        .eq_ignore_ascii_case("API read/write access denied")
+}
+
+/// A request Mailcow did not accept (an HTTP 4xx other than 401 and a key's
+/// 403): its words for the administrator. Nothing was changed.
+pub fn not_accepted(status: u16) -> Refusal {
+    Refusal {
+        key: format!("http_{status}"),
+        text: format!("Mailcow did not accept the request (HTTP {status})."),
     }
 }
 
@@ -779,15 +829,26 @@ pub struct AppPassword {
     pub created: String,
     /// On.
     pub active: bool,
+    /// `name` was read exactly as Mailcow has it, so it can be sent back
+    /// unchanged (an edit must send the name). When `false`, WeMailIt does not
+    /// turn it off or on.
+    pub name_whole: bool,
 }
 
 impl AppPassword {
     /// One element of `get/app-passwd/all/{mailbox}`. The `password` field (the
     /// hash) is never read.
     pub fn of(v: &Value) -> Option<Self> {
+        let name = text(v.get("name"), 200);
+        let name_whole = match v.get("name") {
+            Some(Value::String(s)) => *s == name,
+            None | Some(Value::Null) => true,
+            Some(_) => false,
+        };
         Some(Self {
             id: int(v.get("id"))?,
-            name: text(v.get("name"), 200),
+            name,
+            name_whole,
             protocols: APP_PASSWORD_PROTOCOLS
                 .iter()
                 .filter(|p| flag(v.get(**p)) == Some(true))
@@ -1166,10 +1227,18 @@ mod tests {
             parse_write(br#"{"type":"error","msg":"Cannot add/edit/delete item"}"#),
             Ok(WriteOutcome::Refused(r)) if r.key == "cannot_addeditdelete_item" || r.key.starts_with("cannot")
         ));
-        assert!(matches!(
+        // Neither success nor refusal: not known.
+        assert_eq!(
             parse_write(br#"[{"type":"warning","msg":"nothing"}]"#),
-            Ok(WriteOutcome::Refused(_))
+            Err(BadAnswer)
+        );
+        assert!(is_read_only_refusal(
+            br#"{"type":"error","msg":"API read/write access denied"}"#
         ));
+        assert!(!is_read_only_refusal(
+            br#"{"type":"error","msg":"setup pending"}"#
+        ));
+        assert!(!is_read_only_refusal(b"<html>Forbidden</html>"));
         assert_eq!(parse_write(b"[]"), Err(BadAnswer));
         assert_eq!(parse_write(b"<html>"), Err(BadAnswer));
         assert_eq!(parse_write(br#"[{"type":"odd"}]"#), Err(BadAnswer));

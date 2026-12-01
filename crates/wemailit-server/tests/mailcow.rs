@@ -1596,3 +1596,385 @@ async fn quotas_setup_keys_and_long_aliases_are_handled_safely() {
     assert!(!fake.seen().iter().any(|x| x.method == "POST"));
     assert_nothing_deleted(&fake);
 }
+
+// ---------------------------------------------------------------------------
+// Code review pass
+// ---------------------------------------------------------------------------
+
+fn row(list: &Value, address: &str) -> Value {
+    list["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["address"] == address)
+        .cloned()
+        .unwrap()
+}
+
+async fn link_answer(c: &mut Client<'_>, mailbox: &str, block: bool) -> Value {
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/{mailbox}/password-link"),
+            &json!({ "blockSignIn": block }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    r.json()
+}
+
+fn entries(changes: &Value, action: &str) -> Vec<Value> {
+    changes["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == action)
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn a_new_link_carries_a_block_wemailit_set_and_never_an_administrators() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let mut p = s.client();
+    let lee = "lee.chen@example.com";
+
+    // A second Reset Password link: the first blocked sign-in, so the newest
+    // one carries that block and lifts it when used.
+    let first = link_answer(&mut c, lee, true).await;
+    assert_eq!(first["blockedSignIn"], true);
+    assert_eq!(first["staysBlocked"], false);
+    let list = c.get(&format!("{BASE}/mailboxes")).await.json();
+    assert_eq!(row(&list, lee)["blockedForLink"], true);
+    let second = link_answer(&mut c, lee, false).await;
+    assert_eq!(second["blockedSignIn"], true, "{second}");
+    assert_eq!(second["staysBlocked"], false);
+    let first = first["linkToken"].as_str().unwrap();
+    let second = second["linkToken"].as_str().unwrap();
+    assert_eq!(check(&mut p, first).await, StatusCode::NOT_FOUND);
+    let r = set_with(&mut p, second, "Lee-New-Pa55phrase-Harbor").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(fake.active(lee), 1, "the newest link lifted the block");
+    let list = c.get(&format!("{BASE}/mailboxes")).await.json();
+    assert_eq!(row(&list, lee)["blockedForLink"], false);
+
+    // A lost Add Mailbox link: Reset Password makes a new one that still
+    // lifts the block Add Mailbox set.
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes"),
+            &json!({ "localPart": "ravi", "domain": "example.com", "name": "Ravi Patel",
+                     "quotaMib": 1024, "addPerson": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let ravi = "ravi@example.com";
+    assert_eq!(fake.active(ravi), 2);
+    let again = link_answer(&mut c, ravi, false).await;
+    assert_eq!(again["blockedSignIn"], true, "{again}");
+    let token = again["linkToken"].as_str().unwrap();
+    let r = set_with(&mut p, token, "Ravi-New-Pa55phrase-Delta").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(fake.active(ravi), 1);
+
+    // Try Again after the block's answer was lost: the block was made, and
+    // the link made on Try Again carries it.
+    fake.trouble(|t| t.lose_next_answer = true);
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/{lee}/password-link"),
+            &json!({ "blockSignIn": true }),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_GATEWAY, "mailcow_outcome_unknown"),
+        "{}",
+        r.body
+    );
+    assert_eq!(fake.active(lee), 2);
+    let retry = link_answer(&mut c, lee, true).await;
+    assert_eq!(retry["blockedSignIn"], true, "{retry}");
+    assert_eq!(retry["staysBlocked"], false);
+    let token = retry["linkToken"].as_str().unwrap();
+    let r = set_with(&mut p, token, "Lee-Other-Pa55phrase-Cove").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(fake.active(lee), 1);
+
+    // An administrator's Block Sign-In in between: the block is theirs, and
+    // no link made afterwards lifts it, whatever was ticked.
+    link_answer(&mut c, lee, true).await;
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/{lee}/state"),
+            &json!({ "state": "sign_in_blocked" }),
+        )
+        .await;
+    assert_eq!(r.json()["result"], "already", "{}", r.body);
+    let list = c.get(&format!("{BASE}/mailboxes")).await.json();
+    assert_eq!(row(&list, lee)["blockedForLink"], false);
+    for block in [true, false] {
+        let a = link_answer(&mut c, lee, block).await;
+        assert_eq!(a["blockedSignIn"], false, "{a}");
+        assert_eq!(a["staysBlocked"], true, "{a}");
+    }
+    let a = link_answer(&mut c, lee, true).await;
+    let token = a["linkToken"].as_str().unwrap();
+    let r = set_with(&mut p, token, "Lee-Third-Pa55phrase-Moor").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(
+        fake.active(lee),
+        2,
+        "an administrator's block is never lifted"
+    );
+    // The audit says the same as the answers.
+    let changes = c.get(&format!("{BASE}/changes")).await.json();
+    let links = entries(&changes, "mailcow.mailbox.password_link");
+    assert!(links
+        .iter()
+        .any(|e| e["details"]["staysBlocked"] == true && e["details"]["blockedSignIn"] == false));
+    assert_nothing_deleted(&fake);
+}
+
+#[tokio::test]
+async fn add_mailbox_try_again_after_a_lost_answer_is_not_added_twice() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let body = json!({ "localPart": "ravi", "domain": "example.com", "name": "Ravi Patel",
+                       "quotaMib": 1024, "addPerson": false });
+    fake.clear_seen();
+    fake.trouble(|t| t.lose_next_answer = true);
+    let r = c.post(&format!("{BASE}/mailboxes"), &body).await;
+    assert_eq!(r.code(), "mailcow_outcome_unknown", "{}", r.body);
+    assert_eq!(fake.active("ravi@example.com"), 2, "Mailcow made it");
+    // Try Again reads first, finds it, and goes on to the link.
+    let r = c.post(&format!("{BASE}/mailboxes"), &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["linkToken"].as_str().unwrap().len(), 43);
+    let adds = fake
+        .seen()
+        .iter()
+        .filter(|x| x.path == "/api/v1/add/mailbox")
+        .count();
+    assert_eq!(adds, 1, "added once");
+    let changes = c.get(&format!("{BASE}/changes")).await.json();
+    let added = entries(&changes, "mailcow.mailbox.added");
+    assert!(added
+        .iter()
+        .any(|e| e["details"]["foundOnTryAgain"] == true && e["details"]["result"] == "done"));
+    assert!(added.iter().any(|e| e["details"]["result"] == "unknown"));
+    // The link lifts the block Add Mailbox set.
+    let mut p = s.client();
+    let token = r.json()["linkToken"].as_str().unwrap().to_owned();
+    let r = set_with(&mut p, &token, "Ravi-New-Pa55phrase-Delta").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(fake.active("ravi@example.com"), 1);
+    // A mailbox that was there before is never taken for one WeMailIt added.
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes"),
+            &json!({ "localPart": "dana", "domain": "example.com", "name": "Dana",
+                     "quotaMib": 1024, "addPerson": false }),
+        )
+        .await;
+    assert_eq!(r.code(), "mailcow_refused", "{}", r.body);
+    assert_eq!(fake.active("dana@example.com"), 1);
+    // Mailcow's own rule for a local part: no plus sign.
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes"),
+            &json!({ "localPart": "a+b", "domain": "example.com", "name": "X",
+                     "quotaMib": 1, "addPerson": false }),
+        )
+        .await;
+    assert_eq!(r.field_errors(), ["localPart"], "{}", r.body);
+    assert_nothing_deleted(&fake);
+}
+
+#[tokio::test]
+async fn changes_are_applied_or_refused_never_dropped() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let lee = "lee.chen@example.com";
+
+    // A discard alias edited to addresses really goes to the addresses.
+    fake.add_alias(json!({ "id": 4, "address": "void@example.com",
+                           "goto": "null@localhost", "active": "1" }));
+    let r = c
+        .put(
+            &format!("{BASE}/aliases/4"),
+            &json!({ "goto": ["dana@example.com"] }),
+        )
+        .await;
+    assert_eq!(r.json()["result"], "done", "{}", r.body);
+    assert_eq!(fake.alias(4)["goto"], "dana@example.com");
+    // Back to a special target.
+    let r = c
+        .put(
+            &format!("{BASE}/aliases/4"),
+            &json!({ "special": "learn_spam" }),
+        )
+        .await;
+    assert_eq!(r.json()["result"], "done", "{}", r.body);
+    assert_eq!(fake.alias(4)["goto"], "spam@localhost");
+    // Both at once would be dropped by Mailcow: refused before sending.
+    fake.clear_seen();
+    let r = c
+        .put(
+            &format!("{BASE}/aliases/4"),
+            &json!({ "special": "discard", "goto": ["dana@example.com"] }),
+        )
+        .await;
+    assert_eq!(r.field_errors(), ["goto"], "{}", r.body);
+    assert!(!fake.seen().iter().any(|x| x.method == "POST"));
+
+    // Quota and access settings land in Mailcow as sent.
+    let r = c
+        .put(
+            &format!("{BASE}/mailboxes/{lee}"),
+            &json!({ "quotaMib": 2048 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(fake.mailbox(lee)["quota"], 2048_i64 * 1024 * 1024);
+    let r = c
+        .put(
+            &format!("{BASE}/mailboxes/{lee}/protocols"),
+            &json!({ "imap": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(fake.mailbox(lee)["attributes"]["imap_access"], "0");
+    assert_eq!(
+        fake.mailbox(lee)["attributes"]["smtp_access"],
+        "1",
+        "untouched"
+    );
+    // A setting this Mailcow does not report is refused, not sent.
+    fake.state.lock().unwrap().mailboxes.get_mut(lee).unwrap()["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("eas_access");
+    fake.clear_seen();
+    let r = c
+        .put(
+            &format!("{BASE}/mailboxes/{lee}/protocols"),
+            &json!({ "eas": true }),
+        )
+        .await;
+    assert_eq!(r.field_errors(), ["eas"], "{}", r.body);
+    assert!(!fake.seen().iter().any(|x| x.method == "POST"));
+
+    // Turning an app password off keeps it, and keeps its name.
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/{lee}/app-passwords/7/state"),
+            &json!({ "active": false }),
+        )
+        .await;
+    assert_eq!(r.json()["result"], "done", "{}", r.body);
+    let seven = fake
+        .app_passwords()
+        .into_iter()
+        .find(|p| p["id"] == 7)
+        .expect("still there");
+    assert_eq!(seven["active"], "0");
+    assert_eq!(seven["name"], "Phone Mail App");
+    // A name WeMailIt could not read whole is never written back.
+    fake.state.lock().unwrap().app_passwords.push(json!({
+        "id": 9, "name": "N".repeat(300), "imap_access": 1, "active": "1",
+        "created": "2026-09-02 10:00:00"
+    }));
+    fake.clear_seen();
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/{lee}/app-passwords/9/state"),
+            &json!({ "active": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(!fake.seen().iter().any(|x| x.method == "POST"));
+    assert_nothing_deleted(&fake);
+}
+
+#[tokio::test]
+async fn answers_are_told_apart_and_every_attempt_is_recorded() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    // A Save that did not save is recorded.
+    c.confirm_password(ADMIN_PASSWORD).await;
+    let r = c
+        .put(
+            &format!("{BASE}/connection"),
+            &connection(&fake, RO_KEY, true),
+        )
+        .await;
+    assert_eq!(r.code(), "mailcow_read_only_key", "{}", r.body);
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let changes = c.get(&format!("{BASE}/changes")).await.json();
+    let saved = entries(&changes, "mailcow.connection.saved");
+    assert!(
+        saved.iter().any(|e| e["details"]["result"] != "done"),
+        "{changes}"
+    );
+    assert!(saved.iter().any(|e| e["details"]["result"] == "done"));
+
+    let path = format!("{BASE}/mailboxes/lee.chen@example.com/state");
+    // A 403 without Mailcow's read-only message is a refusal, and the key is
+    // not taken for read-only.
+    fake.trouble(|t| t.next_write_status = Some(403));
+    let r = c.post(&path, &json!({ "state": "sign_in_blocked" })).await;
+    assert_eq!(r.code(), "mailcow_refused", "{}", r.body);
+    assert!(r.json()["message"].as_str().unwrap().contains("HTTP 403"));
+    let st = c.get(BASE).await.json();
+    assert_eq!(st["connection"]["keyAccess"], "read_write");
+    assert_eq!(st["connection"]["changesAllowed"], true);
+    // An answer with only a warning is not a success: the outcome is unknown.
+    fake.trouble(|t| {
+        t.next_write = Some(json!([{ "type": "warning", "msg": ["something"] }]));
+    });
+    let r = c.post(&path, &json!({ "state": "sign_in_blocked" })).await;
+    assert_eq!(r.code(), "mailcow_outcome_unknown", "{}", r.body);
+    assert_nothing_deleted(&fake);
+}
+
+#[tokio::test]
+async fn a_page_with_one_failed_item_still_loads_and_marks_it() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, false).await;
+    fake.trouble(|t| t.fail_get = Some("/api/v1/get/quarantine/11".into()));
+    let r = c.get(&format!("{BASE}/quarantine")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["incomplete"], true, "{v}");
+    assert_eq!(v["items"][0]["reasonsFailed"], true);
+    assert_eq!(v["items"][0]["reasons"], Value::Null);
+    fake.trouble(|t| t.fail_get = Some("/api/v1/get/dkim/example.com".into()));
+    let r = c.get(&format!("{BASE}/domains")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["incomplete"], true, "{v}");
+    assert_eq!(v["domains"][0]["dkimFailed"], true);
+    // Try Again once it works.
+    fake.trouble(|t| t.fail_get = None);
+    let v = c.get(&format!("{BASE}/quarantine")).await.json();
+    assert_eq!(v["incomplete"], false);
+    assert_eq!(v["items"][0]["reasonsFailed"], false);
+    // A mailbox WeMailIt cannot show is counted, not silently dropped.
+    fake.state.lock().unwrap().mailboxes.insert(
+        "zz-odd".into(),
+        json!({ "username": "not an address", "active": 1 }),
+    );
+    let v = c.get(&format!("{BASE}/mailboxes")).await.json();
+    assert_eq!(v["skipped"], 1, "{v}");
+    assert_nothing_deleted(&fake);
+}

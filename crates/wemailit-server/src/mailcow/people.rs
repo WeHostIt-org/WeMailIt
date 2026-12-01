@@ -156,6 +156,14 @@ pub async fn set_mailbox_sign_in_blocked(
                 Ok(())
             })
             .await?;
+    } else if client::valid_mailbox(&mailbox) {
+        // Allowing sign-in is the administrator's decision: a later block is
+        // never taken for one a link made.
+        let target = mailbox.clone();
+        state
+            .db()
+            .call(move |c| super::store::clear_link_block(c, &target))
+            .await?;
     }
     let result = change_sign_in(state, &mailbox, blocked).await;
     let now = state.clock().now();

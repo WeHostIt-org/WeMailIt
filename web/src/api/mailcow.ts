@@ -100,6 +100,19 @@ export interface Protocols {
   dav: boolean | null;
 }
 
+export const PROTOCOL_KEYS: readonly (keyof Protocols)[] = [
+  "imap",
+  "pop3",
+  "smtp",
+  "sieve",
+  "sogo",
+  "eas",
+  "dav",
+];
+
+/** Wire: `ProtocolsInput`: only the settings to change. */
+export type ProtocolChanges = Partial<Record<keyof Protocols, boolean>>;
+
 /** Wire: `MailboxView`. */
 export interface MailcowMailbox {
   address: string;
@@ -114,6 +127,8 @@ export interface MailcowMailbox {
   person: { id: string; name: string } | null;
   /** An open password link, until when. */
   resetLinkExpiresAt: number | null;
+  /** Sign-in is blocked by WeMailIt for a password link (not by an administrator): a new link keeps the block and allows sign-in when used. */
+  blockedForLink: boolean;
 }
 
 /** Wire: `DomainChoice`. */
@@ -126,6 +141,8 @@ export interface DomainChoice {
 /** Wire: `MailboxList`. */
 export interface MailboxList {
   mailboxes: MailcowMailbox[];
+  /** Mailboxes Mailcow listed that WeMailIt cannot show; managed in Mailcow. */
+  skipped: number;
   domains: DomainChoice[];
   domainCount: number;
   readAt: number;
@@ -159,12 +176,16 @@ export interface MailcowDomain {
   givenBytes: number;
   maxBytes: number;
   dkim: string | null;
+  /** Reading the DKIM key failed or ran out of time. */
+  dkimFailed: boolean;
 }
 
 /** Wire: `DomainList`. */
 export interface DomainList {
   domains: MailcowDomain[];
   aliasDomains: { aliasDomain: string; targetDomain: string; active: boolean }[];
+  /** Some DKIM keys could not be read. */
+  incomplete: boolean;
   readAt: number;
 }
 
@@ -195,11 +216,15 @@ export interface QuarantineItem {
   created: number;
   /** null: not read (only the newest are). */
   reasons: { name: string; score: number }[] | null;
+  /** Reading the reasons failed or ran out of time (Try Again may get them). */
+  reasonsFailed: boolean;
 }
 
 /** Wire: `QuarantineList`. */
 export interface QuarantineList {
   items: QuarantineItem[];
+  /** Some items' reasons could not be read. */
+  incomplete: boolean;
   readAt: number;
 }
 
@@ -250,6 +275,8 @@ export interface MailboxAdded {
   address: string;
   linkToken: string;
   linkExpiresAt: number;
+  /** The server's public address to build the link on (null: none configured). */
+  linkBase: string | null;
   personAdded: boolean;
   personNotAdded: string | null;
 }
@@ -258,7 +285,12 @@ export interface MailboxAdded {
 export interface PasswordLinkCreated {
   linkToken: string;
   expiresAt: number;
+  /** Sign-in is blocked until the link is used; using it allows sign-in again. */
   blockedSignIn: boolean;
+  /** An administrator blocked sign-in: it stays blocked after the password is set. */
+  staysBlocked: boolean;
+  /** The server's public address to build the link on (null: none configured). */
+  linkBase: string | null;
 }
 
 /** Wire: `AppPasswordCreated`. `password` is shown once and never again. */
@@ -331,7 +363,8 @@ export interface MailcowClient {
     address: string,
     change: { name?: string; quotaMib?: number },
   ): Promise<MailcowResult<ChangeDone>>;
-  setProtocols(address: string, protocols: Protocols): Promise<MailcowResult<ChangeDone>>;
+  /** Sends only the settings in `changes` (those the administrator changed). */
+  setProtocols(address: string, changes: ProtocolChanges): Promise<MailcowResult<ChangeDone>>;
   passwordLink(address: string, blockSignIn: boolean): Promise<MailcowResult<PasswordLinkCreated>>;
   /** Stops the mailbox's open Reset Password link at once; no change switch needed. */
   withdrawPasswordLink(address: string): Promise<MailcowResult<ChangeDone>>;
@@ -534,20 +567,14 @@ export class HttpMailcowClient implements MailcowClient {
     if (change.quotaMib !== undefined) body.quotaMib = change.quotaMib;
     return this.change(`/admin/mailcow/mailboxes/${enc(address)}`, body, "PUT");
   }
-  setProtocols(address: string, protocols: Protocols) {
-    return this.change(
-      `/admin/mailcow/mailboxes/${enc(address)}/protocols`,
-      {
-        imap: protocols.imap,
-        pop3: protocols.pop3,
-        smtp: protocols.smtp,
-        sieve: protocols.sieve,
-        sogo: protocols.sogo,
-        eas: protocols.eas,
-        dav: protocols.dav,
-      },
-      "PUT",
-    );
+  setProtocols(address: string, changes: ProtocolChanges) {
+    // Only what the administrator changed: a setting left alone is never written back.
+    const body: ProtocolChanges = {};
+    for (const k of PROTOCOL_KEYS) {
+      const v = changes[k];
+      if (typeof v === "boolean") body[k] = v;
+    }
+    return this.change(`/admin/mailcow/mailboxes/${enc(address)}/protocols`, body, "PUT");
   }
   passwordLink(address: string, blockSignIn: boolean) {
     return this.call(

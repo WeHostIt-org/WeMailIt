@@ -184,18 +184,45 @@ pub fn mark_key_refused(conn: &Conn, reason: KeyRefusal, now: i64) -> Result<()>
 }
 
 /// Mailcow refused a change because the saved key is read-only (403): the key
-/// is recorded as read-only and the switch goes off.
+/// is recorded as read-only, the switch goes off, every session must confirm
+/// again, and the audit log says so (actor `system`). One transaction.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn mark_read_only(conn: &Conn, now: i64) -> Result<()> {
-    conn.execute(
+    let tx = crate::store::write_tx(conn)?;
+    let address: Option<(String, bool)> = tx
+        .query_row(
+            "SELECT address, changes_allowed FROM mailcow_control WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    tx.execute(
         "UPDATE mailcow_control SET key_access = 'read_only', changes_allowed = FALSE,
                 changes_changed_at = ?1, updated_at = ?1
           WHERE id = 1",
         params![now],
     )?;
+    clear_confirmed(&tx)?;
+    if let Some((address, was_on)) = address {
+        crate::store::audit(
+            &tx,
+            &crate::store::NewAudit {
+                actor_user_id: None,
+                actor: "system",
+                action: "mailcow.key.read_only",
+                client_ip: None,
+                details: serde_json::json!({
+                    "target": address, "result": "done",
+                    "reason": "mailcow_refused_a_change_with_403", "changesTurnedOff": was_on
+                }),
+            },
+            now,
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -337,11 +364,16 @@ pub const CLAIM_SECONDS: i64 = 60;
 
 /// Withdraws a mailbox's open links (also one a request is using right now:
 /// that request then finds it withdrawn). The rows are kept. Returns how many.
+/// An administrator's Block Sign-In or Turn Off also forgets the link block:
+/// from then on the block is the administrator's, and no link lifts it.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn withdraw_links(conn: &Conn, mailbox: &str, why: Withdrawal, now: i64) -> Result<usize> {
+    if matches!(why, Withdrawal::SignInBlocked | Withdrawal::TurnedOff) {
+        clear_link_block(conn, mailbox)?;
+    }
     Ok(conn.execute(
         "UPDATE mailcow_password_links SET withdrawn_at = ?2, withdrawn_reason = ?3
           WHERE mailbox = ?1 AND used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?2",
@@ -349,17 +381,89 @@ pub fn withdraw_links(conn: &Conn, mailbox: &str, why: Withdrawal, now: i64) -> 
     )?)
 }
 
-/// Withdraws every open link (the connection was removed or moved).
+/// Withdraws every open link (the connection was removed or moved), and
+/// forgets every link block: on another Mailcow they mean nothing, and a block
+/// WeMailIt cannot account for is never lifted by a link.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn withdraw_all_links(conn: &Conn, why: Withdrawal, now: i64) -> Result<usize> {
+    conn.execute("DELETE FROM mailcow_link_blocks", [])?;
     Ok(conn.execute(
         "UPDATE mailcow_password_links SET withdrawn_at = ?1, withdrawn_reason = ?2
           WHERE used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?1",
         params![now, why.as_str()],
     )?)
+}
+
+/// A sign-in block WeMailIt set for a password link (see `mailcow_link_blocks`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinkBlock {
+    /// Add Mailbox was sent and its answer did not come back.
+    pub add_unconfirmed: bool,
+}
+
+/// Records that WeMailIt blocks (or is about to block) this mailbox's sign-in
+/// for a password link. `add_unconfirmed` for Add Mailbox before it is sent.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn set_link_block(conn: &Conn, mailbox: &str, add_unconfirmed: bool, now: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO mailcow_link_blocks (mailbox, blocked_at, add_unconfirmed)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT (mailbox) DO UPDATE SET blocked_at = ?2, add_unconfirmed = ?3",
+        params![mailbox, now, add_unconfirmed],
+    )?;
+    Ok(())
+}
+
+/// The link block of a mailbox, if any.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn link_block(conn: &Conn, mailbox: &str) -> Result<Option<LinkBlock>> {
+    Ok(conn
+        .query_row(
+            "SELECT add_unconfirmed FROM mailcow_link_blocks WHERE mailbox = ?1",
+            params![mailbox],
+            |r| {
+                Ok(LinkBlock {
+                    add_unconfirmed: r.get(0)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Every mailbox with a link block.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn link_blocks(conn: &Conn) -> Result<std::collections::HashSet<String>> {
+    let mut stmt = conn.prepare("SELECT mailbox FROM mailcow_link_blocks")?;
+    let rows = stmt
+        .query_map([], |r| r.get::<String>(0))?
+        .collect::<wemailit_sql::Result<std::collections::HashSet<_>>>()?;
+    Ok(rows)
+}
+
+/// Forgets a mailbox's link block: an administrator set the state, the block
+/// was lifted, or the mailbox was found not blocked.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn clear_link_block(conn: &Conn, mailbox: &str) -> Result<()> {
+    conn.execute(
+        "DELETE FROM mailcow_link_blocks WHERE mailbox = ?1",
+        params![mailbox],
+    )?;
+    Ok(())
 }
 
 /// Stores a new link (its hash) and withdraws earlier unused links of the same

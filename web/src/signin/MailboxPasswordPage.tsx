@@ -54,7 +54,10 @@ export function MailboxPasswordPage({
       if (cancelled) return;
       if (r.kind === "ok") setStage({ kind: "ready", link: r.value });
       else if (r.kind === "failed" && r.failure.code === "network")
-        setFormError("The WeMailIt server could not be reached. Reload the page to try again.");
+        // The link was taken out of the address bar, so a reload would lose it.
+        setFormError(
+          "The WeMailIt server could not be reached. Open the link you were given again to try again.",
+        );
       else setStage({ kind: "bad" });
     });
     return () => {

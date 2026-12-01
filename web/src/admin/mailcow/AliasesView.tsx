@@ -22,11 +22,13 @@ import {
   ChangeButton,
   ChangeFailure,
   Loading,
+  PartlyRead,
   ReadFailure,
+  SAME_AGAIN,
   type Section,
 } from "./shared.tsx";
 import { useRead } from "./useRead.ts";
-import { bytes } from "./text.ts";
+import { bytes, quota } from "./text.ts";
 
 const SPECIAL: Record<SpecialTarget, string> = {
   discard: "Thrown away (no mailbox gets it)",
@@ -46,6 +48,12 @@ type Dialog = { kind: "add" } | { kind: "edit"; alias: MailcowAlias };
 export function AliasesView({ section }: { section: Section }) {
   const id = useId();
   const { data, failure, loading, reload } = useRead(section, () => section.client.aliases());
+  // Which targets are mailboxes in Mailcow: only those get Open Mailbox.
+  const boxes = useRead(section, () => section.client.mailboxes());
+  const mailboxes = useMemo(
+    () => new Set(boxes.data?.mailboxes.map((b) => b.address) ?? []),
+    [boxes.data],
+  );
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<number | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -206,16 +214,23 @@ export function AliasesView({ section }: { section: Section }) {
                   <li key={t}>
                     <Icon name="mail" />
                     <span>
-                      {t} ·{" "}
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={() => {
-                          open("mailboxes", t);
-                        }}
-                      >
-                        Open Mailbox
-                      </button>
+                      {t}
+                      {mailboxes.has(t.toLowerCase()) ? (
+                        <>
+                          {" · "}
+                          <button
+                            type="button"
+                            className="link-btn"
+                            onClick={() => {
+                              open("mailboxes", t.toLowerCase());
+                            }}
+                          >
+                            Open Mailbox
+                          </button>
+                        </>
+                      ) : (
+                        boxes.data && <span className="sub"> · not a mailbox in Mailcow</span>
+                      )}
                     </span>
                   </li>
                 ))}
@@ -262,6 +277,7 @@ export function AliasesView({ section }: { section: Section }) {
           save={(address, goto) =>
             change(`add alias ${address}`, () => client.addAlias(address, goto, null))
           }
+          retryNote="If the first attempt added it, Mailcow refuses the second as already there, so it is not added twice."
           onCancel={() => {
             setDialog(null);
           }}
@@ -277,10 +293,13 @@ export function AliasesView({ section }: { section: Section }) {
           title={`Change Where ${dialog.alias.address} Goes`}
           alias={dialog.alias}
           save={(_address, goto) =>
+            // Typed addresses replace a special target: Mailcow would keep the special
+            // target and drop addresses sent with it.
             change(`change where ${dialog.alias.address} goes`, () =>
-              client.editAlias(dialog.alias.id, goto, dialog.alias.special),
+              client.editAlias(dialog.alias.id, goto, null),
             )
           }
+          retryNote={SAME_AGAIN}
           onCancel={() => {
             setDialog(null);
           }}
@@ -299,12 +318,14 @@ function AliasDialog({
   title,
   alias,
   save,
+  retryNote,
   onCancel,
   onDone,
 }: {
   title: string;
   alias?: MailcowAlias;
   save: (address: string, goto: string[]) => Promise<MailcowResult<ChangeDone> | null>;
+  retryNote: string;
   onCancel: () => void;
   onDone: (address: string) => void;
 }) {
@@ -363,7 +384,17 @@ function AliasDialog({
           failure={failure}
           what={alias ? `Changing where ${alias.address} goes` : "Adding the alias"}
           whether={alias ? `${alias.address} was changed` : "the alias was added"}
+          retryNote={retryNote}
         />
+      )}
+      {alias?.special && (
+        <div className="callout">
+          <Icon name="info" />
+          <p>
+            Mail to {alias.address} is now {SPECIAL[alias.special].toLowerCase()}. Addresses entered
+            here replace that, so mail goes to them instead.
+          </p>
+        </div>
       )}
       {!alias && (
         <div className="field">
@@ -435,6 +466,14 @@ export function DomainsView({ section }: { section: Section }) {
       <CardHead id={`${id}-h`} title="Domains" meta="Read-only in WeMailIt">
         <AdminPageLink href={section.adminPage} label="Change In Mailcow" kind="btn-ghost" />
       </CardHead>
+      {data.incomplete && (
+        <div className="mc-card-body">
+          <PartlyRead
+            what="Some DKIM keys could not be read in time; they are marked. The rest is shown."
+            onRetry={reload}
+          />
+        </div>
+      )}
       <div className="mc-tbl-wrap">
         <table className="mc-t">
           <thead>
@@ -462,10 +501,16 @@ export function DomainsView({ section }: { section: Section }) {
                 <td>
                   {bytes(d.usedBytes)} used
                   <span className="sub">
-                    {bytes(d.givenBytes)} given out of {bytes(d.maxBytes)}
+                    {bytes(d.givenBytes)} given out of {quota(d.maxBytes)}
                   </span>
                 </td>
-                <td>{d.dkim ?? "No key"}</td>
+                <td>
+                  {d.dkimFailed ? (
+                    <span className="tag tag-warn">Could Not Be Read</span>
+                  ) : (
+                    (d.dkim ?? "No key")
+                  )}
+                </td>
                 <td>
                   {d.active ? (
                     <span className="tag tag-on">On</span>

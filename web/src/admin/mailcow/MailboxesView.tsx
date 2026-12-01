@@ -6,12 +6,14 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 
-import type {
-  MailboxList,
-  MailboxState,
-  MailcowFailure,
-  MailcowMailbox,
-  Protocols,
+import {
+  PROTOCOL_KEYS,
+  type MailboxList,
+  type MailboxState,
+  type MailcowFailure,
+  type MailcowMailbox,
+  type ProtocolChanges,
+  type Protocols,
 } from "../../api/mailcow.ts";
 import { Avatar } from "../../ui/Avatar.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -30,7 +32,9 @@ import {
   ChangeFailure,
   Loading,
   Meter,
+  READS_FIRST,
   ReadFailure,
+  SAME_AGAIN,
   type Section,
 } from "./shared.tsx";
 import { useRead } from "./useRead.ts";
@@ -42,6 +46,7 @@ import {
   passwordLink,
   percent,
   PROTOCOLS,
+  quota,
   STATE_TAG,
   thousands,
   when,
@@ -88,7 +93,11 @@ type Dialog =
       mailbox: MailcowMailbox | { address: string; name: string };
       token: string;
       expiresAt: number;
+      /** Sign-in is blocked until the link is used, and using it allows sign-in. */
       blocked: boolean;
+      /** An administrator's block: it stays after the password is set. */
+      staysBlocked: boolean;
+      linkBase: string | null;
       note: string | null;
     };
 
@@ -123,6 +132,16 @@ export function MailboxesView({ section }: { section: Section }) {
 
   const box =
     data.mailboxes.find((b) => b.address === selected) ?? rows[0] ?? data.mailboxes[0] ?? null;
+  // An action keeps the detail view on its mailbox, whatever the list shows after it.
+  const openDialog = (d: Dialog) => {
+    if (box && selected !== box.address) setSelected(box.address);
+    setDialog(d);
+  };
+  const addWhy =
+    section.why ||
+    (data.domains.length === 0
+      ? "Mailcow has no domain that is turned on. Add or turn one on in Mailcow first."
+      : "");
 
   return (
     <>
@@ -150,7 +169,7 @@ export function MailboxesView({ section }: { section: Section }) {
                 label="Add Mailbox"
                 kind="btn-primary"
                 icon="plus"
-                why={section.why}
+                why={addWhy}
                 whyShown={false}
                 onClick={() => {
                   setDialog({ kind: "add" });
@@ -194,7 +213,7 @@ export function MailboxesView({ section }: { section: Section }) {
                     <span className="l3">
                       <Meter value={p} small />
                       <span>
-                        {bytes(b.usedBytes)} of {bytes(b.quotaBytes)}
+                        {bytes(b.usedBytes)} of {quota(b.quotaBytes)}
                       </span>
                       {b.person ? (
                         <span className="who">
@@ -219,14 +238,24 @@ export function MailboxesView({ section }: { section: Section }) {
             {data.domainCount} {data.domainCount === 1 ? "domain" : "domains"} · read{" "}
             {clock(data.readAt, section.nowMs)}
           </p>
+          {data.skipped > 0 && (
+            <p className="mc-ld-count">
+              {data.skipped === 1
+                ? "1 more mailbox in Mailcow is not shown: WeMailIt could not read its address. Manage it in Mailcow."
+                : `${String(data.skipped)} more mailboxes in Mailcow are not shown: WeMailIt could not read their addresses. Manage them in Mailcow.`}
+            </p>
+          )}
         </section>
         {box ? (
           <MailboxDetail
             key={box.address}
             box={box}
             section={section}
-            onDialog={setDialog}
-            onChanged={reload}
+            onDialog={openDialog}
+            onChanged={() => {
+              setSelected(box.address);
+              reload();
+            }}
           />
         ) : (
           <section className="set-card">
@@ -245,7 +274,7 @@ export function MailboxesView({ section }: { section: Section }) {
           }}
           onDialog={setDialog}
           onChanged={(select) => {
-            if (select) setSelected(select);
+            setSelected(select ?? box?.address ?? null);
             reload();
           }}
         />
@@ -288,6 +317,8 @@ function MailboxDialogs({
             token: added.linkToken,
             expiresAt: added.linkExpiresAt,
             blocked: true,
+            staysBlocked: false,
+            linkBase: added.linkBase,
             note: added.personAdded
               ? `${name} was also added to WeMailIt as a person with role User.`
               : added.personNotAdded,
@@ -299,7 +330,7 @@ function MailboxDialogs({
     return (
       <ShownOnceDialog
         title={`Password Link For ${dialog.mailbox.address}`}
-        value={passwordLink(dialog.token)}
+        value={passwordLink(dialog.token, dialog.linkBase)}
         kind="link"
         warning={
           <>
@@ -312,8 +343,10 @@ function MailboxDialogs({
           <>
             Works once, until {clock(dialog.expiresAt, section.nowMs)}.{" "}
             {dialog.blocked
-              ? "Nobody can sign in to the mailbox until the new password is set."
-              : "The old password keeps working until the new one is set."}{" "}
+              ? "Nobody can sign in to the mailbox until the new password is set; setting it allows sign-in again."
+              : dialog.staysBlocked
+                ? "Sign-in stays blocked after the new password is set, because an administrator blocked it: use Allow Sign-In Again when ready."
+                : "The old password keeps working until the new one is set."}{" "}
             WeMailIt cannot send mail itself, so pass the link on yourself.
             {dialog.note ? ` ${dialog.note}` : ""}
           </>
@@ -390,6 +423,8 @@ function MailboxDialogs({
               token: made.linkToken,
               expiresAt: made.expiresAt,
               blocked: made.blockedSignIn,
+              staysBlocked: made.staysBlocked,
+              linkBase: made.linkBase,
               note: null,
             });
           }}
@@ -451,8 +486,16 @@ function MailboxDetail({
     what: string;
     whether: string;
     retry: () => void;
+    note: string;
   } | null>(null);
   const [protocols, setProtocols] = useState<Protocols>(box.protocols);
+  // After Refresh (or any new read) the boxes show what Mailcow has now.
+  const readKey = JSON.stringify(box.protocols);
+  const [readFor, setReadFor] = useState(readKey);
+  if (readFor !== readKey) {
+    setReadFor(readKey);
+    setProtocols(box.protocols);
+  }
   const [busy, setBusy] = useState(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const p = percent(box.usedBytes, box.quotaBytes);
@@ -478,6 +521,7 @@ function MailboxDetail({
       f: r.failure,
       what,
       whether,
+      note: READS_FIRST,
       retry: () => {
         void setState(state, what, whether, done);
       },
@@ -486,10 +530,37 @@ function MailboxDetail({
 
   const saveAccess = async () => {
     setFailure(null);
+    // Only what the administrator changed, from the values they saw.
+    const seen = box.protocols;
+    const changes: ProtocolChanges = {};
+    for (const k of PROTOCOL_KEYS) {
+      const v = protocols[k];
+      if (v !== null && v !== seen[k]) changes[k] = v;
+    }
+    if (Object.keys(changes).length === 0) return;
     setBusy(true);
-    const r = await change(`change access by protocol for ${box.address}`, () =>
-      client.setProtocols(box.address, protocols),
-    );
+    const read = { moved: false };
+    const r = await change(`change access by protocol for ${box.address}`, async () => {
+      // Read again just before saving: never write over a change made in Mailcow since.
+      const now = await client.mailboxes();
+      if (now.kind !== "ok") return now;
+      const fresh = now.value.mailboxes.find((b) => b.address === box.address);
+      read.moved =
+        !fresh || PROTOCOL_KEYS.some((k) => k in changes && fresh.protocols[k] !== seen[k]);
+      if (read.moved)
+        return {
+          kind: "failed" as const,
+          failure: {
+            code: "changed_in_mailcow",
+            status: 409,
+            message:
+              "These settings were changed in Mailcow since this page read them, so nothing was saved. The boxes now show what Mailcow has: review them again, then save.",
+            fields: [],
+            retryAfterSeconds: null,
+          },
+        };
+      return client.setProtocols(box.address, changes);
+    });
     setBusy(false);
     if (!r || r.kind === "confirmRequired") return;
     if (r.kind === "ok") {
@@ -497,11 +568,13 @@ function MailboxDetail({
       toast(`Done: access by protocol saved for ${box.address}.`);
       return;
     }
-    noteFailure(r.failure);
+    if (read.moved) onChanged();
+    else noteFailure(r.failure);
     setFailure({
       f: r.failure,
       what: `Changing access by protocol for ${box.address}`,
       whether: `access by protocol was changed for ${box.address}`,
+      note: SAME_AGAIN,
       retry: () => {
         void saveAccess();
       },
@@ -518,10 +591,15 @@ function MailboxDetail({
     if (r.kind === "confirmRequired") return;
     if (r.kind === "ok") {
       onChanged();
+      // Withdrawing never contacts Mailcow: a block stays as it is.
+      const stays =
+        box.state === "sign_in_blocked"
+          ? " Sign-in stays blocked: use Allow Sign-In Again, or make a new link."
+          : "";
       toast(
         r.value.result === "already"
           ? `No password link was open for ${box.address}.`
-          : `Done: the password link for ${box.address} no longer works. Recorded under Changes.`,
+          : `Done: the password link for ${box.address} no longer works.${stays} Recorded under Changes.`,
       );
       return;
     }
@@ -530,11 +608,13 @@ function MailboxDetail({
       f: r.failure,
       what: `Withdrawing the password link for ${box.address}`,
       whether: `the password link for ${box.address} was withdrawn`,
+      note: "Try Again withdraws it again, which does no harm.",
       retry: () => {
         void withdrawLink();
       },
     });
   };
+  const recovery = section.status.recoverySession;
 
   const lastSignIn =
     box.lastSignIn.length === 0
@@ -567,6 +647,7 @@ function MailboxDetail({
             what={failure.what}
             whether={failure.whether}
             onRetry={failure.retry}
+            retryNote={failure.note}
           />
         </div>
       )}
@@ -608,7 +689,9 @@ function MailboxDetail({
           <dt>Quota</dt>
           <dd>
             <Meter value={p} small />
-            {bytes(box.usedBytes)} of {bytes(box.quotaBytes)} ({p}%)
+            {box.quotaBytes > 0
+              ? `${bytes(box.usedBytes)} of ${bytes(box.quotaBytes)} (${String(p)}%)`
+              : `${bytes(box.usedBytes)} used · No Limit`}
           </dd>
           <span className="edit">
             <ChangeButton
@@ -755,19 +838,28 @@ function MailboxDetail({
             }}
           />
           {box.resetLinkExpiresAt !== null && (
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={busy}
+            <ChangeButton
+              label="Withdraw Link"
+              kind="btn-ghost"
+              icon="x"
+              busy={busy}
+              why={
+                recovery
+                  ? "This is the recovery sign-in: nothing in Mailcow can be changed from it. Sign in normally to withdraw the link."
+                  : ""
+              }
               onClick={() => {
                 void withdrawLink();
               }}
-            >
-              <Icon name="x" size="sm" />
-              Withdraw Link
-            </button>
+            />
           )}
         </div>
+        {box.resetLinkExpiresAt !== null && box.state === "sign_in_blocked" && (
+          <p className="help">
+            Withdraw Link stops the link at once. Sign-in stays blocked until you allow it again or
+            a new link is used.
+          </p>
+        )}
       </div>
       <div className="mc-det-sec">
         <h3>Turn Off Or Delete</h3>

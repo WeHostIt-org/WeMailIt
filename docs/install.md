@@ -143,10 +143,11 @@ rest of WeMailIt works without it.
 
 **Setting it up.**
 
-1. In Mailcow: **System → Configuration → Access → your administrator → API**. Make a
-   read-only key (WeMailIt can only view) or a read-write key (WeMailIt can make
-   changes while you allow it). Add the address WeMailIt connects from to the key's
-   allowed addresses ("Allow API access from these IP addresses").
+1. In Mailcow: **System → Configuration → Access → API**. Make a read-only key
+   (WeMailIt can only view) or a read-write key (WeMailIt can make changes while you
+   allow it). Add the address WeMailIt connects from to "Allow API access from these IP
+   addresses". If it is missing, the test says that Mailcow does not allow this server,
+   which is told apart from a wrong key.
 2. In WeMailIt: **Set Up Mailcow Control**, check the address (from the Mail Server set
    in First Time Setup), paste the key and press **Test Connection**. The test reads
    Mailcow's version and domains and finds out what the key may do; it changes nothing.
@@ -158,10 +159,12 @@ only over HTTPS with a certificate that verifies, and never follows a redirect. 
 Mailcow is on a private network, mark the Mail Server with the same host as **Private
 Network**.
 
-**What it can do.** Overview, Mailboxes, Aliases, App Passwords and Quarantine can make
-changes: add mailboxes and aliases, change names and quotas, block or allow sign-in,
-turn a mailbox off or on, make password reset links, make app passwords and release
-quarantined mail. Domains, the Mail Queue (with Retry) and Logs are read-only.
+**What it can do.** Mailboxes, Aliases, App Passwords and Quarantine can make changes:
+add mailboxes and aliases, change names, quotas, access by protocol and where an alias
+goes, block or allow sign-in, turn a mailbox, alias or app password off or on, make
+password reset links, make app passwords and release quarantined mail. The Mail Queue
+can retry delivery. Overview, Domains and Logs only show what Mailcow reports. A page
+whose items could not all be read shows what it read and marks the rest, with Try Again.
 Everything else (DKIM, rate limits, sync jobs, transport maps, TLS policy, spam filter
 settings, administrators and API keys, updates and backups) stays in Mailcow's own admin
 page, linked under **More In Mailcow**.
@@ -180,11 +183,22 @@ page, linked under **More In Mailcow**.
   page; WeMailIt passes it to Mailcow and never shows or keeps it. **Add Mailbox** works
   the same way, and by default also adds the person to WeMailIt (role User, no password).
   **Withdraw Link** stops an open link at once (for example when it went to the wrong
-  person); **Block Sign-In**, **Turn Off**, a new link, removing the connection or
-  changing Mailcow's address stop it too. A link never lifts a block you set after
-  making it.
-- A quota is at least 1 MiB (0 would mean "no limit" in Mailcow).
-- A new **app password** is shown once, to copy and pass on; WeMailIt does not keep it.
+  person); the mailbox then stays blocked until you allow sign-in. **Block Sign-In**,
+  **Turn Off**, a new link, removing the connection or changing Mailcow's address stop
+  it too. A newer link for a mailbox a link blocked carries that block, so using the
+  newest link sets the password and allows sign-in. A link never lifts a block you set
+  yourself with Block Sign-In; the page says so before you make the link. Links are
+  built on the server's configured public address when it has one.
+- A quota you set is at least 1 MiB. A quota of 0 in Mailcow means no limit and is shown
+  as **No Limit**.
+- A new **app password** or reset link is shown once, to copy and pass on; WeMailIt does
+  not keep it. Closing it before copying asks first.
+- **Try Again** after Mailcow did not answer: state changes and Add Mailbox read Mailcow
+  first, so they are not made twice (an Add Mailbox that did go through continues to the
+  link). For a new app password WeMailIt cannot tell, so the page offers **Check In
+  Mailcow**: if it was made, nobody has its password, and the page offers to turn it
+  off. Name, quota, access and alias changes set the same values again, which changes
+  nothing more.
 - **Quarantine** shows sender, recipient, subject, score and reasons, never the message.
   **Release** delivers it, teaches Mailcow's spam filter that it is not spam, and
   removes it from the quarantine.

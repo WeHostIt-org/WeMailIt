@@ -142,9 +142,38 @@ export function firstName(name: string): string {
   return name.trim().split(/\s+/)[0] ?? name;
 }
 
-/** The address a person opens to choose a mailbox password (the token stays after `#`). */
-export function passwordLink(token: string): string {
-  return `${window.location.origin}/mailbox-password#${token}`;
+/**
+ * The address a person opens to choose a mailbox password (the token stays after `#`):
+ * on the server's configured public address when it has one, so a link made from an
+ * administrator's own browser address (a LAN name, a tunnel) still works for the owner.
+ */
+export function passwordLink(token: string, linkBase: string | null): string {
+  const base = (linkBase ?? window.location.origin).replace(/\/+$/, "");
+  return `${base}/mailbox-password#${token}`;
+}
+
+/** "No Limit" for Mailcow's quota 0, else the size. */
+export function quota(n: number): string {
+  return n <= 0 ? "No Limit" : bytes(n);
+}
+
+const WITHDRAWN_WHY: Record<string, string> = {
+  withdrawn: "Withdraw Link",
+  sign_in_blocked: "sign-in was blocked",
+  turned_off: "the mailbox was turned off",
+  replaced: "a newer link replaced it",
+  connection_removed: "the Mailcow connection was removed",
+  address_changed: "the Mailcow address changed",
+};
+
+/** "quarantine:11" and "queue:all" as words. */
+function targetWords(target: string): string {
+  if (target === "queue:all") return "";
+  const q = /^queue:(.+)$/.exec(target);
+  if (q) return q[1] ?? "";
+  const m = /^quarantine:(.+)$/.exec(target);
+  if (m) return `message ${m[1] ?? ""}`;
+  return target;
 }
 
 /** A sentence for a failed change or read. */
@@ -162,11 +191,11 @@ export function failureText(f: MailcowFailure): string {
 /** Changes: what an audit entry did, in words. */
 export function changeWhat(e: ChangeEntry): string {
   const d = e.details;
-  const target = typeof d.target === "string" ? d.target : "";
-  const detail = typeof d.detail === "string" ? d.detail : "";
+  const target = typeof d.target === "string" ? targetWords(d.target) : "";
+  const name = typeof d.name === "string" ? d.name : "";
   switch (e.action) {
     case "mailcow.connection.saved":
-      return `Saved the Mailcow connection for ${target}${detail ? ` (${detail})` : ""}`;
+      return `Saved the Mailcow connection for ${target}${d.keyReplaced === true ? " with a new key" : ""}`;
     case "mailcow.connection.tested":
       return `Tested the connection to ${target}`;
     case "mailcow.connection.removed":
@@ -175,22 +204,43 @@ export function changeWhat(e: ChangeEntry): string {
       return 'Turned on "Let WeMailIt Change Things In Mailcow"';
     case "mailcow.changes.turned_off":
       return 'Turned off "Let WeMailIt Change Things In Mailcow"';
+    case "mailcow.key.read_only":
+      return `Mailcow refused a change with the saved key for ${target}, so WeMailIt marked the key read-only and turned changes off`;
     case "mailcow.confirmed":
       return "Confirmed it is them for Mailcow changes";
     case "mailcow.mailbox.added":
-      return `Added mailbox ${target}`;
+      return d.foundOnTryAgain === true
+        ? `Found mailbox ${target} already added on Try Again`
+        : `Added mailbox ${target}`;
     case "mailcow.mailbox.sign_in_blocked":
-      return `Blocked sign-in for ${target}`;
+      return d.for === "password_link"
+        ? `Blocked sign-in for ${target} until the reset link is used`
+        : `Blocked sign-in for ${target}`;
     case "mailcow.mailbox.sign_in_allowed":
       return `Allowed sign-in for ${target}`;
     case "mailcow.mailbox.turned_off":
       return `Turned off mailbox ${target}`;
-    case "mailcow.mailbox.changed":
-      return `Changed ${target}${detail ? ` (${detail})` : ""}`;
+    case "mailcow.mailbox.changed": {
+      const parts: string[] = [];
+      if (d.name === true) parts.push("name");
+      if (typeof d.quotaMib === "number")
+        parts.push(`quota ${d.quotaMib === 0 ? "No Limit" : bytes(d.quotaMib * MIB)}`);
+      return `Changed ${target}${parts.length > 0 ? ` (${parts.join(", ")})` : ""}`;
+    }
     case "mailcow.mailbox.protocols":
       return `Changed access by protocol for ${target}`;
     case "mailcow.mailbox.password_link":
-      return `Made a password reset link for ${target}`;
+      if (d.staysBlocked === true)
+        return `Made a password reset link for ${target} (sign-in stays blocked)`;
+      return d.blockedSignIn === true
+        ? `Made a password reset link for ${target} (sign-in blocked until it is used)`
+        : `Made a password reset link for ${target}`;
+    case "mailcow.mailbox.password_link_withdrawn": {
+      const n = typeof d.count === "number" ? d.count : 1;
+      const why = typeof d.why === "string" ? WITHDRAWN_WHY[d.why] : undefined;
+      const links = n === 1 ? "a password reset link" : `${String(n)} password reset links`;
+      return `Withdrew ${links} for ${target}${why ? ` (${why})` : ""}`;
+    }
     case "mailcow.mailbox.password_set":
       return `A new password was set for ${target} with a reset link`;
     case "mailcow.alias.added":
@@ -202,13 +252,13 @@ export function changeWhat(e: ChangeEntry): string {
     case "mailcow.alias.turned_off":
       return `Turned off alias ${target}`;
     case "mailcow.app_password.created":
-      return `Made an app password for ${target}${detail ? ` (${detail})` : ""}`;
+      return `Made an app password for ${target}${name ? ` (${name})` : ""}`;
     case "mailcow.app_password.turned_on":
-      return `Turned on an app password of ${target}`;
+      return `Turned on an app password of ${target}${name ? ` (${name})` : ""}`;
     case "mailcow.app_password.turned_off":
-      return `Turned off an app password of ${target}`;
+      return `Turned off an app password of ${target}${name ? ` (${name})` : ""}`;
     case "mailcow.quarantine.released":
-      return `Released a quarantined message${target ? ` for ${target}` : ""}`;
+      return `Released quarantined ${target || "message"}`;
     case "mailcow.queue.retried":
       return target
         ? `Asked Mailcow to retry message ${target}`
@@ -240,6 +290,12 @@ export function changeResult(e: ChangeEntry): { text: string; kind: string; note
       };
     case "unreachable":
       return { text: "Not Reached", kind: "tag-warn", note: reason.replace(/_/g, " ") };
+    case "failed":
+      return {
+        text: "Failed",
+        kind: "tag-bad",
+        note: reason ? reason.replace(/_/g, " ") : "WeMailIt could not finish it",
+      };
     default:
       return { text: capitalise(result), kind: "tag-warn", note: reason.replace(/_/g, " ") };
   }
