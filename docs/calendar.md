@@ -77,7 +77,8 @@ forward, and **1** to **5** choose Day, Work Week, Week, Month and Agenda. The a
 keys move between events (Up and Down within a day, Left and Right to the next day
 with events); in Month they move between days, and Enter opens the day. Enter opens
 an event's details; Escape closes them and goes back to the event. **M** on an event
-moves it with the keys (see [Moving Events](#moving-events)). Anywhere in WeMailIt,
+moves it with the keys (see [Moving Events](#moving-events)). **Ctrl+E** or **/** goes
+to **Search Events** (see [Searching Events](#searching-events)). Anywhere in WeMailIt,
 **F6** moves to the reminder notices while one is shown, and **F6** again goes back.
 
 ### Syncing
@@ -111,6 +112,36 @@ The calendar opens on **Agenda**. The chips under the top bar switch between
 the previous and next day, and you can swipe left or right. **Month** shows the month
 with dots on the days with events, and the chosen day's events below. An event's
 details fill the screen, with **Back**.
+
+### Searching Events
+
+In Calendar, the search box at the top is **Search Events** (**Ctrl+E** or **/** goes
+to it; on a phone, the search button in the top bar). It searches the copy of your
+events that WeMailIt keeps: on WeMailIt Server for the web, on this computer for the
+desktop app. It looks from **2 years back to 2 years ahead**, in the calendars you show,
+through titles, places, notes, the organizer and the people invited.
+
+- Every word you type must be found (the last one also as the start of a word), in the
+  same way as in mail search; accents and capitals do not matter.
+- The results open in a panel over the week: **Upcoming** first (soonest first), then
+  **Past** (newest first). A repeating event shows once, at its next time (or its last
+  one, when it is over); a day of it that was changed on its own shows by its own text.
+  Meetings you declined are found only with **Show Declined Meetings** on.
+- The words found are marked (with their own background and bold, not only a colour),
+  and a result found in its notes or its people shows that piece of text.
+- Choosing a result moves the calendar to its day and opens it; the results stay until
+  you close them (**Close Search** or Escape).
+- Hidden calendars are not searched; the panel names them. **Search It Too** (or
+  **Search Them Too**) shows them: their events are synced, and the search runs again.
+- With the keyboard: **Down** in the box moves to the results, the arrows, Home and End
+  move between them, **Enter** opens one, **Up** on the first goes back to the box and
+  **Escape** closes the search.
+- On a phone the search fills the screen, with **Back**.
+- On the web the search needs a connection. The desktop app searches the events on this
+  computer also offline, and says when they were last synced.
+- To stay quick, a search shows at most 100 upcoming and 100 past events; when more
+  match, it says so (add words). Searching more than 200 characters or 10 words is
+  refused.
 
 ## Adding And Changing Events
 
@@ -531,7 +562,8 @@ Your calendars are yours alone: nobody else on the WeMailIt server can see them,
 Mail Account sign-in sees only the calendars of that mail account. Nothing in an event
 makes WeMailIt fetch anything from the internet. WeMailIt's records of what you
 added, changed, deleted or answered say which calendar and which answer, never the
-title, the people, a comment or anything else of the event or the mail.
+title, the people, a comment or anything else of the event or the mail. The words of a
+search are sent in the request itself, never in an address, and are not recorded.
 
 ## Not Supported Yet
 
@@ -544,7 +576,8 @@ title, the people, a comment or anything else of the event or the mail.
   resource booking.
 - Seeing whether invited people are free (free/busy).
 - **Subscribe To A Calendar** (web calendar addresses).
-- Searching events.
+- Searching events further than two years back or ahead, or searching hidden calendars
+  without showing them.
 - Calendars with sample data and for single sign-on sessions.
 
 Nothing here has met a real Mailcow (SOGo) server yet: reading and, since round two,

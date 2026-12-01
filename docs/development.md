@@ -2348,6 +2348,7 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_set_shown` | `{calendarId, request: ShownRequest}` | `CalendarView` | `POST /mail/calendars/{id}/shown` |
 | `mail_calendar_events` | `{from, to, timeZone}` | `EventRangeView` | `GET /mail/calendars/events` |
 | `mail_calendar_event` | `{eventId}` | `EventView` | `GET /mail/calendars/events/{id}` |
+| `mail_calendar_search` | `{request: EventSearchRequest}` | `EventSearchView` | `POST /mail/calendars/search` |
 | `mail_calendar_event_editor` | `{eventId, occurrence?}` | `EventEditorView` | `GET /mail/calendars/events/{id}/editor` |
 | `mail_calendar_event_create` | `{calendarId, request: CreateEventRequest}` | `EventSaveView` | `POST /mail/calendars/{id}/events` |
 | `mail_calendar_event_update` | `{eventId, request: UpdateEventRequest}` | `EventSaveView` | `PUT /mail/calendars/events/{id}` |
@@ -6697,6 +6698,75 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   account (WeMailIt falls back to copy, check, remove when it does not), which answer
   SOGo gives when `MOVE` is not supported, and which compared properties SOGo rewrites
   (a copy it rewrites is `copy_differs`, and the original stays).
+
+### Calendar: Searching Events
+
+Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
+[Calendar](calendar.md#searching-events).
+
+- **Engine** (`calendar/search.rs`, `engine/calendar_search.rs`, owner operation
+  `search_calendar_events(EventSearch { text, time_zone, show_declined })` →
+  `SearchResults { hits, from, to, now, truncated }`). No new table and no migration:
+  `Store::calendar_search_scan` (`store/calendar.rs`) reads the `calendar_events` index
+  rows of the owner's shown calendars (`c.shown = 1`, the `visible_clause` of the
+  events query) whose span meets the window, by `e.id` in batches of `SEARCH_BATCH`
+  (500), and the words are matched in Rust, not in SQL, so SQLite and PostgreSQL find
+  the same rows in the same order. The window is now minus and plus 731 days
+  (`SEARCH_BACK_SECONDS`, `SEARCH_AHEAD_SECONDS`), taken from the engine's clock.
+  Matching is mail search's rule (`crate::search::search_terms(text, 200, 10)`,
+  `tokens`: lower case, Latin accents removed, split at punctuation): every word must be
+  held as consecutive tokens within one field or one person (title, place, notes, the
+  organizer, each attendee's name and address), the last token of the last word also as
+  a prefix. `SearchField` says where (`title`, `place`, `notes`, `people`); when the
+  title did not match, `excerpt` is up to 5 words before and 12 after the match in the
+  notes ("…" where cut, at most `MAX_EXCERPT_CHARS` 160), or the person as
+  `Name <address>`. Declined meetings are left out unless `show_declined`.
+- **Where a result shows.** Each matched row is expanded with the events query's
+  `occurrences_within` (EXDATE, RDATE and changed days respected): the first occurrence
+  not ended at `now` (upcoming), else the latest one since `from`, looked for in 31-day
+  steps back for a series (one step for a single event). Rows are grouped by stored item
+  (`calendar_events.item_id`: a series and its changed occurrences), keeping the soonest
+  upcoming, else the latest past; so a series shows once at its next time, and a day
+  changed on its own with its own words shows as that day. Order: upcoming soonest
+  first, then past newest first, then by event id and key.
+- **Bounds.** At most `MAX_SEARCH_ROWS` (20,000) rows or `MAX_SEARCH_BYTES` (64 MiB)
+  read, `MAX_SEARCH_MATCHES` (2,000) matches, `SEARCH_TIME` (5 s) of reading, one
+  `Budget::new(RANGE_WORK)` of expansion (off the runtime, `spawn_blocking`), and
+  `MAX_SEARCH_RESULTS` (100) upcoming plus 100 past; anything cut sets `truncated`. A
+  search takes one of the owner's range turns (`RangeTurn`, as an events query). Text
+  over 200 characters or 10 words is `InvalidInput`.
+- **Server**: `POST /mail/calendars/search` (`api/calendar.rs`, `search`, CSRF, the
+  calendar rate window) with `{q, timeZone, showDeclined?}` → `EventSearchView`
+  (`from`, `to`, `now`, `timeZone`, `results: [{occurrence, upcoming, matched,
+  excerpt}]`, `truncated`). A `POST` so the words are never in an address or an access
+  log line; nothing of them is logged. `422` for `q` missing or blank (`required`), too
+  long (`too_long`) and a bad `timeZone`; `400` for unknown fields.
+- **Desktop**: `mail_calendar_search` with `{request: {q, timeZone, showDeclined?}}`,
+  the same checks and view (in `COMMANDS`, `build.rs`, `capabilities/default.json`,
+  `contract_tests.rs`). It searches this computer's copy, also offline.
+- **Web**: `CalendarMethods.searchEvents` (optional; `calendarClient` passes it on).
+  In Calendar the top bar's box is **Search Events** (`SearchBox` gained `placeholder`,
+  `label`, `hint`, `onDown`, `controls`); AppShell holds its text, the query (after
+  `SEARCH_DEBOUNCE_MS`, or Enter), whether it is open and Down's counter
+  (`EventSearchControl`, `eventSearchModel.ts`), and takes **Ctrl+E** and **/** (not
+  while typing) in Calendar. `EventSearch.tsx` is the panel over the week (the whole
+  screen on a phone, with `PhoneSearchBar` and its own id): a listbox with Upcoming and
+  Past groups, roving focus (arrows, Home, End, Enter, Up from the first back to the box,
+  Escape closes the search, not the event opened from it), `<mark>` from mail's
+  `highlight`, a visually hidden "Found in the …" per result, the footer naming hidden
+  calendars with **Search It Too** (it shows them through the existing set-shown call,
+  which starts a sync; the search runs again when the shown calendars change and when a
+  sync ends), the skeleton, None Found with the range and the number of calendars, the
+  failure with Try Again, "Search Needs A Connection" on the web offline, and on the
+  desktop offline "Offline: searched the events stored on this computer (synced HH:MM)".
+  The same words searched again keep the results shown until the new answer. Choosing a
+  result sets the calendar's day and opens the occurrence by its key (the reminder's
+  `pendingShow` path). The fake answers like the server (`failSearch` for tests). Tests:
+  `dav/calendar_search_tests.rs` and the unit tests in `calendar/search.rs` (engine, on
+  SQLite and on PostgreSQL), `tests/calendar.rs`
+  (`events_are_searched_in_the_shown_calendars_only_for_their_owner`), the desktop
+  contract tests, `EventSearch.test.tsx` and the web contract test.
+
 ## API Contract
 
 The OpenAPI document is generated from the server code with `utoipa` and committed as
