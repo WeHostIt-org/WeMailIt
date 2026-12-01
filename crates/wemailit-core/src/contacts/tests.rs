@@ -608,6 +608,12 @@ fn folding_ignores_case_accents_spaces_and_hidden_characters() {
     assert_eq!(name_key("Zoë Adler"), name_key("zoe adler"));
     // Other alphabets are kept: a Cyrillic "а" is not a Latin "a".
     assert_ne!(name_key("P\u{0430}ypal"), name_key("Paypal"));
+    // Cut so PostgreSQL can always index it, at a character boundary.
+    let long = name_key(&"é".repeat(1500));
+    assert!(long.len() <= crate::store::MAX_INDEXED_TEXT_BYTES);
+    assert_eq!(long, "e".repeat(1500));
+    let wide = name_key(&"ж".repeat(1500));
+    assert_eq!(wide.len(), crate::store::MAX_INDEXED_TEXT_BYTES);
     assert_eq!(address_key("  Mira@Okafor.Example "), "mira@okafor.example");
     // ASCII only: a Kelvin sign or a Turkish dotted capital I is not "k"/"i".
     assert_ne!(address_key("\u{212A}im@example.org"), "kim@example.org");
