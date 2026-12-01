@@ -115,6 +115,7 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_calendar_event_create",
     "mail_calendar_event_update",
     "mail_calendar_event_delete",
+    "mail_calendar_event_transfer",
     "mail_calendar_deleted",
     "mail_calendar_restore",
     "mail_calendar_settings",

@@ -249,6 +249,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         200,
     ),
     (
+        "mail_calendar_event_transfer",
+        "post",
+        "/mail/calendars/events/{eventId}/transfer",
+        200,
+    ),
+    (
         "mail_calendar_deleted",
         "get",
         "/mail/calendars/deleted",
@@ -1834,6 +1840,21 @@ fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                 full,
             ),
             (
+                "mail_calendar_event_transfer",
+                200,
+                to_value(cwr::EventTransferView {
+                    outcome: if full { "half_done" } else { "copied" }.into(),
+                    event_id: full.then(|| "13".into()),
+                    way: full.then(|| "copy_then_remove".into()),
+                    without_people: full,
+                    half: full.then(|| "not_removed".into()),
+                    original_event_id: full.then(|| "12".into()),
+                    deleted_id: full.then(|| "3".into()),
+                    current: full.then(|| event_editor(false)),
+                }),
+                full,
+            ),
+            (
                 "mail_calendar_deleted",
                 200,
                 to_value(cwr::DeletedEventsView {
@@ -1941,6 +1962,17 @@ fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
                     series: false,
                     revision: "\"1\"".into(),
                     tell: false,
+                },
+            }),
+        ),
+        (
+            "mail_calendar_event_transfer",
+            to_value(cwr::EventRequestArgs {
+                event_id: 12,
+                request: cwr::TransferEventRequest {
+                    calendar_id: 5,
+                    mode: "move".into(),
+                    revision: Some("\"1\"".into()),
                 },
             }),
         ),
@@ -3252,6 +3284,9 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_calendar_event_delete" => {
             serde_json::from_value::<cwr::DeleteEventRequest>(args["request"].clone()).map(drop)
         }
+        "mail_calendar_event_transfer" => {
+            serde_json::from_value::<cwr::TransferEventRequest>(args["request"].clone()).map(drop)
+        }
         "mail_calendar_event_answer" => {
             serde_json::from_value::<mtg::EventAnswerRequest>(args["request"].clone()).map(drop)
         }
@@ -3340,6 +3375,10 @@ fn the_smallest_arguments_match_too() {
         (
             "mail_calendar_event_delete",
             json!({ "eventId": 12, "request": { "revision": "e" } }),
+        ),
+        (
+            "mail_calendar_event_transfer",
+            json!({ "eventId": 12, "request": { "calendarId": 5, "mode": "copy" } }),
         ),
         (
             "mail_calendar_event_answer",

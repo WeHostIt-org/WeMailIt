@@ -7671,6 +7671,144 @@
         ]
       }
     },
+    "/mail/calendars/events/{eventId}/transfer": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Moves or copies an event (the whole event, every occurrence) to another\nof your calendars. A move keeps a copy under Recently Deleted first and\nis made only over the version `revision`; how it is done (the mail\nserver's `MOVE`, or copy, check and remove) is the engine's\n`calendar::transfer::move_plan`. A copy is a new event with no people.",
+        "operationId": "transfer_calendar_event",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "description": "Event id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventTransferView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such event or calendar of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`calendarId`: the event is already there; `mode`; `revision`: a move needs it); or `mail_action_refused` (a read-only calendar on either side, a meeting to another account, a meeting the server did not move, something of the same name in the other calendar, a meeting organized by someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars/reminders": {
       "get": {
         "tags": [
@@ -16369,6 +16507,70 @@
           "cancelled"
         ]
       },
+      "EventTransferView": {
+        "type": "object",
+        "description": "How moving or copying an event ended.",
+        "required": [
+          "outcome",
+          "withoutPeople"
+        ],
+        "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EventEditorView",
+                "description": "`changed`: the version there now."
+              }
+            ]
+          },
+          "deletedId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A move: the copy of the original kept under Recently Deleted."
+          },
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`moved`, `copied`, `half_done`: the event in the new calendar (`null`\nuntil the next sync when it could not be stored here)."
+          },
+          "half": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`half_done`: `not_removed` (the original could not be removed),\n`original_changed` (the original changed meanwhile and was kept),\n`removal_unanswered` (no answer: it may still be there),\n`not_checked` (the copy could not be read back, so the original was\nkept)."
+          },
+          "originalEventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`half_done`: the original, in its old calendar."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`moved`; `copied`; `half_done` (the copy is in the new calendar and\nthe original is still in its old one, or may be: `half` says why);\n`changed` (changed on the mail server since it was read: nothing was\ndone; `current` the version there now); `gone` (no longer on the\nserver); `copy_not_kept` (no copy could be kept under Recently\nDeleted, so nothing was done); `unavailable` (the mail server did not\nanswer the move: it may have moved or not, the next sync shows where)."
+          },
+          "way": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A move: `server_move` (the mail server moved it) or\n`copy_then_remove` (copied, checked, then the original removed)."
+          },
+          "withoutPeople": {
+            "type": "boolean",
+            "description": "`copied`: the organizer and attendees were left out."
+          }
+        }
+      },
       "EventView": {
         "type": "object",
         "description": "One event with its details.",
@@ -23163,6 +23365,32 @@
           "light",
           "dark"
         ]
+      },
+      "TransferEventRequest": {
+        "type": "object",
+        "description": "Moving or copying an event to another calendar.",
+        "required": [
+          "calendarId",
+          "mode"
+        ],
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "The calendar to move or copy it to (one of yours, not read-only)."
+          },
+          "mode": {
+            "type": "string",
+            "description": "`move` (it leaves its calendar) or `copy` (a new event without\npeople; the original stays)."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`move`: the `revision` of the event as read (required). `copy`:\nignored."
+          }
+        },
+        "additionalProperties": false
       },
       "TransportSecurity": {
         "type": "string",

@@ -1,6 +1,7 @@
 //! Calendars, round two: `mail_calendar_event_editor`,
 //! `mail_calendar_event_create`, `mail_calendar_event_update`,
-//! `mail_calendar_event_delete`, `mail_calendar_deleted`,
+//! `mail_calendar_event_delete`, `mail_calendar_event_transfer`,
+//! `mail_calendar_deleted`,
 //! `mail_calendar_restore`, `mail_calendar_settings`,
 //! `mail_calendar_set_settings`, `mail_calendar_reminders` and
 //! `mail_calendar_reminder_state`, the server's
@@ -8,6 +9,7 @@
 //! `POST /mail/calendars/{calendarId}/events`,
 //! `PUT /mail/calendars/events/{eventId}`,
 //! `POST /mail/calendars/events/{eventId}/delete`,
+//! `POST /mail/calendars/events/{eventId}/transfer`,
 //! `GET /mail/calendars/deleted`, `POST /mail/calendars/deleted/restore`,
 //! `GET` and `PUT /mail/calendar-settings`, `GET /mail/calendars/reminders`
 //! and `POST /mail/calendars/reminders/state`
@@ -34,6 +36,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wemailit_core::calendar::edit::{EditScope, EventFields, Repeat, RepeatFrequency, RepeatRule};
+use wemailit_core::calendar::transfer::{EventTransfer, MoveWay, TransferMode};
 use wemailit_core::calendar::write::{
     AllDayReminder, CalendarSettings, DeletedEvent, EventDelete, EventEditor, EventRestoreOutcome,
     EventWrite, OpenIn, Reminder, ReminderAction, WeekStart, MAX_RESTORE_EVENTS,
@@ -53,6 +56,7 @@ pub const CALENDAR_WRITE_COMMANDS: &[&str] = &[
     "mail_calendar_event_create",
     "mail_calendar_event_update",
     "mail_calendar_event_delete",
+    "mail_calendar_event_transfer",
     "mail_calendar_deleted",
     "mail_calendar_restore",
     "mail_calendar_settings",
@@ -277,6 +281,20 @@ fn told() -> bool {
     true
 }
 
+/// The server's `TransferEventRequest`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferEventRequest {
+    /// The calendar to move or copy it to.
+    pub calendar_id: i64,
+    /// `move` or `copy`.
+    pub mode: String,
+    /// `move`: the revision read (required).
+    #[serde(default)]
+    pub revision: Option<String>,
+}
+
 /// The server's `DeletedIdsRequest`.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
@@ -437,6 +455,29 @@ pub struct EventDeleteView {
     /// `deleted`, `changed`, `gone`, `unavailable` or `copy_not_kept`.
     pub outcome: String,
     /// The copy under Recently Deleted.
+    pub deleted_id: Option<String>,
+    /// `changed`: the version there now.
+    pub current: Option<EventEditorView>,
+}
+
+/// The server's `EventTransferView`.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventTransferView {
+    /// `moved`, `copied`, `half_done`, `changed`, `gone`, `copy_not_kept`
+    /// or `unavailable`.
+    pub outcome: String,
+    /// The event in the new calendar.
+    pub event_id: Option<String>,
+    /// A move: `server_move` or `copy_then_remove`.
+    pub way: Option<String>,
+    /// `copied`: the organizer and attendees were left out.
+    pub without_people: bool,
+    /// `half_done`: why.
+    pub half: Option<String>,
+    /// `half_done`: the original, in its old calendar.
+    pub original_event_id: Option<String>,
+    /// A move: the copy under Recently Deleted.
     pub deleted_id: Option<String>,
     /// `changed`: the version there now.
     pub current: Option<EventEditorView>,
@@ -755,6 +796,7 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
         "mail_calendar_event_create" => to_json(create(host, args).await),
         "mail_calendar_event_update" => to_json(update(host, args).await),
         "mail_calendar_event_delete" => to_json(delete(host, args).await),
+        "mail_calendar_event_transfer" => to_json(transfer(host, args).await),
         "mail_calendar_deleted" => to_json(deleted(host, args).await),
         "mail_calendar_restore" => to_json(restore(host, args).await),
         "mail_calendar_settings" => to_json(settings(host, args).await),
@@ -887,6 +929,122 @@ async fn delete(host: &MailHost, args: Value) -> Result<EventDeleteView, Command
             current: None,
         },
     })
+}
+
+async fn transfer(host: &MailHost, args: Value) -> Result<EventTransferView, CommandError> {
+    host.hit_calendar_write()?;
+    let mail = host.mail()?;
+    let event = checked_event(&mail, &args).await?;
+    // The other calendar is looked up the same way, before the rest of the
+    // request is read.
+    let (to, same) = checked_target(&mail, &args, event).await?;
+    let args: EventRequestArgs<TransferEventRequest> = parse(args)?;
+    let request = args.request;
+    let mode = TransferMode::parse(&request.mode);
+    let mut problems = Vec::new();
+    if same {
+        problems.push(FieldError {
+            field: "calendarId".into(),
+            code: "invalid".into(),
+            message: "The event is already in this calendar. Choose another one.".into(),
+        });
+    }
+    if mode.is_none() {
+        problems.push(FieldError {
+            field: "mode".into(),
+            code: "invalid".into(),
+            message: "Choose move or copy.".into(),
+        });
+    }
+    let mode = match mode {
+        Some(mode) if problems.is_empty() => mode,
+        _ => return Err(CommandError::validation(problems)),
+    };
+    if mode == TransferMode::Move {
+        revision_ok(request.revision.as_deref().unwrap_or_default())?;
+    }
+    let answer = mail
+        .transfer_calendar_event(event, to, mode, request.revision)
+        .await
+        .map_err(|e| write_error(&e))?;
+    Ok(transfer_view(answer))
+}
+
+/// The `request.calendarId` of a transfer, looked up like the event (a
+/// foreign, missing or malformed id: `not_found`), and whether it is the
+/// calendar the event is in already.
+async fn checked_target(
+    mail: &wemailit_core::OwnerHandle,
+    args: &Value,
+    event: CalendarEventId,
+) -> Result<(DavCollectionId, bool), CommandError> {
+    let raw = args
+        .get("request")
+        .and_then(|r| r.get("calendarId"))
+        .and_then(Value::as_i64)
+        .ok_or_else(CommandError::not_found)?;
+    let to = DavCollectionId(id(raw)?);
+    let target = mail.check_calendar(to).await.map_err(|e| write_error(&e))?;
+    let source = mail
+        .check_calendar_event(event)
+        .await
+        .map_err(|e| write_error(&e))?;
+    Ok((to, target.calendar == source.calendar))
+}
+
+/// The server's view of how a transfer ended.
+fn transfer_view(answer: EventTransfer) -> EventTransferView {
+    match answer {
+        EventTransfer::Moved { event, way, copy } => EventTransferView {
+            outcome: "moved".into(),
+            event_id: event.map(|e| e.0.to_string()),
+            way: Some(way.as_str().into()),
+            deleted_id: copy.map(|c| c.to_string()),
+            ..EventTransferView::default()
+        },
+        EventTransfer::Copied {
+            event,
+            without_people,
+        } => EventTransferView {
+            outcome: "copied".into(),
+            event_id: event.map(|e| e.0.to_string()),
+            without_people,
+            ..EventTransferView::default()
+        },
+        EventTransfer::Half {
+            event,
+            original,
+            why,
+            copy,
+        } => EventTransferView {
+            outcome: "half_done".into(),
+            event_id: event.map(|e| e.0.to_string()),
+            way: Some(MoveWay::CopyThenRemove.as_str().into()),
+            half: Some(why.as_str().into()),
+            original_event_id: Some(original.0.to_string()),
+            deleted_id: copy.map(|c| c.to_string()),
+            ..EventTransferView::default()
+        },
+        EventTransfer::Changed(current) => EventTransferView {
+            outcome: "changed".into(),
+            current: current.map(|e| editor_view(*e)),
+            ..EventTransferView::default()
+        },
+        EventTransfer::Gone => EventTransferView {
+            outcome: "gone".into(),
+            ..EventTransferView::default()
+        },
+        EventTransfer::CopyNotKept => EventTransferView {
+            outcome: "copy_not_kept".into(),
+            ..EventTransferView::default()
+        },
+        EventTransfer::Unavailable { copy } => EventTransferView {
+            outcome: "unavailable".into(),
+            way: Some(MoveWay::ServerMove.as_str().into()),
+            deleted_id: copy.map(|c| c.to_string()),
+            ..EventTransferView::default()
+        },
+    }
 }
 
 async fn deleted(host: &MailHost, args: Value) -> Result<DeletedEventsView, CommandError> {

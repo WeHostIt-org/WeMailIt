@@ -339,6 +339,182 @@ async fn events_are_added_changed_deleted_and_restored() {
     }
 }
 
+/// Moving and copying events between calendars: by the mail server's
+/// `MOVE` first, else copied, checked and removed; a copy has no people
+/// and a new identity; read-only calendars and the same calendar refused.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn events_move_and_copy_between_calendars() {
+    let (f, work_path, team_path) = service(ADA, ADA_PASSWORD).await;
+    let home_path = f.add_calendar("home", "Home", None);
+    let (_fakes, s) = mailfake::start_with_contacts(&f).await;
+    let (mut c, account) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let list = synced(&mut c, &account).await;
+    let (work, team, home) = (
+        calendar_id(&list, "Work"),
+        calendar_id(&list, "Team"),
+        calendar_id(&list, "Home"),
+    );
+    let transfer = |e: &str| format!("{CALENDARS}/events/{e}/transfer");
+
+    // The stand-up series moves to Home by the server's MOVE, a copy kept
+    // under Recently Deleted first.
+    let (standup, _) = event_of(&mut c, "Standup").await;
+    let editor = c
+        .get(&format!("{CALENDARS}/events/{standup}/editor"))
+        .await
+        .json();
+    let r = c
+        .post(
+            &transfer(&standup),
+            &json!({ "calendarId": home, "mode": "move", "revision": editor["revision"] }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let moved = r.json();
+    assert_eq!(moved["outcome"], "moved", "{moved}");
+    assert_eq!(moved["way"], "server_move");
+    assert!(moved["deletedId"].is_string(), "{moved}");
+    assert!(!f.items(&work_path).contains_key("standup.ics"));
+    assert!(f.items(&home_path).contains_key("standup.ics"));
+    let now = moved["eventId"].as_str().unwrap().to_owned();
+    let editor = c
+        .get(&format!("{CALENDARS}/events/{now}/editor"))
+        .await
+        .json();
+    assert_eq!(
+        editor["calendarId"].as_str(),
+        Some(home.as_str()),
+        "{editor}"
+    );
+
+    // A server that does not move: copied, checked, then removed.
+    f.refuse_moves(Some(501));
+    let r = c
+        .post(
+            &transfer(&now),
+            &json!({ "calendarId": work, "mode": "move", "revision": editor["revision"] }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "moved", "{}", r.body);
+    assert_eq!(r.json()["way"], "copy_then_remove", "{}", r.body);
+    assert!(f.items(&work_path).contains_key("standup.ics"));
+    assert!(!f.items(&home_path).contains_key("standup.ics"));
+    f.refuse_moves(None);
+
+    // Changed elsewhere since it was read: nothing moved.
+    let (standup, _) = event_of(&mut c, "Standup").await;
+    let writes = f.writes().len();
+    let r = c
+        .post(
+            &transfer(&standup),
+            &json!({ "calendarId": home, "mode": "move", "revision": "\"old\"" }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "changed", "{}", r.body);
+    assert!(r.json()["current"]["revision"].is_string(), "{}", r.body);
+
+    // Refused: the same calendar, a read-only calendar either side, no
+    // revision for a move, an unknown mode.
+    let editor = c
+        .get(&format!("{CALENDARS}/events/{standup}/editor"))
+        .await
+        .json();
+    let rev = editor["revision"].clone();
+    for (body, field) in [
+        (
+            json!({ "calendarId": work, "mode": "move", "revision": rev }),
+            "calendarId",
+        ),
+        (json!({ "calendarId": home, "mode": "move" }), "revision"),
+        (json!({ "calendarId": home, "mode": "teleport" }), "mode"),
+    ] {
+        let r = c.post(&transfer(&standup), &body).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {}",
+            r.body
+        );
+        assert!(
+            r.field_errors().iter().any(|f| f == field),
+            "{body}: {}",
+            r.body
+        );
+    }
+    let r = c
+        .post(
+            &transfer(&standup),
+            &json!({ "calendarId": team, "mode": "copy" }),
+        )
+        .await;
+    assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
+    // Team's dentist (read-only).
+    let (dentist, _) = event_of(&mut c, "Dentist").await;
+    let editor = c
+        .get(&format!("{CALENDARS}/events/{dentist}/editor"))
+        .await
+        .json();
+    let r = c
+        .post(
+            &transfer(&dentist),
+            &json!({ "calendarId": home, "mode": "move", "revision": editor["revision"] }),
+        )
+        .await;
+    assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
+    assert_eq!(f.writes().len(), writes, "nothing was written");
+
+    // Copy To My Calendar from the read-only one: a new event of its own,
+    // the original stays.
+    let r = c
+        .post(
+            &transfer(&dentist),
+            &json!({ "calendarId": home, "mode": "copy" }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "copied", "{}", r.body);
+    assert_eq!(r.json()["withoutPeople"], false);
+    assert!(f.items(&team_path).contains_key("dentist.ics"));
+    let copies = f.items(&home_path);
+    assert_eq!(copies.len(), 1);
+    let copy = String::from_utf8(copies.into_values().next().unwrap()).unwrap();
+    assert!(!copy.contains("UID:dentist\r\n"), "{copy}");
+    assert!(copy.contains("Copied by WeMailIt"), "{copy}");
+
+    // The meeting organized by someone else: copied without people.
+    let (board, _) = event_of(&mut c, "Board").await;
+    let r = c
+        .post(
+            &transfer(&board),
+            &json!({ "calendarId": home, "mode": "copy" }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "copied", "{}", r.body);
+    assert_eq!(r.json()["withoutPeople"], true);
+
+    // The audit names the calendars and how, never a title.
+    let entries = audit(&s).await;
+    let actions: Vec<&str> = entries.iter().map(|(a, _)| a.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "mail.calendar_event_moved",
+            "mail.calendar_event_moved",
+            "mail.calendar_event_copied",
+            "mail.calendar_event_copied",
+        ],
+        "{entries:?}"
+    );
+    assert_eq!(entries[0].1["calendar"].to_string(), work);
+    assert_eq!(entries[0].1["to"].to_string(), home);
+    assert_eq!(entries[0].1["way"], "server_move");
+    assert_eq!(entries[1].1["way"], "copy_then_remove");
+    let all = format!("{entries:?}");
+    for secret in ["Standup", "Dentist", "Board"] {
+        assert!(!all.contains(secret), "{secret} in {all}");
+    }
+}
+
 /// Every write done on the mail server is audited, also one not kept here
 /// (storage caps) and a delete whose answer never came.
 #[tokio::test]
@@ -581,6 +757,16 @@ async fn nothing_of_one_persons_events_reaches_another() {
         (Method::POST, "/events/{e}/delete".into(), Some(json!([]))),
         (
             Method::POST,
+            "/events/{e}/transfer".into(),
+            Some(json!({ "calendarId": a_work, "mode": "copy" })),
+        ),
+        (
+            Method::POST,
+            "/events/{e}/transfer".into(),
+            Some(json!({ "calendarId": a_work, "mode": "move", "revision": editor["revision"] })),
+        ),
+        (
+            Method::POST,
             "/{c}/events".into(),
             Some(json!({ "fields": new_fields("Eve") })),
         ),
@@ -639,6 +825,17 @@ async fn nothing_of_one_persons_events_reaches_another() {
         assert_eq!(foreign.body, absent.body, "{path}");
         assert_eq!(foreign.body, bad.body, "{path}");
     }
+    // A calendar in a transfer's body: Ada's event to Bea's calendar is the
+    // same 404 as a missing or malformed calendar id.
+    let (a_event, _) = event_of(&mut ada, "Standup").await;
+    let path = format!("{CALENDARS}/events/{a_event}/transfer");
+    let to = |id: &str| json!({ "calendarId": id, "mode": "copy" });
+    let foreign = ada.post(&path, &to(&b_work)).await;
+    let absent = ada.post(&path, &to(missing)).await;
+    let bad = ada.post(&path, &to("abc")).await;
+    assert_eq!(foreign.status, StatusCode::NOT_FOUND, "{}", foreign.body);
+    assert_eq!(foreign.body, absent.body);
+    assert_eq!(foreign.body, bad.body);
     // Ada's lists show nothing of Bea's.
     assert_eq!(
         ada.get(&format!("{CALENDARS}/deleted")).await.json()["items"],
@@ -677,6 +874,7 @@ async fn changes_need_the_csrf_token_and_are_rate_limited() {
         (Method::POST, format!("{CALENDARS}/{work}/events")),
         (Method::PUT, format!("{CALENDARS}/events/{event}")),
         (Method::POST, format!("{CALENDARS}/events/{event}/delete")),
+        (Method::POST, format!("{CALENDARS}/events/{event}/transfer")),
         (Method::POST, format!("{CALENDARS}/deleted/restore")),
         (Method::PUT, "/api/v1/mail/calendar-settings".to_owned()),
         (Method::POST, format!("{CALENDARS}/reminders/state")),

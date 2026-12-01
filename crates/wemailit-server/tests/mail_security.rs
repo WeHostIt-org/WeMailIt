@@ -130,6 +130,11 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
     if path == "/mail/calendars/events/{eventId}/delete" {
         return Some(json!({ "revision": "\"1\"", "series": true }));
     }
+    if path == "/mail/calendars/events/{eventId}/transfer" {
+        return Some(
+            json!({ "calendarId": ids["calendarId"], "mode": "move", "revision": "\"1\"" }),
+        );
+    }
     // The meeting answers and invitation actions: valid ones.
     if path == "/mail/calendars/events/{eventId}/answer" {
         return Some(json!({ "answer": "accepted", "revision": "\"1\"" }));

@@ -28,10 +28,17 @@
 //!   changed; everything else of the event stays byte for byte.
 //! - **Deleting an event keeps a copy** under Recently Deleted for 30 days
 //!   before the mail server is asked; no copy, no delete.
-//! - **Audit.** `mail.calendar_event_created`, `mail.calendar_event_changed`
-//!   and `mail.calendar_event_deleted` record the person, the account, the
-//!   calendar and the scope (`single`, `series`, `occurrence`), never a
-//!   title or anything else of an event. Every change written to the mail
+//! - **Moving and copying** to another calendar (`.../transfer`) is the
+//!   engine's `calendar::transfer`: a move by the mail server's `MOVE`
+//!   first, else copied, checked and the original removed (events without
+//!   people only), a copy under Recently Deleted kept first; a copy is a new
+//!   event without people.
+//! - **Audit.** `mail.calendar_event_created`, `mail.calendar_event_changed`,
+//!   `mail.calendar_event_deleted`, `mail.calendar_event_moved` and
+//!   `mail.calendar_event_copied` record the person, the account, the
+//!   calendar (and the other calendar, and how a move was done) and the
+//!   scope (`single`, `series`, `occurrence`, `event`), never a title or
+//!   anything else of an event. Every change written to the mail
 //!   server is recorded (also one not stored here, and a delete that got no
 //!   answer, as `unavailable`); a save that changed nothing is not. The
 //!   account and calendar come from the id check before the change, and an
@@ -50,6 +57,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wemailit_core::calendar::edit::{EditScope, EventFields, Repeat, RepeatFrequency, RepeatRule};
+use wemailit_core::calendar::transfer::{EventTransfer, MoveWay, TransferMode};
 use wemailit_core::calendar::write::{
     AllDayReminder, CalendarSettings, DeletedEvent, EventDelete, EventEditor, EventRestoreOutcome,
     EventTarget, EventWrite, OpenIn, Reminder, ReminderAction, WeekStart, MAX_RESTORE_EVENTS,
@@ -284,6 +292,21 @@ fn told() -> bool {
     true
 }
 
+/// Moving or copying an event to another calendar.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TransferEventRequest {
+    /// The calendar to move or copy it to (one of yours, not read-only).
+    pub calendar_id: String,
+    /// `move` (it leaves its calendar) or `copy` (a new event without
+    /// people; the original stays).
+    pub mode: String,
+    /// `move`: the `revision` of the event as read (required). `copy`:
+    /// ignored.
+    #[serde(default)]
+    pub revision: Option<String>,
+}
+
 /// Copies under Recently Deleted, by id.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -408,6 +431,40 @@ pub struct EventDeleteView {
     /// under Recently Deleted, so nothing was deleted).
     pub outcome: String,
     /// The copy under Recently Deleted (a whole event).
+    pub deleted_id: Option<String>,
+    /// `changed`: the version there now.
+    pub current: Option<EventEditorView>,
+}
+
+/// How moving or copying an event ended.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EventTransferView {
+    /// `moved`; `copied`; `half_done` (the copy is in the new calendar and
+    /// the original is still in its old one, or may be: `half` says why);
+    /// `changed` (changed on the mail server since it was read: nothing was
+    /// done; `current` the version there now); `gone` (no longer on the
+    /// server); `copy_not_kept` (no copy could be kept under Recently
+    /// Deleted, so nothing was done); `unavailable` (the mail server did not
+    /// answer the move: it may have moved or not, the next sync shows where).
+    pub outcome: String,
+    /// `moved`, `copied`, `half_done`: the event in the new calendar (`null`
+    /// until the next sync when it could not be stored here).
+    pub event_id: Option<String>,
+    /// A move: `server_move` (the mail server moved it) or
+    /// `copy_then_remove` (copied, checked, then the original removed).
+    pub way: Option<String>,
+    /// `copied`: the organizer and attendees were left out.
+    pub without_people: bool,
+    /// `half_done`: `not_removed` (the original could not be removed),
+    /// `original_changed` (the original changed meanwhile and was kept),
+    /// `removal_unanswered` (no answer: it may still be there),
+    /// `not_checked` (the copy could not be read back, so the original was
+    /// kept).
+    pub half: Option<String>,
+    /// `half_done`: the original, in its old calendar.
+    pub original_event_id: Option<String>,
+    /// A move: the copy of the original kept under Recently Deleted.
     pub deleted_id: Option<String>,
     /// `changed`: the version there now.
     pub current: Option<EventEditorView>,
@@ -1049,6 +1106,183 @@ pub async fn delete_event(
             deleted_id: None,
             current: None,
         },
+    };
+    Ok(Json(view).into_response())
+}
+
+/// Moves or copies an event (the whole event, every occurrence) to another
+/// of your calendars. A move keeps a copy under Recently Deleted first and
+/// is made only over the version `revision`; how it is done (the mail
+/// server's `MOVE`, or copy, check and remove) is the engine's
+/// `calendar::transfer::move_plan`. A copy is a new event with no people.
+#[utoipa::path(
+    post,
+    path = "/mail/calendars/events/{eventId}/transfer",
+    operation_id = "transfer_calendar_event",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    params(("eventId" = String, Path, description = "Event id")),
+    request_body = TransferEventRequest,
+    responses(
+        (status = 200, description = "How it ended", body = EventTransferView),
+        (status = 400, description = "`invalid_body` (also for unknown fields)", body = ApiError),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such event or calendar of yours", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`", body = ApiError),
+        (status = 422, description = "`validation_failed` (`calendarId`: the event is already there; `mode`; `revision`: a move needs it); or `mail_action_refused` (a read-only calendar on either side, a meeting to another account, a meeting the server did not move, something of the same name in the other calendar, a meeting organized by someone else)", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 calendar changes a minute) or `mail_busy`", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+    )
+)]
+pub async fn transfer_event(
+    mail: MailAccess,
+    Path(event): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    mail.count_calendar_write()?;
+    let id = CalendarEventId(parse_id(&event)?);
+    let source = mail
+        .mail()
+        .check_calendar_event(id)
+        .await
+        .map_err(|e| write_error(&e))?;
+    let request: TransferEventRequest = match read_json(req, MAX_SMALL_BODY_BYTES).await? {
+        Ok(r) => r,
+        Err(res) => return Ok(res),
+    };
+    // The other calendar is looked up the same way as the path's ids.
+    let to = DavCollectionId(parse_id(&request.calendar_id)?);
+    let target = mail
+        .mail()
+        .check_calendar(to)
+        .await
+        .map_err(|e| write_error(&e))?;
+    let mut problems = crate::settings::Errors::default();
+    if target.calendar == source.calendar {
+        problems.add(
+            "calendarId",
+            "invalid",
+            "The event is already in this calendar. Choose another one.",
+        );
+    }
+    let mode = TransferMode::parse(&request.mode);
+    if mode.is_none() {
+        problems.add("mode", "invalid", "Choose move or copy.");
+    }
+    let problems = problems.into_vec();
+    let mode = match mode {
+        Some(mode) if problems.is_empty() => mode,
+        _ => return Err(AppError::validation(problems)),
+    };
+    if mode == TransferMode::Move {
+        revision_ok(request.revision.as_deref().unwrap_or_default())?;
+    }
+    let answer = mail
+        .mail()
+        .transfer_calendar_event(id, to, mode, request.revision)
+        .await
+        .map_err(|e| write_error(&e))?;
+    let extra = |outcome: &str, way: Option<MoveWay>, copy: bool| {
+        serde_json::json!({
+            "scope": "event",
+            "to": to.0,
+            "toAccount": target.account.0,
+            "outcome": outcome,
+            "way": way.map(MoveWay::as_str),
+            "copy": copy,
+        })
+    };
+    let moved = "mail.calendar_event_moved";
+    let view = match answer {
+        EventTransfer::Moved { event, way, copy } => {
+            audit(
+                &mail,
+                moved,
+                source,
+                extra("moved", Some(way), copy.is_some()),
+            )
+            .await;
+            EventTransferView {
+                outcome: "moved".into(),
+                event_id: event.map(|e| e.0.to_string()),
+                way: Some(way.as_str().into()),
+                deleted_id: copy.map(|c| c.to_string()),
+                ..EventTransferView::default()
+            }
+        }
+        EventTransfer::Copied {
+            event,
+            without_people,
+        } => {
+            audit(
+                &mail,
+                "mail.calendar_event_copied",
+                source,
+                extra("copied", None, false),
+            )
+            .await;
+            EventTransferView {
+                outcome: "copied".into(),
+                event_id: event.map(|e| e.0.to_string()),
+                without_people,
+                ..EventTransferView::default()
+            }
+        }
+        EventTransfer::Half {
+            event,
+            original,
+            why,
+            copy,
+        } => {
+            // The copy was written: recorded as a move that stopped half way.
+            audit(
+                &mail,
+                moved,
+                source,
+                extra(why.as_str(), Some(MoveWay::CopyThenRemove), copy.is_some()),
+            )
+            .await;
+            EventTransferView {
+                outcome: "half_done".into(),
+                event_id: event.map(|e| e.0.to_string()),
+                way: Some(MoveWay::CopyThenRemove.as_str().into()),
+                half: Some(why.as_str().into()),
+                original_event_id: Some(original.0.to_string()),
+                deleted_id: copy.map(|c| c.to_string()),
+                ..EventTransferView::default()
+            }
+        }
+        EventTransfer::Changed(current) => EventTransferView {
+            outcome: "changed".into(),
+            current: current.map(|e| editor_view(*e)),
+            ..EventTransferView::default()
+        },
+        EventTransfer::Gone => EventTransferView {
+            outcome: "gone".into(),
+            ..EventTransferView::default()
+        },
+        EventTransfer::CopyNotKept => EventTransferView {
+            outcome: "copy_not_kept".into(),
+            ..EventTransferView::default()
+        },
+        EventTransfer::Unavailable { copy } => {
+            // No answer: it may have moved.
+            audit(
+                &mail,
+                moved,
+                source,
+                extra("unavailable", Some(MoveWay::ServerMove), copy.is_some()),
+            )
+            .await;
+            EventTransferView {
+                outcome: "unavailable".into(),
+                way: Some(MoveWay::ServerMove.as_str().into()),
+                deleted_id: copy.map(|c| c.to_string()),
+                ..EventTransferView::default()
+            }
+        }
     };
     Ok(Json(view).into_response())
 }

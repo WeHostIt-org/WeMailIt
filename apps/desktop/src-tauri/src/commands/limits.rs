@@ -117,7 +117,7 @@ pub struct Policy {
     /// minutes (`mail_calendar_sync`).
     pub calendar_sync: WindowLimit,
     /// Calendar changes (`mail_calendar_event_create`, `_update`, `_delete`,
-    /// `mail_calendar_restore`, `mail_calendar_set_settings`,
+    /// `_transfer`, `mail_calendar_restore`, `mail_calendar_set_settings`,
     /// `mail_calendar_reminder_state`, `mail_calendar_event_answer`,
     /// `mail_message_invitation_answer`, `_update`, `_remove`), counted
     /// before anything is looked at. Server: 60 per minute
