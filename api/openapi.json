@@ -112,6 +112,42 @@
         ]
       }
     },
+    "/account/devices": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Your linked desktop apps (Settings · Linked Devices), read-only: only an\nadministrator can lock or unlink a device (decision 19).",
+        "operationId": "own_devices",
+        "responses": {
+          "200": {
+            "description": "Your linked desktop apps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnDevicesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/account/security": {
       "get": {
         "tags": [
@@ -722,6 +758,796 @@
         },
         "security": [
           {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/devices": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Every linked desktop app: its person, platform, app version, when it was\nlinked, its last check-in, how many mail accounts it has (never which) and\nwhere it stands.",
+        "operationId": "devices",
+        "responses": {
+          "200": {
+            "description": "Linked desktop apps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/devices/{deviceId}/lock": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Lock Device: the app locks at its next check-in (within 5 minutes while it\nis online; when it reaches the server, or after 7 days without it, if it is\noffline). The mail on that computer is locked, not deleted; Unlock Device\nopens it again. Recorded as `device.locked`.",
+        "operationId": "lock_device",
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "description": "Device id from `GET /admin/devices`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Locks at its next check-in; the list afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also from the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: already locked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/devices/{deviceId}/unlink": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Unlink Device: at its next check-in the app stops being administered by\nthis server and works on its own, with its mail and mail accounts. It\nleaves the list then. Nothing is deleted on the server. Recorded as\n`device.unlinked`, and as `device.unlink_delivered` when the app is told.",
+        "operationId": "unlink_device",
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "description": "Device id from `GET /admin/devices`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unlinks at its next check-in; the list afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also from the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: already unlinking",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/devices/{deviceId}/unlock": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Unlock Device. Refused while the person is blocked (unblock them first).\nRecorded as `device.unlocked`.",
+        "operationId": "unlock_device",
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "description": "Device id from `GET /admin/devices`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unlocked; the list afterwards",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicesResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also from the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: not locked, or the person is blocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Everyone who has a WeMailIt account, how they sign in, their Mailcow\nmailbox, their linked desktop apps and whether they are blocked. With\nMailcow set up (read-only or changes allowed), also the mailboxes in\nMailcow without a WeMailIt account. Reading Mailcow never changes it.",
+        "operationId": "people",
+        "responses": {
+          "200": {
+            "description": "The People page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PeopleResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Add Person from a Mailcow mailbox (decision 6): creates only the WeMailIt\naccount, role User, with no password. Nothing is sent to the person and\nnothing changes in Mailcow; they link the mailbox by signing in with Mail\nAccount the first time. Needs Mailcow set up and a mailbox with that\naddress. Recorded as `person.added`.",
+        "operationId": "add_person",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddFromMailboxInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Added; their panel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also from the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: Mailcow cannot be read, it has no such mailbox, or someone already has this address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people/{userId}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "One person's panel: sign-in methods, linked mailbox, web sessions, linked\ndesktop apps and recent activity from the audit log.",
+        "operationId": "person",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id from `GET /admin/people`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The panel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people/{userId}/block": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every\nsession of the person now (web, Mailbox Login, single sign-on), refuses\nevery sign-in method from the next request on (the same answer as a wrong\npassword), stops background sync, removes the stored mail password, and\nmakes every linked desktop app lock at its next check-in. The person is\nkept with all their data; nothing is deleted in Mailcow. With\n`blockMailcow`, sign-in to the mailbox is then blocked in Mailcow too\n(`active: 2`: mail still arrives; it is not instant, open sessions and\nabout five minutes of cached sign-in remain). Refused for yourself and for\nthe last administrator who can sign in. Needs a fresh \"Confirm It Is You\"\nwhen you have two-step verification on. Recorded as `person.blocked`, and\nthe Mailcow outcome as `person.mailcow_blocked` or\n`person.mailcow_block_failed`.",
+        "operationId": "block",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id from `GET /admin/people`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlockInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Blocked (see `outcome`: the Mailcow part may have failed)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: yourself, the last administrator, Mailcow does not allow changes, or neither part asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people/{userId}/mailcow/allow": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Allow Sign-In In Mailcow Again (`active: 1`). Only when Mailcow allows\nchanges. Recorded as `person.mailcow_allowed` or\n`person.mailcow_allow_failed`.",
+        "operationId": "mailcow_allow",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id from `GET /admin/people`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Asked (see `outcome`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: Mailcow does not allow changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people/{userId}/mailcow/block": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Try Again: Block In Mailcow. Blocks sign-in to the person's mailbox in\nMailcow (`active: 2`; mail still arrives). Only when Mailcow allows\nchanges. Recorded as `person.mailcow_blocked` or\n`person.mailcow_block_failed`.",
+        "operationId": "mailcow_block",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id from `GET /admin/people`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Asked (see `outcome`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: yourself, or Mailcow does not allow changes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/people/{userId}/unblock": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Unblock: the person can sign in to WeMailIt again by every method they had.\nTheir linked desktop apps open after they sign in again in the app; the\nstored mail password is not restored; sign-in to the mailbox stays blocked\nin Mailcow (Allow Sign-In In Mailcow Again does that). Needs a fresh\n\"Confirm It Is You\" when you have two-step verification on. Recorded as\n`person.unblocked`.",
+        "operationId": "unblock",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "description": "Person id from `GET /admin/people`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unblocked; their panel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: not blocked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
             "session": []
           }
         ]
@@ -3208,6 +4034,494 @@
           {
             "csrf": [],
             "pendingSignIn": []
+          }
+        ]
+      }
+    },
+    "/device-links": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Ask to link this desktop app (decision 18). Anyone may ask; nothing is\nlinked until a signed-in person approves it in the browser within 10\nminutes, after comparing the code. Limited per client address.",
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkRequestInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Open `linkPath` in the system browser, show `code`, then poll",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkRequestCreated"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/device-links/{requestId}": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "The browser page \"Link This Desktop App?\": the computer, and the code to\ncompare with the app. Signing in again is shown only to that device's\nperson; for anyone else it reads like an unknown request.",
+        "operationId": "get_request",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "description": "From the page address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkRequestView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: the recovery sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/device-links/{requestId}/approve": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Link This App: approve the request for the signed-in person. The app\ncollects its device token at its next poll. Only while waiting and within\n10 minutes; once. Recorded as `device.link_approved`.",
+        "operationId": "approve",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "description": "From the page address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkRequestView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: no longer waiting, or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/device-links/{requestId}/deny": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Cancel: refuse the request. The app is told `denied`. Recorded as\n`device.link_cancelled`.",
+        "operationId": "deny",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "description": "From the page address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkRequestView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: no longer waiting, or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/device-links/{requestId}/poll": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Poll a link request. The first poll after the person approved it creates\nthe device (or, signing in again, replaces its token) and returns the\ndevice token; the request can never be used again after that. A wrong poll\ntoken reads like an unknown request (`404`). Limited per client address.\nRecorded as `device.linked` or `device.signed_in_again`.",
+        "operationId": "poll",
+        "parameters": [
+          {
+            "name": "requestId",
+            "in": "path",
+            "description": "From `POST /device-links`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PollInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Where it stands",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PollResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such request, or the wrong poll token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/device/check-in": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Check in (at start and every 5 minutes): report the app's name, platform,\nversion and how many mail accounts it has, and learn whether it may keep\nworking. Lock, Unlink and Block apply here, at the next check-in. An\nunlinked app is told `unlinked` again whenever it asks. Recorded as\n`device.checked_in_after_lock` (the first check-in after a lock) and\n`device.unlink_delivered`.",
+        "operationId": "check_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckInInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What to do",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckInResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`: no, or an unknown, device token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": []
+          }
+        ]
+      }
+    },
+    "/device/sign-in-requests": {
+      "post": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Sign In Again (after the person was blocked and allowed again): starts the\nbrowser flow of `POST /device-links` for this device. Only the device's\nperson can approve it; collecting it replaces the device token. Refused\nfor an unlinked app, or one that unlinks at this check-in.",
+        "operationId": "sign_in_request",
+        "responses": {
+          "201": {
+            "description": "Open `linkPath` in the system browser, show `code`, then poll",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkRequestCreated"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: unlinked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "device": []
           }
         ]
       }
@@ -11321,6 +12635,49 @@
           }
         }
       },
+      "ActivityView": {
+        "type": "object",
+        "description": "An entry of a person's Recent Activity.",
+        "required": [
+          "at",
+          "actor",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What (the audit log action, such as `person.blocked`)."
+          },
+          "actor": {
+            "type": "string",
+            "description": "Who did it (an address, or `system`)."
+          },
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When."
+          }
+        }
+      },
+      "AddFromMailboxInput": {
+        "type": "object",
+        "description": "A person to add from a Mailcow mailbox.",
+        "required": [
+          "email",
+          "name"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The mailbox address (must exist in Mailcow)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Their name. 1–100 characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "AddPersonInput": {
         "type": "object",
         "description": "A person to add.",
@@ -11770,6 +13127,93 @@
             "minimum": 0
           }
         }
+      },
+      "BlockInput": {
+        "type": "object",
+        "description": "Block Person.",
+        "required": [
+          "blockSignIn",
+          "blockMailcow"
+        ],
+        "properties": {
+          "blockMailcow": {
+            "type": "boolean",
+            "description": "Also block sign-in to the mailbox in Mailcow (mail still arrives).\nOnly when Mailcow allows changes (`canBlock`)."
+          },
+          "blockSignIn": {
+            "type": "boolean",
+            "description": "Block WeMailIt sign-in: end every session now, refuse every sign-in\nmethod, lock linked desktop apps at their next check-in, stop\nbackground sync and remove the stored mail password."
+          }
+        },
+        "additionalProperties": false
+      },
+      "BlockOutcome": {
+        "type": "object",
+        "description": "What Block Person did, for the Blocked toast and the Partly Done panel.",
+        "required": [
+          "signedInBlocked",
+          "sessionsEnded",
+          "devicesLocked",
+          "mailPasswordsDeleted",
+          "mailcow"
+        ],
+        "properties": {
+          "devicesLocked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Linked desktop apps that lock at their next check-in."
+          },
+          "mailPasswordsDeleted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Stored mail passwords removed."
+          },
+          "mailcow": {
+            "$ref": "#/components/schemas/MailcowOutcome",
+            "description": "The Mailcow part."
+          },
+          "mailcowFailure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailcowFailureView",
+                "description": "Why the Mailcow part failed."
+              }
+            ]
+          },
+          "sessionsEnded": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sessions ended."
+          },
+          "signedInBlocked": {
+            "type": "boolean",
+            "description": "WeMailIt sign-in was blocked now (false: not asked, or already)."
+          }
+        }
+      },
+      "BlockResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/PersonResponse",
+            "description": "The person afterwards."
+          },
+          {
+            "type": "object",
+            "required": [
+              "outcome"
+            ],
+            "properties": {
+              "outcome": {
+                "$ref": "#/components/schemas/BlockOutcome",
+                "description": "What was done."
+              }
+            }
+          }
+        ],
+        "description": "The answer of Block Person and of the Mailcow changes."
       },
       "CalendarOutcomeName": {
         "type": "string",
@@ -12303,6 +13747,110 @@
           }
         },
         "additionalProperties": false
+      },
+      "CheckInInput": {
+        "type": "object",
+        "description": "A check-in.",
+        "required": [
+          "deviceName",
+          "platform",
+          "appVersion",
+          "mailAccounts"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string",
+            "description": "The app version now (at most 32 characters)."
+          },
+          "deviceName": {
+            "type": "string",
+            "description": "The computer's name now (at most 64 characters)."
+          },
+          "mailAccounts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many mail accounts the app has (never which). 0 to 1000."
+          },
+          "platform": {
+            "type": "string",
+            "description": "The operating system now (at most 64 characters)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CheckInResponse": {
+        "type": "object",
+        "description": "The answer to a check-in.",
+        "required": [
+          "status",
+          "deviceId",
+          "person",
+          "serverTime",
+          "checkInSeconds",
+          "offlineLimitSeconds",
+          "offlineWarningSeconds"
+        ],
+        "properties": {
+          "administratorContact": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`locked` only: an administrator address the lock screen can show."
+          },
+          "checkInSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Check in again after this many seconds."
+          },
+          "deviceId": {
+            "type": "string",
+            "description": "The device id."
+          },
+          "offlineLimitSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Lock after this many seconds without reaching the server."
+          },
+          "offlineWarningSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Start counting down this many seconds before that limit."
+          },
+          "person": {
+            "$ref": "#/components/schemas/DeviceOwner",
+            "description": "Who the app is linked for."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LockReason",
+                "description": "`locked` only: why."
+              }
+            ]
+          },
+          "serverTime": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The server's clock, for the offline countdown."
+          },
+          "status": {
+            "$ref": "#/components/schemas/CheckInStatus",
+            "description": "What to do."
+          }
+        }
+      },
+      "CheckInStatus": {
+        "type": "string",
+        "description": "What the app must do.",
+        "enum": [
+          "active",
+          "locked",
+          "unlinked"
+        ]
       },
       "ChoiceOutcomeView": {
         "type": "string",
@@ -13815,6 +15363,151 @@
           "security": {
             "$ref": "#/components/schemas/DetectSecurity",
             "description": "The fixed security."
+          }
+        }
+      },
+      "DeviceOwner": {
+        "type": "object",
+        "description": "The person a linked app belongs to.",
+        "required": [
+          "name",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Address."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          }
+        }
+      },
+      "DevicePerson": {
+        "type": "object",
+        "description": "A device's person.",
+        "required": [
+          "id",
+          "name",
+          "email",
+          "blocked"
+        ],
+        "properties": {
+          "blocked": {
+            "type": "boolean",
+            "description": "Their WeMailIt sign-in is blocked."
+          },
+          "email": {
+            "type": "string",
+            "description": "Address."
+          },
+          "id": {
+            "type": "string",
+            "description": "Person id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          }
+        }
+      },
+      "DeviceStatus": {
+        "type": "string",
+        "description": "Where a linked desktop app stands.",
+        "enum": [
+          "active",
+          "not_seen",
+          "lock_pending",
+          "locked",
+          "person_blocked",
+          "sign_in_required",
+          "unlink_pending"
+        ]
+      },
+      "DeviceView": {
+        "type": "object",
+        "description": "A linked desktop app.",
+        "required": [
+          "id",
+          "name",
+          "platform",
+          "appVersion",
+          "linkedAt",
+          "mailAccounts",
+          "status",
+          "person"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string",
+            "description": "App version."
+          },
+          "id": {
+            "type": "string",
+            "description": "Device id."
+          },
+          "lastCheckInAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last check-in."
+          },
+          "linkedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was linked."
+          },
+          "mailAccounts": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many mail accounts it has (never which)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Computer name."
+          },
+          "person": {
+            "$ref": "#/components/schemas/DevicePerson",
+            "description": "Its person."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Operating system."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceStatus",
+            "description": "Where it stands."
+          }
+        }
+      },
+      "DevicesResponse": {
+        "type": "object",
+        "description": "`GET /admin/devices` and the answers of Lock, Unlock and Unlink.",
+        "required": [
+          "devices",
+          "checkInSeconds",
+          "offlineLimitSeconds"
+        ],
+        "properties": {
+          "checkInSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often apps check in (seconds)."
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceView"
+            },
+            "description": "Every linked desktop app."
+          },
+          "offlineLimitSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long an app works without reaching the server (seconds)."
           }
         }
       },
@@ -16481,6 +18174,138 @@
         },
         "additionalProperties": false
       },
+      "LinkRequestCreated": {
+        "type": "object",
+        "description": "A new link request, for the app.",
+        "required": [
+          "requestId",
+          "pollToken",
+          "code",
+          "expiresAt",
+          "linkPath",
+          "pollSeconds"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code to show (`XXX-XXX`); the browser shows the same one."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the request (and the code) stop working."
+          },
+          "linkPath": {
+            "type": "string",
+            "description": "The page to open in the system browser, below the server address."
+          },
+          "pollSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often to poll (seconds)."
+          },
+          "pollToken": {
+            "type": "string",
+            "description": "Secret: send it back when polling. Shown only here."
+          },
+          "requestId": {
+            "type": "string",
+            "description": "The request id."
+          }
+        }
+      },
+      "LinkRequestInput": {
+        "type": "object",
+        "description": "What the app says about itself.",
+        "required": [
+          "deviceName",
+          "platform",
+          "appVersion"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string",
+            "description": "The app version (at most 32 characters)."
+          },
+          "deviceName": {
+            "type": "string",
+            "description": "The computer's name (at most 64 characters)."
+          },
+          "platform": {
+            "type": "string",
+            "description": "The operating system, such as `Windows 11` (at most 64 characters)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkRequestKind": {
+        "type": "string",
+        "description": "Link or sign in again.",
+        "enum": [
+          "link",
+          "sign_in"
+        ]
+      },
+      "LinkRequestState": {
+        "type": "string",
+        "description": "Where a link request stands, for the browser page.",
+        "enum": [
+          "waiting",
+          "approved",
+          "denied",
+          "linked",
+          "expired"
+        ]
+      },
+      "LinkRequestView": {
+        "type": "object",
+        "description": "The browser page \"Link This Desktop App?\".",
+        "required": [
+          "requestId",
+          "kind",
+          "deviceName",
+          "platform",
+          "appVersion",
+          "code",
+          "expiresAt",
+          "state"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string",
+            "description": "Its app version."
+          },
+          "code": {
+            "type": "string",
+            "description": "The code the app shows."
+          },
+          "deviceName": {
+            "type": "string",
+            "description": "The computer's name as the app sent it."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it stops working."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LinkRequestKind",
+            "description": "Link or sign in again."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Its platform."
+          },
+          "requestId": {
+            "type": "string",
+            "description": "The request id."
+          },
+          "state": {
+            "$ref": "#/components/schemas/LinkRequestState",
+            "description": "Where it stands."
+          }
+        }
+      },
       "ListMemberView": {
         "type": "object",
         "description": "A member of a list.",
@@ -16599,6 +18424,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "LockReason": {
+        "type": "string",
+        "description": "Why the app is locked.",
+        "enum": [
+          "administrator",
+          "person_blocked",
+          "sign_in_required"
+        ]
       },
       "LoginMethod": {
         "type": "string",
@@ -17270,6 +19104,113 @@
           "custom"
         ]
       },
+      "MailboxView": {
+        "type": "string",
+        "description": "The Mailcow Mailbox column.",
+        "enum": [
+          "linked",
+          "not_linked",
+          "no_such_mailbox",
+          "sign_in_blocked",
+          "block_failed",
+          "allow_failed",
+          "unknown"
+        ]
+      },
+      "MailcowFailureView": {
+        "type": "string",
+        "description": "Why a Mailcow change did not happen.",
+        "enum": [
+          "not_set_up",
+          "read_only",
+          "not_answering",
+          "refused",
+          "no_such_mailbox"
+        ]
+      },
+      "MailcowOutcome": {
+        "type": "string",
+        "description": "What a Mailcow change did.",
+        "enum": [
+          "not_asked",
+          "done",
+          "failed"
+        ]
+      },
+      "MailcowSignInView": {
+        "type": "string",
+        "description": "What WeMailIt last did to the mailbox sign-in in Mailcow.",
+        "enum": [
+          "unchanged",
+          "blocked",
+          "block_failed",
+          "allow_failed"
+        ]
+      },
+      "MailcowStateView": {
+        "type": "string",
+        "description": "What WeMailIt can do in Mailcow.",
+        "enum": [
+          "not_set_up",
+          "read_only",
+          "changes_allowed",
+          "not_answering"
+        ]
+      },
+      "MailcowStatusView": {
+        "type": "object",
+        "description": "The Mailcow status card.",
+        "required": [
+          "state",
+          "canBlock"
+        ],
+        "properties": {
+          "canBlock": {
+            "type": "boolean",
+            "description": "Block Person may offer \"Block Sign-In To The Mailbox In Mailcow\"\n(changes allowed, or not answering: then it tries and reports)."
+          },
+          "checkedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When Mailcow was last checked, if ever."
+          },
+          "state": {
+            "$ref": "#/components/schemas/MailcowStateView",
+            "description": "What WeMailIt can do."
+          }
+        }
+      },
+      "MailcowSync": {
+        "type": "object",
+        "description": "What Sync With Mailcow found.",
+        "required": [
+          "readAt",
+          "mailboxes",
+          "withoutAccount"
+        ],
+        "properties": {
+          "mailboxes": {
+            "type": "integer",
+            "description": "How many mailboxes Mailcow has.",
+            "minimum": 0
+          },
+          "readAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When Mailcow was read."
+          },
+          "withoutAccount": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrphanMailbox"
+            },
+            "description": "Mailboxes without a WeMailIt account."
+          }
+        }
+      },
       "MeetingRoleName": {
         "type": "string",
         "description": "Your part in a meeting.",
@@ -17768,6 +19709,95 @@
           }
         }
       },
+      "OrphanMailbox": {
+        "type": "object",
+        "description": "A Mailcow mailbox with no WeMailIt account.",
+        "required": [
+          "address",
+          "name"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Its address."
+          },
+          "createdAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was made in Mailcow, if known."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name in Mailcow."
+          }
+        }
+      },
+      "OwnDeviceView": {
+        "type": "object",
+        "description": "One of your linked desktop apps.",
+        "required": [
+          "id",
+          "name",
+          "platform",
+          "appVersion",
+          "linkedAt",
+          "status"
+        ],
+        "properties": {
+          "appVersion": {
+            "type": "string",
+            "description": "App version."
+          },
+          "id": {
+            "type": "string",
+            "description": "Device id."
+          },
+          "lastCheckInAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last check-in."
+          },
+          "linkedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was linked."
+          },
+          "name": {
+            "type": "string",
+            "description": "Computer name."
+          },
+          "platform": {
+            "type": "string",
+            "description": "Operating system."
+          },
+          "status": {
+            "$ref": "#/components/schemas/DeviceStatus",
+            "description": "Where it stands."
+          }
+        }
+      },
+      "OwnDevicesResponse": {
+        "type": "object",
+        "description": "`GET /account/devices`.",
+        "required": [
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnDeviceView"
+            },
+            "description": "Your linked desktop apps."
+          }
+        }
+      },
       "PartStatName": {
         "type": "string",
         "description": "An attendee's answer.",
@@ -17902,6 +19932,251 @@
           }
         }
       },
+      "PeopleResponse": {
+        "type": "object",
+        "description": "`GET /admin/people`.",
+        "required": [
+          "mailcow",
+          "people",
+          "you"
+        ],
+        "properties": {
+          "mailcow": {
+            "$ref": "#/components/schemas/MailcowStatusView",
+            "description": "The Mailcow status card."
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonSummary"
+            },
+            "description": "Everyone, administrators first."
+          },
+          "sync": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailcowSync",
+                "description": "Sync With Mailcow (only when Mailcow could be read)."
+              }
+            ]
+          },
+          "you": {
+            "type": "string",
+            "description": "The signed-in administrator's id (they cannot block themselves)."
+          }
+        }
+      },
+      "PersonDetail": {
+        "type": "object",
+        "description": "One person's panel.",
+        "required": [
+          "person",
+          "isYou",
+          "mailPasswordSaved",
+          "mailcowSignIn",
+          "sessions",
+          "devices",
+          "activity"
+        ],
+        "properties": {
+          "activity": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityView"
+            },
+            "description": "Recent Activity (newest first)."
+          },
+          "blockRefusal": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why Block Person is not offered, if it is not (yourself, the last\nadministrator)."
+          },
+          "blockedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When WeMailIt sign-in was blocked, if it is."
+          },
+          "blockedBy": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who blocked it."
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeviceView"
+            },
+            "description": "Linked desktop apps."
+          },
+          "isYou": {
+            "type": "boolean",
+            "description": "This is the signed-in administrator."
+          },
+          "mailPasswordSaved": {
+            "type": "boolean",
+            "description": "A mail password is stored for them."
+          },
+          "mailcowChangedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it last changed."
+          },
+          "mailcowFailure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MailcowFailureView",
+                "description": "Why the last Mailcow change failed."
+              }
+            ]
+          },
+          "mailcowSignIn": {
+            "$ref": "#/components/schemas/MailcowSignInView",
+            "description": "What WeMailIt last did in Mailcow."
+          },
+          "person": {
+            "$ref": "#/components/schemas/PersonSummary",
+            "description": "The row."
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonSessionView"
+            },
+            "description": "Live web sessions."
+          }
+        }
+      },
+      "PersonResponse": {
+        "type": "object",
+        "description": "`GET /admin/people/{userId}` and the answers of the changes.",
+        "required": [
+          "mailcow",
+          "detail"
+        ],
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/PersonDetail",
+            "description": "The panel."
+          },
+          "mailcow": {
+            "$ref": "#/components/schemas/MailcowStatusView",
+            "description": "The Mailcow status card."
+          }
+        }
+      },
+      "PersonSessionView": {
+        "type": "object",
+        "description": "A web session in a person's panel (no token, no address).",
+        "required": [
+          "label",
+          "method",
+          "lastSeenAt"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Browser label."
+          },
+          "lastSeenAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Last activity."
+          },
+          "method": {
+            "$ref": "#/components/schemas/SessionMethod",
+            "description": "How it signed in."
+          }
+        }
+      },
+      "PersonStatus": {
+        "type": "string",
+        "description": "Active or blocked.",
+        "enum": [
+          "active",
+          "blocked"
+        ]
+      },
+      "PersonSummary": {
+        "type": "object",
+        "description": "One row of the People table.",
+        "required": [
+          "id",
+          "name",
+          "email",
+          "role",
+          "signsInWith",
+          "twoStepEnabled",
+          "mailbox",
+          "devices",
+          "status"
+        ],
+        "properties": {
+          "devices": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Linked desktop apps."
+          },
+          "email": {
+            "type": "string",
+            "description": "Address (lower case)."
+          },
+          "id": {
+            "type": "string",
+            "description": "Person id."
+          },
+          "lastActiveAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last sign-in or activity of a session."
+          },
+          "mailbox": {
+            "$ref": "#/components/schemas/MailboxView",
+            "description": "The Mailcow Mailbox column."
+          },
+          "name": {
+            "type": "string",
+            "description": "Full name."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "Role."
+          },
+          "signsInWith": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignInMethodView"
+            },
+            "description": "How they sign in."
+          },
+          "status": {
+            "$ref": "#/components/schemas/PersonStatus",
+            "description": "Active or blocked."
+          },
+          "twoStepEnabled": {
+            "type": "boolean",
+            "description": "Two-step verification is on."
+          }
+        }
+      },
       "PersonView": {
         "type": "object",
         "description": "The organizer or an attendee (display only).",
@@ -17961,6 +20236,80 @@
           "timed_out",
           "unreachable",
           "limited"
+        ]
+      },
+      "PollInput": {
+        "type": "object",
+        "description": "The app's poll.",
+        "required": [
+          "pollToken"
+        ],
+        "properties": {
+          "pollToken": {
+            "type": "string",
+            "description": "The poll token from `POST /device-links`."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PollResponse": {
+        "type": "object",
+        "description": "The answer to a poll.",
+        "required": [
+          "status",
+          "checkInSeconds",
+          "offlineLimitSeconds"
+        ],
+        "properties": {
+          "checkInSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How often to check in (seconds)."
+          },
+          "deviceId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`linked` only: the device id."
+          },
+          "deviceToken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`linked` only: the device token, handed out once. Keep it secret; send\nit as `Authorization: Bearer <token>`."
+          },
+          "offlineLimitSeconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How long the app works without reaching the server (seconds)."
+          },
+          "person": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceOwner",
+                "description": "`linked` only: who the app is linked for."
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/PollStatus",
+            "description": "Where it stands."
+          }
+        }
+      },
+      "PollStatus": {
+        "type": "string",
+        "description": "Where a link request stands, for the app.",
+        "enum": [
+          "waiting",
+          "denied",
+          "expired",
+          "linked"
         ]
       },
       "ProviderChangeEffects": {
@@ -19754,6 +22103,15 @@
         },
         "additionalProperties": false
       },
+      "SignInMethodView": {
+        "type": "string",
+        "description": "A way a person can sign in.",
+        "enum": [
+          "wemailit_password",
+          "mail_account",
+          "single_sign_on"
+        ]
+      },
       "SignInMethodsInput": {
         "type": "object",
         "description": "All sign-in methods as sent by the client.",
@@ -21531,6 +23889,12 @@
         "name": "X-CSRF-Token",
         "description": "Required on POST/PUT/DELETE with a session, setup session or pending sign-in. The value comes from `csrfToken` in their responses."
       },
+      "device": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "Authorization",
+        "description": "`Bearer <deviceToken>`: the device token a linked desktop app got once from `POST /device-links/{requestId}/poll`. Only the `/device/` routes accept it."
+      },
       "pendingSignIn": {
         "type": "apiKey",
         "in": "cookie",
@@ -21571,6 +23935,10 @@
     {
       "name": "admin",
       "description": "Administration (administrators only)"
+    },
+    {
+      "name": "devices",
+      "description": "Linking a desktop app to this server (decision 18 of People And Devices) and what a linked app asks: its check-in and signing in again. See docs/desktop-link.md."
     },
     {
       "name": "mail",
