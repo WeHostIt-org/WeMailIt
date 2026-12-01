@@ -1,0 +1,126 @@
+import { describe, expect, it } from "vitest";
+
+import type { ContactCardWire, ContactWire } from "../api/types.ts";
+import {
+  asked,
+  choicesOf,
+  defaultPicks,
+  joinedCounts,
+  phoneKey,
+  stepText,
+  undoText,
+  valueOf,
+} from "./mergeModel.ts";
+
+function contact(id: string, over: Partial<ContactCardWire>): ContactWire {
+  return {
+    summary: {
+      id,
+      bookId: "b1",
+      accountId: "a1",
+      name: over.formattedName ?? "",
+      listedName: "",
+      letter: "#",
+      company: "",
+      readOnly: false,
+      list: false,
+      members: 0,
+    },
+    bookName: "Personal",
+    revision: `"${id}"`,
+    editable: true,
+    card: {
+      version: "3.0",
+      oldVersion: false,
+      formattedName: "",
+      name: { family: "", given: "", additional: "", prefix: "", suffix: "" },
+      nickname: "",
+      company: "",
+      title: "",
+      emails: [],
+      phones: [],
+      addresses: [],
+      websites: [],
+      note: "",
+      hasPhoto: false,
+      unknownCount: 0,
+      unknown: [],
+      ...over,
+    },
+  };
+}
+
+const ben = contact("1", {
+  formattedName: "Ben Castillo",
+  emails: [{ label: { kind: "work" }, address: "ben@castillo.example" }],
+  phones: [{ label: { kind: "mobile" }, text: "+1 415 555 0134" }],
+  birthday: { month: 3, day: 12 },
+  note: "Met at the supplier fair.",
+});
+const benjamin = contact("2", {
+  formattedName: "Benjamin Castillo",
+  company: "Northwind Traders",
+  title: "Buyer",
+  emails: [{ label: { kind: "work" }, address: "Ben@Castillo.example" }],
+  phones: [{ label: { kind: "work" }, text: "(415) 555-0134" }],
+  birthday: { year: 1988, month: 3, day: 12 },
+  note: "Prefers calls before noon.",
+});
+
+describe("merge model", () => {
+  it("asks only for fields that differ and starts with the fuller value", () => {
+    const sides = [ben, benjamin];
+    expect(asked(sides, "name")).toBe(true);
+    expect(asked(sides, "company")).toBe(false);
+    expect(valueOf(benjamin, "company")).toBe("Northwind Traders · Buyer");
+    expect(defaultPicks(sides, "1")).toEqual({
+      name: "2",
+      company: "2",
+      birthday: "2",
+      note: "both",
+    });
+  });
+
+  it("sends null where the kept contact keeps its own", () => {
+    expect(choicesOf({ name: "1", company: "2", note: "both" }, "1")).toEqual({
+      nameId: null,
+      nicknameId: null,
+      companyId: "2",
+      birthdayId: null,
+      noteId: null,
+      bothNotes: true,
+      photoId: null,
+    });
+  });
+
+  it("joins addresses and numbers as the engine does", () => {
+    expect(phoneKey("+1 415 555 0134")).toBe("4155550134".slice(-9));
+    expect(phoneKey("0134")).toBeNull();
+    expect(joinedCounts([ben, benjamin])).toEqual({
+      emails: 1,
+      phones: 1,
+      addresses: 0,
+      websites: 0,
+    });
+  });
+
+  it("says each step and what Undo could not put back", () => {
+    expect(stepText({ kind: "delete", name: "Ben", state: "unavailable" }, "Benjamin")).toBe(
+      "Ben is still in your address book: the contacts service did not answer.",
+    );
+    expect(stepText({ kind: "save", name: "", state: "done" }, "Benjamin")).toBe(
+      "Saved the merged contact, Benjamin",
+    );
+    expect(undoText([{ kind: "save", name: "Ben", state: "restored" }])).toBe(
+      "The merge was undone: every contact and list is as it was.",
+    );
+    expect(
+      undoText([
+        { kind: "delete", name: "Ben", state: "restored" },
+        { kind: "save", name: "Benjamin", state: "changed" },
+      ]),
+    ).toBe(
+      "The merge was partly undone (1 part put back). Benjamin changed since the merge, so it was left as it is now; its copy is kept in Recently Deleted.",
+    );
+  });
+});

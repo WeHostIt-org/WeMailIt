@@ -32,6 +32,7 @@ import {
   type ContactSummaryWire,
   type ContactWire,
   type DeletedContactWire,
+  type DuplicateGroupWire,
   type ListChangeWire,
   type ListSaveWire,
 } from "../api/types.ts";
@@ -75,6 +76,14 @@ import {
   type ListAddResult,
 } from "./listEdit.ts";
 import { ListEditor, type ListEditorSave, type ListEditorTrouble } from "./ListEditor.tsx";
+import {
+  DUPLICATES_BOOK,
+  DuplicatesPage,
+  MergeDialog,
+  type MergeAsk,
+  type MergeDone,
+} from "./MergeFlow.tsx";
+import { MERGE_MAX, MERGE_MIN, reasonText, undoText } from "./mergeModel.ts";
 import { MoreMenu } from "./MoreMenu.tsx";
 import "./contacts.css";
 
@@ -172,6 +181,8 @@ type Dialog =
   | { kind: "delete"; items: ContactSummaryWire[] }
   /** Add To List… (B6): people of one address book. */
   | { kind: "addToList"; people: ContactSummaryWire[] }
+  /** Merge, or Copy Details Into (round five). */
+  | { kind: "merge"; ask: MergeAsk }
   | {
       kind: "conflict";
       contactId: string;
@@ -191,6 +202,8 @@ interface Toast {
   undo: string[] | null;
   /** List changes that Undo takes back (B7); the note goes after 10 seconds. */
   listUndo: string[] | null;
+  /** A merge that Undo takes back (decision 17); the note goes after 10 seconds. */
+  mergeUndo?: string | null;
   n: number;
 }
 
@@ -613,7 +626,7 @@ export function ContactsView({
   const anyBooks = accounts.some((a) => a.books.length > 0);
   const listKey = `${q.trim()}\n${book}\n${showKind}\n${sort}\n${String(listRev)}`;
   useEffect(() => {
-    if (!anyBooks || book === DELETED_BOOK) return;
+    if (!anyBooks || book === DELETED_BOOK || book === DUPLICATES_BOOK) return;
     let live = true;
     const query = { q: q.trim(), book, show: showKind, sort };
     client
@@ -789,6 +802,34 @@ export function ContactsView({
       live = false;
     };
   }, [client, personId, listRev]);
+
+  // The "Possible Duplicate" line on a person's card (decision 10): the duplicates of the
+  // shown person's account, read from the stored copy by itself, once per change.
+  const dupAccount = personId !== null && contact ? contact.summary.accountId : null;
+  const dupKey = `${dupAccount ?? ""}\n${String(listRev)}`;
+  const [dupGroups, setDupGroups] = useState<{ key: string; groups: DuplicateGroupWire[] } | null>(
+    null,
+  );
+  useEffect(() => {
+    if (dupAccount === null || !visible) return;
+    let live = true;
+    client.contactDuplicates(dupAccount, false, { byItself: true }).then(
+      (view) => {
+        if (live) setDupGroups({ key: dupKey, groups: view.groups });
+      },
+      () => {
+        // Only a hint: nothing is said when it cannot be read.
+        if (live) setDupGroups({ key: dupKey, groups: [] });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [client, dupAccount, dupKey, visible]);
+  const dupGroupOf = (id: string): DuplicateGroupWire | null =>
+    dupGroups?.key === dupKey
+      ? (dupGroups.groups.find((g) => g.contacts.some((c) => c.contact.id === id)) ?? null)
+      : null;
 
   const closePhoneCard = () => {
     setPhoneCard(false);
@@ -1721,6 +1762,85 @@ export function ContactsView({
     }
   };
 
+  // ---------------------------------------------------------------- round five: merging
+
+  /** Merge… is offered for 2 to 5 people (the server says when they cannot be merged). */
+  const mergeBlocked = (people: ContactSummaryWire[]): string | null => {
+    if (people.length === 0 || people.some((c) => c.list)) return "Choose People Only";
+    if (people.length < MERGE_MIN || people.length > MERGE_MAX) return "Choose 2 To 5 Contacts";
+    return blocked;
+  };
+  const askMerge = (ask: MergeAsk) => {
+    if (blocked) return;
+    guard(() => {
+      setDialog({ kind: "merge", ask });
+    });
+  };
+  /** After a merge: the kept contact is shown, and the note offers Undo (10 seconds). */
+  const merged = (done: MergeDone) => {
+    setDialog(null);
+    const kept = done.contact;
+    if (kept && book !== DUPLICATES_BOOK) {
+      setContact(kept);
+      setOpenId(kept.summary.id);
+      setFocusId(kept.summary.id);
+      setSel([]);
+      anchor.current = kept.summary.id;
+    }
+    const gained =
+      done.unknownAdded > 0
+        ? ` It gained ${plural(done.unknownAdded, "field", "fields")} WeMailIt cannot show, kept as written.`
+        : "";
+    const text = done.copyOnly
+      ? `Details copied into ${done.keptName}. The others were not changed.${gained}`
+      : `Merged into ${done.keptName}. ${done.others.join(", ")} ${done.others.length === 1 ? "is" : "are"} under Recently Deleted.${gained}`;
+    toastN.current += 1;
+    setToastHeld({ pointer: false, focus: false });
+    setToast({ text, undo: null, listUndo: null, mergeUndo: done.mergeId, n: toastN.current });
+    forgetSenderFacts(client);
+    void loadBooks(true).then(() => {
+      if (alive.current) setListRev((n) => n + 1);
+    });
+  };
+  /** Undo Merge (the note, and the kept contact under Recently Deleted). */
+  const undoMergeOf = async (mergeId: string) => {
+    if (blocked || busy) return;
+    setBusy(true);
+    try {
+      const parts = await client.undoMerge(mergeId);
+      if (!alive.current) return;
+      say(undoText(parts));
+      forgetSenderFacts(client);
+      void loadBooks(true).then(() => {
+        if (alive.current) setListRev((n) => n + 1);
+      });
+    } catch (e) {
+      if (alive.current) say(errorOf(e).message);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+  /** The card's "Possible Duplicate" line and what its button opens. */
+  const duplicateHint = (c: ContactWire) => {
+    const group = dupGroupOf(c.summary.id);
+    if (!group) return null;
+    const others = group.contacts.filter((x) => x.contact.id !== c.summary.id);
+    const names = others.map((x) => x.contact.name || x.contact.email || "No Name");
+    const ids = group.contacts.map((x) => x.contact.id).slice(0, MERGE_MAX);
+    const readOnly = group.contacts.some((x) => x.contact.readOnly);
+    const into = c.summary.readOnly
+      ? (group.contacts.find((x) => !x.contact.readOnly)?.contact.id ?? null)
+      : c.summary.id;
+    if (readOnly && into === null) return null;
+    return {
+      text: `Possible duplicate of ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${String(names.length - 3)} more` : ""} (${reasonText(group.reason).toLowerCase()}).`,
+      action: readOnly ? "Copy Details…" : "Merge…",
+      onAct: () => {
+        askMerge({ ids, copyInto: readOnly ? into : null });
+      },
+    };
+  };
+
   /** Export; `of`: how many contacts were asked for when a limit left some out. */
   const doExport = async (target: ContactsExportTarget, of: number | null = null) => {
     try {
@@ -1757,7 +1877,7 @@ export function ContactsView({
    * search too), asked of the server rather than only the rows loaded so far.
    */
   const exportList = async () => {
-    if (book !== "all" && book !== DELETED_BOOK) {
+    if (book !== "all" && book !== DELETED_BOOK && book !== DUPLICATES_BOOK) {
       void doExport({ bookId: book });
       return;
     }
@@ -1789,13 +1909,14 @@ export function ContactsView({
   const held = toastHeld.pointer || toastHeld.focus;
   useEffect(() => {
     if (!toast || toast.undo) return;
-    if (toast.listUndo && held) return;
+    const timed = toast.listUndo !== null || !!toast.mergeUndo;
+    if (timed && held) return;
     const n = toast.n;
     const t = window.setTimeout(
       () => {
         setToast((x) => (x?.n === n ? null : x));
       },
-      toast.listUndo ? LIST_UNDO_MS : TOAST_MS,
+      timed ? LIST_UNDO_MS : TOAST_MS,
     );
     return () => {
       window.clearTimeout(t);
@@ -1868,7 +1989,14 @@ export function ContactsView({
   }, [accounts, book]);
   const total = accounts.reduce((n, a) => n + a.books.reduce((m, b) => m + b.contacts, 0), 0);
   const inDeleted = book === DELETED_BOOK;
-  const title = bookInfo ? bookInfo.book.name : inDeleted ? "Recently Deleted" : "All Contacts";
+  const inDups = book === DUPLICATES_BOOK;
+  const title = bookInfo
+    ? bookInfo.book.name
+    : inDeleted
+      ? "Recently Deleted"
+      : inDups
+        ? "Possible Duplicates"
+        : "All Contacts";
   const lastSynced = Math.max(0, ...accounts.map((a) => lastSyncOf(a) ?? 0));
   // The quiet sync line of the mockup ("Synced · 10:32", offline: "Contacts From 10:20").
   const syncLine = running
@@ -1926,6 +2054,16 @@ export function ContactsView({
       onBook={chooseBook}
     />
   );
+  const openFromDups = (id: string) => {
+    guard(() => {
+      setBook("all");
+      setSel([]);
+      setOpenId(id);
+      setFocusId(id);
+      anchor.current = id;
+      if (phone) setPhoneCard(true);
+    });
+  };
   // Phone and two-pane layouts: the address books are in the drawer, as the mail folders.
   const inDrawer = !!folderSlot;
   const drawerBooks =
@@ -2002,6 +2140,13 @@ export function ContactsView({
           },
         },
         {
+          icon: "merge",
+          label: "Find Duplicates",
+          onSelect: () => {
+            chooseBook(DUPLICATES_BOOK);
+          },
+        },
+        {
           icon: "download",
           label: "Export As vCard File…",
           disabled: inDeleted || items.length === 0 ? "No Contacts To Export" : null,
@@ -2053,6 +2198,22 @@ export function ContactsView({
         Add To List…
       </button>
     );
+  const mergeChosenBlocked = mergeBlocked(sel);
+  const mergeButton = (cls: string) =>
+    mergeChosenBlocked !== "Choose People Only" && (
+      <button
+        type="button"
+        className={cls}
+        disabled={mergeChosenBlocked !== null}
+        title={mergeChosenBlocked ?? "Merge the chosen contacts into one"}
+        onClick={() => {
+          askMerge({ ids: sel.map((c) => c.id), copyInto: null });
+        }}
+      >
+        <Icon name="merge" size="sm" />
+        Merge…
+      </button>
+    );
   const chooseBar = choosing && (
     <div className="c-choose" role="region" aria-label="Chosen Contacts">
       <span className="c-choose-count">{sel.length} Chosen</span>
@@ -2063,6 +2224,7 @@ export function ContactsView({
         </button>
       )}
       {addToListButton("btn btn-ghost")}
+      {mergeButton("btn btn-ghost")}
       <button
         type="button"
         className="btn btn-ghost c-danger"
@@ -2222,6 +2384,9 @@ export function ContactsView({
           }
           onRestore={(id) => {
             void restore([id]);
+          }}
+          onUndoMerge={(mergeId) => {
+            void undoMergeOf(mergeId);
           }}
         />
       ) : (
@@ -2417,6 +2582,7 @@ export function ContactsView({
                 </button>
               )}
               {addToListButton("btn btn-secondary")}
+              {mergeButton("btn btn-secondary")}
               <button
                 type="button"
                 className="btn btn-danger"
@@ -2550,6 +2716,18 @@ export function ContactsView({
                 : () => {
                     askAddToList([contact.summary]);
                   },
+            onMergeWith:
+              openBook?.b.readOnly || contact.summary.readOnly
+                ? null
+                : () => {
+                    const hint = duplicateHint(contact);
+                    if (hint) hint.onAct();
+                    else
+                      say(
+                        `Choose the contacts to merge with ${rowText(contact.summary).name} in the list (${phone ? "press and hold" : "Ctrl+click"}), then press Merge. Up to 5 contacts of one account are merged at once.`,
+                      );
+                  },
+            duplicate: duplicateHint(contact),
           }}
           lists={
             cardLists?.id === contact.summary.id
@@ -2681,6 +2859,26 @@ export function ContactsView({
           }}
         />
       )}
+      {dialog?.kind === "merge" && (
+        <MergeDialog
+          client={client}
+          ask={dialog.ask}
+          phone={phone}
+          online={online}
+          accountEmail={(accountId) => accounts.find((a) => a.accountId === accountId)?.email ?? ""}
+          onClose={() => {
+            setDialog(null);
+          }}
+          onDone={merged}
+          onUndone={(text) => {
+            setDialog(null);
+            say(text);
+            void loadBooks(true).then(() => {
+              if (alive.current) setListRev((n) => n + 1);
+            });
+          }}
+        />
+      )}
       {toast && (
         <div
           className="toast c-toast"
@@ -2724,7 +2922,23 @@ export function ContactsView({
               Undo
             </button>
           )}
-          {(toast.listUndo || toast.undo) && blocked !== null && <span>Undo: {blocked}</span>}
+          {toast.mergeUndo && (
+            <button
+              type="button"
+              className="link-btn"
+              disabled={busy || blocked !== null}
+              onClick={() => {
+                const mergeId = toast.mergeUndo ?? "";
+                setToast(null);
+                void undoMergeOf(mergeId);
+              }}
+            >
+              Undo
+            </button>
+          )}
+          {(toast.listUndo || toast.undo || toast.mergeUndo) && blocked !== null && (
+            <span>Undo: {blocked}</span>
+          )}
           {toast.undo && (
             <button
               type="button"
@@ -2754,10 +2968,51 @@ export function ContactsView({
     </>
   );
 
+  const dupsPage = inDups && (
+    <DuplicatesPage
+      client={client}
+      accounts={accounts
+        .filter((a) => a.books.length > 0)
+        .map((a) => ({ accountId: a.accountId, email: a.email }))}
+      online={online}
+      phone={phone}
+      rev={listRev}
+      header={
+        phone ? (
+          <PhoneBar
+            drawer={phoneDrawer}
+            title="Possible Duplicates"
+            sub={syncLine}
+            left={
+              inDrawer ? null : (
+                <button
+                  type="button"
+                  className="icon-btn tap"
+                  aria-label="Address Books"
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    setBooksSheet(true);
+                  }}
+                >
+                  <Icon name="contacts" size="lg" />
+                </button>
+              )
+            }
+          />
+        ) : undefined
+      }
+      onMerge={askMerge}
+      onOpen={openFromDups}
+      onSay={(text) => {
+        say(text);
+      }}
+    />
+  );
+
   if (phone)
     return (
       <main className="contacts contacts--phone" id={mainId} hidden={!visible}>
-        {editing ? editor : list}
+        {editing ? editor : inDups ? dupsPage : list}
         {!editing && phoneCard && cardPane}
         {overlays}
         {drawerBooks}
@@ -2779,8 +3034,14 @@ export function ContactsView({
     <main className="contacts" id={mainId} hidden={!visible}>
       {!inDrawer && booksNav}
       {drawerBooks}
-      {list}
-      {cardPane}
+      {inDups && !editing ? (
+        dupsPage
+      ) : (
+        <>
+          {list}
+          {cardPane}
+        </>
+      )}
       {overlays}
       {liveRegion}
     </main>
@@ -2876,7 +3137,10 @@ function BooksPane({
           onBook(id);
         }}
       >
-        <Icon name={id === DELETED_BOOK ? "trash" : "contacts"} size="sm" />
+        <Icon
+          name={id === DELETED_BOOK ? "trash" : id === DUPLICATES_BOOK ? "merge" : "contacts"}
+          size="sm"
+        />
         <span className="c-book-name">{name}</span>
         {readOnly && (
           <span className="c-ro" title="Read Only">
@@ -2909,10 +3173,13 @@ function BooksPane({
           </div>
         );
       })}
-      {deletedCount !== null && (
+      {(deletedCount !== null || accounts.some((a) => a.books.length > 0)) && (
         <div className="c-books-foot">
           <ul className="c-book-list">
-            {item(DELETED_BOOK, "Recently Deleted", String(deletedCount), false)}
+            {accounts.some((a) => a.books.length > 0) &&
+              item(DUPLICATES_BOOK, "Possible Duplicates", "", false)}
+            {deletedCount !== null &&
+              item(DELETED_BOOK, "Recently Deleted", String(deletedCount), false)}
           </ul>
         </div>
       )}
@@ -2928,6 +3195,7 @@ function DeletedList({
   busy,
   emailOf,
   onRestore,
+  onUndoMerge,
 }: {
   items: DeletedContactWire[] | null;
   error: string | null;
@@ -2936,6 +3204,8 @@ function DeletedList({
   /** The account a copy came from, as its email address ("" when not known). */
   emailOf: (account: string) => string;
   onRestore: (id: string) => void;
+  /** Undo Merge on the kept contact's copy (decision 17). */
+  onUndoMerge: (mergeId: string) => void;
 }) {
   // When the list was opened (the days left are counted from then).
   const [now] = useState(() => Date.now());
@@ -2984,23 +3254,43 @@ function DeletedList({
                     .join(" · ")}
                 </span>
                 <span className="c-row-sub">
-                  Deleted {syncedAt(d.deletedAt)} · Kept{" "}
-                  {plural(daysLeft(d.deletedAt), "more day", "more days")}
+                  {d.mergeId
+                    ? d.mergeKept
+                      ? `As it was before a merge ${syncedAt(d.deletedAt)}`
+                      : `Merged away ${syncedAt(d.deletedAt)}`
+                    : `Deleted ${syncedAt(d.deletedAt)}`}{" "}
+                  · Kept {plural(daysLeft(d.deletedAt), "more day", "more days")}
                 </span>
               </span>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={blocked !== null || busy}
-                title={blocked ?? undefined}
-                aria-label={`Restore ${name}`}
-                onClick={() => {
-                  onRestore(d.id);
-                }}
-              >
-                <Icon name="refresh" size="sm" />
-                Restore
-              </button>
+              {d.mergeId && d.mergeKept ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={blocked !== null || busy}
+                  title={blocked ?? "Puts every contact and list of this merge back as it was"}
+                  aria-label={`Undo Merge Of ${name}`}
+                  onClick={() => {
+                    onUndoMerge(d.mergeId ?? "");
+                  }}
+                >
+                  <Icon name="refresh" size="sm" />
+                  Undo Merge
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={blocked !== null || busy}
+                  title={blocked ?? undefined}
+                  aria-label={`Restore ${name}`}
+                  onClick={() => {
+                    onRestore(d.id);
+                  }}
+                >
+                  <Icon name="refresh" size="sm" />
+                  Restore
+                </button>
+              )}
             </li>
           );
         })}

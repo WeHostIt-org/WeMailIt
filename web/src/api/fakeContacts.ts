@@ -1386,7 +1386,14 @@ export class FakeContacts {
     const all = [...sorted(shown.out), ...(withHidden ? sorted(hidden) : [])];
     const times = of.books.map((b) => b.lastSyncedAt ?? 0).filter((t) => t > 0);
     return {
-      groups: all.map(({ first: _first, ...g }) => g),
+      groups: all.map((g) => ({
+        reason: g.reason,
+        likely: g.likely,
+        value: g.value,
+        contacts: g.contacts,
+        more: g.more,
+        hidden: g.hidden,
+      })),
       hidden: hidden.length,
       compared: people.length,
       notCompared: 0,
@@ -1576,7 +1583,7 @@ export class FakeContacts {
       others.some((o) => this.readOnly(of, o) || this.accountOf(of, o) !== this.accountOf(of, kept))
     )
       return refused();
-    const choices = (body.choices ?? {}) as Record<string, unknown>;
+    const choices: Record<string, unknown> = isObject(body.choices) ? body.choices : {};
     const chosen = ["nameId", "nicknameId", "companyId", "birthdayId", "noteId", "photoId"]
       .map((k) => choices[k])
       .filter((v) => v !== undefined && v !== null);

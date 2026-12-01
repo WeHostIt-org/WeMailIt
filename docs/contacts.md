@@ -250,6 +250,59 @@ the same address book and carry the name and address the list kept.
   offered in its "…" menu when the address book is yours.
 - Making and changing lists needs a connection to your mail server.
 
+### Duplicates And Merging
+
+**Find Duplicates** (in the list's "…" menu, or **Possible Duplicates** in the address
+books on the left) shows contacts of one mail account that may be the same person.
+Nothing is changed until you merge.
+
+- **How they are found.** Two contacts are grouped when they share an email address
+  (ignoring upper and lower case) or a phone number (digits only; a leading 0 or a
+  country code does not matter): these groups are **Likely**. Contacts that only share
+  their full name (ignoring case, accents and spaces) are **Possible**. A number or
+  address shared by more than 50 contacts (a switchboard) groups nobody, and lists are
+  never grouped. Contacts of different mail accounts are never grouped; with more than
+  one account, the buttons at the top choose which one.
+- **It uses your contacts as last synced**, so it puts no load on your mail server. When
+  they were last synced more than a day ago, or you are offline, the page says so.
+  WeMailIt compares at most 5,000 contacts of an account and says how many were left out.
+- **Not The Same Person** hides a group for good. WeMailIt remembers it (on the WeMailIt
+  server for the web client, on your computer for the desktop app); your contacts on the
+  mail server are not changed. **Show Hidden** at the bottom shows those groups again,
+  each with **Show As Possible Duplicates**.
+- **The card says so too.** A contact that may have a duplicate shows a small "Possible
+  duplicate of …" line on its card, with **Merge…**.
+- **Merging** opens from a group's **Merge…**, from a card's "…" menu (**Merge With…**),
+  or with two to five contacts chosen in the list (**Merge…** on the bar). Two to five
+  contacts of address books you can change, in one mail account, are merged at a time.
+- **What the merged contact keeps.** Email addresses, phone numbers, postal addresses and
+  websites of all of them are kept (the same one once). For the name, nickname, company
+  and job title, birthday, notes and photo, choose which contact's to keep; the fuller
+  one is chosen to start with, and notes can keep **Both, one after the other**. Choose
+  **Keep This Contact** above a column to keep that contact (its place on the server
+  stays). Fields WeMailIt cannot show stay on the kept contact, and the ones the others
+  had that it lacks are added as they were written. The **Result** row says what the one
+  contact will hold. On a phone, each field that differs is asked one after another.
+- **Lists that named a merged-away contact** now name the kept one, so nobody drops out of
+  a list. A list in another address book gets the kept contact's email address.
+- **Nothing is lost.** Before anything is written, a copy of every contact (and every list
+  that changes) is kept under **Recently Deleted**. Then the kept contact is saved, the
+  lists are changed and the others are deleted, each only if nobody changed it on the
+  server meanwhile. If a contact changed after you opened the merge, nothing is merged
+  and the dialog shows the new version. If a step does not finish (the contacts service
+  did not answer), the dialog lists every step and offers **Try The Last Step Again** and
+  **Undo The Merge**; until then you may see both contacts.
+- **Undo.** The note after a merge offers **Undo** for 10 seconds. Later, for 30 days,
+  **Undo Merge** on the kept contact's copy under Recently Deleted does the same, and the
+  merged-away contacts there can be restored one by one. Undo puts every contact and
+  list back as it was, unless it was changed since: then it is left as it is now, its
+  copy stays under Recently Deleted, and the note says so.
+- **Read-only books and other accounts.** Contacts in a book shared with you read only,
+  or in different mail accounts, are not merged ("These Contacts Cannot Be Merged").
+  **Copy Details Into …** copies what you choose into your own contact instead; only
+  that contact changes.
+- Merging needs a connection to your mail server.
+
 ### Syncing
 
 Contacts sync **together with your mail**: when mail's background sync runs (see
@@ -326,13 +379,15 @@ Android). The desktop app offers only Copy. The address books are in the drawer
 Your contacts and your Recently Written To are yours alone. Nobody else on the
 WeMailIt server can see them, and a Mail Account sign-in sees only the contacts of
 that mail account. Contact details are not written to logs; the server's audit log
-records only that a contact or list was added, changed or deleted, in which account
-and address book, never a name or an address. Everything on a card is shown as plain
-text.
+records only that a contact or list was added, changed, deleted or merged (and how
+many), in which account and address book, never a name or an address. Not The Same
+Person is kept by WeMailIt only, never written to your contacts. Everything on a card is
+shown as plain text.
 
 ## Not Supported Yet
 
-- Merging duplicate contacts.
+- Finding duplicates by similar names (typing mistakes): only the same name is found.
+- Merging more than five contacts at once, or contacts of different mail accounts.
 - Adding or changing photos (photos already on a card stay as they are).
 - Importing vCard files.
 - Moving a list to another address book, and a list inside a list.
