@@ -34,6 +34,15 @@ import { syncSettingsClient } from "./settings/syncSettings.ts";
 import { vacationClient } from "./settings/vacationModel.ts";
 import { VacationClientContext } from "./settings/vacationClientContext.ts";
 import { WebSettings } from "./settings/WebSettings.tsx";
+import { AccountNav } from "./settings/AccountNav.tsx";
+import { MailAccountsPage } from "./settings/MailAccountsPage.tsx";
+import {
+  OWN_PAGE_TITLES,
+  SIGN_IN_METHODS_PATH,
+  ssoReturnOf,
+  type OwnSettingsPage,
+} from "./settings/ownPages.ts";
+import { SignInMethodsPage } from "./settings/SignInMethodsPage.tsx";
 import type { SyncStatusSource } from "./shell/useSyncStatus.ts";
 import { DesktopSetup } from "./setup/desktop/DesktopSetup.tsx";
 import { WebSetup } from "./setup/web/WebSetup.tsx";
@@ -165,8 +174,29 @@ export function App({
     setStartAttempt((n) => n + 1);
   }, []);
 
+  /**
+   * A single sign-on self-link comes back to `/settings/sign-in-methods?sso=…`: that page
+   * opens once signed in, with the provider's answer, and the address goes back to `/`.
+   */
+  const [ssoReturn] = useState(() =>
+    runtime === "web" && (pathProp ?? window.location.pathname) === SIGN_IN_METHODS_PATH
+      ? { returned: ssoReturnOf(window.location.search) }
+      : null,
+  );
+  useEffect(() => {
+    if (ssoReturn && window.location.pathname === SIGN_IN_METHODS_PATH)
+      window.history.replaceState(null, "", "/");
+  }, [ssoReturn]);
   /** Mail, or a settings page from the account menu (kept in memory, not in the address). */
-  const [page, setPage] = useState<"mail" | AccountPage>("mail");
+  const [page, setPage] = useState<"mail" | AccountPage>(ssoReturn ? "security" : "mail");
+  /** Which of your own settings pages is open (beside Account Security). */
+  const [ownPage, setOwnPage] = useState<OwnSettingsPage>(
+    ssoReturn ? "sign-in-methods" : "security",
+  );
+  const openAccountPage = useCallback((next: AccountPage) => {
+    if (next === "security") setOwnPage("security");
+    setPage(next);
+  }, []);
   /** Which Administration page is open. */
   const [adminPage, setAdminPage] = useState<AdminPage>("people");
   /** Open In People (Administration · Mailcow): the address of the person to open. */
@@ -404,17 +434,19 @@ export function App({
         const user = start.user;
         screen = (
           <SettingsShell
-            title={page === "admin" ? "Administration" : "Account Security"}
+            title={page === "admin" ? "Administration" : OWN_PAGE_TITLES[ownPage]}
             user={user}
             onBack={() => {
               setPage("mail");
             }}
             onSignOut={signOut}
-            onOpenPage={setPage}
+            onOpenPage={openAccountPage}
             nav={
               page === "admin" && user.administrator ? (
                 <AdminNav current={adminPage} onOpen={setAdminPage} />
-              ) : undefined
+              ) : (
+                <AccountNav current={ownPage} onOpen={setOwnPage} />
+              )
             }
           >
             {page === "admin" && user.administrator && adminPage === "people" ? (
@@ -434,9 +466,13 @@ export function App({
               <TwoStepAdminPage
                 toast={showToast}
                 onOpenSecurity={() => {
-                  setPage("security");
+                  openAccountPage("security");
                 }}
               />
+            ) : ownPage === "mail-accounts" ? (
+              <MailAccountsPage toast={showToast} />
+            ) : ownPage === "sign-in-methods" ? (
+              <SignInMethodsPage toast={showToast} returned={ssoReturn?.returned ?? null} />
             ) : (
               <AccountSecurityPage
                 host={window.location.host}
@@ -464,7 +500,7 @@ export function App({
                       onRetryEngine={retryEngine}
                       account={
                         start.user
-                          ? { user: start.user, onSignOut: signOut, onOpenPage: setPage }
+                          ? { user: start.user, onSignOut: signOut, onOpenPage: openAccountPage }
                           : undefined
                       }
                       onSync={source === serverSource ? syncServerMail : undefined}

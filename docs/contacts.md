@@ -279,7 +279,7 @@ plainly when:
 | **Contacts Could Not Be Synced** | Something else went wrong; **Look Again** tries again. |
 | **You Are Offline** | Your device has no connection. Contacts already synced are shown; Sync waits. |
 | **The contacts sync … is taking a long time** | WeMailIt stopped waiting for a sync that did not end. The contacts shown are as of the last sync; **Sync** asks again. |
-| **Contacts Need Your Mail Account** | This sign-in (single sign-on, or the administrator recovery sign-in) cannot open mail, so it has no contacts. |
+| **Contacts Need Your Mail Account** | This sign-in (single sign-on without a linked mailbox, or the administrator recovery sign-in) cannot open mail, so it has no contacts. |
 
 ### On A Phone
 

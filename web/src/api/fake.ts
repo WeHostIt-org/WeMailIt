@@ -20,6 +20,7 @@ import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
 import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
 import type { MailcowClient } from "./mailcow.ts";
+import { FakeLinks } from "./fakeLinks.ts";
 import { FakePeople, type HostPerson, type PeopleCaller, type PeopleHost } from "./fakePeople.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
@@ -979,6 +980,8 @@ export class FakeServer implements ApiClients {
   readonly people: PeopleClient;
   /** Administration · People and Devices, and link requests (tests change it directly). */
   readonly peopleState: FakePeople;
+  /** Your own links: Link Mailbox and the single sign-on self-link (tests change it). */
+  readonly linksState: FakeLinks = new FakeLinks(() => this.now);
 
   /** Every request and answer, for tests (secrets included: this never leaves the test). */
   readonly exchanges: Exchange[] = [];
@@ -1662,6 +1665,15 @@ export class FakeServer implements ApiClients {
         if (path.startsWith("/device-links/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.peopleState.linkRoute(method, path, body, this.peopleCaller(session)),
+          );
+        if (
+          path === "/account/mailbox" ||
+          path.startsWith("/account/mailbox/") ||
+          path === "/account/sign-in-methods" ||
+          path.startsWith("/account/sso/")
+        )
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.linksRoute(method, path, body, session),
           );
         if (path.startsWith("/account/"))
           return this.withSession(csrf, method !== "GET", (token, session) =>
@@ -2447,6 +2459,26 @@ export class FakeServer implements ApiClients {
           .filter((s) => s.email === email)
           .map((s) => ({ label: s.label, method: s.method, lastSeenAt: s.lastSeenAt })),
     };
+  }
+
+  /** `/account/mailbox*`, `/account/sign-in-methods`, `/account/sso/*` (see fakeLinks.ts). */
+  private linksRoute(method: string, path: string, body: unknown, session: Session): Answer {
+    const account = this.accounts.find((a) => a.email === session.email);
+    if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    return this.linksState.route(method, path, body, {
+      email: account.email,
+      administrator: account.role === "administrator",
+      method: session.method,
+      recovery: session.kind === "recovery",
+      proofFresh: this.proofOk(session),
+      hasPassword: account.password !== "",
+      passwordSignInOn: this.signIn.local,
+      mailboxLoginOn: this.signIn.mailbox,
+      allowedDomains: this.signIn.mailbox ? this.signIn.mailboxDomains : [],
+      ssoProviders: this.signIn.sso.map((p) => ({ id: p.slug, name: p.buttonName })),
+      administratorsMayUseSso: this.ssoAllowAdministrators,
+      otherAddresses: this.accounts.filter((a) => a !== account).map((a) => a.email),
+    });
   }
 
   private peopleCaller(session: Session): PeopleCaller {

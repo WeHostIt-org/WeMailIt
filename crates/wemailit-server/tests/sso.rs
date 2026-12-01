@@ -4222,7 +4222,7 @@ async fn a_person_links_their_own_identity_and_unlinks_it() {
     assert!(!c.cookies.contains_key(FLOW));
     c.confirm_password(common::USER_PASSWORD).await;
     let to = start_link(&mut c).await;
-    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", "Lee@Example.com")).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", "Lee@Example.net")).await;
     assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
     assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
     assert!(!c.cookies.contains_key(FLOW));

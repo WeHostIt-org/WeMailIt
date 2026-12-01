@@ -8,8 +8,8 @@ the sign-in page, see [Signing In](signing-in.md).
 > **What works today.** Local accounts with passwords, Mailbox Login, Single Sign-On
 > (OpenID Connect), sessions, the sign-in page, the recovery sign-in page, reading and
 > sending your own mail ([Sending Mail](sending.md)) and the administrator settings
-> API. There are no settings pages in the web UI yet, and people who sign in with
-> Single Sign-On cannot open mail yet; see [Not Available Yet](#not-available-yet).
+> API. People who sign in with Single Sign-On open mail once they have linked their
+> mailbox; see [Not Available Yet](#not-available-yet) for what is still missing.
 
 ## Sign-In Methods
 
@@ -162,10 +162,13 @@ its password:
   same answer as for a message that does not exist).
 - A session started with a WeMailIt password sees, and sends from, all of that
   person's accounts.
-- A single sign-on session cannot open or send mail yet (`403` on every mail route,
-  the sending limits included). A recovery session cannot either. When SSO gets mail, its
-  sessions will get the accounts the person adds themselves, like WeMailIt password
-  sessions.
+- A single sign-on session opens mail only once the person has linked a mailbox with a
+  saved password (see [Linking Your Own Mailbox](#linking-your-own-mailbox)); it then
+  sees, and sends from, the accounts at the Mail Server's IMAP server, like a Mailbox
+  Login session checked by that server. Without such a mailbox every mail route answers
+  `403`, the sending limits included. A recovery session cannot open mail at all.
+- A mailbox the person unlinked is hidden from every session (its ids answer `404`) and
+  left out of background sync until it is linked again.
 - **When the checking server changes** (Mailbox Login set to a custom IMAP server or
   back, the custom server changed, or the Mail Server changed while Mailbox Login uses
   it), in the same transaction as the change: every Mailbox Login session ends, and
@@ -180,6 +183,39 @@ its password:
   left untouched.
 
 A recovery session cannot change any of this (see [Recovery Sign-In](#recovery-sign-in)).
+
+### Linking Your Own Mailbox
+
+**Settings → Mail Accounts** (Account Security, then Mail Accounts in the side
+navigation) links the person's own mailbox at the administrator's Mail Server
+(`GET`/`POST /api/v1/account/mailbox`). The rules, all on the server:
+
+- Only a session signed in with the **WeMailIt password** links or replaces a password
+  (`403` otherwise). A Mailbox Login, single sign-on or recovery session cannot, so a
+  mailbox password or a provider alone never adds a mailbox to an account.
+- The Mail Server's IMAP server checks the password **first**; nothing is looked up or
+  stored before it accepts it. A wrong password answers `422
+  mail_authentication_failed`, an unreachable server `502 mail_server_unavailable`; both
+  store nothing. Wrong passwords are throttled per person (five free, then a growing
+  wait; `429` with `Retry-After`), and the requests themselves per person and address.
+- Only after the password was accepted is the address compared with other people's
+  WeMailIt addresses: another person's address is refused (`409`, audited as
+  `mail.mailbox_link_refused`). So the answer never tells someone without the password
+  whose address it is.
+- **Administrators** link only the mailbox with their own WeMailIt address (`422
+  not_own_address`). Linking does not let a mailbox password sign in an administrator:
+  Mailbox Login still refuses administrators.
+- When Mailbox Login limits its domains, only those domains can be linked (`422
+  domain_not_allowed`). One mailbox for now; **Add Another Mailbox** comes later.
+- The password is stored encrypted as described below and never answered again.
+  **Replace Password** (`PUT /api/v1/account/mailbox/{accountId}/password`) checks the
+  new one with the mail server first, under the same rules.
+- **Unlink** (`POST /api/v1/account/mailbox/{accountId}/unlink`, any normal session of
+  the person) removes the link and the stored passwords. WeMailIt deletes nothing on the
+  mail server and nothing in its own copy: the account and its cached mail are hidden,
+  not deleted, and shown again when the same address is linked again ("shown again").
+- Audited: `mail.mailbox_linked`, `mail.password_replaced`, `mail.mailbox_unlinked`,
+  `mail.mailbox_link_refused`.
 
 ### Stored Mailbox Passwords
 
@@ -322,8 +358,9 @@ administrator is refused unless **Allow Administrators** is on
 **Second step.** After the provider, two-step verification applies as set in **Ask
 after single sign-on** (off by default; see [Two-Step Verification](#two-step-verification)).
 
-**Mail.** A single sign-on session cannot open or send mail yet (`403` on every mail
-route).
+**Mail.** A single sign-on session opens mail only once the person has linked a mailbox
+with a saved password (see [Whose Mail a Session Opens](#whose-mail-a-session-opens));
+otherwise every mail route answers `403`.
 
 ### Changing a Provider
 
@@ -480,6 +517,33 @@ sign-ins in progress through that provider end now. Nobody is deleted. Recorded 
   person re-linking with a permission, or an added person's sign-in. Allowing a re-link
   alone does not, so a permission that is cancelled or expires unused leaves the
   identity refused. Removing the provider forgets it. A person deleted takes it with them.
+
+### Linking Single Sign-On Yourself
+
+**Settings → Sign-In Methods** shows the person's WeMailIt password, linked mailbox and
+one card per provider (`GET /api/v1/account/sign-in-methods`). **Link** connects an
+existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
+
+- Only from a session signed in with the **WeMailIt password**, and only after a fresh
+  "Confirm It Is You" (the code when two-step verification is on, else the password).
+  The answer is the provider's address; the browser goes there with a single-use,
+  short-lived sign-in in progress bound to this session and this browser.
+- When the provider sends the browser back, the link is made only if, at that moment,
+  the same session is still signed in in the same browser, the provider and single
+  sign-on are still on, the provider's `email` is verified (`email_verified` exactly
+  `true`) and equals the person's WeMailIt address, and the identity is not linked to,
+  or was removed from, anyone else. Anything else links nothing and returns to
+  `/settings/sign-in-methods?sso=link_failed&why=…` with only a reason class
+  (`mismatch`, `taken`, `administrator`, `failed`), never the provider's address. So a
+  provider account can never take over another WeMailIt account, and a WeMailIt account
+  cannot claim a provider account without both proofs.
+- **Administrators** link only while **Allow Administrators** is on (`403` at the start,
+  refused again at the return), as for their sign-ins.
+- **Unlink** (`POST /api/v1/account/sso/{providerId}/unlink`) ends that provider's
+  sessions; it is refused (`409`) while it is the person's only way in (no usable
+  WeMailIt password and no other link).
+- Starting a link is limited per person (`429`). Audited: `sso.self_linked`,
+  `sso.self_link_refused` (with the reason), `sso.self_unlinked`.
 
 ### Adding People
 
@@ -1162,9 +1226,14 @@ read-only.
 - On the Single Sign-On page: **Add Another Provider** (a second provider is added
   through the administrator settings API), **Test Connection** for a provider, and the
   **Administrators Group** setting. None of them is shown yet.
-- Mail for people signed in with Single Sign-On (their sessions get `403` on mail).
-- Linking an existing person to a single sign-on identity by hand (only re-linking
-  people whose link was removed, see [Re-Linking People](#re-linking-people)). Adding
+- Mail for people signed in with Single Sign-On who have not linked a mailbox (their
+  sessions get `403` on mail; see [Linking Your Own Mailbox](#linking-your-own-mailbox)).
+- More than one linked mailbox per person (**Add Another Mailbox** is shown, not yet
+  usable).
+- An administrator linking another person to a single sign-on identity by hand (people
+  link themselves, see [Linking Single Sign-On Yourself](#linking-single-sign-on-yourself);
+  administrators can re-link people whose link was removed, see
+  [Re-Linking People](#re-linking-people)). Adding
   someone new in advance works for providers set to "Only People An Administrator Has
   Added" (see [Adding People](#adding-people)).
 - Using the administrator group from the provider (the setting is stored only).

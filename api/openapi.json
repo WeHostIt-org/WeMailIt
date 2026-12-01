@@ -148,6 +148,329 @@
         ]
       }
     },
+    "/account/mailbox": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Settings → Mail Accounts: the person's mailbox and what Link Mailbox needs.",
+        "operationId": "get_mailbox",
+        "responses": {
+          "200": {
+            "description": "The person's mailbox and the Mail Server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailboxLinkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Link Your Mailbox: checks the password with the Mail Server and links the\nmailbox. See the module docs for the order of checks.",
+        "operationId": "link_mailbox",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkMailboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Linked; the password is stored encrypted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkMailboxResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: this session was not signed in with the WeMailIt password; `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: no Mail Server, a mailbox is already linked, the address is another person's WeMailIt address, or another window is changing the mailbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`email`: `invalid`, `domain_not_allowed`, `not_own_address`; `password`: `required`) or `mail_authentication_failed` (wrong password)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/mailbox/{accountId}/password": {
+      "put": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Replace Password: checks the new password with the Mail Server and stores it.",
+        "operationId": "replace_password",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "The mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceMailboxPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The new password is stored encrypted"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: this session was not signed in with the WeMailIt password; `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: not a shown mailbox of yours at the Mail Server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: another window is changing the mailbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`password`: `required`) or `mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/mailbox/{accountId}/unlink": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Unlink: removes the link and the stored password; the mail on the server is\nuntouched and the downloaded copy is kept hidden (shown again on a new\nlink). The person stays signed in.",
+        "operationId": "unlink_mailbox",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "The mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unlinked"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session; `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: not a shown mailbox of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: another window is changing the mailbox",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/account/security": {
       "get": {
         "tags": [
@@ -285,6 +608,221 @@
           },
           "409": {
             "description": "`conflict`: this is the current session (use `POST /auth/logout`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/sign-in-methods": {
+      "get": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Settings → Sign-In Methods: how the person can sign in.",
+        "operationId": "sign_in_methods",
+        "responses": {
+          "200": {
+            "description": "The person's sign-in methods",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInMethodsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/sso/{providerId}/link": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Link single sign-on: after Confirm It Is You, sends the browser to the\nprovider (the answer carries the flow cookie); the callback links.",
+        "operationId": "sso_link",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "The provider id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|taken|administrator|failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SsoLinkStartResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`confirm_required`; `forbidden`: not signed in with the WeMailIt password, or an administrator while administrators do not use single sign-on; `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: single sign-on is off or the provider cannot be used",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: already linked to this provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`internal`: the provider could not be reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/account/sso/{providerId}/unlink": {
+      "post": {
+        "tags": [
+          "account"
+        ],
+        "summary": "Unlink single sign-on: Sign In With the provider no longer opens this\naccount and the sessions signed in with it end now.",
+        "operationId": "sso_unlink",
+        "parameters": [
+          {
+            "name": "providerId",
+            "in": "path",
+            "description": "The provider id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Unlinked; its sessions ended"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery session; `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: not linked to this provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: it is your only way to sign in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
             "content": {
               "application/json": {
                 "schema": {
@@ -23882,6 +24420,65 @@
         },
         "additionalProperties": false
       },
+      "LinkMailServerView": {
+        "type": "object",
+        "description": "The Mail Server, as Link Mailbox shows it (read-only).",
+        "required": [
+          "host",
+          "port"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "The IMAP host."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The IMAP port.",
+            "minimum": 0
+          }
+        }
+      },
+      "LinkMailboxRequest": {
+        "type": "object",
+        "description": "`POST /account/mailbox`.",
+        "required": [
+          "email",
+          "password"
+        ],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "The mailbox address."
+          },
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "The mailbox password (checked with the mail server, stored encrypted\nonly if accepted; never shown again).",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkMailboxResponse": {
+        "type": "object",
+        "description": "The mailbox after linking.",
+        "required": [
+          "mailbox",
+          "shownAgain"
+        ],
+        "properties": {
+          "mailbox": {
+            "$ref": "#/components/schemas/LinkedMailboxView",
+            "description": "The mailbox."
+          },
+          "shownAgain": {
+            "type": "boolean",
+            "description": "It was unlinked before and is shown again with the mail it kept."
+          }
+        }
+      },
       "LinkRequestCreated": {
         "type": "object",
         "description": "A new link request, for the app.",
@@ -24022,6 +24619,42 @@
           }
         },
         "additionalProperties": false
+      },
+      "LinkedMailboxView": {
+        "type": "object",
+        "description": "One of the person's shown mailboxes.",
+        "required": [
+          "accountId",
+          "email",
+          "main",
+          "passwordSaved"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "The mail account id (as in `/mail/accounts`)."
+          },
+          "email": {
+            "type": "string",
+            "description": "The mailbox address."
+          },
+          "linkedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was linked here, if known."
+          },
+          "main": {
+            "type": "boolean",
+            "description": "It is the mailbox with the person's WeMailIt address."
+          },
+          "passwordSaved": {
+            "type": "boolean",
+            "description": "Its password is stored (encrypted)."
+          }
+        }
       },
       "ListMemberRequest": {
         "type": "object",
@@ -24975,6 +25608,56 @@
           }
         },
         "additionalProperties": false
+      },
+      "MailboxLinkResponse": {
+        "type": "object",
+        "description": "Settings → Mail Accounts.",
+        "required": [
+          "address",
+          "administrator",
+          "allowedDomains",
+          "canLink",
+          "mailboxes"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The person's WeMailIt address (the form's default)."
+          },
+          "administrator": {
+            "type": "boolean",
+            "description": "The person is an administrator (only their own address can be linked)."
+          },
+          "allowedDomains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only addresses at these domains can be linked; empty: any."
+          },
+          "canLink": {
+            "type": "boolean",
+            "description": "This session can link (it was signed in with the WeMailIt password)."
+          },
+          "mailServer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LinkMailServerView",
+                "description": "The Mail Server, or `null` when the administrator has not set one up."
+              }
+            ]
+          },
+          "mailboxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedMailboxView"
+            },
+            "description": "The shown mailboxes at the Mail Server (at most one for now)."
+          }
+        }
       },
       "MailboxList": {
         "type": "object",
@@ -26108,6 +26791,45 @@
               "$ref": "#/components/schemas/OwnDeviceView"
             },
             "description": "Your linked desktop apps."
+          }
+        }
+      },
+      "OwnSsoProviderView": {
+        "type": "object",
+        "description": "One single sign-on provider on Settings → Sign-In Methods.",
+        "required": [
+          "id",
+          "name",
+          "linked"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Provider id."
+          },
+          "lastUsedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was last used to sign in."
+          },
+          "linked": {
+            "type": "boolean",
+            "description": "The person's account is linked to it."
+          },
+          "linkedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the link was made."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name (\"Sign In With {name}\")."
           }
         }
       },
@@ -27733,6 +28455,22 @@
         },
         "additionalProperties": false
       },
+      "ReplaceMailboxPasswordRequest": {
+        "type": "object",
+        "description": "`PUT /account/mailbox/{accountId}/password`.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "The new mailbox password.",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
       "RepliesByName": {
         "type": "string",
         "description": "Who sends your answer to the organizer.",
@@ -28997,6 +29735,69 @@
         },
         "additionalProperties": false
       },
+      "SignInMethodsResponse": {
+        "type": "object",
+        "description": "Settings → Sign-In Methods.",
+        "required": [
+          "address",
+          "administrator",
+          "hasPassword",
+          "passwordSignInOn",
+          "mailboxLoginOn",
+          "ssoOn",
+          "administratorsMayUseSso",
+          "canLink",
+          "providers"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The person's WeMailIt address: a provider's verified address must be it."
+          },
+          "administrator": {
+            "type": "boolean",
+            "description": "The person is an administrator."
+          },
+          "administratorsMayUseSso": {
+            "type": "boolean",
+            "description": "Administrators may use single sign-on."
+          },
+          "canLink": {
+            "type": "boolean",
+            "description": "This session can link (signed in with the WeMailIt password)."
+          },
+          "hasPassword": {
+            "type": "boolean",
+            "description": "The person has a WeMailIt password."
+          },
+          "linkedMailbox": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person's shown mailbox at the Mail Server, if any."
+          },
+          "mailboxLoginOn": {
+            "type": "boolean",
+            "description": "Mailbox Login is on."
+          },
+          "passwordSignInOn": {
+            "type": "boolean",
+            "description": "Signing in with a WeMailIt password is on."
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnSsoProviderView"
+            },
+            "description": "The providers the person can use or is linked to."
+          },
+          "ssoOn": {
+            "type": "boolean",
+            "description": "Single sign-on is on."
+          }
+        }
+      },
       "SignInMethodsView": {
         "type": "object",
         "description": "All sign-in methods as returned by the API.",
@@ -29245,6 +30046,19 @@
           "name": {
             "type": "string",
             "description": "The name they get."
+          }
+        }
+      },
+      "SsoLinkStartResponse": {
+        "type": "object",
+        "description": "`POST /account/sso/{providerId}/link`.",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Where the browser goes next (the provider's sign-in page)."
           }
         }
       },

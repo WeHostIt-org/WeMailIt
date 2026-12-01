@@ -222,7 +222,80 @@ export type LinkRequestResult =
   | { kind: "refused"; message: string }
   | { kind: "notFound" };
 
+/** One of your shown mailboxes (Settings → Mail Accounts). */
+export interface LinkedMailbox {
+  accountId: string;
+  email: string;
+  /** The mailbox with your WeMailIt address. */
+  main: boolean;
+  passwordSaved: boolean;
+  linkedAt: number | null;
+}
+
+/** GET /account/mailbox. */
+export interface MailboxLink {
+  address: string;
+  administrator: boolean;
+  /** The administrator's Mail Server (read-only), or null when none is set up. */
+  mailServer: { host: string; port: number } | null;
+  /** Only these domains can be linked; empty: any. */
+  allowedDomains: string[];
+  /** This session was signed in with the WeMailIt password. */
+  canLink: boolean;
+  mailboxes: LinkedMailbox[];
+}
+
+/** The answers of Link Mailbox and Replace Password. */
+export type MailboxLinkResult =
+  | { kind: "ok"; mailbox: LinkedMailbox | null; shownAgain: boolean }
+  /** 422 `mail_authentication_failed`. */
+  | { kind: "wrongPassword"; message: string }
+  /** 502/504: the mail server could not be reached. */
+  | { kind: "unreachable"; message: string }
+  /** 422 `validation_failed`: the field and its message. */
+  | { kind: "invalid"; field: "email" | "password"; message: string }
+  /** 403, 409 or 429: the server's reason. */
+  | { kind: "refused"; message: string }
+  | { kind: "notFound" };
+
+/** One provider on Settings → Sign-In Methods. */
+export interface OwnSsoProvider {
+  id: string;
+  name: string;
+  linked: boolean;
+  linkedAt: number | null;
+  lastUsedAt: number | null;
+}
+
+/** GET /account/sign-in-methods. */
+export interface OwnSignInMethods {
+  address: string;
+  administrator: boolean;
+  hasPassword: boolean;
+  passwordSignInOn: boolean;
+  mailboxLoginOn: boolean;
+  linkedMailbox: string | null;
+  ssoOn: boolean;
+  administratorsMayUseSso: boolean;
+  canLink: boolean;
+  providers: OwnSsoProvider[];
+}
+
 export interface PeopleClient {
+  /** GET /account/mailbox. */
+  mailbox(): Promise<MailboxLink>;
+  /** POST /account/mailbox: Link Your Mailbox. */
+  linkMailbox(email: string, password: string): Promise<MailboxLinkResult>;
+  /** PUT /account/mailbox/{id}/password: Replace Password. */
+  replaceMailboxPassword(accountId: string, password: string): Promise<MailboxLinkResult>;
+  /** POST /account/mailbox/{id}/unlink. */
+  unlinkMailbox(accountId: string): Promise<PeopleResult<object>>;
+  /** GET /account/sign-in-methods. */
+  signInMethods(): Promise<OwnSignInMethods>;
+  /** POST /account/sso/{id}/link: where the browser goes next. */
+  linkSso(providerId: string): Promise<PeopleResult<{ url: string }>>;
+  /** POST /account/sso/{id}/unlink. */
+  unlinkSso(providerId: string): Promise<PeopleResult<object>>;
   /** GET /admin/people. */
   people(): Promise<PeoplePage>;
   /** GET /admin/people/{id}. */

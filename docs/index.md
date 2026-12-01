@@ -4,7 +4,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 
 > **Early development.** Today a WeMailIt web server can be set up in the browser.
 > People sign in with a WeMailIt account, with their mail account (Mailbox Login) or
-> with single sign-on (which does not open mail yet),
+> with single sign-on (which opens mail once they link their mailbox in Settings → Mail Accounts),
 > with two-step verification (an authenticator app code) where required; the
 > web client then shows **their own mail**, synced by the server every few minutes while they use it and when they press Sync,
 > they can **search it**, **download attachments**, **write, reply to and forward messages**,

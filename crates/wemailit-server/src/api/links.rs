@@ -64,7 +64,7 @@
 //! `sso.self_unlinked`.
 
 use std::collections::HashSet;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::{
     extract::{Path, State},
@@ -309,22 +309,27 @@ fn audit_self(
     )
 }
 
-/// The people whose mailbox is being linked or changed right now: a second
-/// request of the same person waits for nothing and gets `409` instead of
-/// racing the first (two accounts for one mailbox).
-fn busy_owners() -> &'static Mutex<HashSet<String>> {
-    static BUSY: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    BUSY.get_or_init(Mutex::default)
+/// The person's place among the people whose mailbox is being linked or
+/// changed right now (`AppState::linking_mailbox`): a second request of the
+/// same person waits for nothing and gets `409` instead of racing the first
+/// (two accounts for one mailbox). Freed when dropped.
+struct OwnerGuard {
+    busy: Arc<Mutex<HashSet<String>>>,
+    owner: String,
 }
 
-/// The person's place in [`busy_owners`]; freed when dropped.
-struct OwnerGuard(String);
-
 impl OwnerGuard {
-    fn take(owner: &str) -> ApiResult<Self> {
-        let mut busy = busy_owners().lock().unwrap_or_else(PoisonError::into_inner);
-        if busy.insert(owner.to_owned()) {
-            Ok(Self(owner.to_owned()))
+    fn take(state: &AppState, owner: &str) -> ApiResult<Self> {
+        let busy = Arc::clone(state.linking_mailbox());
+        let inserted = busy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(owner.to_owned());
+        if inserted {
+            Ok(Self {
+                busy,
+                owner: owner.to_owned(),
+            })
         } else {
             Err(conflict(
                 "Your mailbox is being changed in another window. Wait a moment and try again.",
@@ -335,10 +340,10 @@ impl OwnerGuard {
 
 impl Drop for OwnerGuard {
     fn drop(&mut self) {
-        busy_owners()
+        self.busy
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+            .remove(&self.owner);
     }
 }
 
@@ -589,7 +594,7 @@ pub async fn link_mailbox(
             "Enter the mailbox password.",
         ));
     }
-    let _guard = OwnerGuard::take(owner.as_str())?;
+    let _guard = OwnerGuard::take(&state, owner.as_str())?;
     let checked = mail::account_config(&server, &email, &user.name);
     if !shown_mailboxes(&state, &user, &owner, &checked.imap, &facts)
         .await?
@@ -778,7 +783,7 @@ pub async fn replace_password(
             "Enter the mailbox password.",
         ));
     }
-    let _guard = OwnerGuard::take(owner.as_str())?;
+    let _guard = OwnerGuard::take(&state, owner.as_str())?;
     check_password(
         &state,
         ip,
@@ -842,7 +847,7 @@ pub async fn unlink_mailbox(
     let user = current.session.user.clone();
     throttle_hit(&state, Scope::MailboxLinkRequests, &user)?;
     let (owner, account, _) = own_shown_account(&state, &user, &account_id).await?;
-    let _guard = OwnerGuard::take(owner.as_str())?;
+    let _guard = OwnerGuard::take(&state, owner.as_str())?;
     // The background sync of the person stops first: nothing uses the
     // password while it is removed.
     state.stop_background_sync_of(&user.public_id);
