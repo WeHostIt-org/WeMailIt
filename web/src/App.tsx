@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { DesktopSettings } from "./accounts/DesktopSettings.tsx";
 import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
+import { MailcowPage } from "./admin/mailcow/MailcowPage.tsx";
 import { DevicesPage } from "./admin/DevicesPage.tsx";
 import { LinkDevicePage } from "./admin/LinkDevicePage.tsx";
 import { LINK_DEVICE_PATH, linkRequestInAddress } from "./admin/peopleText.ts";
@@ -40,6 +41,7 @@ import { WebSetup } from "./setup/web/WebSetup.tsx";
 import type { AccountPage } from "./shell/AccountMenu.tsx";
 import { AppShell } from "./shell/AppShell.tsx";
 import type { EngineStatus } from "./shell/engineStatus.ts";
+import { MAILBOX_PASSWORD_PATH, MailboxPasswordPage } from "./signin/MailboxPasswordPage.tsx";
 import { RecoveryPage } from "./signin/RecoveryPage.tsx";
 import { SignInPage } from "./signin/SignInPage.tsx";
 import { usePageBackStack } from "./layout/hooks.ts";
@@ -168,6 +170,18 @@ export function App({
   const [page, setPage] = useState<"mail" | AccountPage>("mail");
   /** Which Administration page is open. */
   const [adminPage, setAdminPage] = useState<AdminPage>("people");
+  /** Open In People (Administration · Mailcow): the address of the person to open. */
+  const [peopleAddress, setPeopleAddress] = useState<string | null>(null);
+  const openMailcowPage = useCallback(() => {
+    setAdminPage("mailcow");
+  }, []);
+  const openInPeople = useCallback((address: string | null) => {
+    setPeopleAddress(address);
+    setAdminPage("people");
+  }, []);
+  const openedPeopleAddress = useCallback(() => {
+    setPeopleAddress(null);
+  }, []);
   /** `/link-device?request=…`: a desktop app asks to be linked (shown once signed in). */
   const [linkRequestId, setLinkRequestId] = useState(() =>
     runtime === "web"
@@ -308,6 +322,15 @@ export function App({
   const version = engine.kind === "ready" ? ` · Version ${engine.info.version}` : "";
 
   let screen;
+  // A one-time mailbox password link (Administration · Mailcow) needs no sign-in.
+  if (runtime === "web" && path === MAILBOX_PASSWORD_PATH)
+    return (
+      <BackContext value={back}>
+        <ClientsContext value={clients}>
+          <MailboxPasswordPage client={clients.mailcow} />
+        </ClientsContext>
+      </BackContext>
+    );
   switch (start.kind) {
     case "checking":
       screen = <StartChecking />;
@@ -396,11 +419,18 @@ export function App({
             }
           >
             {page === "admin" && user.administrator && adminPage === "people" ? (
-              <PeoplePage toast={showToast} />
+              <PeoplePage
+                toast={showToast}
+                onOpenMailcow={openMailcowPage}
+                openAddress={peopleAddress}
+                onOpenedAddress={openedPeopleAddress}
+              />
             ) : page === "admin" && user.administrator && adminPage === "devices" ? (
               <DevicesPage toast={showToast} />
             ) : page === "admin" && user.administrator && adminPage === "single-sign-on" ? (
               <SingleSignOnPage toast={showToast} you={user.email} />
+            ) : page === "admin" && user.administrator && adminPage === "mailcow" ? (
+              <MailcowPage toast={showToast} onOpenPeople={openInPeople} />
             ) : page === "admin" && user.administrator ? (
               <TwoStepAdminPage
                 toast={showToast}

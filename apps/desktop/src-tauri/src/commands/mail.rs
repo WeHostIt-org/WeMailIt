@@ -106,6 +106,11 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_contacts_deleted",
     "mail_contacts_restore",
     "mail_contacts_export",
+    "mail_list_create",
+    "mail_list_update",
+    "mail_list_copy",
+    "mail_list_undo",
+    "mail_contact_lists",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
@@ -794,6 +799,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_contact_create" | "mail_contact_update" => {
             super::contacts_write::MAX_CONTACT_ARGS_BYTES
         }
+        "mail_list_create" | "mail_list_update" => super::contacts_lists::MAX_LIST_ARGS_BYTES,
         "mail_calendar_event_create" | "mail_calendar_event_update" => {
             super::calendar_write::MAX_EVENT_ARGS_BYTES
         }
@@ -829,6 +835,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::contacts_write::CONTACTS_WRITE_COMMANDS.contains(&name) => {
             super::contacts_write::dispatch(host, name, args).await
+        }
+        name if super::contacts_lists::LIST_COMMANDS.contains(&name) => {
+            super::contacts_lists::dispatch(host, name, args).await
         }
         name if super::calendar::CALENDAR_COMMANDS.contains(&name) => {
             super::calendar::dispatch(host, name, args).await

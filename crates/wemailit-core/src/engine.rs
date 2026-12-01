@@ -62,6 +62,7 @@ mod calendar;
 mod calendar_meeting;
 mod calendar_write;
 mod contacts;
+mod contacts_lists;
 mod contacts_write;
 mod dav;
 mod drafts;
@@ -7016,6 +7017,59 @@ owner_operations! {
     /// [`ErrorCode::NotFound`] for an unknown contact or book,
     /// [`ErrorCode::TooLarge`] over [`crate::contacts::MAX_EXPORT_BYTES`].
     ExportContacts => fn export_contacts(target: crate::contacts::ExportTarget) -> crate::contacts::ContactsExport;
+
+    /// Saves a new list named `name` in address book `book` on its mail
+    /// server (`If-None-Match: *`) with `members` (contacts of that book or
+    /// plain addresses, at most [`crate::contacts::lists::MAX_ADD_MEMBERS`]),
+    /// in the format [`crate::contacts::lists::new_list_format`] decides,
+    /// then fetches and stores it. Problems are an outcome
+    /// ([`crate::contacts::ContactWrite::Invalid`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown book or member contact,
+    /// [`ErrorCode::Refused`] for a read-only book, [`ErrorCode::Busy`] while
+    /// a sync runs, the DAV service's errors.
+    CreateList => fn create_list(book: DavCollectionId, name: String, members: Vec<crate::contacts::lists::NewMember>) -> crate::contacts::ListSave;
+
+    /// Changes list `list` line by line: a new `name` (needs `revision`),
+    /// members to `add` and members to `remove` by key, written only over
+    /// the stored version (`If-Match`), which must be `revision` when given
+    /// (else `Changed`, nothing written). A saved change can be undone for a
+    /// short while ([`crate::contacts::ListSave::undo`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown list or member contact,
+    /// [`ErrorCode::Refused`] for a list in a read-only book or one
+    /// WeMailIt does not change, [`ErrorCode::Busy`] while a sync runs.
+    UpdateList => fn update_list(list: DavItemId, revision: Option<String>, name: Option<String>, add: Vec<crate::contacts::lists::NewMember>, remove: Vec<String>) -> crate::contacts::ListSave;
+
+    /// Undoes list change `undo` (from [`crate::contacts::ListSave::undo`]):
+    /// the list as it was, written only over the version the change made.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or expired change,
+    /// [`ErrorCode::Busy`] while a sync runs.
+    UndoListChange => fn undo_list_change(undo: i64) -> crate::contacts::ListSave;
+
+    /// Copies list `list` (any book, read-only ones too) into writable
+    /// address book `book` as a new list, its members as plain addresses.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown list or book,
+    /// [`ErrorCode::Refused`] for a read-only book.
+    CopyList => fn copy_list(list: DavItemId, book: DavCollectionId) -> crate::contacts::ListSave;
+
+    /// The lists of contact `contact`'s address book, each with the
+    /// contact's member key when it is in it. Nothing is asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact.
+    ContactLists => fn contact_lists(contact: DavItemId) -> Vec<crate::contacts::ListMembership>;
 
     /// The contacts sync of `account` for background sync
     /// ([`crate::background`]): the hosts run it after a background mail

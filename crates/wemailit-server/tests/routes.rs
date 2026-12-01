@@ -21,12 +21,81 @@ const PUBLIC: &[(&str, &str)] = &[
     ("GET", "/auth/methods"),
     ("POST", "/auth/login"),
     ("POST", "/auth/recovery"),
+    // The one-time mailbox password link (Administration · Mailcow · Reset
+    // Password): the person who opens it has no WeMailIt session. Throttled per
+    // address; the link itself is the only credential.
+    ("POST", "/mailbox-password/check"),
+    ("POST", "/mailbox-password/set"),
     // A desktop app asks to be linked and polls for the answer: limited per
     // address; nothing is linked until a signed-in person approves in the
     // browser, and the poll needs the secret poll token.
     ("POST", "/device-links"),
     ("POST", "/device-links/{requestId}/poll"),
 ];
+
+/// The reviewed Mailcow control routes: all for administrators. There is no
+/// `DELETE`, and no route that deletes anything in Mailcow.
+const MAILCOW_ADMIN: &[(&str, &str)] = &[
+    ("GET", "/admin/mailcow"),
+    ("POST", "/admin/mailcow/test"),
+    ("PUT", "/admin/mailcow/connection"),
+    ("PUT", "/admin/mailcow/changes-allowed"),
+    ("POST", "/admin/mailcow/connection/remove"),
+    ("GET", "/admin/mailcow/overview"),
+    ("GET", "/admin/mailcow/mailboxes"),
+    ("POST", "/admin/mailcow/mailboxes"),
+    ("PUT", "/admin/mailcow/mailboxes/{address}"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/state"),
+    ("PUT", "/admin/mailcow/mailboxes/{address}/protocols"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/password-link"),
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+    ),
+    ("GET", "/admin/mailcow/mailboxes/{address}/app-passwords"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/app-passwords"),
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state",
+    ),
+    ("GET", "/admin/mailcow/aliases"),
+    ("POST", "/admin/mailcow/aliases"),
+    ("PUT", "/admin/mailcow/aliases/{id}"),
+    ("POST", "/admin/mailcow/aliases/{id}/state"),
+    ("GET", "/admin/mailcow/domains"),
+    ("GET", "/admin/mailcow/quarantine"),
+    ("POST", "/admin/mailcow/quarantine/{id}/release"),
+    ("GET", "/admin/mailcow/queue"),
+    ("POST", "/admin/mailcow/queue/retry"),
+    ("GET", "/admin/mailcow/logs/{kind}"),
+    ("GET", "/admin/mailcow/changes"),
+];
+
+#[tokio::test]
+async fn mailcow_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let found: BTreeSet<(String, String, bool)> = table
+        .iter()
+        .filter(|r| r.path.starts_with("/admin/mailcow"))
+        .map(|r| {
+            (
+                r.method.to_string(),
+                r.path.to_owned(),
+                r.access == Access::Administrator,
+            )
+        })
+        .collect();
+    let expected: BTreeSet<(String, String, bool)> = MAILCOW_ADMIN
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), true))
+        .collect();
+    assert_eq!(found, expected);
+    assert!(!table
+        .iter()
+        .any(|r| r.path.contains("mailcow")
+            && (r.method == Method::DELETE || r.path.contains("delete"))));
+}
 
 /// The reviewed single sign-on routes, below `/auth/oidc`. Both are public:
 /// the browser arrives there before anyone is signed in. Each is throttled per
@@ -180,6 +249,14 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/contacts/deleted"),
     ("POST", "/mail/contacts/deleted/restore"),
     ("POST", "/mail/contacts/export"),
+    // Contact lists changed (B1-B7): made, changed by a diff, undone for two minutes,
+    // copied into a writable book; the lists a person is in. Deleting a list goes
+    // through the contacts' delete (and Recently Deleted).
+    ("POST", "/mail/address-books/{bookId}/lists"),
+    ("PUT", "/mail/lists/{listId}"),
+    ("POST", "/mail/list-changes/{changeId}/undo"),
+    ("POST", "/mail/lists/{listId}/copy"),
+    ("GET", "/mail/contacts/{contactId}/lists"),
     // Calendars, round one (read-only calendars from the range index): the
     // only write is show/hide, kept by WeMailIt and never sent to the server.
     ("GET", "/mail/calendars"),
@@ -370,8 +447,8 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
     // Passive when asked (`X-Passive-Request: 1` on a GET, or on the one POST
     // lookup): exactly the mail reads the mail window makes again by itself
     // after a sync by itself, the Contacts window's reads while a contacts
-    // sync runs (Recently Deleted's count included; none of the routes that
-    // change contacts), the sender check of a list loaded again, and the
+    // sync runs (Recently Deleted's count and a person's lists included; none of
+    // the routes that change contacts or lists), the sender check of a list loaded again, and the
     // Calendar window's reads while a calendar sync runs or after one by
     // itself, and its round-two reads that change nothing (the editor's
     // starting values, Recently Deleted, Settings → Calendar; none of the
@@ -391,6 +468,7 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("GET", "/mail/contacts/{contactId}"),
         ("POST", "/mail/contacts/senders"),
         ("GET", "/mail/contacts/deleted"),
+        ("GET", "/mail/contacts/{contactId}/lists"),
         ("GET", "/mail/calendars"),
         ("GET", "/mail/accounts/{accountId}/calendars/sync"),
         ("GET", "/mail/calendars/events"),

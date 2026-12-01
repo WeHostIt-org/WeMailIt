@@ -399,7 +399,7 @@ pub struct FieldProblem {
     pub message: String,
 }
 
-fn problem(
+pub(super) fn problem(
     field: impl Into<String>,
     code: &'static str,
     message: impl Into<String>,
@@ -430,7 +430,7 @@ const MONTHS: [&str; 12] = [
 /// only where several lines are allowed), a character that changes the
 /// writing direction, or a Unicode line or paragraph separator (which some
 /// readers take as a line break).
-fn refused_char(c: char, lines: bool) -> bool {
+pub(super) fn refused_char(c: char, lines: bool) -> bool {
     if c == '\n' {
         return !lines;
     }
@@ -960,7 +960,8 @@ pub enum NotEditable {
     /// Saved on the server but not kept here (storage limits): there is no
     /// stored version to change until the next sync.
     NotKept,
-    /// A list (`KIND:group`): lists are read-only in this version.
+    /// A list (`KIND:group`): the contact editor does not change it (Edit
+    /// List does, [`super::lists`]).
     List,
 }
 
@@ -1006,7 +1007,7 @@ impl NotEditable {
                 "This contact shows here after the next sync; change it then. Nothing was changed"
             }
             NotEditable::List => {
-                "Lists are read-only in this version: change them in SOGo. Nothing was changed"
+                "This is a list: change it with Edit List. Nothing was changed"
             }
         }
     }
@@ -1318,7 +1319,7 @@ impl<'a> Doc<'a> {
 
 /// Where the name and parameters of a line end (its first colon outside
 /// double quotes).
-fn head_end(text: &str) -> Option<usize> {
+pub(super) fn head_end(text: &str) -> Option<usize> {
     let mut quoted = false;
     for (i, c) in text.char_indices() {
         if c == '"' {
@@ -1340,7 +1341,7 @@ fn breaks_line(c: char) -> bool {
 /// boundaries, each part ended with `eol`; every control or line-separator
 /// character left (none passes the checks) is made a space, so a value can
 /// never start a line of its own.
-fn fold(line: &str, eol: &str) -> String {
+pub(super) fn fold(line: &str, eol: &str) -> String {
     let safe: String = line
         .chars()
         .map(|c| if breaks_line(c) { ' ' } else { c })
@@ -1363,7 +1364,7 @@ fn fold(line: &str, eol: &str) -> String {
 
 /// A text value escaped (RFC 6350 3.4): `\`, `,`, `;` and line breaks
 /// (U+2028 and U+2029 too).
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     for c in text.chars() {
         match c {

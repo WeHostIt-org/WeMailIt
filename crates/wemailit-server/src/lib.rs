@@ -11,9 +11,8 @@
 //! - [`api`]: the JSON API under `/api/v1`, route access classes, CSRF, handlers.
 //! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
 //!   password store, owners and the connect policy.
-//! - [`mailcow_control`]: what WeMailIt asks of Mailcow (block or allow mailbox
-//!   sign-in); until the Mailcow client is merged, the server only has "Mailcow
-//!   control is not set up".
+//! - [`mailcow_control`]: Mailcow as the People page sees it (status, mailboxes,
+//!   block or allow mailbox sign-in), served by the adapter over [`mailcow`].
 //! - [`background`]: background mail sync for people who use WeMailIt now.
 //! - [`store`]: the server's own data in PostgreSQL (users, sessions, settings, audit
 //!   log); [`store_pg_schema`] makes its tables, [`legacy_sqlite`] describes the old
@@ -27,6 +26,9 @@
 //! - [`net`]: client IP resolution and trusted proxies.
 //! - [`oidc`]: single sign-on (`OpenID` Connect): the vetted HTTPS client, discovery,
 //!   signing keys, ID token validation and sign-ins in progress.
+//! - [`mailcow`]: Mailcow control (Administration · Mailcow): the vetted HTTPS
+//!   client to Mailcow's API with fixed add/edit/get routes (no delete), the
+//!   refused-key guard, its settings and what People calls.
 //! - [`headers`]: security headers on every response.
 //! - [`serve`]: the connection loop (header timeout, connection cap).
 
@@ -39,6 +41,7 @@ pub mod headers;
 pub mod import;
 pub mod legacy_sqlite;
 pub mod mail;
+pub mod mailcow;
 pub mod mailcow_control;
 pub mod net;
 pub mod oidc;
@@ -105,8 +108,10 @@ pub struct ServerOptions {
     pub mail: MailOptions,
     /// Single sign-on limits.
     pub sso: oidc::OidcOptions,
-    /// What WeMailIt can do in Mailcow (Block Person, the People page).
-    pub mailcow: Arc<dyn mailcow_control::MailcowControl>,
+    /// A stand-in for the Mailcow control People uses (tests only). `None`,
+    /// the default: the connection saved on Administration · Mailcow, through
+    /// [`mailcow::people::PeopleMailcow`].
+    pub people_mailcow: Option<Arc<dyn mailcow_control::MailcowControl>>,
     /// How long Mailcow may take, per call and per request.
     pub mailcow_limits: mailcow_control::MailcowLimits,
 }
@@ -141,7 +146,7 @@ impl ServerOptions {
             audit_limits: AuditLimits::default(),
             mail: MailOptions::default(),
             sso: oidc::OidcOptions::default(),
-            mailcow: Arc::new(mailcow_control::NotSetUp),
+            people_mailcow: None,
             mailcow_limits: mailcow_control::MailcowLimits::default(),
         }
     }
@@ -189,12 +194,17 @@ struct Inner {
     deferred_mailboxes: api::two_step::DeferredMailboxes,
     /// Single sign-on: sign-ins in progress, cached provider documents, client.
     oidc: oidc::Oidc,
-    /// Mailcow control.
-    mailcow: Arc<dyn mailcow_control::MailcowControl>,
+    /// Mailcow control: transport, refused-key guard, link throttle.
+    mailcow: mailcow::Runtime,
+    /// A stand-in for People's Mailcow control (tests), see
+    /// [`ServerOptions::people_mailcow`].
+    people_mailcow: Option<Arc<dyn mailcow_control::MailcowControl>>,
     /// How long Mailcow may take.
     mailcow_limits: mailcow_control::MailcowLimits,
     /// One Mailcow change at a time per person.
     mailcow_person_locks: mailcow_control::PersonLocks,
+    /// People's Mailcow changes that run on after their request.
+    mailcow_change_tasks: mailcow_control::ChangeTasks,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -328,10 +338,12 @@ impl AppState {
                 action_permits: Arc::new(tokio::sync::Semaphore::new(mail::ACTIONS_SERVER_WIDE)),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
+                mailcow: mailcow::Runtime::new(sso_tls.clone()),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
-                mailcow: options.mailcow,
+                people_mailcow: options.people_mailcow,
                 mailcow_limits: options.mailcow_limits,
                 mailcow_person_locks: mailcow_control::PersonLocks::default(),
+                mailcow_change_tasks: mailcow_control::ChangeTasks::default(),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -364,9 +376,17 @@ impl AppState {
         Ok(state)
     }
 
-    /// What WeMailIt can do in Mailcow.
-    pub fn mailcow(&self) -> &dyn mailcow_control::MailcowControl {
-        self.inner.mailcow.as_ref()
+    /// Mailcow control as People sees it: the adapter over the connection
+    /// saved on Administration · Mailcow (or the stand-in a test put in its
+    /// place). `actor` is the administrator who acts (needed for a change).
+    pub fn people_mailcow(
+        &self,
+        actor: Option<mailcow::Actor>,
+    ) -> Arc<dyn mailcow_control::MailcowControl> {
+        match &self.inner.people_mailcow {
+            Some(m) => m.clone(),
+            None => Arc::new(mailcow::people::PeopleMailcow::new(self.clone(), actor)),
+        }
     }
 
     /// A new budget for the Mailcow calls of one request.
@@ -379,6 +399,27 @@ impl AppState {
         &self.inner.mailcow_person_locks
     }
 
+    /// How long Mailcow may take.
+    pub fn mailcow_limits(&self) -> mailcow_control::MailcowLimits {
+        self.inner.mailcow_limits
+    }
+
+    /// People's Mailcow changes: each runs as its own task, so a request that is
+    /// cut off (its time limit, or the client went away) cannot stop a change
+    /// that may have been sent before its outcome is recorded.
+    pub fn mailcow_change_tasks(&self) -> &mailcow_control::ChangeTasks {
+        &self.inner.mailcow_change_tasks
+    }
+
+    /// At shutdown, after the last request: waits up to `within` for People's
+    /// Mailcow changes still running to record their outcome. `false` when some
+    /// did not finish in time: they are then abandoned, and the person stays
+    /// "asked, outcome not known" (with Try Again), as written before Mailcow
+    /// was asked.
+    pub async fn finish_mailcow_changes(&self, within: std::time::Duration) -> bool {
+        self.inner.mailcow_change_tasks.finish(within).await
+    }
+
     /// The server database.
     pub fn db(&self) -> &Db {
         &self.inner.db
@@ -387,6 +428,11 @@ impl AppState {
     /// The key ring.
     pub fn keys(&self) -> &Keyring {
         &self.inner.keys
+    }
+
+    /// Mailcow control's runtime (transport, guard and the per-mailbox locks).
+    pub fn mailcow(&self) -> &mailcow::Runtime {
+        &self.inner.mailcow
     }
 
     /// The mail engine. Crate-private on purpose: handlers get an owner-scoped

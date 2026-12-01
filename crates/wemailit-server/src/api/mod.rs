@@ -48,6 +48,7 @@ pub mod calendar;
 pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
+pub mod contacts_lists;
 pub mod contacts_write;
 pub mod devices;
 pub mod download;
@@ -61,6 +62,7 @@ pub mod mail_html;
 pub mod mail_images;
 pub mod mail_pictures;
 pub mod mailbox_login;
+pub mod mailcow;
 pub mod oidc;
 pub mod people;
 pub mod send;
@@ -614,6 +616,186 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Administrator,
             admin::audit_log,
         )
+        // Administration · Mailcow (see `mailcow`): every route is for
+        // administrators; changes are also gated by the switch, a read-write
+        // key and Confirm It Is You inside the handlers. No route deletes
+        // anything in Mailcow.
+        .add(
+            Method::GET,
+            "/admin/mailcow",
+            Administrator,
+            mailcow::get_status,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/test",
+            Administrator,
+            mailcow::test_connection,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/connection",
+            Administrator,
+            mailcow::put_connection,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/changes-allowed",
+            Administrator,
+            mailcow::put_changes_allowed,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/connection/remove",
+            Administrator,
+            mailcow::remove_connection,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/overview",
+            Administrator,
+            mailcow::get_overview,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/mailboxes",
+            Administrator,
+            mailcow::get_mailboxes,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes",
+            Administrator,
+            mailcow::add_mailbox,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/mailboxes/{address}",
+            Administrator,
+            mailcow::edit_mailbox,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/state",
+            Administrator,
+            mailcow::set_mailbox_state,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/mailboxes/{address}/protocols",
+            Administrator,
+            mailcow::set_protocols,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/password-link",
+            Administrator,
+            mailcow::password_link,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+            Administrator,
+            mailcow::withdraw_password_link,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/mailboxes/{address}/app-passwords",
+            Administrator,
+            mailcow::get_app_passwords,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/app-passwords",
+            Administrator,
+            mailcow::create_app_password,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state",
+            Administrator,
+            mailcow::set_app_password_state,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/aliases",
+            Administrator,
+            mailcow::get_aliases,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/aliases",
+            Administrator,
+            mailcow::add_alias,
+        )
+        .add(
+            Method::PUT,
+            "/admin/mailcow/aliases/{id}",
+            Administrator,
+            mailcow::edit_alias,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/aliases/{id}/state",
+            Administrator,
+            mailcow::set_alias_state,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/domains",
+            Administrator,
+            mailcow::get_domains,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/quarantine",
+            Administrator,
+            mailcow::get_quarantine,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/quarantine/{id}/release",
+            Administrator,
+            mailcow::release_quarantine,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/queue",
+            Administrator,
+            mailcow::get_queue,
+        )
+        .add(
+            Method::POST,
+            "/admin/mailcow/queue/retry",
+            Administrator,
+            mailcow::retry_queue,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/logs/{kind}",
+            Administrator,
+            mailcow::get_log,
+        )
+        .add(
+            Method::GET,
+            "/admin/mailcow/changes",
+            Administrator,
+            mailcow::get_changes,
+        )
+        // The Reset Password page of a Mailcow mailbox (a one-time link;
+        // throttled per client address).
+        .add(
+            Method::POST,
+            "/mailbox-password/check",
+            Public,
+            mailcow::check_link,
+        )
+        .add(
+            Method::POST,
+            "/mailbox-password/set",
+            Public,
+            mailcow::set_password,
+        )
         // People and devices (see `people` and `devices`).
         .add(Method::GET, "/admin/people", Administrator, people::people)
         .add(
@@ -888,6 +1070,32 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Method::POST,
             "/mail/contacts/export",
             contacts_write::export_contacts,
+        )
+        // Contact lists (see `contacts_lists`): made and changed in the
+        // writable address books on the mail server.
+        .mail(
+            Method::POST,
+            "/mail/address-books/{bookId}/lists",
+            contacts_lists::create_list,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/lists/{listId}",
+            contacts_lists::update_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/lists/{listId}/copy",
+            contacts_lists::copy_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/list-changes/{changeId}/undo",
+            contacts_lists::undo_list_change,
+        )
+        .mail_read(
+            "/mail/contacts/{contactId}/lists",
+            contacts_lists::contact_lists,
         )
         // Calendars, round one (see `calendar`): read-only calendars found
         // and synced through the DAV base, answered from the range index.
@@ -1375,6 +1583,35 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         sso_admin::add_person,
         sso_admin::cancel_person,
         admin::audit_log,
+        mailcow::get_status,
+        mailcow::test_connection,
+        mailcow::put_connection,
+        mailcow::put_changes_allowed,
+        mailcow::remove_connection,
+        mailcow::get_overview,
+        mailcow::get_mailboxes,
+        mailcow::get_aliases,
+        mailcow::get_domains,
+        mailcow::get_app_passwords,
+        mailcow::get_quarantine,
+        mailcow::get_queue,
+        mailcow::get_log,
+        mailcow::get_changes,
+        mailcow::add_mailbox,
+        mailcow::set_mailbox_state,
+        mailcow::edit_mailbox,
+        mailcow::set_protocols,
+        mailcow::password_link,
+        mailcow::withdraw_password_link,
+        mailcow::add_alias,
+        mailcow::edit_alias,
+        mailcow::set_alias_state,
+        mailcow::create_app_password,
+        mailcow::set_app_password_state,
+        mailcow::release_quarantine,
+        mailcow::retry_queue,
+        mailcow::check_link,
+        mailcow::set_password,
         people::people,
         people::add_person,
         people::person,
@@ -1447,6 +1684,11 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts_write::deleted_contacts,
         contacts_write::restore_contacts,
         contacts_write::export_contacts,
+        contacts_lists::create_list,
+        contacts_lists::update_list,
+        contacts_lists::copy_list,
+        contacts_lists::undo_list_change,
+        contacts_lists::contact_lists,
         calendar::calendars,
         calendar::start_sync,
         calendar::sync_status,

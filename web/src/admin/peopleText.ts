@@ -31,6 +31,7 @@ export const MAILBOX_TAG: Record<MailboxState, TagText> = {
   not_linked: { text: "Not Linked", tone: "" },
   no_such_mailbox: { text: "No Such Mailbox", tone: "warn" },
   sign_in_blocked: { text: "Sign-In Blocked In Mailcow", tone: "bad" },
+  turned_off: { text: "Turned Off In Mailcow", tone: "warn" },
   block_failed: { text: "Mailcow Block Failed", tone: "warn" },
   allow_failed: { text: "Mailcow Allow Failed", tone: "warn" },
   unknown: { text: "Unknown", tone: "" },
@@ -70,6 +71,15 @@ export function daysSince(at: number | null, nowMs: number): number | null {
   return Math.max(0, Math.floor((nowMs / 1000 - at) / 86_400));
 }
 
+/**
+ * The same mailbox: addresses compared as the server compares a WeMailIt address with a
+ * Mailcow mailbox (`same_mailbox`: trimmed, and without regard to case in the local part
+ * as well as the domain, as Mailcow treats them).
+ */
+export function sameMailbox(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
 /** Why Mailcow did not do it, after "Not Blocked In Mailcow:". */
 export function mailcowFailureText(f: MailcowFailure | null): string {
   switch (f) {
@@ -81,12 +91,18 @@ export function mailcowFailureText(f: MailcowFailure | null): string {
       return "The mailbox is turned off in Mailcow; nothing was changed.";
     case "refused":
       return "Mailcow refused the change.";
+    case "key_refused":
+      return "Mailcow refused the API key WeMailIt has; nothing was changed. Test or replace the key on Administration · Mailcow.";
     case "no_such_mailbox":
       return "Mailcow has no mailbox with this address.";
     case "read_only":
       return "Mailcow is set up read-only.";
     case "not_set_up":
       return "Mailcow is not set up.";
+    case "busy":
+      return "Another Mailcow change for this person was still running; nothing was changed. Try again in a moment.";
+    case "confirm_required":
+      return "Confirm It Is You is needed before WeMailIt changes Mailcow; nothing was changed.";
     case null:
       return "Mailcow did not say why.";
   }
@@ -132,8 +148,12 @@ const ACTIVITY: Record<
     toThem: (by) => `Mailcow allow not confirmed${by ? ` (asked${by})` : ""}`,
   },
   "person.mailcow_block_asked": {
-    byThem: (t) => `Asked to block sign-in in Mailcow for ${t}, who was already blocked`,
-    toThem: (by) => `Block in Mailcow asked while already blocked${by}`,
+    byThem: (t) => `Asked Mailcow to block sign-in for ${t}`,
+    toThem: (by) => `Block in Mailcow asked${by}`,
+  },
+  "person.mailcow_allow_asked": {
+    byThem: (t) => `Asked Mailcow to allow sign-in again for ${t}`,
+    toThem: (by) => `Allow in Mailcow asked${by}`,
   },
   "device.linked": {
     byThem: () => "Linked a desktop app",
@@ -206,6 +226,7 @@ const TARGETED = new Set<ActivityAction>([
   "person.mailcow_allow_failed",
   "person.mailcow_allow_unknown",
   "person.mailcow_block_asked",
+  "person.mailcow_allow_asked",
   "device.locked",
   "device.unlocked",
   "device.unlinked",

@@ -175,6 +175,82 @@ WeMailIt then does the per-person limiting itself: Mailbox Login has the same li
 a WeMailIt password sign-in, keyed on the person's client address and email address
 (see [Wrong Passwords and Lockouts](sign-in.md#wrong-passwords-and-lockouts)).
 
+### Mailcow Control
+
+Administrators can see and manage Mailcow from **Administration → Mail Server →
+Mailcow**, without opening Mailcow's own admin page. It is off until set up, and the
+rest of WeMailIt works without it.
+
+**Setting it up.**
+
+1. In Mailcow: **System → Configuration → Access → API**. Make a read-only key
+   (WeMailIt can only view) or a read-write key (WeMailIt can make changes while you
+   allow it). Add the address WeMailIt connects from to "Allow API access from these IP
+   addresses". If it is missing, the test says that Mailcow does not allow this server,
+   which is told apart from a wrong key.
+2. In WeMailIt: **Set Up Mailcow Control**, check the address (from the Mail Server set
+   in First Time Setup), paste the key and press **Test Connection**. The test reads
+   Mailcow's version and domains and finds out what the key may do; it changes nothing.
+3. With a read-write key you may turn on **Let WeMailIt Change Things In Mailcow**.
+   Saving a new key, and turning changes on, ask **Confirm It Is You** every time.
+
+WeMailIt keeps the key encrypted and never shows or sends it back. It talks to Mailcow
+only over HTTPS with a certificate that verifies, and never follows a redirect. If
+Mailcow is on a private network, mark the Mail Server with the same host as **Private
+Network**.
+
+**What it can do.** Mailboxes, Aliases, App Passwords and Quarantine can make changes:
+add mailboxes and aliases, change names, quotas, access by protocol and where an alias
+goes, block or allow sign-in, turn a mailbox, alias or app password off or on, make
+password reset links, make app passwords and release quarantined mail. The Mail Queue
+can retry delivery. Overview, Domains and Logs only show what Mailcow reports. A page
+whose items could not all be read shows what it read and marks the rest, with Try Again.
+Everything else (DKIM, rate limits, sync jobs, transport maps, TLS policy, spam filter
+settings, administrators and API keys, updates and backups) stays in Mailcow's own admin
+page, linked under **More In Mailcow**.
+
+- **Nothing is ever deleted from WeMailIt.** Mailboxes, domains, aliases, app passwords
+  and mail are deleted only in Mailcow's own admin page. Use **Turn Off** instead: the
+  mail is kept.
+- The first change in a session asks **Confirm It Is You**. Every change and every
+  failed attempt is listed under **Changes** and in the audit log (`mailcow.*`), never
+  with a password or key. A recovery sign-in can look but not change anything.
+- **Block Sign-In** stops new sign-ins (mail keeps arriving). Mailcow applies it within
+  about 5 minutes; an app already signed in may keep working until then.
+- **Reset Password** makes a one-time link, valid for 24 hours, that you copy and pass on
+  yourself (WeMailIt cannot send mail itself). By default it blocks sign-in until the
+  new password is set. The person opens the link and chooses the password on a WeMailIt
+  page; WeMailIt passes it to Mailcow and never shows or keeps it. **Add Mailbox** works
+  the same way, and by default also adds the person to WeMailIt (role User, no password).
+  **Withdraw Link** stops an open link at once (for example when it went to the wrong
+  person); the mailbox then stays blocked until you allow sign-in. **Block Sign-In**,
+  **Turn Off**, a new link, removing the connection or changing Mailcow's address stop
+  it too. A newer link for a mailbox a link blocked carries that block, so using the
+  newest link sets the password and allows sign-in. A link never lifts a block you set
+  yourself with Block Sign-In; the page says so before you make the link. Links are
+  built on the server's configured public address when it has one.
+- A quota you set is at least 1 MiB. A quota of 0 in Mailcow means no limit and is shown
+  as **No Limit**.
+- A new **app password** or reset link is shown once, to copy and pass on; WeMailIt does
+  not keep it. Closing it before copying asks first.
+- **Try Again** after Mailcow did not answer: state changes and Add Mailbox read Mailcow
+  first, so they are not made twice (an Add Mailbox that did go through continues to the
+  link). For a new app password WeMailIt cannot tell, so the page offers **Check In
+  Mailcow**: if it was made, nobody has its password, and the page offers to turn it
+  off. Name, quota, access and alias changes set the same values again, which changes
+  nothing more.
+- **Quarantine** shows sender, recipient, subject, score and reasons, never the message.
+  **Release** delivers it, teaches Mailcow's spam filter that it is not spam, and
+  removes it from the quarantine.
+- Mailcow is read when a section opens and on **Refresh**, never in the background.
+
+**Refused keys.** Mailcow blocks an address after 10 refused API keys in 10 minutes,
+and that block also stops IMAP and SMTP from the address (so Mailbox Login and mail sync
+for everyone). WeMailIt never retries a refused key: after a refusal it waits for an
+administrator to test or replace the key, and after 3 refusals in 10 minutes it sends
+nothing to Mailcow until they are 10 minutes old. Adding the WeMailIt address to
+Mailcow's netfilter whitelist (above) also protects against this.
+
 ### First Start
 
 On first start the server prints a setup code to its log:
@@ -989,9 +1065,18 @@ Devices: sign in normally.
 
 Block Person can also block sign-in in Mailcow (Mailcow's `active: 2`: mail is
 still delivered). That is not instant: open Mailcow sessions stay, and Mailcow
-may accept a cached sign-in for about 5 minutes. Mailcow control is not set up
-by default and cannot be set up in this version, so Block Person blocks WeMailIt only and
-says so; block the mailbox in Mailcow's own admin page if you need to.
+may accept a cached sign-in for about 5 minutes. It needs
+[Mailcow Control](#mailcow-control) set up with a read-write key and **Let WeMailIt
+Change Things In Mailcow** on; the People page's Mailcow card shows the state and
+**Set Up Mailcow** opens **Administration · Mailcow**. The first Mailcow change of a
+session asks **Confirm It Is You**. Blocking a person always withdraws their mailbox's
+open password links, with or without the Mailcow box. Mailcow never stops the WeMailIt
+block: without Mailcow control (or with a read-only key, a key Mailcow refuses, Mailcow
+not answering, another Mailcow change of the person still running, or the Mailcow
+confirmation still missing) Block Person blocks WeMailIt and shows **Partly Done** with
+the reason, and **Try Again** where it can work. If Mailcow did not answer, the person
+shows **Not Known** with **Try Again**; nothing is guessed. A change Mailcow takes long
+to answer finishes on the server even if you close the page, and is recorded.
 
 **Administration · Devices** lists linked desktop apps. **Lock Device** and
 **Unlink Device** apply at the app's next check-in (every 5 minutes); the mail
