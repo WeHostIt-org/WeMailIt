@@ -24,6 +24,7 @@ export type MailboxState =
   | "not_linked"
   | "no_such_mailbox"
   | "sign_in_blocked"
+  | "turned_off"
   | "block_failed"
   | "allow_failed"
   | "unknown";
@@ -68,8 +69,13 @@ export type MailcowFailure =
   | "not_answering"
   | "unreachable"
   | "refused"
+  | "key_refused"
   | "no_such_mailbox"
-  | "turned_off";
+  | "turned_off"
+  /** Another Mailcow change for the person was still running: nothing was sent. */
+  | "busy"
+  /** Confirm It Is You for Mailcow was needed: nothing was sent. */
+  | "confirm_required";
 
 export interface PersonSession {
   label: string;
@@ -89,6 +95,7 @@ export type ActivityAction =
   | "person.mailcow_allow_failed"
   | "person.mailcow_allow_unknown"
   | "person.mailcow_block_asked"
+  | "person.mailcow_allow_asked"
   | "device.linked"
   | "device.signed_in_again"
   | "device.link_approved"
@@ -166,8 +173,12 @@ export interface BlockOutcome {
   sessionsEnded: number;
   devicesLocked: number;
   mailPasswordsDeleted: number;
-  /** `unknown`: Mailcow did not answer in time; it may have done it. */
-  mailcow: "not_asked" | "done" | "failed" | "unknown";
+  /**
+   * `unknown`: Mailcow did not answer in time; it may have done it.
+   * `running`: still asking Mailcow when the answer was sent; the outcome is
+   * recorded when Mailcow answers (the panel shows it on the next load).
+   */
+  mailcow: "not_asked" | "done" | "failed" | "unknown" | "running";
   mailcowFailure: MailcowFailure | null;
 }
 

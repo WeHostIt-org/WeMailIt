@@ -29,7 +29,10 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         return;
     };
     let migrations = i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap();
-    assert_eq!(migrations, 2, "the baseline and People And Devices");
+    assert_eq!(
+        migrations, 3,
+        "the baseline, People And Devices, and Mailcow control"
+    );
     assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert_eq!(
         count(&c, "SELECT MAX(version)::bigint FROM schema_version"),
@@ -40,8 +43,8 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
     assert_eq!(
-        tables, 28,
-        "24 baseline tables, 3 of People And Devices, and schema_version"
+        tables, 32,
+        "24 baseline tables, 3 of People And Devices, 4 of Mailcow control, and schema_version"
     );
     // The one-row tables have their row.
     assert_eq!(count(&c, "SELECT COUNT(*) FROM setup_state"), 1);
@@ -968,4 +971,94 @@ fn a_new_link_clears_allowances_and_the_removal_record() {
         ),
         1
     );
+}
+
+/// Every value the code can store in a column with a CHECK list of migrations
+/// 2 and 3 is allowed by it (a value added to an enum but not to its list
+/// would fail only when it is first stored).
+#[test]
+fn every_value_the_code_stores_is_allowed_by_its_check_list() {
+    use wemailit_server::mailcow::client::KeyRefusal;
+    use wemailit_server::mailcow::store::{KeyAccess, Withdrawal};
+    use wemailit_server::mailcow_control::MailcowFailure;
+    use wemailit_server::store::people::{LinkKind, LinkState, MailcowSignIn};
+    let Some((_t, _db, c)) = migrated("pgchecks") else {
+        return;
+    };
+    let user = person(&c, "u1", "u1@example.com", false);
+    c.execute("INSERT INTO person_states (user_id) VALUES (?1)", [user])
+        .unwrap();
+    for v in MailcowSignIn::ALL {
+        c.execute(
+            "UPDATE person_states SET mailcow_sign_in = ?1 WHERE user_id = ?2",
+            wemailit_sql::params![v.as_str(), user],
+        )
+        .unwrap_or_else(|e| panic!("mailcow_sign_in {}: {e}", v.as_str()));
+    }
+    for v in MailcowFailure::ALL {
+        c.execute(
+            "UPDATE person_states SET mailcow_failure = ?1 WHERE user_id = ?2",
+            wemailit_sql::params![v.as_str(), user],
+        )
+        .unwrap_or_else(|e| panic!("mailcow_failure {}: {e}", v.as_str()));
+    }
+    c.execute(
+        "INSERT INTO mailcow_control (id, address, key_access, key_saved_at, key_tested_at, updated_at)
+         VALUES (1, 'https://mail.example.com', 'read_only', 1, 1, 1)",
+        [],
+    )
+    .unwrap();
+    for v in KeyAccess::ALL {
+        c.execute("UPDATE mailcow_control SET key_access = ?1", [v.as_str()])
+            .unwrap_or_else(|e| panic!("key_access {}: {e}", v.as_str()));
+    }
+    for v in KeyRefusal::ALL {
+        c.execute(
+            "UPDATE mailcow_control SET key_refused_at = 1, key_refused_reason = ?1",
+            [v.as_str()],
+        )
+        .unwrap_or_else(|e| panic!("key_refused_reason {}: {e}", v.as_str()));
+    }
+    c.execute(
+        "INSERT INTO mailcow_password_links (token_hash, mailbox, created_by, created_at,
+                                             expires_at, blocked_sign_in)
+         VALUES (decode('01', 'hex'), 'u1@example.com', 'admin', 1, 99, FALSE)",
+        [],
+    )
+    .unwrap();
+    for v in Withdrawal::ALL {
+        c.execute(
+            "UPDATE mailcow_password_links SET withdrawn_at = 1, withdrawn_reason = ?1",
+            [v.as_str()],
+        )
+        .unwrap_or_else(|e| panic!("withdrawn_reason {}: {e}", v.as_str()));
+    }
+    let device: i64 = c
+        .query_row(
+            "INSERT INTO devices (public_id, user_id, token_hash, name, platform, app_version,
+                                  linked_at)
+             VALUES ('d1', ?1, decode('02', 'hex'), 'D', 'windows', '1', 1) RETURNING id",
+            [user],
+            |r| r.get(0),
+        )
+        .unwrap();
+    for (i, kind) in LinkKind::ALL.into_iter().enumerate() {
+        let device = (kind == LinkKind::SignIn).then_some(device);
+        c.execute(
+            "INSERT INTO device_link_requests (public_id, poll_hash, kind, device_id, name,
+                                               platform, app_version, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, 'D', 'windows', '1', 1, 99)",
+            wemailit_sql::params![
+                format!("r{i}"),
+                vec![u8::try_from(i).unwrap()],
+                kind.as_str(),
+                device
+            ],
+        )
+        .unwrap_or_else(|e| panic!("kind {}: {e}", kind.as_str()));
+    }
+    for v in LinkState::ALL {
+        c.execute("UPDATE device_link_requests SET state = ?1", [v.as_str()])
+            .unwrap_or_else(|e| panic!("state {}: {e}", v.as_str()));
+    }
 }

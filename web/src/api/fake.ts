@@ -19,6 +19,8 @@ import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
 import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
+import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
+import type { MailcowClient } from "./mailcow.ts";
 import { FakePeople, type HostPerson, type PeopleCaller, type PeopleHost } from "./fakePeople.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
@@ -431,6 +433,12 @@ export interface FakeOptions {
    * server serves frame documents to the fake, so the reading pane shows the text.
    */
   htmlFrames?: boolean;
+  /**
+   * Administration · Mailcow: by default not set up. `readWrite` saves a read-write key
+   * with changes on, `changesOff` a read-write key with changes off, `readOnly` a
+   * read-only key, `keyRefused` a key Mailcow stopped accepting.
+   */
+  mailcow?: "notSetUp" | "readWrite" | "changesOff" | "readOnly" | "keyRefused";
 }
 
 export interface FakeTwoStep {
@@ -968,6 +976,9 @@ export class FakeServer implements ApiClients {
   readonly twoStep: TwoStepClient;
   readonly account: AccountClient;
   readonly admin: AdminClient;
+  readonly mailcow: MailcowClient;
+  /** The pretend Mailcow behind Administration · Mailcow (tests set its troubles). */
+  readonly mailcowServer: FakeMailcow;
   readonly people: PeopleClient;
   /** Administration · People and Devices, and link requests (tests change it directly). */
   readonly peopleState: FakePeople;
@@ -1297,9 +1308,6 @@ export class FakeServer implements ApiClients {
       );
     }
     if (!this.setupRequired) this.seedOtherSessions();
-    this.peopleState = new FakePeople(this.peopleHost());
-    const [admin, user] = this.peopleState.hostPeople();
-    if (admin && user) this.peopleState.seed(admin, user, FAKE_MAILBOX.email);
     if (start === "signedIn")
       this.jar.session = this.newSession(FAKE_ADMIN.email, "standard", "local_accounts", "none");
     const clients = createHttpClients({
@@ -1318,7 +1326,86 @@ export class FakeServer implements ApiClients {
     this.twoStep = clients.twoStep;
     this.account = clients.account;
     this.admin = clients.admin;
+    this.mailcow = clients.mailcow;
     this.people = clients.people;
+    this.mailcowServer = new FakeMailcow({
+      now: () => this.now,
+      people: () => this.accounts.map((a) => ({ id: a.id, name: a.name, email: a.email })),
+      addPerson: (name, email) => {
+        if (this.accounts.some((a) => a.email === email)) return "exists";
+        this.accounts.push({
+          id: `u${String(this.accounts.length + 1)}`,
+          role: "user",
+          name,
+          email,
+          // No password: nothing a person can type matches it.
+          password: "\u0000no-password",
+          signsInWith: "local_accounts",
+          twoStepAtFirstSignIn: false,
+          passwordChangedAt: null,
+          twoStep: freshTwoStep(),
+        });
+        return null;
+      },
+    });
+    const mc = options.mailcow ?? "notSetUp";
+    if (mc !== "notSetUp") {
+      const key = mc === "readOnly" ? "ro-saved-key" : "rw-saved-key";
+      this.mailcowServer.connection = {
+        address: "https://mail.example.test",
+        key,
+        keyAccess: mc === "readOnly" ? "read_only" : "read_write",
+        changesAllowed: mc === "readWrite" || mc === "keyRefused",
+        keySavedAt: this.now - 12 * DAY,
+        keyTestedAt: this.now - 12 * DAY,
+        keyRefused: mc === "keyRefused" ? { at: this.now - 300, reason: "wrong_key" } : null,
+        lastContactAt: this.now - 120,
+        mailcowVersion: "2026-10",
+      };
+    }
+    // People reaches the same pretend Mailcow (as the server's adapter).
+    const mailcow = this.mailcowServer;
+    const asMailcowCaller = (c: PeopleCaller): MailcowCaller => ({
+      email: c.person.email,
+      administrator: c.person.role === "administrator",
+      recovery: c.recovery,
+      proofOk: c.proofFresh,
+      sessionId: c.sessionId,
+    });
+    this.peopleState = new FakePeople(this.peopleHost(), {
+      state: () => mailcow.peopleState(),
+      setState: (s) => {
+        mailcow.setPeopleState(s);
+      },
+      checkedAt: () => mailcow.lastContact(),
+      mailboxes: () => mailcow.peopleMailboxes(),
+      ensureMailbox: (address, name) => {
+        mailcow.ensureMailbox(address, name);
+      },
+      gate: (c) => mailcow.gate(asMailcowCaller(c)),
+      setSignIn: (c, address, block) => mailcow.peopleSetSignIn(asMailcowCaller(c), address, block),
+      withdrawLinks: (c, address, why) =>
+        mailcow.peopleWithdrawLinks(asMailcowCaller(c), address, why),
+    });
+    const [admin, user] = this.peopleState.hostPeople();
+    if (admin && user) this.peopleState.seed(admin, user, FAKE_MAILBOX.email);
+  }
+
+  /** Tests: People's Mailcow changes need no Confirm It Is You in the current session. */
+  confirmMailcowForSession(): void {
+    const session = this.jar.session ? this.sessions.get(this.jar.session) : undefined;
+    if (session) this.mailcowServer.confirmSession(session.id);
+  }
+
+  /** The caller of a Mailcow route, from the session. */
+  private mailcowCaller(session: Session): MailcowCaller {
+    return {
+      email: session.email,
+      administrator: this.accounts.find((a) => a.email === session.email)?.role === "administrator",
+      recovery: session.kind === "recovery",
+      proofOk: session.confirmedUntil > this.now,
+      sessionId: session.id,
+    };
   }
 
   /** The clock in Unix seconds; tests may move it forward. */
@@ -1401,6 +1488,11 @@ export class FakeServer implements ApiClients {
   /** Tests: the open sessions count as signed in with the first provider. */
   sessionsFromSingleSignOn(): void {
     for (const s of this.sessions.values()) s.method = "single_sign_on";
+  }
+
+  /** Tests: the open sessions count as recovery sign-ins. */
+  sessionsFromRecovery(): void {
+    for (const s of this.sessions.values()) s.kind = "recovery";
   }
 
   /** Tests: a person (by name) links to the first provider, as after a sign-in. */
@@ -1592,6 +1684,12 @@ export class FakeServer implements ApiClients {
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.mailRoute(method, path, session, body),
           );
+        if (path === "/admin/mailcow" || path.startsWith("/admin/mailcow/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.mailcowServer.adminRoute(method, path, this.mailcowCaller(session), body),
+          );
+        if (path.startsWith("/mailbox-password/"))
+          return this.mailcowServer.publicRoute(method, path, body);
         return err(404, "not_found", "No such API endpoint");
     }
   }
@@ -2370,7 +2468,12 @@ export class FakeServer implements ApiClients {
           twoStepOn: false,
           blocked: true,
         };
-    return { person, recovery: session.kind === "recovery", proofFresh: this.proofOk(session) };
+    return {
+      person,
+      recovery: session.kind === "recovery",
+      proofFresh: this.proofOk(session),
+      sessionId: session.id,
+    };
   }
 
   // ------------------------------------------------------------ account security

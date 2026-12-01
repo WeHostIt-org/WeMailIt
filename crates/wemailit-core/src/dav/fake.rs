@@ -103,6 +103,8 @@ pub(crate) struct Logged {
     pub if_none_match: Option<String>,
     /// `Schedule-Reply` of a delete (RFC 6638).
     pub schedule_reply: Option<String>,
+    /// `Content-Type` of a request with a body.
+    pub content_type: Option<String>,
 }
 
 /// One calendar or address book.
@@ -170,6 +172,12 @@ pub(crate) struct DavState {
     pub connections: usize,
     /// `PUT` answers with the new `ETag` (else without one).
     pub put_etag: bool,
+    /// Right after the next successful `PUT`, the item is changed again to
+    /// this body (someone else's change landing at once).
+    pub after_put: Option<Vec<u8>>,
+    /// A `PUT` whose `Content-Type` starts with the text is answered with
+    /// the status (a server that does not take that format).
+    pub refuse_type: Option<(String, u16)>,
 }
 
 impl Default for DavState {
@@ -191,6 +199,8 @@ impl Default for DavState {
             log: Vec::new(),
             connections: 0,
             put_etag: true,
+            after_put: None,
+            refuse_type: None,
         }
     }
 }
@@ -457,6 +467,7 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
         if_match: request.header("if-match").map(str::to_owned),
         if_none_match: request.header("if-none-match").map(str::to_owned),
         schedule_reply: request.header("schedule-reply").map(str::to_owned),
+        content_type: request.header("content-type").map(str::to_owned),
     });
     if let Some(canned) = s
         .canned
@@ -551,7 +562,16 @@ fn put(s: &mut DavState, request: &Request) -> Canned {
     let Some((at, name)) = item_of(s, &request.path) else {
         return Canned::status(404);
     };
+    if let Some((prefix, status)) = &s.refuse_type {
+        if request
+            .header("content-type")
+            .is_some_and(|t| t.starts_with(prefix.as_str()))
+        {
+            return Canned::status(*status);
+        }
+    }
     let with_etag = s.put_etag;
+    let after = s.after_put.clone();
     let c = &mut s.collections[at];
     if c.read_only {
         return Canned::status(403);
@@ -569,7 +589,13 @@ fn put(s: &mut DavState, request: &Request) -> Canned {
     c.version += 1;
     let v = c.version;
     c.deleted.remove(&name);
-    c.items.insert(name, (v, request.body.clone()));
+    c.items.insert(name.clone(), (v, request.body.clone()));
+    if let Some(after) = after {
+        c.version += 1;
+        let later = c.version;
+        c.items.insert(name, (later, after));
+        s.after_put = None;
+    }
     Canned {
         status: if created { 201 } else { 204 },
         headers: if with_etag {

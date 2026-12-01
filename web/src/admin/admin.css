@@ -34,6 +34,10 @@
   width: 100%;
 }
 
+.admin-nav > div + div {
+  margin-top: var(--space-7);
+}
+
 .admin-nav .menu-item[aria-current="page"] {
   background: var(--color-surface-selected);
   color: var(--color-accent-text);
@@ -315,6 +319,13 @@
 
   .admin-nav {
     position: static;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+
+  .admin-nav > div + div {
+    margin-top: var(--space-0);
   }
 
   .admin-nav .sub-head {

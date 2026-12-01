@@ -790,7 +790,12 @@ pub enum LinkKind {
 }
 
 impl LinkKind {
-    fn as_str(self) -> &'static str {
+    /// Every kind (a test stores each).
+    pub const ALL: [Self; 2] = [Self::Link, Self::SignIn];
+
+    /// The stored value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Link => "link",
             Self::SignIn => "sign_in",
@@ -812,6 +817,20 @@ pub enum LinkState {
 }
 
 impl LinkState {
+    /// Every state (a test stores each).
+    pub const ALL: [Self; 4] = [Self::Waiting, Self::Approved, Self::Denied, Self::Collected];
+
+    /// The stored value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Approved => "approved",
+            Self::Denied => "denied",
+            Self::Collected => "collected",
+        }
+    }
+
     fn parse(s: &str) -> Result<Self> {
         Ok(match s {
             "waiting" => Self::Waiting,

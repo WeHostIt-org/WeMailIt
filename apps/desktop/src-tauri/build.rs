@@ -11,6 +11,8 @@
 //! builds in development mode even in release. Such an executable refuses to
 //! start (`build_guard`), so it cannot be shipped by mistake.
 
+// Long only because of the list of commands, which stays in one place.
+#[allow(clippy::too_many_lines)]
 fn main() {
     println!("cargo:rerun-if-changed=windows-app-manifest.xml");
     // One complete Windows manifest instead of two: tauri-build's default has
@@ -66,6 +68,11 @@ fn main() {
             "mail_contacts_deleted",
             "mail_contacts_restore",
             "mail_contacts_export",
+            "mail_list_create",
+            "mail_list_update",
+            "mail_list_copy",
+            "mail_list_undo",
+            "mail_contact_lists",
             "mail_calendars",
             "mail_calendar_sync",
             "mail_calendar_sync_status",

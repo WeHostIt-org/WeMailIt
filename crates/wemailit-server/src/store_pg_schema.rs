@@ -442,6 +442,80 @@ CREATE TRIGGER sso_identity_linked AFTER INSERT ON sso_identities
 FOR EACH ROW EXECUTE FUNCTION sso_identity_linked();
 ";
 
+/// Migration 3: Mailcow control (Administration · Mailcow). Only adds tables;
+/// it does not refer to People And Devices (migration 2).
+///
+/// - `mailcow_control`: one row once an administrator saved a connection: the
+///   address (an `https://` origin), what the key may do (`read_only` or
+///   `read_write`, found by the key check), when the key was saved and last
+///   tested, the change switch (off by default; on only with a read-write key),
+///   the refused-key mark (set when Mailcow answered 401 for the stored key:
+///   nothing calls Mailcow with that key by itself until it is tested or
+///   replaced), the last contact and Mailcow's version. The key itself is in
+///   `encrypted_secrets` (slot `mailcow_control/api_key`), never here.
+/// - `mailcow_confirmed_sessions`: sessions whose Confirm It Is You was used for
+///   a Mailcow change; their later changes need no new confirmation. Gone with
+///   the session, and cleared when the key is replaced or removed.
+/// - `mailcow_password_links`: one-time Reset Password links (24 hours): the
+///   SHA-256 of the token, the mailbox, who made it, whether making it blocked
+///   the mailbox's sign-in, when a request started using it (`claimed_at`: two
+///   requests at once cannot both set a password), when it was used, and when
+///   and why it was withdrawn (Withdraw Link, Block Sign-In, Turn Off, a newer
+///   link, the connection removed or moved, the person blocked in WeMailIt). Withdrawn rows are kept, not
+///   deleted. Never a password.
+/// - `mailcow_link_blocks`: mailboxes whose sign-in block WeMailIt set for a
+///   password link (Add Mailbox, or Reset Password with the block ticked) and
+///   that no administrator has blocked, allowed or turned off since. Only such
+///   a block is carried to the next link and lifted when a link is used; a
+///   block an administrator set is never lifted by a link. Written before the
+///   block is sent, so an unknown outcome is carried too. `add_unconfirmed`:
+///   Add Mailbox was sent but its answer has not come back yet, so Try Again
+///   reads Mailcow first and goes on to the link if the mailbox is there.
+pub const MAILCOW_CONTROL: &str = r"
+CREATE TABLE mailcow_control (
+    id BIGINT PRIMARY KEY CHECK (id = 1),
+    address TEXT NOT NULL,
+    key_access TEXT NOT NULL CHECK (key_access IN ('read_only', 'read_write')),
+    key_saved_at BIGINT NOT NULL,
+    key_tested_at BIGINT NOT NULL,
+    changes_allowed BOOLEAN NOT NULL DEFAULT FALSE,
+    changes_changed_at BIGINT,
+    key_refused_at BIGINT,
+    key_refused_reason TEXT CHECK (key_refused_reason IN ('wrong_key', 'address_not_allowed')),
+    last_contact_at BIGINT,
+    mailcow_version TEXT,
+    updated_at BIGINT NOT NULL,
+    CHECK (NOT changes_allowed OR key_access = 'read_write'),
+    CHECK ((key_refused_at IS NULL) = (key_refused_reason IS NULL))
+);
+
+CREATE TABLE mailcow_confirmed_sessions (
+    token_hash BYTEA PRIMARY KEY REFERENCES sessions (token_hash) ON DELETE CASCADE,
+    confirmed_at BIGINT NOT NULL
+);
+
+CREATE TABLE mailcow_password_links (
+    token_hash BYTEA PRIMARY KEY,
+    mailbox TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    used_at BIGINT,
+    blocked_sign_in BOOLEAN NOT NULL,
+    claimed_at BIGINT,
+    withdrawn_at BIGINT,
+    withdrawn_reason TEXT CHECK (withdrawn_reason IN ('withdrawn', 'sign_in_blocked',
+        'turned_off', 'replaced', 'connection_removed', 'address_changed', 'person_blocked')),
+    CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL))
+);
+CREATE INDEX mailcow_password_links_by_mailbox ON mailcow_password_links (mailbox);
+
+CREATE TABLE mailcow_link_blocks (
+    mailbox TEXT PRIMARY KEY,
+    blocked_at BIGINT NOT NULL,
+    add_unconfirmed BOOLEAN NOT NULL DEFAULT FALSE
+);
+";
 /// The audit actions a person's Recent Activity shows, as an SQL list. The
 /// same list is in the partial index `audit_log_panel_target` (so the query,
 /// which spells the same list, can use it); `ActivityAction::ALL` in the API is
@@ -452,6 +526,7 @@ macro_rules! panel_actions_sql {
         "'person.added', 'person.blocked', 'person.unblocked', 'person.mailcow_block_asked', \
          'person.mailcow_blocked', 'person.mailcow_block_failed', 'person.mailcow_block_unknown', \
          'person.mailcow_allowed', 'person.mailcow_allow_failed', 'person.mailcow_allow_unknown', \
+         'person.mailcow_allow_asked', \
          'device.linked', 'device.signed_in_again', 'device.link_approved', \
          'device.link_cancelled', 'device.link_wrong_code', 'device.link_cancelled_wrong_codes', \
          'device.locked', 'device.unlocked', 'device.unlinked', 'device.unlink_delivered', \
@@ -464,7 +539,7 @@ macro_rules! panel_actions_sql {
 /// list of the partial index `audit_log_panel_target`).
 pub const PANEL_ACTIONS_SQL: &str = panel_actions_sql!();
 
-/// People And Devices (design/mockups/people-and-devices.html): Block Person,
+/// Migration 2: People And Devices (design/mockups/people-and-devices.html): Block Person,
 /// the Mailcow sign-in state the server last set for a person, and desktop
 /// apps linked to the server with their link requests. Self-contained: it only
 /// adds tables, so it can be renumbered against another branch's migration.
@@ -505,7 +580,7 @@ CREATE TABLE person_states (
     mailcow_sign_in TEXT NOT NULL DEFAULT 'unchanged'
         CHECK (mailcow_sign_in IN ('unchanged', 'blocked', 'block_failed', 'allow_failed', 'block_pending', 'allow_pending')),
     mailcow_failure TEXT
-        CHECK (mailcow_failure IN ('not_set_up', 'read_only', 'not_answering', 'unreachable', 'refused', 'no_such_mailbox', 'turned_off')),
+        CHECK (mailcow_failure IN ('not_set_up', 'read_only', 'not_answering', 'unreachable', 'refused', 'key_refused', 'no_such_mailbox', 'turned_off', 'busy', 'confirm_required')),
     mailcow_changed_at BIGINT
 );
 
@@ -563,5 +638,8 @@ CREATE INDEX audit_log_panel_target ON audit_log ((details::jsonb ->> 'target'),
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
-pub const PG_MIGRATIONS: &[&[&str]] =
-    &[&[BASELINE_TABLES, BASELINE_INDEXES], &[PEOPLE_AND_DEVICES]];
+pub const PG_MIGRATIONS: &[&[&str]] = &[
+    &[BASELINE_TABLES, BASELINE_INDEXES],
+    &[PEOPLE_AND_DEVICES],
+    &[MAILCOW_CONTROL],
+];

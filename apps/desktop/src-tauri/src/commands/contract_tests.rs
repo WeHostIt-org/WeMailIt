@@ -30,6 +30,7 @@ use super::calendar as cal;
 use super::calendar_meeting as mtg;
 use super::calendar_write as cwr;
 use super::contacts as ct;
+use super::contacts_lists as cl;
 use super::contacts_write as cw;
 use super::drafts as drf;
 use super::error::{CommandError, FieldError};
@@ -198,6 +199,26 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         200,
     ),
     ("mail_contacts_export", "post", "/mail/contacts/export", 200),
+    (
+        "mail_list_create",
+        "post",
+        "/mail/address-books/{bookId}/lists",
+        200,
+    ),
+    ("mail_list_update", "put", "/mail/lists/{listId}", 200),
+    ("mail_list_copy", "post", "/mail/lists/{listId}/copy", 200),
+    (
+        "mail_list_undo",
+        "post",
+        "/mail/list-changes/{changeId}/undo",
+        200,
+    ),
+    (
+        "mail_contact_lists",
+        "get",
+        "/mail/contacts/{contactId}/lists",
+        200,
+    ),
     ("mail_calendars", "get", "/mail/calendars", 200),
     (
         "mail_calendar_sync",
@@ -1106,11 +1127,13 @@ fn contact_view(full: bool) -> ct::ContactView {
                     contact_id: Some("22".into()),
                     name: "Quinn".into(),
                     address: None,
+                    key: Some("c:quinn-1".into()),
                 },
                 ct::ListMemberView {
                     contact_id: None,
                     name: String::new(),
                     address: Some("team@example.org".into()),
+                    key: None,
                 },
             ],
             not_found: 1,
@@ -1258,6 +1281,7 @@ fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                         book_name: "Personal".into(),
                         account: "1".into(),
                         deleted_at: 1_700_000_000,
+                        list: full,
                     }],
                 }),
                 full,
@@ -1318,7 +1342,117 @@ fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
         };
         all.push(("mail_contacts_restore", 200, to_value(view), false));
     }
+    all.extend(list_results());
     all
+}
+
+fn list_save(full: bool, outcome: &'static str) -> cl::ListSaveView {
+    cl::ListSaveView {
+        outcome,
+        contact: full.then(|| contact_view(true)),
+        kept: full,
+        undo_id: full.then(|| "9".into()),
+    }
+}
+
+/// Results of the list commands.
+fn list_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        all.extend([
+            (
+                "mail_list_create",
+                200,
+                to_value(list_save(full, "saved")),
+                full,
+            ),
+            (
+                "mail_list_update",
+                200,
+                to_value(list_save(full, "saved")),
+                full,
+            ),
+            (
+                "mail_list_copy",
+                200,
+                to_value(list_save(full, "saved")),
+                full,
+            ),
+            (
+                "mail_list_undo",
+                200,
+                to_value(list_save(full, "changed")),
+                full,
+            ),
+            (
+                "mail_contact_lists",
+                200,
+                to_value(cl::ContactListsView {
+                    lists: vec![cl::ContactListView {
+                        list: contact_view(true).summary,
+                        member_key: full.then(|| "c:mira-1".into()),
+                    }],
+                }),
+                full,
+            ),
+        ]);
+    }
+    for outcome in ["saved", "changed", "gone"] {
+        all.push((
+            "mail_list_update",
+            200,
+            to_value(list_save(false, outcome)),
+            false,
+        ));
+    }
+    all
+}
+
+fn list_arguments() -> Vec<(&'static str, Value)> {
+    let members = || {
+        vec![
+            cl::ListMemberRequest {
+                contact_id: Some(21),
+                address: None,
+                name: None,
+            },
+            cl::ListMemberRequest {
+                contact_id: None,
+                address: Some("pat@example.org".into()),
+                name: Some("Pat".into()),
+            },
+        ]
+    };
+    vec![
+        (
+            "mail_list_create",
+            json!({
+                "bookId": 4,
+                "request": to_value(cl::CreateListRequest { name: "Crew".into(), members: members() }),
+            }),
+        ),
+        (
+            "mail_list_update",
+            json!({
+                "listId": 30,
+                "request": to_value(cl::UpdateListRequest {
+                    revision: Some("\"etag-1\"".into()),
+                    name: Some("Crew".into()),
+                    add: members(),
+                    remove: vec!["c:mira-1".into()],
+                }),
+            }),
+        ),
+        (
+            "mail_list_copy",
+            json!({
+                "listId": 30,
+                "request": to_value(cl::CopyListRequest { book_id: 4 }),
+            }),
+        ),
+        ("mail_list_undo", json!({ "changeId": 9 })),
+        ("mail_contact_lists", json!({ "contactId": 21 })),
+    ]
 }
 
 fn contacts_write_arguments() -> Vec<(&'static str, Value)> {
@@ -1364,6 +1498,9 @@ fn contacts_write_arguments() -> Vec<(&'static str, Value)> {
             }),
         ),
     ]
+    .into_iter()
+    .chain(list_arguments())
+    .collect()
 }
 
 #[allow(clippy::too_many_lines)] // one result per contacts command
@@ -3390,6 +3527,12 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_contacts_export" => {
             serde_json::from_value::<cw::ExportRequest>(args["request"].clone()).map(drop)
         }
+        "mail_list_create" => {
+            serde_json::from_value::<cl::CreateListRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_list_update" => {
+            serde_json::from_value::<cl::UpdateListRequest>(args["request"].clone()).map(drop)
+        }
         "mail_calendar_event_delete" => {
             serde_json::from_value::<cwr::DeleteEventRequest>(args["request"].clone()).map(drop)
         }
@@ -3478,6 +3621,11 @@ fn the_smallest_arguments_match_too() {
             "mail_contacts_export",
             json!({ "request": { "bookId": 4 } }),
         ),
+        (
+            "mail_list_create",
+            json!({ "bookId": 4, "request": { "name": "Crew" } }),
+        ),
+        ("mail_list_update", json!({ "listId": 30, "request": {} })),
         (
             "mail_calendar_event_delete",
             json!({ "eventId": 12, "request": { "revision": "e" } }),

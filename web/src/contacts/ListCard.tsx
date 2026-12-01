@@ -3,6 +3,7 @@ import { useEffect, useId, useRef } from "react";
 import type { ContactWire } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { plural } from "./contactsModel.ts";
+import { MoreMenu, type MoreItem } from "./MoreMenu.tsx";
 import { initialsOf } from "./names.ts";
 
 interface ListCardProps {
@@ -21,12 +22,42 @@ interface ListCardProps {
   onCopy: (text: string, what: string) => void;
   /** The phone's Back (the card is a page of its own there). */
   onBack?: (() => void) | undefined;
+  /** Changing the list (B2–B7). Left out, the list offers no changes. */
+  actions?: ListActions | undefined;
+}
+
+/** What the list's card offers beyond reading it. */
+export interface ListActions {
+  /** The address book is shared with you read only. */
+  sharedBook: boolean;
+  /** Why Edit, Delete and Copy are not possible now ("Needs A Connection"). */
+  blocked: string | null;
+  onEdit: () => void;
+  onDelete: () => void;
+  /** Copy List To My Contacts (a read-only book); null: no book of your own to copy to. */
+  onCopyToMine: (() => void) | null;
+  copyBusy: boolean;
+}
+
+/** Why WeMailIt does not change a list whose book is writable. */
+function notEditableText(why: string | null | undefined): string {
+  switch (why) {
+    case "no_version":
+      return "WeMailIt does not know this list's version on the server yet. Sync contacts, then try again.";
+    case "not_kept":
+      return "Saved on the mail server. WeMailIt lets you change it after the next sync.";
+    case "too_large":
+      return "This list has more lines than WeMailIt changes safely. Change it in SOGo.";
+    default:
+      return "WeMailIt cannot change this list safely. Change it in SOGo.";
+  }
 }
 
 /**
- * A contact list (view 4 of design/mockups/contacts.html), read-only in this version: its
- * members, looked up in the list's own address book only, and New Message To List. Every
- * name and address comes from the mail server and is shown as text only.
+ * A contact list (view 4 of design/mockups/contacts.html): its members, looked up in the
+ * list's own address book only, New Message To List, and (B2–B7) Edit List, Copy List To
+ * My Contacts and Delete List. Every name and address comes from the mail server and is
+ * shown as text only.
  */
 export function ListCard({
   contact,
@@ -38,10 +69,59 @@ export function ListCard({
   onOpenMember,
   onCopy,
   onBack,
+  actions,
 }: ListCardProps) {
   const headingId = useId();
   const tipId = useId();
   const mailTipId = useId();
+  const editable = !!actions && !actions.sharedBook && contact.editable === true;
+  // Delete needs a writable book and the version on the server only: a list WeMailIt does
+  // not change line by line (too large, an old format) can still go to Recently Deleted.
+  const deletable =
+    editable ||
+    (!!actions &&
+      !actions.sharedBook &&
+      !!contact.revision &&
+      contact.notEditable !== "not_kept" &&
+      contact.notEditable !== "read_only_book");
+  const readOnlyWhy = !actions
+    ? "Read Only In This Version"
+    : actions.sharedBook
+      ? "Read Only"
+      : editable
+        ? null
+        : contact.notEditable === "not_kept"
+          ? "Not Synced Yet"
+          : "Read Only In WeMailIt";
+  const menuItems: MoreItem[] = actions
+    ? [
+        ...(actions.sharedBook && actions.onCopyToMine
+          ? [
+              {
+                icon: "copy" as const,
+                label: "Copy List To My Contacts",
+                disabled: actions.blocked ?? (actions.copyBusy ? "Copying…" : null),
+                onSelect: actions.onCopyToMine,
+              },
+            ]
+          : []),
+        ...(deletable
+          ? [
+              {
+                icon: "trash" as const,
+                label: "Delete List…",
+                danger: true,
+                disabled: actions.blocked,
+                onSelect: actions.onDelete,
+              },
+            ]
+          : []),
+      ]
+    : [];
+  const menu = (onPhone: boolean) =>
+    menuItems.length > 0 ? (
+      <MoreMenu label="More List Actions" items={menuItems} phone={onPhone} />
+    ) : null;
   const heading = useRef<HTMLHeadingElement>(null);
   const name = contact.summary.name || "No Name";
   const list = contact.list ?? { members: [], notFound: 0, nested: 0, more: 0 };
@@ -65,6 +145,22 @@ export function ListCard({
           <button type="button" className="icon-btn tap" aria-label="Back" onClick={onBack}>
             <Icon name="chevronLeft" size="lg" />
           </button>
+          <span className="spacer" />
+          {editable && (
+            <button
+              type="button"
+              className="icon-btn tap"
+              aria-label="Edit List"
+              title={actions.blocked ?? "Edit List"}
+              aria-disabled={actions.blocked ? true : undefined}
+              onClick={() => {
+                if (!actions.blocked) actions.onEdit();
+              }}
+            >
+              <Icon name="pen" size="lg" />
+            </button>
+          )}
+          {menu(true)}
         </header>
       )}
       <div className="c-card-scroll">
@@ -80,13 +176,32 @@ export function ListCard({
             <p className="c-card-book">
               <Icon name="contacts" size="sm" />
               <span>{bookLine}</span>
-              <span className="tag c-tag">
-                <Icon name="lock" size="sm" />
-                Read Only In This Version
-              </span>
+              {readOnlyWhy && (
+                <span className="tag c-tag">
+                  <Icon name="lock" size="sm" />
+                  {readOnlyWhy}
+                </span>
+              )}
             </p>
           </div>
         </header>
+        {actions?.sharedBook && (
+          <p className="c-note" role="note">
+            <Icon name="info" size="sm" />
+            <span>
+              This address book is shared with you read only, so its lists cannot be changed here.
+              {actions.onCopyToMine
+                ? " Copy List To My Contacts (in the “…” menu) makes a copy you can change; the members are copied as addresses."
+                : ""}
+            </span>
+          </p>
+        )}
+        {actions && !actions.sharedBook && !editable && (
+          <p className="c-note" role="note">
+            <Icon name="info" size="sm" />
+            <span>{notEditableText(contact.notEditable)}</span>
+          </p>
+        )}
 
         <div className="c-card-acts">
           {canMail &&
@@ -121,23 +236,40 @@ export function ListCard({
                 New Message To List
               </button>
             ))}
-          <span className="c-tip-wrap">
+          {!phone && editable && (
             <button
               type="button"
               className="btn btn-secondary"
-              aria-disabled="true"
-              aria-describedby={tipId}
-              onClick={(e) => {
-                e.preventDefault();
-              }}
+              disabled={!!actions.blocked}
+              title={actions.blocked ?? "Edit List (Enter)"}
+              onClick={actions.onEdit}
             >
               <Icon name="pen" size="sm" />
               Edit List
             </button>
-            <span className="c-tip" role="tooltip" id={tipId}>
-              Lists Are Read-Only In This Version
+          )}
+          {!editable && (
+            // Off, but still reachable by keyboard: its reason is read out with it and shown
+            // on hover and focus.
+            <span className="c-tip-wrap">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                aria-disabled="true"
+                aria-describedby={tipId}
+                onClick={(e) => {
+                  e.preventDefault();
+                }}
+              >
+                <Icon name="pen" size="sm" />
+                Edit List
+              </button>
+              <span className="c-tip" role="tooltip" id={tipId}>
+                {actions?.sharedBook ? "Shared With You Read Only" : (readOnlyWhy ?? "Read Only")}
+              </span>
             </span>
-          </span>
+          )}
+          {!phone && menu(false)}
         </div>
 
         <section className="c-sec" aria-labelledby={`${headingId}-members`}>

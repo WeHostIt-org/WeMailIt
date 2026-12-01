@@ -368,6 +368,8 @@ pub struct DeletedContactView {
     pub account: String,
     /// When it was deleted (Unix seconds).
     pub deleted_at: i64,
+    /// A contact list, not a person.
+    pub list: bool,
 }
 
 /// The server's `DeletedContactsView`.
@@ -414,7 +416,7 @@ pub(super) fn write_error(err: &MailError) -> CommandError {
     }
 }
 
-fn invalid(problems: Vec<FieldProblem>) -> CommandError {
+pub(super) fn invalid(problems: Vec<FieldProblem>) -> CommandError {
     CommandError::validation(
         problems
             .into_iter()
@@ -599,6 +601,7 @@ fn deleted_view(d: DeletedContact) -> DeletedContactView {
         book_name: d.book_name,
         account: d.account.0.to_string(),
         deleted_at: d.deleted_at,
+        list: d.list,
     }
 }
 
