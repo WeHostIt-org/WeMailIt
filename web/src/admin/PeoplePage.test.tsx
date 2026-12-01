@@ -260,14 +260,14 @@ describe("administration: block person", () => {
 
   it("shows Partly Done when Mailcow fails, and tries again", async () => {
     const { fake } = await openPeople((f) => {
-      f.peopleState.mailcowFails = "not_answering";
+      f.peopleState.mailcowFails = "refused";
     });
     await openPerson(FAKE_USER.name);
     click("Block Person", await blockDialog());
     expect(await screen.findByText("Partly Done.")).toBeVisible();
     const p = panel();
     expect(within(p).getByText(/Not Blocked In Mailcow:/).parentElement).toHaveTextContent(
-      "Mailcow did not answer. Test can still sign in to the mailbox from other mail apps.",
+      "Mailcow refused the change. Test can still sign in to the mailbox from other mail apps.",
     );
     expect(within(p).getByText(/Blocked In WeMailIt:/)).toBeVisible();
     expect(within(row(FAKE_USER.name)).getByText("Mailcow Block Failed")).toBeVisible();
@@ -281,6 +281,21 @@ describe("administration: block person", () => {
       [FAKE_USER.email, true],
       [FAKE_USER.email, true],
     ]);
+  });
+
+  it("shows Not Known In Mailcow when Mailcow does not answer in time", async () => {
+    await openPeople((f) => {
+      f.peopleState.mailcowFails = "not_answering";
+    });
+    await openPerson(FAKE_USER.name);
+    click("Block Person", await blockDialog());
+    expect(await screen.findByText("Partly Done.")).toBeVisible();
+    const p = panel();
+    expect(within(p).getByText(/Not Known In Mailcow:/).parentElement).toHaveTextContent(
+      "Mailcow did not answer in time, so it may or may not have blocked sign-in.",
+    );
+    expect(within(p).queryByText(/Not Blocked In Mailcow:/)).toBeNull();
+    expect(within(p).getByRole("button", { name: "Try Again: Block In Mailcow" })).toBeVisible();
   });
 
   it("unblocks, leaving Mailcow to its own button", async () => {

@@ -1543,7 +1543,7 @@ export class FakeServer implements ApiClients {
           );
         if (path.startsWith("/device-links/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
-            this.peopleState.linkRoute(method, path, this.peopleCaller(session)),
+            this.peopleState.linkRoute(method, path, body, this.peopleCaller(session)),
           );
         if (path.startsWith("/account/"))
           return this.withSession(csrf, method !== "GET", (token, session) =>

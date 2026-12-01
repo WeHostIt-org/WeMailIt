@@ -940,7 +940,7 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
         <h3 class="sub-head">Behaviour</h3>
         <ul class="notes-list">
           <li><b>Linking cannot be undone from this computer.</b> The warning step says so and asks for a tick before Link And Sign In.</li>
-          <li><b>Sign-in happens in the system browser</b>, on the WeMailIt server's own pages (password, two-step, single sign-on as usual). The app never sees the WeMailIt password. The browser and the app show the same short code; the person compares them before Link This App.</li>
+          <li><b>Sign-in happens in the system browser</b>, on the WeMailIt server's own pages (password, two-step, single sign-on as usual). The app never sees the WeMailIt password. The app shows a short code and the person types it on the browser page before Link This App; the browser page never shows it, and 5 wrong codes cancel the request (owner-approved change to decision 18, 30 November 2026).</li>
           <li><b>Linked</b> shows the server, who it is signed in as, the last check-in and one line: "Only your administrator can unlink this app." There is no Unlink, Disconnect or "use without server" anywhere.</li>
           <li><b>Mail still goes directly</b> between the app and the mail server; the WeMailIt server only answers the check-in (allowed, locked, unlinked).</li>
           <li><b>Offline</b>: the app keeps working for 7 days without reaching the server, then locks until it does.</li>
@@ -1525,8 +1525,10 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
   function pairPage() {
     return '<div class="browser-stage"><figure class="browser" aria-label="Browser: Link This Desktop App"><div class="browser-bar">' + icon('i-lock', 'sm') + '<span class="browser-url">https://' + WEB + '/link-device</span></div>' +
       '<div class="browser-page"><div class="signin-card"><h1>Link This Desktop App?</h1>' +
-      '<p class="help">Signed in as <b>Priya Natarajan</b> (priya@example.com). A desktop app on <b>PRIYA-DESK</b> (Windows 11) asks to be linked to ' + WEB + '.</p>' +
-      '<div class="pair"><span class="field-l">The App Shows This Code</span><span class="pair-code" aria-label="Code K 7 F 2 9 Q">K7F-29Q</span><p class="help">Only continue if the desktop app shows the same code.</p></div>' +
+      '<p class="help">Signed in as <b>Priya Natarajan</b> (priya@example.com). A desktop app asks to be linked to ' + WEB + '.</p>' +
+      '<p class="help">The app calls this computer <q>PRIYA-DESK</q> (Windows 11, version 0.9.0). That is what the app reported; WeMailIt cannot check it.</p>' +
+      callout('warn', 'i-alert', '<p><b>Only continue if you started this on your own computer just now. Linking gives that app access as you.</b></p>') +
+      '<div class="field is-new"><label for="pd-code">Code From Your App</label><input class="input mono" id="pd-code" placeholder="XXX-XXX" autocomplete="off" spellcheck="false" aria-describedby="pd-code-h"><p class="help" id="pd-code-h">Type the code the desktop app shows on your computer. This page never shows it. After 5 wrong codes the request is cancelled.</p></div>' +
       callout('warn', 'i-alert', '<p><b>Linking cannot be undone from that computer.</b> Your administrator will see the device and can lock or unlink it.</p>') +
       '<div class="acts-row">' + btn('Link This App', 'btn-primary is-new', NOOP) + ' ' + btn('Cancel', 'btn-secondary', NOOP) + '</div></div></div></figure>' +
       '<p class="help">The browser page on the WeMailIt server, after the usual sign-in (password, two-step or single sign-on). The app never sees the WeMailIt password.</p></div>';
@@ -1566,8 +1568,8 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
           '<div class="check"><input type="checkbox" id="dk-ack" data-ack><label for="dk-ack">I Understand That Only My Administrator Can Unlink This App</label></div></div>' +
           '<div class="set-foot">' + btn('Link And Sign In', 'btn-primary', go('waiting') + ' disabled data-ack-go') + btn('Cancel', 'btn-secondary', go('standalone')) + '</div></section>'; break;
       case 'waiting':
-        c += '<section class="set-card is-new">' + setHead('i-external', 'on', 'Finish Signing In In Your Browser', 'Your browser opened ' + WEB + '. Sign in there as usual, then compare the code.') +
-          '<div class="set-body"><div class="pair"><span class="field-l">Your Browser Should Show This Code</span><span class="pair-code" aria-label="Code K 7 F 2 9 Q">K7F-29Q</span><p class="help">Press Link This App in the browser only if the codes are the same. The code works once, for 10 minutes.</p></div>' +
+        c += '<section class="set-card is-new">' + setHead('i-external', 'on', 'Finish Signing In In Your Browser', 'Your browser opened ' + WEB + '. Sign in there as usual, then type this code there.') +
+          '<div class="set-body"><div class="pair"><span class="field-l">Type This Code In Your Browser</span><span class="pair-code" aria-label="Code K 7 F 2 9 Q">K7F-29Q</span><p class="help">Only type it on the page your browser opened just now. The code works once, for 10 minutes.</p></div>' +
           '<span class="busy-line" role="status">' + icon('i-loader', 'sm spin') + 'Waiting For The Browser…</span></div>' +
           '<div class="set-foot">' + btn('Open The Browser Again', 'btn-secondary', NOOP, 'i-external') + btn('Cancel', 'btn-secondary', go('standalone')) + btn('Mockup: Linked', 'btn-ghost', go('linked')) + '</div></section>'; break;
       case 'linked':

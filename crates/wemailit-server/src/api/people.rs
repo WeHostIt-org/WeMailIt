@@ -15,7 +15,8 @@
 //!
 //! # Rules (enforced here, inside one write transaction each)
 //!
-//! - Administrators only (the route class), never from a recovery sign-in.
+//! - Administrators only (the route class), never from a recovery sign-in,
+//!   for reading as for changing.
 //! - An administrator cannot block themselves, and the last administrator who
 //!   can sign in cannot be blocked: checked inside [`store::write_tx`], which
 //!   serialises every writer, so two administrators blocking each other at
@@ -28,6 +29,13 @@
 //! - The Mailcow block is asked only when Mailcow allows changes (or did not
 //!   answer the last check), after WeMailIt's own block is committed, and its
 //!   outcome is recorded in a second audit row: the audit log is append-only.
+//!   The first transaction already records the Mailcow step as pending
+//!   ("asked, outcome not known"), so a request cut off before the outcome is
+//!   written leaves that, never a silent "unchanged"; Mailcow not answering in
+//!   time is recorded the same way (`person.mailcow_block_unknown`), not as
+//!   failed. Only failure classes are stored, never Mailcow's text.
+//! - Blocking drops mailbox passwords waiting in memory for the person's
+//!   pending sign-ins at once (the trigger deleted those sign-ins).
 
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
@@ -244,6 +252,11 @@ pub enum MailcowSignInView {
     BlockFailed,
     /// Allowing again failed: it may still be blocked.
     AllowFailed,
+    /// Blocking was asked; whether Mailcow did it is not known (the request
+    /// was cut off, or Mailcow did not answer in time). Check and try again.
+    BlockPending,
+    /// Allowing again was asked; whether Mailcow did it is not known.
+    AllowPending,
 }
 
 impl From<MailcowSignIn> for MailcowSignInView {
@@ -253,6 +266,8 @@ impl From<MailcowSignIn> for MailcowSignInView {
             MailcowSignIn::Blocked => Self::Blocked,
             MailcowSignIn::BlockFailed => Self::BlockFailed,
             MailcowSignIn::AllowFailed => Self::AllowFailed,
+            MailcowSignIn::BlockPending => Self::BlockPending,
+            MailcowSignIn::AllowPending => Self::AllowPending,
         }
     }
 }
@@ -508,7 +523,14 @@ fn summary(p: &PersonRow, mailboxes: Option<&mc::MailcowMailboxes>) -> PersonSum
                 Some(_) if p.mail_password_saved => MailboxView::Linked,
                 Some(_) => MailboxView::NotLinked,
             },
-            None if p.mailcow_sign_in == MailcowSignIn::Blocked => MailboxView::Unknown,
+            // What WeMailIt asked may be in force, and Mailcow cannot be read.
+            None if matches!(
+                p.mailcow_sign_in,
+                MailcowSignIn::Blocked | MailcowSignIn::BlockPending | MailcowSignIn::AllowPending
+            ) =>
+            {
+                MailboxView::Unknown
+            }
             None if p.mail_password_saved => MailboxView::Linked,
             None => MailboxView::NotLinked,
         },
@@ -618,7 +640,7 @@ fn refuse_recovery(current: &CurrentSession) -> ApiResult<()> {
         return Err(AppError::new(
             StatusCode::FORBIDDEN,
             ErrorCode::Forbidden,
-            "Sign in normally to do this. The recovery sign-in cannot change people or devices.",
+            "Sign in normally to do this. The recovery sign-in cannot see or change people or devices.",
         ));
     }
     Ok(())
@@ -685,13 +707,14 @@ async fn person_response(state: &AppState, you: i64, user_id: String) -> ApiResu
     responses(
         (status = 200, description = "The People page", body = PeopleResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`", body = ApiError),
+        (status = 403, description = "`forbidden` (also from the recovery sign-in)", body = ApiError),
     )
 )]
 pub async fn people(
     State(state): State<AppState>,
     current: CurrentSession,
 ) -> ApiResult<Json<PeopleResponse>> {
+    refuse_recovery(&current)?;
     let view = mailcow_view(&state, true).await;
     let rows = state.db().call(|c| pp::people(c)).await?;
     let sync = view.mailboxes.as_ref().map(|list| {
@@ -735,7 +758,7 @@ pub async fn people(
     responses(
         (status = 200, description = "The panel", body = PersonResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`", body = ApiError),
+        (status = 403, description = "`forbidden` (also from the recovery sign-in)", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
     )
 )]
@@ -744,6 +767,7 @@ pub async fn person(
     current: CurrentSession,
     Path(user_id): Path<String>,
 ) -> ApiResult<Json<PersonResponse>> {
+    refuse_recovery(&current)?;
     Ok(Json(
         person_response(&state, current.session.user.id, user_id).await?,
     ))
@@ -877,6 +901,9 @@ pub enum MailcowOutcome {
     Done,
     /// Asked and not done (see `mailcowFailure`).
     Failed,
+    /// Asked, and Mailcow did not answer in time: whether it was done is not
+    /// known. Check the mailbox in Mailcow and try again.
+    Unknown,
 }
 
 /// What Block Person did, for the Blocked toast and the Partly Done panel.
@@ -916,6 +943,21 @@ struct Target {
     email: String,
 }
 
+/// The state to write, in the same transaction that decides to ask Mailcow,
+/// before asking: if the request is cut off (the connection drops and the
+/// handler is dropped) or the second write fails, "asked, outcome not known"
+/// is what stays.
+fn mailcow_pending(block: bool) -> MailcowSignIn {
+    if block {
+        MailcowSignIn::BlockPending
+    } else {
+        MailcowSignIn::AllowPending
+    }
+}
+
+/// Asks Mailcow, then records what happened. The caller has already written
+/// [`mailcow_pending`] for the person. Too slow ([`MailcowFailure::NotAnswering`])
+/// is recorded as not known, never as failed: Mailcow may have done it.
 async fn mailcow_change(
     state: &AppState,
     current: &CurrentSession,
@@ -927,17 +969,32 @@ async fn mailcow_change(
     let now = state.clock().now();
     let (stored, action, failure) = match (block, result) {
         (true, Ok(())) => (MailcowSignIn::Blocked, "person.mailcow_blocked", None),
+        (true, Err(f @ MailcowFailure::NotAnswering)) => (
+            MailcowSignIn::BlockPending,
+            "person.mailcow_block_unknown",
+            Some(f),
+        ),
         (true, Err(f)) => (
             MailcowSignIn::BlockFailed,
             "person.mailcow_block_failed",
             Some(f),
         ),
         (false, Ok(())) => (MailcowSignIn::Unchanged, "person.mailcow_allowed", None),
+        (false, Err(f @ MailcowFailure::NotAnswering)) => (
+            MailcowSignIn::AllowPending,
+            "person.mailcow_allow_unknown",
+            Some(f),
+        ),
         (false, Err(f)) => (
             MailcowSignIn::AllowFailed,
             "person.mailcow_allow_failed",
             Some(f),
         ),
+    };
+    let outcome = match stored {
+        MailcowSignIn::BlockPending | MailcowSignIn::AllowPending => MailcowOutcome::Unknown,
+        _ if failure.is_some() => MailcowOutcome::Failed,
+        _ => MailcowOutcome::Done,
     };
     let (id, public_id, email) = (target.id, target.public_id.clone(), target.email.clone());
     let current = current.clone();
@@ -962,14 +1019,7 @@ async fn mailcow_change(
             Ok(tx.commit()?)
         })
         .await?;
-    Ok((
-        if failure.is_some() {
-            MailcowOutcome::Failed
-        } else {
-            MailcowOutcome::Done
-        },
-        failure,
-    ))
+    Ok((outcome, failure))
 }
 
 /// Refuses a Mailcow change Mailcow does not allow.
@@ -995,8 +1045,9 @@ async fn require_mailcow_changes(state: &AppState) -> ApiResult<()> {
 /// about five minutes of cached sign-in remain). Refused for yourself and for
 /// the last administrator who can sign in. Needs a fresh "Confirm It Is You"
 /// when you have two-step verification on. Recorded as `person.blocked`, and
-/// the Mailcow outcome as `person.mailcow_blocked` or
-/// `person.mailcow_block_failed`.
+/// the Mailcow outcome as `person.mailcow_blocked`,
+/// `person.mailcow_block_failed`, or `person.mailcow_block_unknown` when
+/// Mailcow did not answer in time (outcome `unknown`: it may have done it).
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/block",
@@ -1052,6 +1103,9 @@ pub async fn block(
                 }
                 counts = pp::block_sign_in(&tx, target.id, &cur.session.user.email, now)?;
             }
+            if body.block_mailcow {
+                pp::set_mailcow_sign_in(&tx, target.id, mailcow_pending(true), None, now)?;
+            }
             audit_admin(
                 &tx,
                 &cur,
@@ -1081,6 +1135,11 @@ pub async fn block(
             )))
         })
         .await??;
+    if body.block_sign_in && !counts.already {
+        // The trigger ended the person's pending sign-ins: drop the mailbox
+        // passwords waiting in memory for them now, not at the next sweep.
+        super::admin::drop_orphaned_mailbox_passwords(&state).await;
+    }
     if counts.sessions_ended > 0 || counts.mail_passwords_deleted > 0 {
         tracing::info!(
             sessions_ended = counts.sessions_ended,
@@ -1195,6 +1254,8 @@ async fn mailcow_route(
                     "You cannot block yourself. Another administrator can.",
                 )));
             }
+            pp::set_mailcow_sign_in(&tx, target.id, mailcow_pending(block), None, now)?;
+            tx.commit()?;
             Ok(Ok(Target {
                 id: target.id,
                 public_id: target.public_id,
@@ -1220,8 +1281,8 @@ async fn mailcow_route(
 
 /// Try Again: Block In Mailcow. Blocks sign-in to the person's mailbox in
 /// Mailcow (`active: 2`; mail still arrives). Only when Mailcow allows
-/// changes. Recorded as `person.mailcow_blocked` or
-/// `person.mailcow_block_failed`.
+/// changes. Recorded as `person.mailcow_blocked`,
+/// `person.mailcow_block_failed` or `person.mailcow_block_unknown`.
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/mailcow/block",
@@ -1246,8 +1307,8 @@ pub async fn mailcow_block(
 }
 
 /// Allow Sign-In In Mailcow Again (`active: 1`). Only when Mailcow allows
-/// changes. Recorded as `person.mailcow_allowed` or
-/// `person.mailcow_allow_failed`.
+/// changes. Recorded as `person.mailcow_allowed`,
+/// `person.mailcow_allow_failed` or `person.mailcow_allow_unknown`.
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/mailcow/allow",
@@ -1297,10 +1358,14 @@ fn devices_response(conn: &Conn, now: i64) -> anyhow::Result<DevicesResponse> {
     responses(
         (status = 200, description = "Linked desktop apps", body = DevicesResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`", body = ApiError),
+        (status = 403, description = "`forbidden` (also from the recovery sign-in)", body = ApiError),
     )
 )]
-pub async fn devices(State(state): State<AppState>) -> ApiResult<Json<DevicesResponse>> {
+pub async fn devices(
+    State(state): State<AppState>,
+    current: CurrentSession,
+) -> ApiResult<Json<DevicesResponse>> {
+    refuse_recovery(&current)?;
     let now = state.clock().now();
     Ok(Json(
         state.db().call(move |c| devices_response(c, now)).await?,

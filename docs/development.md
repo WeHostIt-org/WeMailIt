@@ -3992,7 +3992,9 @@ in [desktop-link.md](desktop-link.md).
   the Mailcow sign-in state and its failure); `devices` (one per linked app, the token's SHA-256 only,
   unique; lock and unlink are timestamps, never a delete) and
   `device_link_requests` (the poll token's SHA-256 only; the code is never
-  stored). Store functions are in `store/people.rs`.
+  stored; `wrong_codes` counts wrong codes typed). `person_states.mailcow_sign_in`
+  also has `block_pending` / `allow_pending`: "asked, outcome not known".
+  Store functions are in `store/people.rs`.
 - **Routes** (`api/people.rs`, `api/devices.rs`, tags `people` and `devices`):
   - administrator only: `GET /admin/people`, `GET /admin/people/{userId}`,
     `POST /admin/people` (Add Person from a mailbox),
@@ -4005,7 +4007,8 @@ in [desktop-link.md](desktop-link.md).
     `POST /device-links/{requestId}/poll`;
   - device token (`Access::Device`): `POST /device/check-in`,
     `POST /device/sign-in-requests`.
-- **Rules.** Every admin route checks the administrator role on the server.
+- **Rules.** Every admin route checks the administrator role on the server,
+  and refuses the recovery sign-in, for reading as for changing (`403`).
   Block, Unblock and the Mailcow calls need a fresh Confirm It Is You when the
   administrator has two-step verification on (`403 confirm_required`; the page
   asks only when the server does). Every
@@ -4013,23 +4016,51 @@ in [desktop-link.md](desktop-link.md).
   blocked, an administrator cannot block themselves (`409 conflict`), and a
   link request is collected once. Block ends the person's sessions, refuses
   sign-in and Mailbox Login (it sets `users.disabled`, whose existing trigger
-  removes saved mail passwords, pending sign-ins and trusted browsers) and locks
-  their devices at the next request. People are never deleted.
+  removes saved mail passwords, pending sign-ins and trusted browsers), drops
+  the mailbox passwords waiting in memory for those pending sign-ins at once
+  (`sweep_deferred_mailboxes`), and locks their devices at the next request.
+  People are never deleted.
+- **Linking** (owner-approved change to decision 18, 2026-11-30): the browser
+  page never shows the code; the person types the code their app shows, and
+  `approve` takes `{ "code" }`, derives the code again inside its write
+  transaction and compares it in constant time. A wrong code is `422`
+  (`code`/`wrong_code`, "That code does not match the one in your app."),
+  counted per request; the fifth cancels the request (`denied`). Wrong codes
+  are also limited per person (`device_wrong_codes`, key `<person>:code` in the
+  lookup scope). Approve and Cancel re-read the person and their session inside
+  the transaction, so a Block that commits after the session guard is never
+  undone by a late approval. The page states "Only continue if you started this
+  on your own computer just now. Linking gives that app access as you." and
+  shows the computer name as reported by the app.
+- **Devices.** Only an `active` check-in stores the name, platform, version and
+  account count; a locked, blocked or unlinking app cannot rename itself. An
+  unlinked app's token is told `unlinked` with no person. Unknown device tokens
+  are counted per address (`device_token_failures_ip`, `429` past it). Poll and
+  device tokens are `IssuedSecret` / `SecretString`: `[redacted]` in `Debug`,
+  zeroed on drop.
 - **Mailcow** (`mailcow_control.rs`): the `MailcowControl` trait (read the
   mailboxes, block or allow sign-in with `active: 2`, which keeps mail
   delivered). The server's default is `NotSetUp`: every call says Mailcow
   control is not set up, and Block Person still blocks WeMailIt sign-in and says
   so. There is no real Mailcow client yet; tests use
   `tests/common/mailcow_fake.rs`. A Mailcow block is not instant: open sessions
-  stay, and Mailcow may accept a cached sign-in for about 5 minutes.
+  stay, and Mailcow may accept a cached sign-in for about 5 minutes. The
+  Mailcow step is written as pending in the same transaction as the block (or,
+  for Try Again and Allow, before asking), so a request cut off half-way leaves
+  "not known" with Try Again; a timeout (`not_answering`) is recorded as not
+  known (`person.mailcow_block_unknown`, outcome `unknown`), never as failed.
+  Only failure classes are stored, never Mailcow's text.
 - **Audit**: `person.blocked`, `person.unblocked`, `person.mailcow_blocked`,
   `person.mailcow_allowed`, `person.mailcow_block_failed`,
-  `person.mailcow_allow_failed`, `person.added`, `device.link_approved`, `device.link_cancelled`,
+  `person.mailcow_allow_failed`, `person.mailcow_block_unknown`,
+  `person.mailcow_allow_unknown`, `person.added`, `device.link_approved`,
+  `device.link_cancelled`, `device.link_cancelled_wrong_codes`,
   `device.linked`, `device.signed_in_again`, `device.locked`, `device.unlocked`,
   `device.unlinked`, `device.checked_in_after_lock`, `device.unlink_delivered`.
   No token, code or hash is ever written there.
 - **Limits** (`throttle.rs`): link requests and polls per client address,
-  requests per device, link lookups, approvals and cancels per person.
+  unknown device tokens per address, requests per device, link lookups,
+  approvals and cancels per person, wrong link codes per person.
 - **Web**: `web/src/admin/PeoplePage.tsx`, `DevicesPage.tsx`,
   `PeopleDialogs.tsx`, `DeviceDialogs.tsx`, `LinkDevicePage.tsx` (the
   `/link-device` page) and `LinkedDevicesCard.tsx` (on Account Security); the

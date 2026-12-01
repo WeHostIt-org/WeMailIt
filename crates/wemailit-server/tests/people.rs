@@ -268,7 +268,7 @@ async fn a_failed_mailcow_block_is_partly_done_and_can_be_tried_again() {
     let s = server_with(&mc);
     let mut a = s.set_up().await;
     s.add_user(SAM, USER_PASSWORD).await;
-    mc.fail(Some(MailcowFailure::NotAnswering));
+    mc.fail(Some(MailcowFailure::Refused));
     let r = a
         .post(
             &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
@@ -279,15 +279,15 @@ async fn a_failed_mailcow_block_is_partly_done_and_can_be_tried_again() {
     let v = r.json();
     assert_eq!(v["outcome"]["signedInBlocked"], true);
     assert_eq!(v["outcome"]["mailcow"], "failed");
-    assert_eq!(v["outcome"]["mailcowFailure"], "not_answering");
+    assert_eq!(v["outcome"]["mailcowFailure"], "refused");
     assert_eq!(v["detail"]["person"]["mailbox"], "block_failed");
-    assert_eq!(v["detail"]["mailcowFailure"], "not_answering");
+    assert_eq!(v["detail"]["mailcowFailure"], "refused");
     let rows = audit_rows(&s);
     let failed = rows
         .iter()
         .find(|r| r.1 == "person.mailcow_block_failed")
         .unwrap();
-    assert_eq!(failed.2["failure"], "not_answering");
+    assert_eq!(failed.2["failure"], "refused");
 
     mc.fail(None);
     let r = a
@@ -299,6 +299,135 @@ async fn a_failed_mailcow_block_is_partly_done_and_can_be_tried_again() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["outcome"]["mailcow"], "done");
     assert_eq!(r.json()["detail"]["person"]["mailbox"], "sign_in_blocked");
+}
+
+/// Mailcow too slow to answer: it may have blocked, so the outcome is "not
+/// known, check and try again", never "failed".
+#[tokio::test]
+async fn a_mailcow_timeout_is_recorded_as_not_known() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    mc.fail(Some(MailcowFailure::NotAnswering));
+    // Mailcow cannot be read either, as when it does not answer.
+    mc.set_state(MailcowState::NotAnswering);
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["outcome"]["mailcow"], "unknown");
+    assert_eq!(v["outcome"]["mailcowFailure"], "not_answering");
+    assert_eq!(v["detail"]["mailcowSignIn"], "block_pending");
+    assert_eq!(v["detail"]["person"]["mailbox"], "unknown");
+    let actions: Vec<String> = audit_rows(&s).into_iter().map(|r| r.1).collect();
+    assert!(actions.contains(&"person.mailcow_block_unknown".to_owned()));
+    assert!(!actions.contains(&"person.mailcow_block_failed".to_owned()));
+    // Try Again works once Mailcow answers.
+    mc.fail(None);
+    mc.set_state(MailcowState::ChangesAllowed);
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/mailcow/block", id_of(SAM)),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"]["mailcow"], "done");
+    assert_eq!(r.json()["detail"]["mailcowSignIn"], "blocked");
+}
+
+/// The administrator's connection drops while Mailcow is being asked: the
+/// handler is dropped, and what is left says "asked, outcome not known" (with
+/// Try Again), never "unchanged".
+#[tokio::test]
+async fn a_request_cut_off_while_asking_mailcow_leaves_pending() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    mc.hang(true);
+    let path = format!("/api/v1/admin/people/{}/block", id_of(SAM));
+    let body = json!({ "blockSignIn": true, "blockMailcow": true });
+    tokio::select! {
+        r = a.post(&path, &body) => panic!("answered: {}", r.body),
+        () = mc.asked.notified() => {}
+    }
+    // The request future is dropped here, as when the connection drops.
+    mc.hang(false);
+    mc.set_state(MailcowState::NotAnswering);
+    let d = a
+        .get(&format!("/api/v1/admin/people/{}", id_of(SAM)))
+        .await
+        .json();
+    assert_eq!(d["detail"]["person"]["status"], "blocked");
+    assert_eq!(d["detail"]["mailcowSignIn"], "block_pending");
+    assert_eq!(d["detail"]["person"]["mailbox"], "unknown");
+    let blocked = audit_rows(&s)
+        .into_iter()
+        .find(|r| r.1 == "person.blocked")
+        .unwrap();
+    assert_eq!(blocked.2["mailcow"], "asked");
+
+    // The same for Allow Again.
+    mc.set_state(MailcowState::ChangesAllowed);
+    mc.hang(true);
+    let path = format!("/api/v1/admin/people/{}/mailcow/allow", id_of(SAM));
+    let empty = json!({});
+    tokio::select! {
+        r = a.post(&path, &empty) => panic!("answered: {}", r.body),
+        () = mc.asked.notified() => {}
+    }
+    mc.hang(false);
+    let d = a
+        .get(&format!("/api/v1/admin/people/{}", id_of(SAM)))
+        .await
+        .json();
+    assert_eq!(d["detail"]["mailcowSignIn"], "allow_pending");
+}
+
+/// Blocking a person drops the mailbox password waiting in memory for their
+/// Mailbox Login sign-in at once (the sign-in itself is ended by the trigger).
+#[tokio::test]
+async fn blocking_drops_a_waiting_mailbox_password_at_once() {
+    let (_fake, s) = common::mailfake::start().await;
+    let mut a = s.client();
+    a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a
+        .put(
+            "/api/v1/admin/two-step",
+            &json!({ "policy": "everyone", "askAfterMailboxLogin": true,
+                     "askAfterSingleSignOn": false, "allowTrustedBrowsers": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let mut d = s.client();
+    let r = d
+        .login_mailbox(common::mailfake::ADA, common::mailfake::ADA_PASSWORD)
+        .await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.body);
+    assert_eq!(s.state.deferred_mailboxes().len(), 1);
+    let ada = common::mailfake::ADA.to_owned();
+    let id: String = s.dir.sql(move |c| {
+        c.query_row(
+            "SELECT public_id FROM users WHERE email = ?1",
+            wemailit_sql::params![ada],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{id}/block"),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(s.state.deferred_mailboxes().is_empty());
 }
 
 #[tokio::test]
@@ -520,6 +649,20 @@ async fn the_recovery_sign_in_cannot_block_or_add_people() {
         )
         .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // Nor read People and Devices (nor make Mailcow be read).
+    for path in [
+        "/api/v1/admin/people".to_owned(),
+        format!("/api/v1/admin/people/{}", id_of(SAM)),
+        "/api/v1/admin/devices".to_owned(),
+    ] {
+        let r = r_client.get(&path).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{path}"
+        );
+        assert!(!r.body.contains(SAM), "{path}");
+    }
 }
 
 #[tokio::test]

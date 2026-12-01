@@ -229,7 +229,8 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
     const p = fresh.detail.person;
     setDialog(null);
     showPanel(fresh);
-    setPartial(outcome.mailcow === "failed" ? { personId: p.id, outcome } : null);
+    const notDone = outcome.mailcow === "failed" || outcome.mailcow === "unknown";
+    setPartial(notDone ? { personId: p.id, outcome } : null);
     const devices = fresh.detail.devices.map((d) => d.name);
     const parts: string[] = [];
     if (outcome.signedInBlocked) {
@@ -242,6 +243,10 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
     if (outcome.mailcow === "done") parts.push("sign-in to the mailbox is blocked in Mailcow");
     if (outcome.mailcow === "failed") {
       toast(`${p.name} Is Partly Blocked. Blocking in Mailcow did not work.`);
+      return;
+    }
+    if (outcome.mailcow === "unknown") {
+      toast(`${p.name} Is Partly Blocked. Whether Mailcow blocked the mailbox is not known.`);
       return;
     }
     toast(`${p.name} Is Blocked. ${capitalise(parts.join("; "))}.`);
@@ -263,6 +268,11 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
             setPartial({ personId: person.id, outcome: result.outcome });
             setActionError(
               `${block ? "Blocking" : "Allowing"} sign-in in Mailcow did not work. ${mailcowFailureText(result.outcome.mailcowFailure)}`,
+            );
+          } else if (result.outcome.mailcow === "unknown") {
+            setPartial(block ? { personId: person.id, outcome: result.outcome } : null);
+            setActionError(
+              `Mailcow did not answer in time, so whether sign-in is ${block ? "blocked" : "allowed"} there is not known. Check the mailbox in Mailcow and try again.`,
             );
           } else {
             setPartial(null);
@@ -1016,10 +1026,17 @@ function PartlyDone({
             <b>Blocked In WeMailIt:</b> {wemailit.join(", ")}.
           </p>
         )}
-        <p>
-          <b>Not Blocked In Mailcow:</b> {mailcowFailureText(outcome.mailcowFailure)}{" "}
-          {firstName(name)} can still sign in to the mailbox from other mail apps.
-        </p>
+        {outcome.mailcow === "unknown" ? (
+          <p>
+            <b>Not Known In Mailcow:</b> Mailcow did not answer in time, so it may or may not have
+            blocked sign-in. Check the mailbox in Mailcow, or try again.
+          </p>
+        ) : (
+          <p>
+            <b>Not Blocked In Mailcow:</b> {mailcowFailureText(outcome.mailcowFailure)}{" "}
+            {firstName(name)} can still sign in to the mailbox from other mail apps.
+          </p>
+        )}
         <div className="acts-row">
           <button type="button" className="btn btn-secondary" onClick={onRetry}>
             <Icon name="refresh" size="sm" />
@@ -1053,17 +1070,21 @@ function PanelFoot({
   const mailcowButtons = (
     <>
       {canChangeMailcow &&
-        (detail.mailcowSignIn === "blocked" || detail.mailcowSignIn === "allow_failed") && (
+        (detail.mailcowSignIn === "blocked" ||
+          detail.mailcowSignIn === "allow_failed" ||
+          detail.mailcowSignIn === "allow_pending") && (
           <button type="button" className="btn btn-secondary" onClick={onAllow}>
             Allow Sign-In In Mailcow Again
           </button>
         )}
-      {canChangeMailcow && !retryShown && detail.mailcowSignIn === "block_failed" && (
-        <button type="button" className="btn btn-secondary" onClick={onRetryBlock}>
-          <Icon name="refresh" size="sm" />
-          Try Again: Block In Mailcow
-        </button>
-      )}
+      {canChangeMailcow &&
+        !retryShown &&
+        (detail.mailcowSignIn === "block_failed" || detail.mailcowSignIn === "block_pending") && (
+          <button type="button" className="btn btn-secondary" onClick={onRetryBlock}>
+            <Icon name="refresh" size="sm" />
+            Try Again: Block In Mailcow
+          </button>
+        )}
     </>
   );
   if (blocked)

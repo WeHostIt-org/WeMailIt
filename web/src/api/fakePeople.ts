@@ -94,6 +94,8 @@ interface FakeLinkRequest {
   code: string;
   expiresAt: number;
   state: LinkRequest["state"];
+  /** Wrong codes typed so far; the fifth cancels the request. */
+  wrongCodes: number;
   /** Sign in again: the device's person. */
   personId: string | null;
 }
@@ -109,6 +111,11 @@ const NOT_SEEN_AFTER = 24 * 3600;
 const CHECK_IN_SECONDS = 300;
 const OFFLINE_LIMIT_SECONDS = 7 * 86_400;
 const LINK_SECONDS = 600;
+const MAX_WRONG_CODES = 5;
+const WRONG_CODE = "That code does not match the one in your app.";
+
+/** Letters and digits only, upper case (as the server compares). */
+const normalizeCode = (s: string) => s.replace(/[^0-9a-z]/gi, "").toUpperCase();
 
 const err = (status: number, code: string, message: string): PeopleAnswer => ({
   status,
@@ -116,6 +123,15 @@ const err = (status: number, code: string, message: string): PeopleAnswer => ({
 });
 const ok = (body: unknown, status = 200): PeopleAnswer => ({ status, body });
 const conflict = (message: string) => err(409, "conflict", message);
+/** A 422 for the typed code, shaped as the server answers it. */
+const codeError = (code: string, message: string): PeopleAnswer => ({
+  status: 422,
+  body: {
+    code: "validation_failed",
+    message: "Check the highlighted fields.",
+    fields: [{ field: "code", code, message }],
+  },
+});
 const notFound = (what: string) => err(404, "not_found", `No such ${what}.`);
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -209,6 +225,7 @@ export class FakePeople {
       code,
       expiresAt: this.now + LINK_SECONDS,
       state: "waiting",
+      wrongCodes: 0,
       personId: null,
     });
     return id;
@@ -277,7 +294,12 @@ export class FakePeople {
           : e.mailPasswordSaved
             ? "linked"
             : "not_linked";
-    } else if (e.mailcowSignIn === "blocked") mailbox = "unknown";
+    } else if (
+      e.mailcowSignIn === "blocked" ||
+      e.mailcowSignIn === "block_pending" ||
+      e.mailcowSignIn === "allow_pending"
+    )
+      mailbox = "unknown";
     else mailbox = e.mailPasswordSaved ? "linked" : "not_linked";
     return {
       id: p.id,
@@ -408,25 +430,28 @@ export class FakePeople {
     const e = this.extra(p.id);
     e.mailcowFailure = failure;
     e.mailcowChangedAt = this.now;
-    e.mailcowSignIn = block
-      ? failure
-        ? "block_failed"
-        : "blocked"
+    // Too slow: Mailcow may have done it, so the outcome is not known.
+    const unknown = failure === "not_answering";
+    const verb = block ? "block" : "allow";
+    e.mailcowSignIn = unknown
+      ? `${verb}_pending`
       : failure
-        ? "allow_failed"
-        : "unchanged";
+        ? `${verb}_failed`
+        : block
+          ? "blocked"
+          : "unchanged";
     this.record(
       you.email,
-      block
-        ? failure
-          ? "person.mailcow_block_failed"
-          : "person.mailcow_blocked"
+      unknown
+        ? `person.mailcow_${verb}_unknown`
         : failure
-          ? "person.mailcow_allow_failed"
-          : "person.mailcow_allowed",
+          ? `person.mailcow_${verb}_failed`
+          : block
+            ? "person.mailcow_blocked"
+            : "person.mailcow_allowed",
       p.email,
     );
-    return failure ? "failed" : "done";
+    return unknown ? "unknown" : failure ? "failed" : "done";
   }
 
   private mailcowRefusal(): PeopleAnswer | null {
@@ -444,12 +469,11 @@ export class FakePeople {
     if (you.role !== "administrator" || you.blocked)
       return err(403, "forbidden", "Only administrators can do this.");
     const parts = path.split("/").slice(2); // ["people", id, "block"]
-    const changes = method !== "GET";
-    if (changes && caller.recovery)
+    if (caller.recovery)
       return err(
         403,
         "forbidden",
-        "Sign in normally to do this. The recovery sign-in cannot change people or devices.",
+        "Sign in normally to do this. The recovery sign-in cannot see or change people or devices.",
       );
     if (parts[0] === "devices") return this.deviceRoute(method, parts, you);
     if (parts[0] !== "people") return err(404, "not_found", "No such API endpoint");
@@ -613,7 +637,7 @@ export class FakePeople {
   }
 
   /** `GET /device-links/{id}`, `POST …/approve` and `…/deny` (the browser page). */
-  linkRoute(method: string, path: string, caller: PeopleCaller): PeopleAnswer {
+  linkRoute(method: string, path: string, body: unknown, caller: PeopleCaller): PeopleAnswer {
     if (caller.recovery) return err(403, "forbidden", "Sign in normally to link a desktop app.");
     const parts = path.split("/").slice(2); // [id] or [id, "approve"]
     const r = this.linkRequests.find((x) => x.id === decodeURIComponent(parts[0] ?? ""));
@@ -626,7 +650,6 @@ export class FakePeople {
       deviceName: r.deviceName,
       platform: r.platform,
       appVersion: r.appVersion,
-      code: r.code,
       expiresAt: r.expiresAt,
       state: r.state,
     });
@@ -636,6 +659,21 @@ export class FakePeople {
     if (r.state !== "waiting")
       return conflict("This request is no longer waiting. Start again in the desktop app.");
     if (parts[1] === "approve") {
+      const typed = normalizeCode(isObject(body) && typeof body.code === "string" ? body.code : "");
+      if (typed.length !== 6)
+        return codeError(
+          typed === "" ? "required" : "invalid",
+          typed === ""
+            ? "Enter the code your desktop app shows."
+            : "The code has 6 letters and digits, like ABC-123.",
+        );
+      if (typed !== normalizeCode(r.code)) {
+        r.wrongCodes += 1;
+        if (r.wrongCodes < MAX_WRONG_CODES) return codeError("wrong_code", WRONG_CODE);
+        r.state = "denied";
+        this.record(caller.person.email, "device.link_cancelled_wrong_codes", caller.person.email);
+        return conflict(`${WRONG_CODE} This request is cancelled. Start again in the desktop app.`);
+      }
       r.state = "approved";
       this.record(caller.person.email, "device.link_approved", caller.person.email);
     } else if (parts[1] === "deny") {

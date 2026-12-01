@@ -2,8 +2,11 @@
  * "Link This Desktop App?" (design/mockups/people-and-devices.html, view 6 "Browser:
  * Link This App"; decision 18): the page a desktop app opens in the system browser at
  * `/link-device?request=<id>`. The person is already signed in here as usual; they
- * compare the code with the one the app shows and press Link This App or Cancel. The
- * app never sees the WeMailIt password. See docs/desktop-link.md.
+ * type the code their desktop app shows (this page never shows it: owner-approved change
+ * to decision 18, 2026-11-30) and press Link This App, or Cancel. A link page sent by
+ * someone else cannot link without the code on the person's own screen. The fifth wrong
+ * code cancels the request. The app never sees the WeMailIt password. See
+ * docs/desktop-link.md.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -13,6 +16,7 @@ import type { LinkRequest, LinkRequestResult } from "../api/peopleTypes.ts";
 import type { SessionUser } from "../api/types.ts";
 import { SignInFrame, StepLine } from "../signin/SignInFrame.tsx";
 import { Icon } from "../ui/Icon.tsx";
+import { ErrorLine } from "../twostep/parts.tsx";
 import { failureMessage } from "./ssoText.ts";
 
 interface LinkDevicePageProps {
@@ -33,6 +37,9 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
   const [view, setView] = useState<View>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
 
   const show = useCallback((result: LinkRequestResult) => {
@@ -61,11 +68,23 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
   }, [view.kind]);
 
   const decide = async (approve: boolean) => {
-    setBusy(true);
     setError(null);
+    setCodeError(null);
+    if (approve && code.replace(/[^0-9a-z]/gi, "").length !== 6) {
+      setCodeError("Enter the 6-character code your desktop app shows, like ABC-123.");
+      codeRef.current?.focus();
+      return;
+    }
+    setBusy(true);
     try {
-      const result = await people.decideLink(requestId, approve);
-      if (result.kind === "refused") {
+      const result = approve
+        ? await people.approveLink(requestId, code)
+        : await people.denyLink(requestId);
+      if (result.kind === "wrongCode") {
+        setCodeError(result.message);
+        setCode("");
+        codeRef.current?.focus();
+      } else if (result.kind === "refused") {
         setError(result.message);
         // Show where it stands now (expired, already decided).
         show(await people.linkRequest(requestId));
@@ -146,52 +165,85 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
       body = (
         <>
           <p className="help">
-            Signed in as <b>{user.name}</b> ({user.email}). A desktop app on <b>{r.deviceName}</b> (
-            {r.platform}) asks to {what} with {window.location.host}.
+            Signed in as <b>{user.name}</b> ({user.email}). A desktop app asks to {what} with{" "}
+            {window.location.host}.
           </p>
-          <div className="pair">
-            <span className="field-l">The App Shows This Code</span>
-            <span
-              className="pair-code"
-              aria-label={`Code ${r.code.replace(/-/g, "").split("").join(" ")}`}
-            >
-              {r.code}
-            </span>
-            <p className="help">Only continue if the desktop app shows the same code.</p>
-          </div>
-          {!again && (
-            <div className="callout warn">
-              <Icon name="alert" />
-              <div>
-                <p>
-                  <b>Linking cannot be undone from that computer.</b> Your administrator will see
-                  the device and can lock or unlink it.
-                </p>
-              </div>
+          <p className="help">
+            The app calls this computer <q>{r.deviceName}</q> ({r.platform},
+            version {r.appVersion}). That is what the app reported; WeMailIt cannot check it.
+          </p>
+          <div className="callout warn" role="note">
+            <Icon name="alert" />
+            <div>
+              <p>
+                <b>
+                  Only continue if you started this on your own computer just now. Linking gives
+                  that app access as you.
+                </b>
+              </p>
             </div>
-          )}
-          <div className="acts-row">
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={() => {
-                void decide(true);
-              }}
-            >
-              {again ? "Sign In This App" : "Link This App"}
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy}
-              onClick={() => {
-                void decide(false);
-              }}
-            >
-              Cancel
-            </button>
           </div>
+          <form
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              void decide(true);
+            }}
+          >
+            <div className="field">
+              <label htmlFor="link-code">Code From Your App</label>
+              <input
+                ref={codeRef}
+                className="input mono code-input"
+                id="link-code"
+                name="link-code"
+                type="text"
+                inputMode="text"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                maxLength={12}
+                placeholder="XXX-XXX"
+                value={code}
+                disabled={busy}
+                aria-invalid={Boolean(codeError)}
+                aria-describedby={`link-code-help${codeError ? " link-code-err" : ""}`}
+                onChange={(e) => {
+                  setCode(e.target.value);
+                }}
+              />
+              <p className="help" id="link-code-help">
+                Type the code the desktop app shows on your computer. This page never shows it.
+              </p>
+              <ErrorLine id="link-code-err" message={codeError} />
+            </div>
+            {!again && (
+              <div className="callout warn">
+                <Icon name="alert" />
+                <div>
+                  <p>
+                    <b>Linking cannot be undone from that computer.</b> Your administrator will see
+                    the device and can lock or unlink it.
+                  </p>
+                </div>
+              </div>
+            )}
+            <div className="acts-row">
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                {again ? "Sign In This App" : "Link This App"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busy}
+                onClick={() => {
+                  void decide(false);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
         </>
       );
       break;

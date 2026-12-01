@@ -104,7 +104,9 @@ export interface PersonDetail {
   mailPasswordSaved: boolean;
   blockedAt: number | null;
   blockedBy: string | null;
-  mailcowSignIn: "unchanged" | "blocked" | "block_failed" | "allow_failed";
+  /** `block_pending` / `allow_pending`: asked, and whether Mailcow did it is not known. */
+  mailcowSignIn:
+    "unchanged" | "blocked" | "block_failed" | "allow_failed" | "block_pending" | "allow_pending";
   mailcowFailure: MailcowFailure | null;
   mailcowChangedAt: number | null;
   sessions: PersonSession[];
@@ -124,7 +126,8 @@ export interface BlockOutcome {
   sessionsEnded: number;
   devicesLocked: number;
   mailPasswordsDeleted: number;
-  mailcow: "not_asked" | "done" | "failed";
+  /** `unknown`: Mailcow did not answer in time; it may have done it. */
+  mailcow: "not_asked" | "done" | "failed" | "unknown";
   mailcowFailure: MailcowFailure | null;
 }
 
@@ -150,8 +153,6 @@ export interface LinkRequest {
   deviceName: string;
   platform: string;
   appVersion: string;
-  /** The code the app shows, as `XXX-XXX`. */
-  code: string;
   expiresAt: number;
   state: "waiting" | "approved" | "denied" | "linked" | "expired";
 }
@@ -165,6 +166,8 @@ export type PeopleResult<T> =
 
 export type LinkRequestResult =
   | { kind: "ok"; request: LinkRequest }
+  /** The typed code is not the app's (422 `wrong_code`), or not a code at all. */
+  | { kind: "wrongCode"; message: string }
   | { kind: "refused"; message: string }
   | { kind: "notFound" };
 
@@ -198,6 +201,8 @@ export interface PeopleClient {
   ownDevices(): Promise<OwnDevice[]>;
   /** GET /device-links/{id}. */
   linkRequest(id: string): Promise<LinkRequestResult>;
-  /** POST /device-links/{id}/approve | deny. */
-  decideLink(id: string, approve: boolean): Promise<LinkRequestResult>;
+  /** POST /device-links/{id}/approve with the code the person typed from their app. */
+  approveLink(id: string, code: string): Promise<LinkRequestResult>;
+  /** POST /device-links/{id}/deny. */
+  denyLink(id: string): Promise<LinkRequestResult>;
 }

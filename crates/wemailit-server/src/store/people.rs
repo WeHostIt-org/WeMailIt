@@ -29,6 +29,12 @@ pub enum MailcowSignIn {
     BlockFailed,
     /// Allowing again was asked and did not happen: it may still be blocked.
     AllowFailed,
+    /// Blocking was asked and whether Mailcow did it is not known: written
+    /// before Mailcow is asked (so a request cut off half-way leaves this), and
+    /// kept when Mailcow did not answer in time.
+    BlockPending,
+    /// Allowing again was asked and whether Mailcow did it is not known.
+    AllowPending,
 }
 
 impl MailcowSignIn {
@@ -39,6 +45,8 @@ impl MailcowSignIn {
             Self::Blocked => "blocked",
             Self::BlockFailed => "block_failed",
             Self::AllowFailed => "allow_failed",
+            Self::BlockPending => "block_pending",
+            Self::AllowPending => "allow_pending",
         }
     }
 
@@ -48,6 +56,8 @@ impl MailcowSignIn {
             "blocked" => Self::Blocked,
             "block_failed" => Self::BlockFailed,
             "allow_failed" => Self::AllowFailed,
+            "block_pending" => Self::BlockPending,
+            "allow_pending" => Self::AllowPending,
             other => {
                 return Err(anyhow!(
                     "unknown Mailcow sign-in state {other:?} in database"
@@ -608,6 +618,10 @@ pub struct CheckInOutcome {
 /// decides what the app is told. Unlink wins over everything, then a blocked
 /// person, then an administrator's lock, then a sign-in needed again.
 ///
+/// The time of the check-in is always recorded; what the app says about itself
+/// (name, platform, version, mail accounts) only when it is told `Active`: a
+/// locked, blocked or unlinking app cannot rename itself or change its details.
+///
 /// # Errors
 ///
 /// Database errors.
@@ -620,17 +634,8 @@ pub fn check_in(conn: &Conn, device: &DeviceRow, c: &CheckIn, now: i64) -> Resul
         });
     }
     conn.execute(
-        "UPDATE devices SET last_check_in_at = ?2, name = ?3, platform = ?4, app_version = ?5,
-                            mail_accounts = ?6
-          WHERE id = ?1",
-        params![
-            device.id,
-            now,
-            c.name,
-            c.platform,
-            c.app_version,
-            c.mail_accounts
-        ],
+        "UPDATE devices SET last_check_in_at = ?2 WHERE id = ?1",
+        params![device.id, now],
     )?;
     if device.unlink_requested_at.is_some() {
         conn.execute(
@@ -660,6 +665,19 @@ pub fn check_in(conn: &Conn, device: &DeviceRow, c: &CheckIn, now: i64) -> Resul
     } else {
         DeviceVerdict::Active
     };
+    if verdict == DeviceVerdict::Active {
+        conn.execute(
+            "UPDATE devices SET name = ?2, platform = ?3, app_version = ?4, mail_accounts = ?5
+              WHERE id = ?1",
+            params![
+                device.id,
+                c.name,
+                c.platform,
+                c.app_version,
+                c.mail_accounts
+            ],
+        )?;
+    }
     Ok(CheckInOutcome {
         verdict,
         first_after_lock,
@@ -924,6 +942,28 @@ pub fn decide_link_request(conn: &Conn, id: i64, approve: bool, by: i64, now: i6
           WHERE id = ?1 AND state = 'waiting' AND expires_at > ?4",
         params![id, if approve { "approved" } else { "denied" }, by, now],
     )? == 1)
+}
+
+/// Counts a wrong code typed for a waiting request; the `max`-th cancels it
+/// (`denied`, so the app's poll says so). Returns whether it was cancelled.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn record_wrong_code(conn: &Conn, id: i64, max: i64, now: i64) -> Result<bool> {
+    let state: Option<String> = conn
+        .query_row(
+            "UPDATE device_link_requests
+                SET wrong_codes = wrong_codes + 1,
+                    state = CASE WHEN wrong_codes + 1 >= ?2 THEN 'denied' ELSE state END,
+                    decided_at = CASE WHEN wrong_codes + 1 >= ?2 THEN ?3 ELSE decided_at END
+              WHERE id = ?1 AND state = 'waiting'
+          RETURNING state",
+            params![id, max, now],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(state.as_deref() == Some("denied"))
 }
 
 /// Marks an approved request collected. `false` when it was not approved any

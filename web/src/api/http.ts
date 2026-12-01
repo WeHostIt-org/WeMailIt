@@ -1377,9 +1377,18 @@ function devicesPage(body: unknown): DevicesPage {
 }
 
 function linkRequestBody(body: unknown): LinkRequest {
-  if (!isObject(body) || typeof body.requestId !== "string" || typeof body.code !== "string")
+  if (!isObject(body) || typeof body.requestId !== "string")
     throw new ApiError("Unexpected link request from the server", 200);
   return body as unknown as LinkRequest;
+}
+
+/** The message of the `code` field error of a 422, else the general message. */
+function codeFieldMessage(body: unknown): string {
+  if (isObject(body) && Array.isArray(body.fields)) {
+    const f: unknown = body.fields.find((x: unknown) => isObject(x) && x.field === "code");
+    if (isObject(f) && typeof f.message === "string") return f.message;
+  }
+  return errorMessage(body);
 }
 
 /** The answers every people action shares: proof, refusal (409), gone (404). */
@@ -1507,17 +1516,28 @@ class HttpPeopleClient implements PeopleClient {
     return this.linkResult(reply, "Loading the request");
   }
 
-  async decideLink(id: string, approve: boolean): Promise<LinkRequestResult> {
+  async approveLink(id: string, code: string): Promise<LinkRequestResult> {
     const reply = await this.http.request(
       "POST",
-      `/device-links/${encodeURIComponent(id)}/${approve ? "approve" : "deny"}`,
+      `/device-links/${encodeURIComponent(id)}/approve`,
+      "session",
+      { code },
+    );
+    return this.linkResult(reply, "Linking the app");
+  }
+
+  async denyLink(id: string): Promise<LinkRequestResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/device-links/${encodeURIComponent(id)}/deny`,
       "session",
     );
-    return this.linkResult(reply, approve ? "Linking the app" : "Cancelling");
+    return this.linkResult(reply, "Cancelling");
   }
 
   private linkResult(reply: Reply, what: string): LinkRequestResult {
     if (reply.status === 200) return { kind: "ok", request: linkRequestBody(reply.body) };
+    if (reply.status === 422) return { kind: "wrongCode", message: codeFieldMessage(reply.body) };
     if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
     if (reply.status === 404) return { kind: "notFound" };
     throw accountFailure(reply, what);

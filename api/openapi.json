@@ -792,7 +792,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`",
+            "description": "`forbidden` (also from the recovery sign-in)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1072,7 +1072,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`",
+            "description": "`forbidden` (also from the recovery sign-in)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1204,7 +1204,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`",
+            "description": "`forbidden` (also from the recovery sign-in)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1236,7 +1236,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every\nsession of the person now (web, Mailbox Login, single sign-on), refuses\nevery sign-in method from the next request on (the same answer as a wrong\npassword), stops background sync, removes the stored mail password, and\nmakes every linked desktop app lock at its next check-in. The person is\nkept with all their data; nothing is deleted in Mailcow. With\n`blockMailcow`, sign-in to the mailbox is then blocked in Mailcow too\n(`active: 2`: mail still arrives; it is not instant, open sessions and\nabout five minutes of cached sign-in remain). Refused for yourself and for\nthe last administrator who can sign in. Needs a fresh \"Confirm It Is You\"\nwhen you have two-step verification on. Recorded as `person.blocked`, and\nthe Mailcow outcome as `person.mailcow_blocked` or\n`person.mailcow_block_failed`.",
+        "summary": "Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every\nsession of the person now (web, Mailbox Login, single sign-on), refuses\nevery sign-in method from the next request on (the same answer as a wrong\npassword), stops background sync, removes the stored mail password, and\nmakes every linked desktop app lock at its next check-in. The person is\nkept with all their data; nothing is deleted in Mailcow. With\n`blockMailcow`, sign-in to the mailbox is then blocked in Mailcow too\n(`active: 2`: mail still arrives; it is not instant, open sessions and\nabout five minutes of cached sign-in remain). Refused for yourself and for\nthe last administrator who can sign in. Needs a fresh \"Confirm It Is You\"\nwhen you have two-step verification on. Recorded as `person.blocked`, and\nthe Mailcow outcome as `person.mailcow_blocked`,\n`person.mailcow_block_failed`, or `person.mailcow_block_unknown` when\nMailcow did not answer in time (outcome `unknown`: it may have done it).",
         "operationId": "block",
         "parameters": [
           {
@@ -1324,7 +1324,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Allow Sign-In In Mailcow Again (`active: 1`). Only when Mailcow allows\nchanges. Recorded as `person.mailcow_allowed` or\n`person.mailcow_allow_failed`.",
+        "summary": "Allow Sign-In In Mailcow Again (`active: 1`). Only when Mailcow allows\nchanges. Recorded as `person.mailcow_allowed`,\n`person.mailcow_allow_failed` or `person.mailcow_allow_unknown`.",
         "operationId": "mailcow_allow",
         "parameters": [
           {
@@ -1402,7 +1402,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Try Again: Block In Mailcow. Blocks sign-in to the person's mailbox in\nMailcow (`active: 2`; mail still arrives). Only when Mailcow allows\nchanges. Recorded as `person.mailcow_blocked` or\n`person.mailcow_block_failed`.",
+        "summary": "Try Again: Block In Mailcow. Blocks sign-in to the person's mailbox in\nMailcow (`active: 2`; mail still arrives). Only when Mailcow allows\nchanges. Recorded as `person.mailcow_blocked`,\n`person.mailcow_block_failed` or `person.mailcow_block_unknown`.",
         "operationId": "mailcow_block",
         "parameters": [
           {
@@ -4043,7 +4043,7 @@
         "tags": [
           "devices"
         ],
-        "summary": "Ask to link this desktop app (decision 18). Anyone may ask; nothing is\nlinked until a signed-in person approves it in the browser within 10\nminutes, after comparing the code. Limited per client address.",
+        "summary": "Ask to link this desktop app (decision 18). Anyone may ask; nothing is\nlinked until a signed-in person approves it in the browser within 10\nminutes by typing the code this app shows. Limited per client address.",
         "operationId": "create",
         "requestBody": {
           "content": {
@@ -4094,7 +4094,7 @@
         "tags": [
           "devices"
         ],
-        "summary": "The browser page \"Link This Desktop App?\": the computer, and the code to\ncompare with the app. Signing in again is shown only to that device's\nperson; for anyone else it reads like an unknown request.",
+        "summary": "The browser page \"Link This Desktop App?\": the computer as the app\ndescribed it. The code is never answered here: the person types the one\ntheir app shows. Signing in again is shown only to that device's person;\nfor anyone else it reads like an unknown request.",
         "operationId": "get_request",
         "parameters": [
           {
@@ -4171,7 +4171,7 @@
         "tags": [
           "devices"
         ],
-        "summary": "Link This App: approve the request for the signed-in person. The app\ncollects its device token at its next poll. Only while waiting and within\n10 minutes; once. Recorded as `device.link_approved`.",
+        "summary": "Link This App: approve the request for the signed-in person, with the code\ntheir desktop app shows, typed in the browser (the browser never shows\nit). The server derives the code again inside the transaction and compares\nit in constant time. A wrong code is `422` (`code`/`wrong_code`) and\ncounted; the fifth wrong code cancels the request (`409`; the app's poll\nsays `denied`). Wrong codes are also limited per person. The app collects\nits device token at its next poll. Only while waiting and within 10\nminutes; once. Recorded as `device.link_approved`, and a cancellation by\nwrong codes as `device.link_cancelled_wrong_codes`.",
         "operationId": "approve",
         "parameters": [
           {
@@ -4184,6 +4184,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveInput"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "Approved",
@@ -4226,7 +4236,17 @@
             }
           },
           "409": {
-            "description": "`conflict`: no longer waiting, or expired",
+            "description": "`conflict`: no longer waiting, expired, or cancelled by the fifth wrong code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `code` is `required`, `invalid` or `wrong_code`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4409,7 +4429,7 @@
         "tags": [
           "devices"
         ],
-        "summary": "Check in (at start and every 5 minutes): report the app's name, platform,\nversion and how many mail accounts it has, and learn whether it may keep\nworking. Lock, Unlink and Block apply here, at the next check-in. An\nunlinked app is told `unlinked` again whenever it asks. Recorded as\n`device.checked_in_after_lock` (the first check-in after a lock) and\n`device.unlink_delivered`.",
+        "summary": "Check in (at start and every 5 minutes): report the app's name, platform,\nversion and how many mail accounts it has, and learn whether it may keep\nworking. Lock, Unlink and Block apply here, at the next check-in. Only an\nactive app's name, platform, version and account count are stored; a\nlocked, blocked or unlinking app's report is not (it cannot rename itself).\nAn unlinked app is told `unlinked` again whenever it asks, and nothing\nmore about its person. Recorded as\n`device.checked_in_after_lock` (the first check-in after a lock) and\n`device.unlink_delivered`.",
         "operationId": "check_in",
         "requestBody": {
           "content": {
@@ -12949,6 +12969,17 @@
           }
         }
       },
+      "ApproveInput": {
+        "type": "object",
+        "description": "Link This App: the code the person typed from their desktop app.",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code the desktop app shows (`XXX-XXX`; case, spaces and the dash\ndo not matter). A missing code is `required` (`422`), like an empty one."
+          }
+        },
+        "additionalProperties": false
+      },
       "AttachmentFile": {
         "type": "string",
         "format": "binary",
@@ -13784,7 +13815,6 @@
         "required": [
           "status",
           "deviceId",
-          "person",
           "serverTime",
           "checkInSeconds",
           "offlineLimitSeconds",
@@ -13818,8 +13848,15 @@
             "description": "Start counting down this many seconds before that limit."
           },
           "person": {
-            "$ref": "#/components/schemas/DeviceOwner",
-            "description": "Who the app is linked for."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeviceOwner",
+                "description": "Who the app is linked for. Not given to an unlinked app."
+              }
+            ]
           },
           "reason": {
             "oneOf": [
@@ -18188,7 +18225,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "description": "The code to show (`XXX-XXX`); the browser shows the same one."
+            "description": "The code to show (`XXX-XXX`); the person types it in the browser. The\nbrowser is never told it."
           },
           "expiresAt": {
             "type": "integer",
@@ -18266,7 +18303,6 @@
           "deviceName",
           "platform",
           "appVersion",
-          "code",
           "expiresAt",
           "state"
         ],
@@ -18274,10 +18310,6 @@
           "appVersion": {
             "type": "string",
             "description": "Its app version."
-          },
-          "code": {
-            "type": "string",
-            "description": "The code the app shows."
           },
           "deviceName": {
             "type": "string",
@@ -19134,7 +19166,8 @@
         "enum": [
           "not_asked",
           "done",
-          "failed"
+          "failed",
+          "unknown"
         ]
       },
       "MailcowSignInView": {
@@ -19144,7 +19177,9 @@
           "unchanged",
           "blocked",
           "block_failed",
-          "allow_failed"
+          "allow_failed",
+          "block_pending",
+          "allow_pending"
         ]
       },
       "MailcowStateView": {

@@ -212,6 +212,13 @@ pub struct Policies {
     pub device_link_lookup: WindowLimit,
     /// `/device/...` (check-in and sign in again): requests per linked device.
     pub device_requests: WindowLimit,
+    /// `/device/...` with a device token that matches no device: failed lookups
+    /// per client address. Guessing a token is hopeless (256 bits); this only
+    /// stops one address from making the server look up tokens without end.
+    pub device_token_failures_ip: WindowLimit,
+    /// Wrong link codes typed per signed-in person, across all requests (each
+    /// request also cancels itself at its fifth wrong code).
+    pub device_wrong_codes: WindowLimit,
     /// IPv6 limits for the /48 network are this many times the /64 ones.
     pub ipv6_wide_factor: u32,
     /// How long a successful (account, address) pair stays known, in seconds.
@@ -360,6 +367,11 @@ impl Default for Policies {
             device_poll_ip: WindowLimit::per_minute(120),
             device_link_lookup: WindowLimit::per_minute(30),
             device_requests: WindowLimit::per_minute(30),
+            device_token_failures_ip: WindowLimit::per_minute(20),
+            device_wrong_codes: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
             ipv6_wide_factor: 8,
             known_address_ttl: 30 * 24 * 3600,
             max_entries: MAX_ENTRIES,
@@ -446,10 +458,13 @@ pub enum Scope {
     DeviceLinkIp,
     /// Desktop app link polls per address.
     DevicePollIp,
-    /// Link request lookups, approvals and cancels per signed-in person.
+    /// Link request lookups, approvals and cancels per signed-in person (and,
+    /// under the key `<person>:code`, wrong link codes).
     DeviceLinkLookup,
     /// Requests per linked desktop app.
     DeviceRequests,
+    /// Unknown device tokens per address.
+    DeviceTokenIp,
     /// (account, address) pairs with a successful sign-in.
     KnownAddress,
 }

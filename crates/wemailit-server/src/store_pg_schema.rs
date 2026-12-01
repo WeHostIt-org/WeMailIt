@@ -444,7 +444,9 @@ FOR EACH ROW EXECUTE FUNCTION sso_identity_linked();
 /// - `person_states`: one row per person once something about them is known
 ///   here: when they were last active, whether (and by whom) WeMailIt sign-in
 ///   was blocked, and what WeMailIt last did to their mailbox's sign-in in
-///   Mailcow (never a password or a key).
+///   Mailcow (never a password or a key). `block_pending`/`allow_pending` mean
+///   "asked, outcome not known": written before Mailcow is asked and kept when
+///   it does not answer in time.
 /// - `devices`: linked desktop apps. `token_hash` is SHA-256 of the device
 ///   token (the token itself is shown to the app once). A device is never
 ///   deleted: Lock sets `locked_at`, Unlink sets `unlink_requested_at` and the
@@ -453,8 +455,9 @@ FOR EACH ROW EXECUTE FUNCTION sso_identity_linked();
 /// - `device_link_requests`: a desktop app's request to be linked (or, for a
 ///   linked app whose person was blocked and allowed again, to be signed in
 ///   again), approved in the browser by a signed-in person. `poll_hash` is
-///   SHA-256 of the app's poll token; the short code both screens show is
-///   derived from it with the server key and never stored. Expired requests
+///   SHA-256 of the app's poll token; the short code the app shows (and the
+///   person types in the browser) is derived from it with the server key and
+///   never stored. `wrong_codes` counts wrong codes typed; the fifth cancels. Expired requests
 ///   are removed by the housekeeping (they are protocol state, not data).
 pub const PEOPLE_AND_DEVICES: &str = r"
 CREATE TABLE person_states (
@@ -463,7 +466,8 @@ CREATE TABLE person_states (
     blocked_at BIGINT,
     blocked_by TEXT,
     mailcow_sign_in TEXT NOT NULL DEFAULT 'unchanged'
-        CHECK (mailcow_sign_in IN ('unchanged', 'blocked', 'block_failed', 'allow_failed')),
+        CHECK (mailcow_sign_in IN ('unchanged', 'blocked', 'block_failed', 'allow_failed',
+                                   'block_pending', 'allow_pending')),
     mailcow_failure TEXT
         CHECK (mailcow_failure IN ('not_set_up', 'read_only', 'not_answering', 'refused', 'no_such_mailbox')),
     mailcow_changed_at BIGINT
@@ -506,6 +510,7 @@ CREATE TABLE device_link_requests (
         CHECK (state IN ('waiting', 'approved', 'denied', 'collected')),
     decided_by BIGINT REFERENCES users (id) ON DELETE CASCADE,
     decided_at BIGINT,
+    wrong_codes BIGINT NOT NULL DEFAULT 0,
     CHECK ((kind = 'sign_in') = (device_id IS NOT NULL))
 );
 CREATE INDEX device_link_requests_by_expiry ON device_link_requests (expires_at);

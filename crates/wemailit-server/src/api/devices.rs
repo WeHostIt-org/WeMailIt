@@ -11,9 +11,14 @@
 //!    the system browser (`/link-device?request=<id>`). The request lasts 10
 //!    minutes.
 //! 2. The person signs in in the browser as usual (password, two-step, single
-//!    sign-on), sees the same code (`GET /device-links/{requestId}`) and
-//!    presses Link This App (`POST .../approve`) or Cancel (`.../deny`). The
-//!    app never sees the WeMailIt password.
+//!    sign-on), sees which computer asks (`GET /device-links/{requestId}`, as
+//!    the app described it, never the code), types the code the app shows and
+//!    presses Link This App (`POST .../approve`), or Cancel (`.../deny`). The
+//!    server derives the code again and compares it in constant time; the
+//!    fifth wrong code cancels the request (owner-approved change to decision
+//!    18, 2026-11-30). A link page address sent by someone else is therefore
+//!    useless without the code on the person's own screen. The app never sees
+//!    the WeMailIt password.
 //! 3. The app polls `POST /device-links/{requestId}/poll` with its poll token
 //!    until the answer is not `waiting`. The first poll after approval creates
 //!    the device and hands out its device token, once: the request is then
@@ -21,7 +26,7 @@
 //!
 //! The code is not stored: it is an HMAC of the poll token's hash under the
 //! server's key, so it cannot be read from the database, and it matches only
-//! that request.
+//! that request. It is in no answer to the browser, no log and no audit row.
 //!
 //! # Device token
 //!
@@ -95,6 +100,52 @@ fn link_code(state: &AppState, poll_hash: &[u8]) -> String {
         .collect();
     let s: String = chars.iter().collect();
     format!("{}-{}", &s[..3], &s[3..])
+}
+
+/// Wrong codes a request takes before it is cancelled.
+pub const MAX_WRONG_CODES: i64 = 5;
+
+/// The letters and digits of a typed code, upper case: case, spaces and the
+/// dash do not matter.
+fn normalize_code(typed: &str) -> String {
+    typed
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Whether `typed` (already normalised) is the code of request `r`, derived
+/// again here and compared in constant time.
+fn code_matches(state: &AppState, r: &pp::LinkRequest, typed: &str) -> bool {
+    ct_eq(
+        normalize_code(&link_code(state, &r.poll_hash)).as_bytes(),
+        typed.as_bytes(),
+    )
+}
+
+/// A secret handed to the desktop app once (a poll token or a device token).
+/// Serialised as a plain string in the response; `[redacted]` in `Debug`, so a
+/// response logged with `{:?}` never shows it; zeroed on drop.
+#[derive(Clone)]
+pub struct IssuedSecret(Zeroizing<String>);
+
+impl IssuedSecret {
+    fn new(value: &str) -> Self {
+        Self(Zeroizing::new(value.to_owned()))
+    }
+}
+
+impl std::fmt::Debug for IssuedSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl Serialize for IssuedSecret {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
 }
 
 fn rate_limited(retry: crate::throttle::RetryAfter) -> AppError {
@@ -185,7 +236,9 @@ fn bearer(req: &Request) -> Option<Zeroizing<String>> {
 
 /// Checks the device token and the per-device limit, and inserts
 /// [`CurrentDevice`]. A missing, malformed or unknown token is
-/// `401 unauthenticated`, the same for every cause.
+/// `401 unauthenticated`, the same for every cause. Tokens that match no
+/// device are counted per client address; past the limit the address is
+/// answered `429` without a lookup.
 ///
 /// # Errors
 ///
@@ -194,6 +247,15 @@ pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Re
     let Some(token) = bearer(req) else {
         return Err(Box::new(AppError::unauthenticated().into_response()));
     };
+    let ip = super::extract::request_client_ip(req, state).await;
+    let failures = state.throttle().policies.device_token_failures_ip;
+    if let Err(r) =
+        state
+            .throttle()
+            .check_ip(Scope::DeviceTokenIp, ip, failures, state.clock().now())
+    {
+        return Err(Box::new(rate_limited(r).into_response()));
+    }
     let hash = hash_token(&token);
     let device = state
         .db()
@@ -201,6 +263,9 @@ pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Re
         .await
         .map_err(|e| Box::new(AppError::from(e).into_response()))?;
     let Some(device) = device else {
+        state
+            .throttle()
+            .count_ip(Scope::DeviceTokenIp, ip, failures, state.clock().now());
         return Err(Box::new(AppError::unauthenticated().into_response()));
     };
     let limit = state.throttle().policies.device_requests;
@@ -242,8 +307,10 @@ pub struct LinkRequestCreated {
     /// The request id.
     pub request_id: String,
     /// Secret: send it back when polling. Shown only here.
-    pub poll_token: String,
-    /// The code to show (`XXX-XXX`); the browser shows the same one.
+    #[schema(value_type = String)]
+    pub poll_token: IssuedSecret,
+    /// The code to show (`XXX-XXX`); the person types it in the browser. The
+    /// browser is never told it.
     pub code: String,
     /// When the request (and the code) stop working.
     pub expires_at: i64,
@@ -293,7 +360,7 @@ async fn create_link_request(
     Ok(LinkRequestCreated {
         code: link_code(state, &poll_hash),
         request_id: public_id.clone(),
-        poll_token: poll.value.to_string(),
+        poll_token: IssuedSecret::new(&poll.value),
         expires_at,
         link_path: format!("{LINK_PAGE}?request={public_id}"),
         poll_seconds: POLL_SECONDS,
@@ -302,7 +369,7 @@ async fn create_link_request(
 
 /// Ask to link this desktop app (decision 18). Anyone may ask; nothing is
 /// linked until a signed-in person approves it in the browser within 10
-/// minutes, after comparing the code. Limited per client address.
+/// minutes by typing the code this app shows. Limited per client address.
 #[utoipa::path(
     post,
     path = "/device-links",
@@ -341,7 +408,8 @@ pub async fn create(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PollInput {
     /// The poll token from `POST /device-links`.
-    pub poll_token: String,
+    #[schema(value_type = String)]
+    pub poll_token: crate::settings::SecretString,
 }
 
 /// Where a link request stands, for the app.
@@ -377,7 +445,8 @@ pub struct PollResponse {
     /// `linked` only: the device token, handed out once. Keep it secret; send
     /// it as `Authorization: Bearer <token>`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub device_token: Option<String>,
+    #[schema(value_type = Option<String>)]
+    pub device_token: Option<IssuedSecret>,
     /// `linked` only: the device id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
@@ -432,7 +501,7 @@ pub async fn poll(
         .throttle()
         .hit_ip(Scope::DevicePollIp, ip, limit, now)
         .map_err(rate_limited)?;
-    let presented = hash_token(&Zeroizing::new(body.poll_token));
+    let presented = hash_token(body.poll_token.expose());
     let device_token = Token::generate()?;
     let device_public_id = new_public_id()?;
     let token_hash = device_token.hash;
@@ -505,7 +574,7 @@ pub async fn poll(
         .await??;
     let (mut res, issued) = answer;
     if issued.is_some() {
-        res.device_token = Some(device_token.value.to_string());
+        res.device_token = Some(IssuedSecret::new(&device_token.value));
     }
     Ok(Json(res))
 }
@@ -597,8 +666,6 @@ pub struct LinkRequestView {
     pub platform: String,
     /// Its app version.
     pub app_version: String,
-    /// The code the app shows.
-    pub code: String,
     /// When it stops working.
     pub expires_at: i64,
     /// Where it stands.
@@ -635,7 +702,7 @@ fn visible(r: Option<pp::LinkRequest>, user_id: i64) -> Option<pp::LinkRequest> 
     r.filter(|r| r.kind == LinkKind::Link || r.device_user_id == Some(user_id))
 }
 
-fn request_view(state: &AppState, r: &pp::LinkRequest, now: i64) -> LinkRequestView {
+fn request_view(r: &pp::LinkRequest, now: i64) -> LinkRequestView {
     LinkRequestView {
         request_id: r.public_id.clone(),
         kind: match r.kind {
@@ -645,7 +712,6 @@ fn request_view(state: &AppState, r: &pp::LinkRequest, now: i64) -> LinkRequestV
         device_name: r.name.clone(),
         platform: r.platform.clone(),
         app_version: r.app_version.clone(),
-        code: link_code(state, &r.poll_hash),
         expires_at: r.expires_at,
         state: match r.state {
             LinkState::Collected => LinkRequestState::Linked,
@@ -657,9 +723,10 @@ fn request_view(state: &AppState, r: &pp::LinkRequest, now: i64) -> LinkRequestV
     }
 }
 
-/// The browser page "Link This Desktop App?": the computer, and the code to
-/// compare with the app. Signing in again is shown only to that device's
-/// person; for anyone else it reads like an unknown request.
+/// The browser page "Link This Desktop App?": the computer as the app
+/// described it. The code is never answered here: the person types the one
+/// their app shows. Signing in again is shown only to that device's person;
+/// for anyone else it reads like an unknown request.
 #[utoipa::path(
     get,
     path = "/device-links/{requestId}",
@@ -688,32 +755,125 @@ pub async fn get_request(
         .call(move |c| pp::link_request(c, &request_id))
         .await?;
     let r = visible(r, user_id).ok_or_else(not_found)?;
-    Ok(Json(request_view(&state, &r, now)))
+    Ok(Json(request_view(&r, now)))
 }
 
+/// The signed-in person can still act, read again inside the transaction:
+/// not blocked, not provisional, and this session still exists. Block Person
+/// commits between the session guard and this transaction otherwise unseen.
+fn still_signed_in(tx: &wemailit_sql::Conn, current: &CurrentSession) -> anyhow::Result<bool> {
+    if pp::usable_person(tx, current.session.user.id)?.is_none() {
+        return Ok(false);
+    }
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = ?1 AND user_id = ?2)",
+        wemailit_sql::params![&current.token_hash[..], current.session.user.id],
+        |row| row.get(0),
+    )?)
+}
+
+const WRONG_CODE: &str = "That code does not match the one in your app.";
+
+fn wrong_code_key(current: &CurrentSession) -> String {
+    format!("{}:code", current.session.user.public_id)
+}
+
+/// What a wrong code did, decided inside the approval transaction.
+enum CodeRefusal {
+    /// Counted; the request still waits.
+    Wrong,
+    /// The last allowed wrong code: the request is cancelled.
+    Cancelled,
+}
+
+/// Counts a wrong code for request `r` inside the approval transaction; the
+/// fifth cancels the request and is recorded as
+/// `device.link_cancelled_wrong_codes` (never with the code).
+fn record_wrong_code(
+    tx: &wemailit_sql::Conn,
+    r: &pp::LinkRequest,
+    user: &crate::store::User,
+    ip: &str,
+    now: i64,
+) -> anyhow::Result<CodeRefusal> {
+    if !pp::record_wrong_code(tx, r.id, MAX_WRONG_CODES, now)? {
+        return Ok(CodeRefusal::Wrong);
+    }
+    store::audit(
+        tx,
+        &NewAudit {
+            actor_user_id: Some(user.id),
+            actor: &user.email,
+            action: "device.link_cancelled_wrong_codes",
+            client_ip: Some(ip),
+            details: serde_json::json!({
+                "device": r.name,
+                "kind": if r.kind == LinkKind::SignIn { "sign_in" } else { "link" },
+                "wrongCodes": MAX_WRONG_CODES,
+                "target": user.email,
+                "targetId": user.public_id,
+            }),
+        },
+        now,
+    )?;
+    Ok(CodeRefusal::Cancelled)
+}
+
+/// Link This App (with the code the person typed, already normalised) or
+/// Cancel (`typed_code` is `None`).
 async fn decide(
     state: AppState,
     ip: std::net::IpAddr,
     current: CurrentSession,
     request_id: String,
-    approve: bool,
+    typed_code: Option<String>,
 ) -> ApiResult<Json<LinkRequestView>> {
     refuse_recovery(&current)?;
     throttle_lookup(&state, &current)?;
+    let approve = typed_code.is_some();
+    let wrong_limit = state.throttle().policies.device_wrong_codes;
+    if approve {
+        state
+            .throttle()
+            .check(
+                Scope::DeviceLinkLookup,
+                &wrong_code_key(&current),
+                wrong_limit,
+                state.clock().now(),
+            )
+            .map_err(rate_limited)?;
+    }
     let now = state.clock().now();
     let ip = ip.to_string();
+    let st = state.clone();
+    let cur = current.clone();
     let r = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            let user = &current.session.user;
+            if !still_signed_in(&tx, &cur)? {
+                return Ok(Err(Err(AppError::unauthenticated())));
+            }
+            let user = &cur.session.user;
             let Some(r) = visible(pp::link_request(&tx, &request_id)?, user.id) else {
-                return Ok(Err(not_found()));
+                return Ok(Err(Err(not_found())));
             };
-            if !pp::decide_link_request(&tx, r.id, approve, user.id, now)? {
-                return Ok(Err(conflict(
+            if r.state != LinkState::Waiting || r.expires_at <= now {
+                return Ok(Err(Err(conflict(
                     "This request is no longer waiting. Start again in the desktop app.",
-                )));
+                ))));
+            }
+            if let Some(typed) = typed_code.as_deref() {
+                if !code_matches(&st, &r, typed) {
+                    let refusal = record_wrong_code(&tx, &r, user, &ip, now)?;
+                    tx.commit()?;
+                    return Ok(Err(Ok(refusal)));
+                }
+            }
+            if !pp::decide_link_request(&tx, r.id, approve, user.id, now)? {
+                return Ok(Err(Err(conflict(
+                    "This request is no longer waiting. Start again in the desktop app.",
+                ))));
             }
             store::audit(
                 &tx,
@@ -740,26 +900,65 @@ async fn decide(
             tx.commit()?;
             Ok(Ok(r))
         })
-        .await??
-        .ok_or_else(not_found)?;
-    Ok(Json(request_view(&state, &r, now)))
+        .await?;
+    let r = match r {
+        Ok(r) => r.ok_or_else(not_found)?,
+        Err(Err(e)) => return Err(e),
+        Err(Ok(refusal)) => {
+            state.throttle().count_n(
+                Scope::DeviceLinkLookup,
+                &wrong_code_key(&current),
+                wrong_limit,
+                1,
+                state.clock().now(),
+            );
+            return Err(match refusal {
+                CodeRefusal::Wrong => {
+                    AppError::validation(vec![field("code", "wrong_code", WRONG_CODE)])
+                }
+                CodeRefusal::Cancelled => conflict(&format!(
+                    "{WRONG_CODE} This request is cancelled. Start again in the desktop app."
+                )),
+            });
+        }
+    };
+    Ok(Json(request_view(&r, now)))
 }
 
-/// Link This App: approve the request for the signed-in person. The app
-/// collects its device token at its next poll. Only while waiting and within
-/// 10 minutes; once. Recorded as `device.link_approved`.
+/// Link This App: the code the person typed from their desktop app.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApproveInput {
+    /// The code the desktop app shows (`XXX-XXX`; case, spaces and the dash
+    /// do not matter). A missing code is `required` (`422`), like an empty one.
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub code: crate::settings::SecretString,
+}
+
+/// Link This App: approve the request for the signed-in person, with the code
+/// their desktop app shows, typed in the browser (the browser never shows
+/// it). The server derives the code again inside the transaction and compares
+/// it in constant time. A wrong code is `422` (`code`/`wrong_code`) and
+/// counted; the fifth wrong code cancels the request (`409`; the app's poll
+/// says `denied`). Wrong codes are also limited per person. The app collects
+/// its device token at its next poll. Only while waiting and within 10
+/// minutes; once. Recorded as `device.link_approved`, and a cancellation by
+/// wrong codes as `device.link_cancelled_wrong_codes`.
 #[utoipa::path(
     post,
     path = "/device-links/{requestId}/approve",
     tag = "devices",
     security(("session" = [], "csrf" = [])),
     params(("requestId" = String, Path, description = "From the page address")),
+    request_body = ApproveInput,
     responses(
         (status = 200, description = "Approved", body = LinkRequestView),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: no longer waiting, or expired", body = ApiError),
+        (status = 409, description = "`conflict`: no longer waiting, expired, or cancelled by the fifth wrong code", body = ApiError),
+        (status = 422, description = "`validation_failed`: `code` is `required`, `invalid` or `wrong_code`", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
@@ -768,8 +967,24 @@ pub async fn approve(
     ClientIp(ip): ClientIp,
     current: CurrentSession,
     Path(request_id): Path<String>,
+    ApiJson(body): ApiJson<ApproveInput>,
 ) -> ApiResult<Json<LinkRequestView>> {
-    decide(state, ip, current, request_id, true).await
+    let typed = normalize_code(body.code.expose());
+    if typed.is_empty() {
+        return Err(AppError::validation(vec![field(
+            "code",
+            "required",
+            "Enter the code your desktop app shows.",
+        )]));
+    }
+    if typed.len() != 6 {
+        return Err(AppError::validation(vec![field(
+            "code",
+            "invalid",
+            "The code has 6 letters and digits, like ABC-123.",
+        )]));
+    }
+    decide(state, ip, current, request_id, Some(typed)).await
 }
 
 /// Cancel: refuse the request. The app is told `denied`. Recorded as
@@ -795,7 +1010,7 @@ pub async fn deny(
     current: CurrentSession,
     Path(request_id): Path<String>,
 ) -> ApiResult<Json<LinkRequestView>> {
-    decide(state, ip, current, request_id, false).await
+    decide(state, ip, current, request_id, None).await
 }
 
 // ---------------------------------------------------------------------------
@@ -854,8 +1069,9 @@ pub struct CheckInResponse {
     pub reason: Option<LockReason>,
     /// The device id.
     pub device_id: String,
-    /// Who the app is linked for.
-    pub person: DeviceOwner,
+    /// Who the app is linked for. Not given to an unlinked app.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person: Option<DeviceOwner>,
     /// `locked` only: an administrator address the lock screen can show.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub administrator_contact: Option<String>,
@@ -871,8 +1087,11 @@ pub struct CheckInResponse {
 
 /// Check in (at start and every 5 minutes): report the app's name, platform,
 /// version and how many mail accounts it has, and learn whether it may keep
-/// working. Lock, Unlink and Block apply here, at the next check-in. An
-/// unlinked app is told `unlinked` again whenever it asks. Recorded as
+/// working. Lock, Unlink and Block apply here, at the next check-in. Only an
+/// active app's name, platform, version and account count are stored; a
+/// locked, blocked or unlinking app's report is not (it cannot rename itself).
+/// An unlinked app is told `unlinked` again whenever it asks, and nothing
+/// more about its person. Recorded as
 /// `device.checked_in_after_lock` (the first check-in after a lock) and
 /// `device.unlink_delivered`.
 #[utoipa::path(
@@ -938,7 +1157,7 @@ pub async fn check_in(
                         action,
                         client_ip: Some(&ip),
                         details: serde_json::json!({
-                            "device": c_in.name,
+                            "device": d.name,
                             "deviceId": d.public_id,
                             "target": d.person_email,
                             "targetId": d.person_id,
@@ -970,10 +1189,10 @@ pub async fn check_in(
                 status,
                 reason,
                 device_id: d.public_id,
-                person: DeviceOwner {
+                person: (status != CheckInStatus::Unlinked).then_some(DeviceOwner {
                     name: d.person_name,
                     email: d.person_email,
-                },
+                }),
                 administrator_contact,
                 server_time: now,
                 check_in_seconds: CHECK_IN_SECONDS,
@@ -1096,4 +1315,50 @@ pub async fn own_devices(
             })
             .collect(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_are_redacted_in_debug_and_plain_in_json() {
+        let secret = "s3cr3t-poll-token-value-0123456789abcdefghi";
+        let created = LinkRequestCreated {
+            request_id: "r1".to_owned(),
+            poll_token: IssuedSecret::new(secret),
+            code: "ACD-EFG".to_owned(),
+            expires_at: 1,
+            link_path: "/link-device?request=r1".to_owned(),
+            poll_seconds: POLL_SECONDS,
+        };
+        let mut polled = PollResponse::of(PollStatus::Linked);
+        polled.device_token = Some(IssuedSecret::new(secret));
+        let input: PollInput =
+            serde_json::from_value(serde_json::json!({ "pollToken": secret })).unwrap();
+        let approve: ApproveInput =
+            serde_json::from_value(serde_json::json!({ "code": "ACD-EFG" })).unwrap();
+        for debug in [
+            format!("{created:?}"),
+            format!("{polled:?}"),
+            format!("{input:?}"),
+        ] {
+            assert!(!debug.contains(secret), "{debug}");
+            assert!(debug.contains("[redacted]"), "{debug}");
+        }
+        assert!(!format!("{approve:?}").contains("ACD-EFG"));
+        assert_eq!(serde_json::to_value(&created).unwrap()["pollToken"], secret);
+        assert_eq!(
+            serde_json::to_value(&polled).unwrap()["deviceToken"],
+            secret
+        );
+    }
+
+    #[test]
+    fn typed_codes_ignore_case_spaces_and_the_dash() {
+        assert_eq!(normalize_code(" acd-efg "), "ACDEFG");
+        assert_eq!(normalize_code("ACDEFG"), "ACDEFG");
+        assert_eq!(normalize_code("a c d e f g"), "ACDEFG");
+        assert_eq!(normalize_code("--"), "");
+    }
 }

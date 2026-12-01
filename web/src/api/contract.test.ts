@@ -1605,10 +1605,17 @@ describe("contract with api/openapi.json", () => {
     });
     expect(await people.block(me, true, false)).toMatchObject({ kind: "refused" });
     expect(await people.block(uid, false, false)).toMatchObject({ kind: "refused" });
-    fake.peopleState.mailcowFails = "not_answering";
+    fake.peopleState.mailcowFails = "refused";
     expect(await people.block(uid, true, true)).toMatchObject({
       kind: "ok",
-      outcome: { signedInBlocked: true, mailcow: "failed", mailcowFailure: "not_answering" },
+      outcome: { signedInBlocked: true, mailcow: "failed", mailcowFailure: "refused" },
+    });
+    // Too slow: not known (Mailcow may have done it), never "failed".
+    fake.peopleState.mailcowFails = "not_answering";
+    expect(await people.mailcowBlock(uid)).toMatchObject({
+      kind: "ok",
+      outcome: { mailcow: "unknown", mailcowFailure: "not_answering" },
+      panel: { detail: { mailcowSignIn: "block_pending" } },
     });
     fake.peopleState.mailcowFails = null;
     expect(await people.mailcowBlock(uid)).toMatchObject({
@@ -1640,15 +1647,27 @@ describe("contract with api/openapi.json", () => {
     expect(await people.ownDevices()).toHaveLength(1);
 
     const rid = fake.peopleState.addLinkRequest();
-    expect(await people.linkRequest(rid)).toMatchObject({
-      kind: "ok",
-      request: { state: "waiting", code: "K7F-29Q" },
+    const shown = await people.linkRequest(rid);
+    expect(shown).toMatchObject({ kind: "ok", request: { state: "waiting" } });
+    // The browser is never told the code: the person types it.
+    expect(JSON.stringify(shown)).not.toContain("K7F");
+    expect(await people.approveLink(rid, "")).toMatchObject({ kind: "wrongCode" });
+    expect(await people.approveLink(rid, "AAA-AAA")).toEqual({
+      kind: "wrongCode",
+      message: "That code does not match the one in your app.",
     });
-    expect(await people.decideLink(rid, true)).toMatchObject({
+    expect(await people.approveLink(rid, " k7f 29q ")).toMatchObject({
       kind: "ok",
       request: { state: "approved" },
     });
-    expect(await people.decideLink(rid, false)).toMatchObject({ kind: "refused" });
+    expect(await people.denyLink(rid)).toMatchObject({ kind: "refused" });
+    // The fifth wrong code cancels the request.
+    const phished = fake.peopleState.addLinkRequest("FRONT-DESK", "CDE-FGH");
+    for (let i = 0; i < 4; i++)
+      expect(await people.approveLink(phished, "AAA-AAA")).toMatchObject({ kind: "wrongCode" });
+    expect(await people.approveLink(phished, "AAA-AAA")).toMatchObject({ kind: "refused" });
+    expect(await people.approveLink(phished, "CDE-FGH")).toMatchObject({ kind: "refused" });
+    expect(await people.linkRequest(phished)).toMatchObject({ request: { state: "denied" } });
     expect(await people.linkRequest("no-such-request")).toEqual({ kind: "notFound" });
     // Nothing secret is ever answered by these routes.
     const answers = fake.exchanges
@@ -1656,6 +1675,7 @@ describe("contract with api/openapi.json", () => {
       .map((e) => e.response);
     expect(answers.length).toBeGreaterThan(10);
     expect(JSON.stringify(answers)).not.toMatch(/token|hash|password"\s*:\s*"/i);
+    expect(JSON.stringify(answers)).not.toMatch(/K7F|CDE-?FGH/);
     expectContract(fake);
   });
 

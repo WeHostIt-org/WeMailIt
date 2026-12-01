@@ -338,7 +338,8 @@ stops a person's WeMailIt sign-in at once: their sessions end, sign-in and
 Mailbox Login are refused, their saved mail passwords are deleted and their
 linked desktop apps lock at their next check-in. People are never deleted;
 **Unblock Person** lets them sign in again. You cannot block yourself or the
-last administrator.
+last administrator. The recovery sign-in cannot see or change People and
+Devices: sign in normally.
 
 Block Person can also block sign-in in Mailcow (Mailcow's `active: 2`: mail is
 still delivered). That is not instant: open Mailcow sessions stay, and Mailcow
@@ -349,7 +350,8 @@ says so; block the mailbox in Mailcow's own admin page if you need to.
 **Administration · Devices** lists linked desktop apps. **Lock Device** and
 **Unlink Device** apply at the app's next check-in (every 5 minutes); the mail
 stays on that computer. An app that stays offline locks itself after 7 days. A
-person links an app by approving it in the browser after comparing a code; see
+person links an app in the browser by typing the code the app shows (the page
+never shows it, and five wrong codes cancel the request); see
 [Linking The Desktop App](desktop-link.md).
 
 ### Install WeMailIt On Your Phone Or Computer

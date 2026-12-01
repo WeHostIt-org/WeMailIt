@@ -138,14 +138,26 @@ describe("linking a desktop app in the browser", () => {
     return screen.findByRole("heading", { level: 1, name: "Link This Desktop App?" });
   }
 
-  it("shows the code and links the app", async () => {
+  it("asks for the code from the app, never shows it, and links the app", async () => {
     const fake = new FakeServer({ start: "signedIn" });
     const id = fake.peopleState.addLinkRequest("PERSON-DESK", "K7F-29Q");
     await openLinkPage(fake, id);
-    expect(await screen.findByText("K7F-29Q")).toBeVisible();
-    expect(screen.getByText(/Only continue if the desktop app shows the same code/)).toBeVisible();
+    const field = await screen.findByLabelText("Code From Your App");
+    expect(document.body.textContent).not.toContain("K7F");
+    expect(
+      screen.getByText(
+        "Only continue if you started this on your own computer just now. Linking gives that app access as you.",
+      ),
+    ).toBeVisible();
+    expect(screen.getByText(/That is what the app reported/).textContent).toContain("PERSON-DESK");
     expect(screen.getByText(/Linking cannot be undone from that computer/)).toBeVisible();
     expect(screen.getByText(new RegExp(`Signed in as`)).textContent).toContain(FAKE_ADMIN.email);
+    // Nothing typed: asked for the code, nothing sent.
+    fireEvent.click(screen.getByRole("button", { name: "Link This App" }));
+    expect(await screen.findByText(/Enter the 6-character code/)).toBeVisible();
+    expect(fake.peopleState.linkRequests[0]?.state).toBe("waiting");
+    // Case, spaces and a missing dash do not matter.
+    fireEvent.change(field, { target: { value: "k7f 29q" } });
     fireEvent.click(screen.getByRole("button", { name: "Link This App" }));
     expect(await screen.findByText(/^Done\. The desktop app finishes linking/)).toBeVisible();
     expect(fake.peopleState.linkRequests[0]?.state).toBe("approved");
@@ -153,6 +165,31 @@ describe("linking a desktop app in the browser", () => {
     await waitFor(() => {
       expect(window.location.pathname).toBe("/");
     });
+  });
+
+  it("says a wrong code does not match, and the fifth cancels the request", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const id = fake.peopleState.addLinkRequest("FRONT-DESK", "K7F-29Q");
+    await openLinkPage(fake, id);
+    const field = await screen.findByLabelText("Code From Your App");
+    for (let i = 1; i <= 4; i++) {
+      fireEvent.change(field, { target: { value: "AAA-AAA" } });
+      fireEvent.click(screen.getByRole("button", { name: "Link This App" }));
+      await waitFor(() => {
+        expect(fake.peopleState.linkRequests[0]?.wrongCodes).toBe(i);
+      });
+      expect(
+        await screen.findByText("That code does not match the one in your app."),
+      ).toBeVisible();
+      expect(field).toHaveAttribute("aria-invalid", "true");
+      expect(field).toHaveValue("");
+    }
+    fireEvent.change(field, { target: { value: "AAA-AAA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Link This App" }));
+    expect(await screen.findByText("Cancelled. Nothing was linked.")).toBeVisible();
+    expect(screen.getByText(/This request is cancelled/)).toBeVisible();
+    expect(fake.peopleState.linkRequests[0]?.state).toBe("denied");
+    expect(screen.queryByRole("button", { name: "Link This App" })).toBeNull();
   });
 
   it("cancels, and says an expired request is too late", async () => {

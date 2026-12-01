@@ -15,6 +15,11 @@ pub struct FakeMailcow {
     pub fail_with: Mutex<Option<MailcowFailure>>,
     /// Every change asked: (address, blocked).
     pub calls: Mutex<Vec<(String, bool)>>,
+    /// When set, `set_sign_in_blocked` never answers (a request cut off
+    /// while Mailcow is asked).
+    pub hang: Mutex<bool>,
+    /// Notified when a change is asked.
+    pub asked: tokio::sync::Notify,
 }
 
 impl FakeMailcow {
@@ -35,7 +40,13 @@ impl FakeMailcow {
             ),
             fail_with: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
+            hang: Mutex::new(false),
+            asked: tokio::sync::Notify::new(),
         }
+    }
+
+    pub fn hang(&self, on: bool) {
+        *self.hang.lock().unwrap() = on;
     }
 
     pub fn set_state(&self, s: MailcowState) {
@@ -86,6 +97,10 @@ impl MailcowControl for FakeMailcow {
             .lock()
             .unwrap()
             .push((address.to_owned(), blocked));
+        self.asked.notify_one();
+        if *self.hang.lock().unwrap() {
+            return Box::pin(std::future::pending());
+        }
         let fail = *self.fail_with.lock().unwrap();
         let state = *self.state.lock().unwrap();
         let result = match (fail, state) {
