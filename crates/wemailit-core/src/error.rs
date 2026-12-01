@@ -277,6 +277,19 @@ pub enum Error {
         copy_missing: bool,
     },
 
+    /// A picture in the text ([`crate::Draft::pictures`], or with `kept`
+    /// [`crate::Draft::kept_pictures`]) refused, by its place in that list.
+    /// Nothing was saved or sent.
+    #[error("a picture in the text was refused")]
+    PictureRefused {
+        /// A kept picture of the saved copy rather than a new one.
+        kept: bool,
+        /// Its place in the list (the count for too many).
+        place: usize,
+        /// Why.
+        problem: crate::compose::pictures::PictureProblem,
+    },
+
     /// A large draft saved again before the large-draft pace allows it: an
     /// automatic save within two minutes of the last, or a save the person
     /// asked for (`manual`) within ten seconds of the last such save. Try
@@ -570,7 +583,18 @@ pub struct MailError {
     /// it in their own retry hint.
     #[serde(skip)]
     pub retry_after: Option<u64>,
+    /// For a refused picture in the text (field [`PICTURES_FIELD`]): whether
+    /// it was a kept one, its place, and why. Answer it with
+    /// [`crate::picture_refusal`]. Never serialised. The place is a `u16`
+    /// (at most 50 pictures, saturating) so the error stays small: it packs
+    /// beside `code` and `auth`.
+    #[serde(skip)]
+    pub picture: Option<(bool, u16, crate::compose::pictures::PictureProblem)>,
 }
+
+/// [`MailError::field`] of an error about a picture in the text; the details
+/// are in [`MailError::picture`].
+pub const PICTURES_FIELD: &str = "pictures";
 
 /// The detail of an [`ErrorCode::AuthenticationFailed`] error ([`MailError::auth`]).
 /// `None` there means a refusal that does not say why: an IMAP `NO` without a
@@ -690,6 +714,7 @@ impl MailError {
             auth: None,
             forward: Vec::new(),
             retry_after: None,
+            picture: None,
         }
     }
 
@@ -974,6 +999,26 @@ impl MailError {
                 Self {
                     field: Some(field),
                     ..Self::new(code, format!("The draft cannot be saved: {reason}."))
+                }
+            }
+            Error::PictureRefused {
+                kept,
+                place,
+                problem,
+            } => {
+                let (too_large, field) =
+                    crate::compose::pictures::picture_refusal(*kept, *place, *problem, "pictures");
+                Self {
+                    field: Some(PICTURES_FIELD),
+                    picture: Some((*kept, u16::try_from(*place).unwrap_or(u16::MAX), *problem)),
+                    ..Self::new(
+                        if too_large {
+                            C::TooLarge
+                        } else {
+                            C::InvalidInput
+                        },
+                        field.message,
+                    )
                 }
             }
             Error::KeptFilesRefused {

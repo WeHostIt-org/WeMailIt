@@ -84,7 +84,7 @@ pub(crate) fn inspect(data: &[u8]) -> Inspected {
 }
 
 /// The width and height the header declares, without the limits.
-fn declared(d: &[u8]) -> Option<(u32, u32)> {
+pub(crate) fn declared(d: &[u8]) -> Option<(u32, u32)> {
     if d.starts_with(b"\x89PNG\r\n\x1a\n") {
         if d.get(12..16)? != b"IHDR" {
             return None;

@@ -424,6 +424,34 @@ fn all_kept_missing(kept: &[u32]) -> Error {
     }
 }
 
+/// The saved copy a draft keeps files or pictures from is gone: every kept
+/// file as missing, or, when it keeps only pictures, its first picture.
+fn copy_missing(draft: &Draft) -> Error {
+    if draft.kept_attachments.is_empty() {
+        Error::PictureRefused {
+            kept: true,
+            place: 0,
+            problem: crate::compose::pictures::PictureProblem::NotFound,
+        }
+    } else {
+        all_kept_missing(&draft.kept_attachments)
+    }
+}
+
+/// The pictures in the text of a draft whose kept files and pictures are
+/// gathered: the kept ones (taken from the copy) first, then the new ones,
+/// each checked and cleaned off the async threads.
+async fn ready_pictures(
+    kept: Vec<crate::compose::pictures::OutgoingPicture>,
+    new: Vec<crate::compose::pictures::OutgoingPicture>,
+    html: Option<String>,
+) -> Result<Vec<crate::compose::pictures::OutgoingPicture>> {
+    if kept.is_empty() && new.is_empty() {
+        return Ok(Vec::new());
+    }
+    blocking(move || crate::compose::pictures::prepare_pictures(kept, new, html.as_deref())).await
+}
+
 /// A kept-files refusal of [`crate::mime::kept_parts`], relabelled.
 fn kept_refusal(err: Error) -> Error {
     match err {
@@ -816,8 +844,8 @@ impl Scope {
         if found.is_some() {
             return Ok((found, false));
         }
-        if !draft.kept_attachments.is_empty() {
-            return Err(all_kept_missing(&draft.kept_attachments));
+        if !draft.kept_attachments.is_empty() || !draft.kept_pictures.is_empty() {
+            return Err(copy_missing(draft));
         }
         draft.saved_copy = None;
         Ok((None, true))
@@ -925,9 +953,10 @@ impl Scope {
     ) -> Result<Draft> {
         let each = limits.max_attachment_size;
         let mut files = Vec::new();
-        if !draft.kept_attachments.is_empty() {
+        let mut kept_pictures = Vec::new();
+        if !draft.kept_attachments.is_empty() || !draft.kept_pictures.is_empty() {
             let (Some(id), Some(_)) = (draft.saved_copy, base) else {
-                return Err(all_kept_missing(&draft.kept_attachments));
+                return Err(copy_missing(&draft));
             };
             let raw = match self.load_message(id).await {
                 Ok(Loaded::Cached(raw) | Loaded::Downloaded(raw, _)) => raw,
@@ -939,17 +968,29 @@ impl Scope {
                         ),
                     })
                 }
-                Err(Error::NotFound { .. }) => {
-                    return Err(all_kept_missing(&draft.kept_attachments))
-                }
+                Err(Error::NotFound { .. }) => return Err(copy_missing(&draft)),
                 Err(e) => return Err(e),
             };
-            let indices = std::mem::take(&mut draft.kept_attachments);
-            let room = limits.max_draft_size.saturating_sub(draft_size(&draft));
-            let kept = blocking(move || crate::mime::kept_parts(&raw, &indices, each, room))
-                .await
-                .map_err(|err| for_saving(kept_refusal(err)))?;
-            files.extend(kept);
+            let raw = std::sync::Arc::new(raw);
+            if !draft.kept_attachments.is_empty() {
+                let indices = std::mem::take(&mut draft.kept_attachments);
+                let room = limits.max_draft_size.saturating_sub(draft_size(&draft));
+                let raw = raw.clone();
+                let kept = blocking(move || crate::mime::kept_parts(&raw, &indices, each, room))
+                    .await
+                    .map_err(|err| for_saving(kept_refusal(err)))?;
+                files.extend(kept);
+            }
+            if !draft.kept_pictures.is_empty() {
+                let wanted = std::mem::take(&mut draft.kept_pictures);
+                let used = files
+                    .iter()
+                    .fold(draft_size(&draft), |n, a| n.saturating_add(a.data.len()));
+                let room = limits.max_draft_size.saturating_sub(used);
+                kept_pictures = blocking(move || crate::mime::kept_pictures(&raw, &wanted, room))
+                    .await
+                    .map_err(for_saving)?;
+            }
         }
         if !draft.forward_attachments.is_empty() {
             let Some(DraftLink::Forward(original)) = draft.link else {
@@ -968,6 +1009,8 @@ impl Scope {
         }
         files.append(&mut draft.attachments);
         draft.attachments = files;
+        let new_pictures = std::mem::take(&mut draft.pictures);
+        draft.pictures = ready_pictures(kept_pictures, new_pictures, draft.html.clone()).await?;
         // The real sizes, now that every file is here.
         check_draft(
             &Draft {
@@ -992,8 +1035,12 @@ impl Scope {
         copy: MessageId,
         draft_id: Option<&str>,
         kept: Vec<u32>,
+        kept_pictures: Vec<crate::compose::pictures::KeptPicture>,
         room: usize,
-    ) -> Result<Vec<crate::compose::OutgoingAttachment>> {
+    ) -> Result<(
+        Vec<crate::compose::OutgoingAttachment>,
+        Vec<crate::compose::pictures::OutgoingPicture>,
+    )> {
         let base = if draft_id.is_some_and(|d| !is_draft_id(d)) {
             None
         } else {
@@ -1002,15 +1049,26 @@ impl Scope {
         // Without a draft id, only a draft of another program (no row here)
         // may be named: every copy this engine wrote has one.
         let base = base.filter(|b| draft_id.is_some() || b.ours.is_none());
+        let missing = |kept: &[u32]| {
+            if kept.is_empty() {
+                Error::PictureRefused {
+                    kept: true,
+                    place: 0,
+                    problem: crate::compose::pictures::PictureProblem::NotFound,
+                }
+            } else {
+                all_kept_missing(kept)
+            }
+        };
         if base.is_none() {
-            return Err(if kept.is_empty() {
+            return Err(if kept.is_empty() && kept_pictures.is_empty() {
                 message_not_found(copy)
             } else {
-                all_kept_missing(&kept)
+                missing(&kept)
             });
         }
-        if kept.is_empty() {
-            return Ok(Vec::new());
+        if kept.is_empty() && kept_pictures.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
         }
         let raw = match self.load_message(copy).await {
             Ok(Loaded::Cached(raw) | Loaded::Downloaded(raw, _)) => raw,
@@ -1022,13 +1080,27 @@ impl Scope {
                     ),
                 })
             }
-            Err(Error::NotFound { .. }) => return Err(all_kept_missing(&kept)),
+            Err(Error::NotFound { .. }) => return Err(missing(&kept)),
             Err(e) => return Err(e),
         };
         let each = self.inner().limits.max_attachment_size;
-        blocking(move || crate::mime::kept_parts(&raw, &kept, each, room))
-            .await
-            .map_err(kept_refusal)
+        blocking(move || {
+            let files = if kept.is_empty() {
+                Vec::new()
+            } else {
+                crate::mime::kept_parts(&raw, &kept, each, room).map_err(kept_refusal)?
+            };
+            let used = files
+                .iter()
+                .fold(0usize, |n, a| n.saturating_add(a.data.len()));
+            let pictures = if kept_pictures.is_empty() {
+                Vec::new()
+            } else {
+                crate::mime::kept_pictures(&raw, &kept_pictures, room.saturating_sub(used))?
+            };
+            Ok((files, pictures))
+        })
+        .await
     }
 
     /// The save, under the account's sync lock (see the module docs).

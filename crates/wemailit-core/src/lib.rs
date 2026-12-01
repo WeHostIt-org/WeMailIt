@@ -95,6 +95,11 @@ mod tls;
 pub mod vacation;
 pub mod watch;
 
+pub use compose::pictures::{
+    new_content_id_ok, picture_answer, picture_refusal, read_picture_inputs, KeptPicture,
+    OutgoingPicture, PictureInput, PictureInputs, PictureProblem, MAX_PICTURES_IN_TEXT,
+    MAX_PICTURE_BYTES,
+};
 pub use compose::{
     check_forward_attachments, duplicate_places, forward_not_found, forward_refusal, forwardable,
     kept_files_refusal, message_over_limit, Draft, DraftLink, ForwardProblem, ForwardRefusal,
@@ -151,7 +156,7 @@ pub const TEST_SUPPORT: Option<&str> = None;
 pub use error::{
     AuthDetail, ConnectProblem, Error, ErrorCode, MailError, Result, TlsProblem,
     DRAFTS_FOLDER_FIELD, DRAFT_MANUAL_PACE_FIELD, DRAFT_PACE_FIELD, KEPT_FILES_FIELD,
-    MAILBOX_FULL_FIELD, SAVED_COPY_FIELD,
+    MAILBOX_FULL_FIELD, PICTURES_FIELD, SAVED_COPY_FIELD,
 };
 pub use html::{is_plain_link_host, HtmlProblem, RemoteSource, SafeHtml, MAX_HREF_BYTES};
 pub use html_worker::{html_worker_main, HtmlInput, HtmlWorker, WorkerCommand};
@@ -189,6 +194,8 @@ mod filter_tests;
 mod live_tests;
 #[cfg(test)]
 mod owner_tests;
+#[cfg(test)]
+mod pictures_writing_tests;
 #[cfg(test)]
 mod send_tests;
 #[cfg(test)]
