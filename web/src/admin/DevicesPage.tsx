@@ -4,7 +4,7 @@
  * check-in; nothing is deleted. The honest limit (decision 16) is said on the page.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
 import type { DevicesPage as DevicesData, DeviceView } from "../api/peopleTypes.ts";
@@ -30,7 +30,11 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
     null,
   );
   const [revision, setRevision] = useState(0);
+  /** The device whose Unlock Device is under way. */
+  const [pending, setPending] = useState<string | null>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  /** After Lock or Unlock: the device's new action button gets focus once the page is fresh. */
+  const focusDevice = useRef<{ id: string; unless: DevicesData | null } | null>(null);
   const nowMs = now();
 
   const reload = useCallback(() => {
@@ -58,11 +62,23 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
     titleRef.current?.focus();
   }, []);
 
+  useLayoutEffect(() => {
+    const want = focusDevice.current;
+    if (!want || want.unless === data) return;
+    focusDevice.current = null;
+    Array.from(document.querySelectorAll<HTMLElement>("[data-device-act]"))
+      .find((el) => el.getAttribute("data-device-act") === want.id)
+      ?.focus();
+  });
+
   const unlock = async (d: DeviceView) => {
+    if (pending) return;
     setActionError(null);
+    setPending(d.id);
     try {
       const result = await client.deviceAction(d.id, "unlock");
       if (result.kind === "ok") {
+        focusDevice.current = { id: d.id, unless: data };
         setData(result.page);
         toast(`${d.name} Is Unlocked.`);
       } else if (result.kind === "refused") setActionError(result.message);
@@ -72,6 +88,8 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
       }
     } catch (err: unknown) {
       setActionError(failureMessage(err));
+    } finally {
+      setPending(null);
     }
   };
 
@@ -89,6 +107,12 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
         <p className="signin-error" role="alert">
           <Icon name="alert" size="sm" />
           {actionError}
+        </p>
+      )}
+      {data && loadError && (
+        <p className="signin-error" role="alert">
+          <Icon name="alert" size="sm" />
+          Reading the list again did not work: {loadError}
         </p>
       )}
       {!data ? (
@@ -153,6 +177,7 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
               <DevicesTable
                 devices={data.devices}
                 nowMs={nowMs}
+                pending={pending}
                 onLock={(device) => {
                   setActionError(null);
                   setDialog({ kind: "lock", device });
@@ -181,6 +206,7 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
           onDone={(page) => {
             const d = dialog.device;
             setDialog(null);
+            focusDevice.current = { id: d.id, unless: data };
             setData(page);
             toast(
               dialog.kind === "lock"
@@ -197,16 +223,20 @@ export function DevicesPage({ toast, now = Date.now }: DevicesPageProps) {
 function DevicesTable({
   devices,
   nowMs,
+  pending,
   onLock,
   onUnlock,
   onUnlink,
 }: {
   devices: DeviceView[];
   nowMs: number;
+  /** The device whose Unlock Device is under way. */
+  pending: string | null;
   onLock: (d: DeviceView) => void;
   onUnlock: (d: DeviceView) => void;
   onUnlink: (d: DeviceView) => void;
 }) {
+  const whyId = useId();
   return (
     <div className="table-scroll">
       <table className="people devices-list" aria-labelledby="dv-h">
@@ -264,8 +294,9 @@ function DevicesTable({
                       <button
                         type="button"
                         className="btn btn-secondary sm"
-                        disabled={blocked}
-                        title={blocked ? "Unblock the person first" : undefined}
+                        data-device-act={d.id}
+                        disabled={blocked || pending !== null}
+                        aria-describedby={blocked ? `${whyId}-${d.id}` : undefined}
                         aria-label={`Unlock Device ${d.name}`}
                         onClick={() => {
                           onUnlock(d);
@@ -277,6 +308,7 @@ function DevicesTable({
                       <button
                         type="button"
                         className="btn btn-secondary sm"
+                        data-device-act={d.id}
                         aria-label={`Lock Device ${d.name}`}
                         onClick={() => {
                           onLock(d);
@@ -300,6 +332,11 @@ function DevicesTable({
                       </button>
                     )}
                   </span>
+                  {blocked && (
+                    <span className="why" id={`${whyId}-${d.id}`}>
+                      Unblock the person first.
+                    </span>
+                  )}
                 </td>
               </tr>
             );

@@ -42,9 +42,11 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
   const codeRef = useRef<HTMLInputElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
 
-  const show = useCallback((result: LinkRequestResult) => {
+  /** Where the request stands now. At load nothing is shown yet, so a refusal is the page. */
+  const show = useCallback((result: LinkRequestResult, atLoad = false) => {
     if (result.kind === "ok") setView({ kind: "request", request: result.request });
     else if (result.kind === "notFound") setView({ kind: "gone" });
+    else if (atLoad) setView({ kind: "error", message: result.message });
     else setError(result.message);
   }, []);
 
@@ -52,7 +54,7 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
     let cancelled = false;
     people.linkRequest(requestId).then(
       (result) => {
-        if (!cancelled) show(result);
+        if (!cancelled) show(result, true);
       },
       (err: unknown) => {
         if (!cancelled) setView({ kind: "error", message: failureMessage(err) });
@@ -63,9 +65,12 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
     };
   }, [people, requestId, show]);
 
+  // The title takes focus when the page changes: loaded, gone, and when the request is
+  // decided (Done, Cancelled, Expired), so a screen reader hears where it stands.
+  const stage = view.kind === "request" ? view.request.state : view.kind;
   useEffect(() => {
     titleRef.current?.focus();
-  }, [view.kind]);
+  }, [stage]);
 
   const decide = async (approve: boolean) => {
     setError(null);
@@ -113,10 +118,13 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
       break;
     case "error":
       body = (
-        <p className="signin-error" role="alert">
-          <Icon name="alert" size="sm" />
-          {view.message}
-        </p>
+        <>
+          <p className="signin-error" role="alert">
+            <Icon name="alert" size="sm" />
+            {view.message}
+          </p>
+          <div className="acts-row">{back}</div>
+        </>
       );
       break;
     case "gone":
@@ -146,6 +154,7 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
         body = (
           <>
             <div
+              role="status"
               className={
                 r.state === "denied" || r.state === "expired" ? "callout warn" : "callout ok"
               }
@@ -169,8 +178,8 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
             {window.location.host}.
           </p>
           <p className="help">
-            The app calls this computer <q>{r.deviceName}</q> ({r.platform},
-            version {r.appVersion}). That is what the app reported; WeMailIt cannot check it.
+            The app calls this computer <q>{r.deviceName}</q> ({r.platform}, version {r.appVersion}
+            ). That is what the app reported; WeMailIt cannot check it.
           </p>
           <div className="callout warn" role="note">
             <Icon name="alert" />
@@ -205,7 +214,8 @@ export function LinkDevicePage({ requestId, user, onDone }: LinkDevicePageProps)
                 maxLength={12}
                 placeholder="XXX-XXX"
                 value={code}
-                disabled={busy}
+                readOnly={busy}
+                aria-busy={busy}
                 aria-invalid={Boolean(codeError)}
                 aria-describedby={`link-code-help${codeError ? " link-code-err" : ""}`}
                 onChange={(e) => {

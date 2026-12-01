@@ -8,6 +8,7 @@
  */
 
 import type {
+  ActivityAction,
   BlockOutcome,
   DeviceStatus,
   DeviceView,
@@ -149,7 +150,7 @@ export class FakePeople {
   readonly devices: FakeDevice[] = [];
   readonly linkRequests: FakeLinkRequest[] = [];
   /** Audit rows, newest last: what a person's panel shows. */
-  readonly audit: { at: number; actor: string; action: string; target: string }[] = [];
+  readonly audit: { at: number; actor: string; action: ActivityAction; target: string }[] = [];
   /** Every Mailcow change asked: [address, blocked]. */
   readonly mailcowCalls: [string, boolean][] = [];
 
@@ -272,7 +273,8 @@ export class FakePeople {
     return { state: this.mailcow, checkedAt: this.now - 60, canBlock: this.canBlock() };
   }
 
-  private record(actor: string, action: string, target: string): void {
+  /** Only the server's action names (`ActivityAction`), so the panel's words are tested. */
+  private record(actor: string, action: ActivityAction, target: string): void {
     this.audit.push({ at: this.now, actor, action, target });
   }
 
@@ -372,7 +374,16 @@ export class FakePeople {
         .filter((a) => a.actor === p.email || a.target === p.email)
         .slice(-10)
         .reverse()
-        .map(({ at, actor, action }) => ({ at, actor, action })),
+        .map(({ at, actor, action, target }) => {
+          const byThem = actor === p.email;
+          return {
+            at,
+            actor,
+            action,
+            role: byThem ? ("by_them" as const) : ("to_them" as const),
+            target: byThem && target !== p.email && target !== "" ? target : null,
+          };
+        }),
       blockRefusal: p.blocked ? null : this.refusal(you, p),
     };
     return { mailcow: this.status(), detail };
@@ -440,17 +451,18 @@ export class FakePeople {
         : block
           ? "blocked"
           : "unchanged";
-    this.record(
-      you.email,
-      unknown
-        ? `person.mailcow_${verb}_unknown`
+    const action: ActivityAction = block
+      ? unknown
+        ? "person.mailcow_block_unknown"
         : failure
-          ? `person.mailcow_${verb}_failed`
-          : block
-            ? "person.mailcow_blocked"
-            : "person.mailcow_allowed",
-      p.email,
-    );
+          ? "person.mailcow_block_failed"
+          : "person.mailcow_blocked"
+      : unknown
+        ? "person.mailcow_allow_unknown"
+        : failure
+          ? "person.mailcow_allow_failed"
+          : "person.mailcow_allowed";
+    this.record(you.email, action, p.email);
     return unknown ? "unknown" : failure ? "failed" : "done";
   }
 
@@ -580,7 +592,7 @@ export class FakePeople {
     const person = this.host.addPerson(name, email);
     if (!person) return conflict("Someone already has this address.");
     this.extra(person.id).mailAccount = true;
-    this.record(you.email, "person.added_from_mailbox", email);
+    this.record(you.email, "person.added", email);
     return ok(this.panel(you, person), 201);
   }
 

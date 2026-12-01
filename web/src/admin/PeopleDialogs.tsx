@@ -32,6 +32,9 @@ function mailcowWhy(state: MailcowState): string | null {
   }
 }
 
+/** Escape does nothing while an action is under way: it cannot be stopped. */
+const noop = () => undefined;
+
 /** Runs a people action and turns its refusals into a line in the dialog. */
 async function settle<T>(
   run: () => Promise<PeopleResult<T> | null>,
@@ -63,6 +66,8 @@ interface BlockDialogProps {
   person: PersonSummary;
   mailcow: MailcowState;
   canBlockMailcow: boolean;
+  /** Mailcow has no mailbox with this address: there is nothing to block there. */
+  noMailbox?: boolean;
   block: (
     signIn: boolean,
     mailcow: boolean,
@@ -74,11 +79,13 @@ interface BlockDialogProps {
 export function BlockDialog({
   person,
   mailcow,
-  canBlockMailcow,
+  canBlockMailcow: mailcowCan,
+  noMailbox = false,
   block,
   onCancel,
   onDone,
 }: BlockDialogProps) {
+  const canBlockMailcow = mailcowCan && !noMailbox;
   const id = useId();
   const titleId = `${id}-title`;
   const [signIn, setSignIn] = useState(true);
@@ -86,7 +93,11 @@ export function BlockDialog({
   const [inMailcow, setInMailcow] = useState(canBlockMailcow);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const why = canBlockMailcow ? null : mailcowWhy(mailcow);
+  const why = noMailbox
+    ? "Not available: Mailcow has no mailbox with this address, so there is nothing to block there."
+    : canBlockMailcow
+      ? null
+      : mailcowWhy(mailcow);
 
   const go = async () => {
     setBusy(true);
@@ -97,7 +108,7 @@ export function BlockDialog({
   };
 
   return (
-    <Modal titleId={titleId} onClose={onCancel} wide>
+    <Modal titleId={titleId} onClose={busy ? noop : onCancel} wide>
       <h2 className="dlg-title" id={titleId} tabIndex={-1}>
         Block {person.name}?
       </h2>
@@ -181,7 +192,13 @@ export function BlockDialog({
         <ErrorLine id={`${id}-err`} message={error} />
       </div>
       <div className="acts">
-        <button type="button" className="btn btn-secondary" data-autofocus onClick={onCancel}>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          data-autofocus
+          disabled={busy}
+          onClick={onCancel}
+        >
           Cancel
         </button>
         <button
@@ -231,7 +248,7 @@ export function UnblockDialog({
   };
 
   return (
-    <Modal titleId={titleId} onClose={onCancel}>
+    <Modal titleId={titleId} onClose={busy ? noop : onCancel}>
       <h2 className="dlg-title" id={titleId} tabIndex={-1}>
         Unblock {person.name}?
       </h2>
@@ -270,7 +287,13 @@ export function UnblockDialog({
         <ErrorLine id={`${id}-err`} message={error} />
       </div>
       <div className="acts">
-        <button type="button" className="btn btn-secondary" data-autofocus onClick={onCancel}>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          data-autofocus
+          disabled={busy}
+          onClick={onCancel}
+        >
           Cancel
         </button>
         <button
@@ -322,7 +345,7 @@ export function AddFromMailboxDialog({
   };
 
   return (
-    <Modal titleId={titleId} onClose={onCancel}>
+    <Modal titleId={titleId} onClose={busy ? noop : onCancel}>
       <form
         onSubmit={(e) => {
           void submit(e);
@@ -377,7 +400,7 @@ export function AddFromMailboxDialog({
           <ErrorLine id={`${id}-err`} message={error} />
         </div>
         <div className="acts">
-          <button type="button" className="btn btn-secondary" onClick={onCancel}>
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={onCancel}>
             Cancel
           </button>
           <button type="submit" className="btn btn-primary" disabled={busy}>

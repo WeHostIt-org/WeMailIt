@@ -70,10 +70,41 @@ export interface PersonSession {
   lastSeenAt: number;
 }
 
+/** The audit actions a person's Recent Activity shows (the server's names). */
+export type ActivityAction =
+  | "person.added"
+  | "person.blocked"
+  | "person.unblocked"
+  | "person.mailcow_blocked"
+  | "person.mailcow_block_failed"
+  | "person.mailcow_block_unknown"
+  | "person.mailcow_allowed"
+  | "person.mailcow_allow_failed"
+  | "person.mailcow_allow_unknown"
+  | "device.linked"
+  | "device.signed_in_again"
+  | "device.link_approved"
+  | "device.link_cancelled"
+  | "device.link_cancelled_wrong_codes"
+  | "device.locked"
+  | "device.unlocked"
+  | "device.unlinked"
+  | "device.unlink_delivered"
+  | "device.checked_in_after_lock"
+  | "auth.signed_in"
+  | "two_step.turned_on"
+  | "two_step.turned_off"
+  | "two_step.reset";
+
 export interface PersonActivity {
   at: number;
+  /** Who did it: an address, or `system`. */
   actor: string;
-  action: string;
+  action: ActivityAction;
+  /** `by_them`: the panel's person did it; `to_them`: it was done to them. */
+  role: "by_them" | "to_them";
+  /** With `by_them`, the other person it was done to; otherwise null. */
+  target: string | null;
 }
 
 export type DeviceStatus =

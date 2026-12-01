@@ -236,8 +236,109 @@ pub struct ActivityView {
     pub at: i64,
     /// Who did it (an address, or `system`).
     pub actor: String,
-    /// What (the audit log action, such as `person.blocked`).
-    pub action: String,
+    /// What: the audit log action. Only these are shown in a person's panel.
+    pub action: ActivityAction,
+    /// Whether the person of the panel did it (`by_them`) or it was done to them by
+    /// someone else (`to_them`). An entry they did to themselves is `by_them`.
+    pub role: ActivityRole,
+    /// The other person, when `by_them` names someone else (for example whom they
+    /// blocked); otherwise null.
+    pub target: Option<String>,
+}
+
+/// The audit actions shown in Recent Activity (`store::people::PANEL_ACTIONS`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[allow(missing_docs)]
+pub enum ActivityAction {
+    #[serde(rename = "person.added")]
+    PersonAdded,
+    #[serde(rename = "person.blocked")]
+    PersonBlocked,
+    #[serde(rename = "person.unblocked")]
+    PersonUnblocked,
+    #[serde(rename = "person.mailcow_blocked")]
+    MailcowBlocked,
+    #[serde(rename = "person.mailcow_block_failed")]
+    MailcowBlockFailed,
+    #[serde(rename = "person.mailcow_block_unknown")]
+    MailcowBlockUnknown,
+    #[serde(rename = "person.mailcow_allowed")]
+    MailcowAllowed,
+    #[serde(rename = "person.mailcow_allow_failed")]
+    MailcowAllowFailed,
+    #[serde(rename = "person.mailcow_allow_unknown")]
+    MailcowAllowUnknown,
+    #[serde(rename = "device.linked")]
+    DeviceLinked,
+    #[serde(rename = "device.signed_in_again")]
+    DeviceSignedInAgain,
+    #[serde(rename = "device.link_approved")]
+    DeviceLinkApproved,
+    #[serde(rename = "device.link_cancelled")]
+    DeviceLinkCancelled,
+    #[serde(rename = "device.link_cancelled_wrong_codes")]
+    DeviceLinkCancelledWrongCodes,
+    #[serde(rename = "device.locked")]
+    DeviceLocked,
+    #[serde(rename = "device.unlocked")]
+    DeviceUnlocked,
+    #[serde(rename = "device.unlinked")]
+    DeviceUnlinked,
+    #[serde(rename = "device.unlink_delivered")]
+    DeviceUnlinkDelivered,
+    #[serde(rename = "device.checked_in_after_lock")]
+    DeviceCheckedInAfterLock,
+    #[serde(rename = "auth.signed_in")]
+    SignedIn,
+    #[serde(rename = "two_step.turned_on")]
+    TwoStepTurnedOn,
+    #[serde(rename = "two_step.turned_off")]
+    TwoStepTurnedOff,
+    #[serde(rename = "two_step.reset")]
+    TwoStepReset,
+}
+
+impl ActivityAction {
+    /// The variant for an audit action, or None for one the panel does not show.
+    #[must_use]
+    pub fn parse(action: &str) -> Option<Self> {
+        Some(match action {
+            "person.added" => Self::PersonAdded,
+            "person.blocked" => Self::PersonBlocked,
+            "person.unblocked" => Self::PersonUnblocked,
+            "person.mailcow_blocked" => Self::MailcowBlocked,
+            "person.mailcow_block_failed" => Self::MailcowBlockFailed,
+            "person.mailcow_block_unknown" => Self::MailcowBlockUnknown,
+            "person.mailcow_allowed" => Self::MailcowAllowed,
+            "person.mailcow_allow_failed" => Self::MailcowAllowFailed,
+            "person.mailcow_allow_unknown" => Self::MailcowAllowUnknown,
+            "device.linked" => Self::DeviceLinked,
+            "device.signed_in_again" => Self::DeviceSignedInAgain,
+            "device.link_approved" => Self::DeviceLinkApproved,
+            "device.link_cancelled" => Self::DeviceLinkCancelled,
+            "device.link_cancelled_wrong_codes" => Self::DeviceLinkCancelledWrongCodes,
+            "device.locked" => Self::DeviceLocked,
+            "device.unlocked" => Self::DeviceUnlocked,
+            "device.unlinked" => Self::DeviceUnlinked,
+            "device.unlink_delivered" => Self::DeviceUnlinkDelivered,
+            "device.checked_in_after_lock" => Self::DeviceCheckedInAfterLock,
+            "auth.signed_in" => Self::SignedIn,
+            "two_step.turned_on" => Self::TwoStepTurnedOn,
+            "two_step.turned_off" => Self::TwoStepTurnedOff,
+            "two_step.reset" => Self::TwoStepReset,
+            _ => return None,
+        })
+    }
+}
+
+/// Whether the panel's person did it or had it done to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityRole {
+    /// They did it.
+    ByThem,
+    /// Someone else (or the system) did it to them.
+    ToThem,
 }
 
 /// What WeMailIt last did to the mailbox sign-in in Mailcow.
@@ -594,10 +695,21 @@ fn person_detail(
         .collect();
     let activity = pp::activity(conn, &p.user.email, 10)?
         .into_iter()
-        .map(|a| ActivityView {
-            at: a.at,
-            actor: a.actor,
-            action: a.action,
+        .filter_map(|a| {
+            let action = ActivityAction::parse(&a.action)?;
+            let by_them = a.actor == p.user.email;
+            let target = a.target.filter(|t| by_them && *t != p.user.email);
+            Some(ActivityView {
+                at: a.at,
+                actor: a.actor,
+                action,
+                role: if by_them {
+                    ActivityRole::ByThem
+                } else {
+                    ActivityRole::ToThem
+                },
+                target,
+            })
         })
         .collect();
     let block_refusal = if p.user.disabled {

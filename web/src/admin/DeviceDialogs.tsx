@@ -64,7 +64,7 @@ export function DeviceDialog({ device, action, nowMs, run, onCancel, onDone }: D
     device.lastCheckInAt === null ? "never" : formatWhen(device.lastCheckInAt, nowMs);
 
   return (
-    <Modal titleId={titleId} onClose={onCancel} wide>
+    <Modal titleId={titleId} onClose={busy ? () => undefined : onCancel} wide>
       <h2 className="dlg-title" id={titleId} tabIndex={-1}>
         {lock ? "Lock" : "Unlink"} {device.name}?
       </h2>
@@ -146,7 +146,13 @@ export function DeviceDialog({ device, action, nowMs, run, onCancel, onDone }: D
         <ErrorLine id={`${id}-err`} message={error} />
       </div>
       <div className="acts">
-        <button type="button" className="btn btn-secondary" data-autofocus onClick={onCancel}>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          data-autofocus
+          disabled={busy}
+          onClick={onCancel}
+        >
           Cancel
         </button>
         <button

@@ -3,10 +3,12 @@
  */
 
 import type {
+  ActivityAction,
   DeviceStatus,
   MailboxState,
   MailcowFailure,
   MailcowState,
+  PersonActivity,
   SignInMethod,
 } from "../api/peopleTypes.ts";
 
@@ -85,33 +87,128 @@ export function mailcowFailureText(f: MailcowFailure | null): string {
   }
 }
 
-/** The audit action as a short line for a person's Recent Activity. */
-export function activityText(action: string, actor: string): string {
-  const by = actor === "system" ? "" : ` by ${actor}`;
-  const known: Record<string, string> = {
-    "person.blocked": `Blocked${by}`,
-    "person.unblocked": `Unblocked${by}`,
-    "person.mailcow_blocked": `Sign-in blocked in Mailcow${by}`,
-    "person.mailcow_block_failed": `Mailcow block failed${by}`,
-    "person.mailcow_allowed": `Sign-in allowed in Mailcow again${by}`,
-    "person.mailcow_allow_failed": `Mailcow allow failed${by}`,
-    "person.mailcow_block_unknown": `Mailcow block not confirmed${by}`,
-    "person.mailcow_allow_unknown": `Mailcow allow not confirmed${by}`,
-    "device.link_cancelled_wrong_codes": "Desktop app link cancelled after wrong codes",
-    "person.added_from_mailbox": `Added from a Mailcow mailbox${by}`,
-    "device.linked": "Linked a desktop app",
-    "device.signed_in_again": "Signed in again in a desktop app",
-    "device.link_approved": "Approved linking a desktop app",
-    "device.link_cancelled": "Cancelled linking a desktop app",
-    "device.locked": `Desktop app locked${by}`,
-    "device.unlocked": `Desktop app unlocked${by}`,
-    "device.unlinked": `Desktop app unlink asked${by}`,
-    "device.unlink_delivered": "Desktop app unlinked at its check-in",
-    "device.checked_in_after_lock": "Locked desktop app checked in",
-    "auth.login": "Signed in",
-    "auth.logout": "Signed out",
-  };
-  return known[action] ?? action;
+/**
+ * Each Recent Activity action, worded from the panel person's side: `byThem` when they
+ * did it (`target`: whom they did it to, if someone else), `toThem` when it was done to
+ * them (`by`: " by <address>", or "" for the system).
+ */
+const ACTIVITY: Record<
+  ActivityAction,
+  { byThem: (target: string) => string; toThem: (by: string) => string }
+> = {
+  "person.added": {
+    byThem: (t) => `Added ${t} from a Mailcow mailbox`,
+    toThem: (by) => `Added from a Mailcow mailbox${by}`,
+  },
+  "person.blocked": { byThem: (t) => `Blocked ${t}`, toThem: (by) => `Blocked${by}` },
+  "person.unblocked": { byThem: (t) => `Unblocked ${t}`, toThem: (by) => `Unblocked${by}` },
+  "person.mailcow_blocked": {
+    byThem: (t) => `Blocked sign-in in Mailcow for ${t}`,
+    toThem: (by) => `Sign-in blocked in Mailcow${by}`,
+  },
+  "person.mailcow_block_failed": {
+    byThem: (t) => `Blocking sign-in in Mailcow for ${t} did not work`,
+    toThem: (by) => `Blocking sign-in in Mailcow did not work${by ? ` (asked${by})` : ""}`,
+  },
+  "person.mailcow_block_unknown": {
+    byThem: (t) => `Asked Mailcow to block sign-in for ${t}; not known whether it did`,
+    toThem: (by) => `Mailcow block not confirmed${by ? ` (asked${by})` : ""}`,
+  },
+  "person.mailcow_allowed": {
+    byThem: (t) => `Allowed sign-in in Mailcow again for ${t}`,
+    toThem: (by) => `Sign-in allowed in Mailcow again${by}`,
+  },
+  "person.mailcow_allow_failed": {
+    byThem: (t) => `Allowing sign-in in Mailcow for ${t} did not work`,
+    toThem: (by) => `Allowing sign-in in Mailcow did not work${by ? ` (asked${by})` : ""}`,
+  },
+  "person.mailcow_allow_unknown": {
+    byThem: (t) => `Asked Mailcow to allow sign-in for ${t}; not known whether it did`,
+    toThem: (by) => `Mailcow allow not confirmed${by ? ` (asked${by})` : ""}`,
+  },
+  "device.linked": {
+    byThem: () => "Linked a desktop app",
+    toThem: () => "A desktop app was linked",
+  },
+  "device.signed_in_again": {
+    byThem: () => "Signed in again in a desktop app",
+    toThem: () => "Signed in again in a desktop app",
+  },
+  "device.link_approved": {
+    byThem: () => "Approved linking a desktop app",
+    toThem: (by) => `Linking a desktop app approved${by}`,
+  },
+  "device.link_cancelled": {
+    byThem: () => "Cancelled linking a desktop app",
+    toThem: (by) => `Linking a desktop app cancelled${by}`,
+  },
+  "device.link_cancelled_wrong_codes": {
+    byThem: () => "Linking a desktop app was cancelled after 5 wrong codes",
+    toThem: () => "Linking a desktop app was cancelled after 5 wrong codes",
+  },
+  "device.locked": {
+    byThem: (t) => `Locked a desktop app of ${t}`,
+    toThem: (by) => `Desktop app locked${by}`,
+  },
+  "device.unlocked": {
+    byThem: (t) => `Unlocked a desktop app of ${t}`,
+    toThem: (by) => `Desktop app unlocked${by}`,
+  },
+  "device.unlinked": {
+    byThem: (t) => `Asked a desktop app of ${t} to unlink`,
+    toThem: (by) => `Desktop app asked to unlink${by}`,
+  },
+  "device.unlink_delivered": {
+    byThem: () => "A desktop app unlinked at its check-in",
+    toThem: () => "A desktop app unlinked at its check-in",
+  },
+  "device.checked_in_after_lock": {
+    byThem: () => "A locked desktop app checked in",
+    toThem: () => "A locked desktop app checked in",
+  },
+  "auth.signed_in": { byThem: () => "Signed in", toThem: () => "Signed in" },
+  "two_step.turned_on": {
+    byThem: () => "Turned on two-step verification",
+    toThem: () => "Two-step verification turned on",
+  },
+  "two_step.turned_off": {
+    byThem: () => "Turned off two-step verification",
+    toThem: () => "Two-step verification turned off",
+  },
+  "two_step.reset": {
+    byThem: (t) => `Reset two-step verification for ${t}`,
+    toThem: (by) => `Two-step verification reset${by}`,
+  },
+};
+
+/** Actions whose "by them" wording names the other person. */
+const TARGETED = new Set<ActivityAction>([
+  "person.added",
+  "person.blocked",
+  "person.unblocked",
+  "person.mailcow_blocked",
+  "person.mailcow_block_failed",
+  "person.mailcow_block_unknown",
+  "person.mailcow_allowed",
+  "person.mailcow_allow_failed",
+  "person.mailcow_allow_unknown",
+  "device.locked",
+  "device.unlocked",
+  "device.unlinked",
+  "two_step.reset",
+]);
+
+/** A Recent Activity entry as a short line, from the panel person's side. */
+export function activityText(a: PersonActivity): string {
+  const words = ACTIVITY[a.action] as (typeof ACTIVITY)[ActivityAction] | undefined;
+  // A server newer than this page: say so plainly rather than show nothing.
+  if (!words) return `Other activity (${a.action})`;
+  if (a.role === "by_them") {
+    // Done to themselves (no one else named): the "to them" wording without a "by".
+    if (a.target === null && TARGETED.has(a.action)) return words.toThem("");
+    return words.byThem(a.target ?? "");
+  }
+  return words.toThem(a.actor === "system" ? "" : ` by ${a.actor}`);
 }
 
 /** "Sam Ortiz" → "Sam". */

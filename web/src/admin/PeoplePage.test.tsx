@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { App } from "../App.tsx";
 import { FAKE_ADMIN, FAKE_USER, FakeServer, type FakeOptions } from "../api/fake.ts";
@@ -105,7 +105,9 @@ describe("administration: people", () => {
   it("opens a person's panel with their methods, mailbox and devices", async () => {
     await openPeople();
     const p = await openPerson(FAKE_USER.name);
-    expect(row(FAKE_USER.name)).toHaveAttribute("aria-selected", "true");
+    expect(
+      within(row(FAKE_USER.name)).getByRole("button", { name: FAKE_USER.name }),
+    ).toHaveAttribute("aria-current", "true");
     expect(within(p).getByText("WeMailIt Password")).toBeVisible();
     expect(within(p).getByText("Mail Account")).toBeVisible();
     expect(within(p).getByText("Password Saved")).toBeVisible();
@@ -315,5 +317,361 @@ describe("administration: block person", () => {
       await screen.findByText(`Sign-in to ${FAKE_USER.email} is allowed in Mailcow again.`),
     ).toBeVisible();
     expect(fake.peopleState.mailcowCalls.at(-1)).toEqual([FAKE_USER.email, false]);
+  });
+});
+
+const SSO = "Single Sign-On Person";
+const idOf = (fake: FakeServer, name: string) => {
+  const p = fake.peopleState.hostPeople().find((x) => x.name === name);
+  if (!p) throw new Error(`no person ${name}`);
+  return p.id;
+};
+const statuses = (fake: FakeServer, path: string) =>
+  fake.exchanges.filter((e) => e.path === path).map((e) => e.status);
+
+/** Holds `person(id)` answers for `slow` until `release()`. */
+function slowPerson(fake: FakeServer, slow: string) {
+  const real = fake.people.person.bind(fake.people);
+  const waiting: (() => void)[] = [];
+  vi.spyOn(fake.people, "person").mockImplementation(async (id: string) => {
+    if (id === slow)
+      await new Promise<void>((resolve) => {
+        waiting.push(resolve);
+      });
+    return real(id);
+  });
+  return {
+    release: () => {
+      for (const r of waiting.splice(0)) r();
+    },
+  };
+}
+
+describe("administration: people, answers out of order", () => {
+  it("keeps the Block dialog on the person it was opened for (H1)", async () => {
+    let slow: { release: () => void } = { release: () => undefined };
+    const { fake } = await openPeople((f) => {
+      slow = slowPerson(f, idOf(f, SSO));
+    });
+    await openPerson(FAKE_USER.name);
+    // Open someone else; their answer is slow, so Test Person's panel still shows.
+    click(SSO, table());
+    const dialog = await blockDialog();
+    slow.release();
+    expect(await screen.findByRole("heading", { level: 2, name: SSO })).toBeVisible();
+    // The dialog still names Test Person, and blocks Test Person.
+    expect(within(dialog).getByRole("heading", { name: `Block ${FAKE_USER.name}?` })).toBeVisible();
+    click("Block Person", dialog);
+    expect(await screen.findByText(/^Test Person Is Blocked\./)).toBeVisible();
+    expect(fake.sent(`/admin/people/${idOf(fake, FAKE_USER.name)}/block`)).toHaveLength(1);
+    expect(fake.sent(`/admin/people/${idOf(fake, SSO)}/block`)).toHaveLength(0);
+    // The panel stays on the person who is selected; only Test Person's row changed.
+    expect(within(panel()).getByRole("heading", { level: 2, name: SSO })).toBeVisible();
+    expect(within(row(FAKE_USER.name)).getByText("Blocked")).toBeVisible();
+  });
+
+  it("ignores a late answer for a person no longer selected (M1)", async () => {
+    let slow: { release: () => void } = { release: () => undefined };
+    await openPeople((f) => {
+      slow = slowPerson(f, idOf(f, FAKE_USER.name));
+    });
+    click(FAKE_USER.name, table());
+    click(SSO, table());
+    expect(await screen.findByRole("heading", { level: 2, name: SSO })).toBeVisible();
+    slow.release();
+    // Give the late answer its turn.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(within(panel()).getByRole("heading", { level: 2, name: SSO })).toBeVisible();
+    expect(within(row(SSO)).getByRole("button", { name: SSO })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(
+      within(row(FAKE_USER.name)).getByRole("button", { name: FAKE_USER.name }),
+    ).not.toHaveAttribute("aria-current");
+  });
+});
+
+describe("administration: people, risky paths", () => {
+  it("sends Block first and asks Confirm It Is You only after a 403; Cancel blocks nothing", async () => {
+    const { fake } = await openPeople(undefined, { twoStep: { enabledFor: [FAKE_ADMIN.email] } });
+    await openPerson(FAKE_USER.name);
+    const path = `/admin/people/${idOf(fake, FAKE_USER.name)}/block`;
+    const dialog = await blockDialog();
+    click("Block Person", dialog);
+    let confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    // The first POST went out before the question, and was refused.
+    expect(statuses(fake, path)).toEqual([403]);
+    click("Cancel", confirm);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Confirm It Is You" })).toBeNull();
+    });
+    // Nothing blocked, no error, the Block dialog is still open.
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("dialog", { name: `Block ${FAKE_USER.name}?` })).toBeVisible();
+    expect(within(row(FAKE_USER.name)).getByText("Active")).toBeVisible();
+    expect(statuses(fake, path)).toEqual([403]);
+
+    click("Block Person", dialog);
+    confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    fireEvent.change(within(confirm).getByLabelText("6-Digit Code"), {
+      target: { value: fake.codeFor(FAKE_ADMIN.email) },
+    });
+    click("Continue", confirm);
+    expect(await screen.findByText(/^Test Person Is Blocked\./)).toBeVisible();
+    // Exactly one more 403, then one 200.
+    expect(statuses(fake, path)).toEqual([403, 403, 200]);
+  });
+
+  it("cancelling Confirm It Is You on Allow changes nothing in Mailcow", async () => {
+    const { fake } = await openPeople(undefined, { twoStep: { enabledFor: [FAKE_ADMIN.email] } });
+    await openPerson(FAKE_USER.name);
+    click("Block Person", await blockDialog());
+    let confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    fireEvent.change(within(confirm).getByLabelText("6-Digit Code"), {
+      target: { value: fake.codeFor(FAKE_ADMIN.email) },
+    });
+    click("Continue", confirm);
+    await screen.findByText(/^Test Person Is Blocked\./);
+    // The proof is spent for the next action here.
+    fake.now += 301;
+    const calls = fake.peopleState.mailcowCalls.length;
+    const allowPath = `/admin/people/${idOf(fake, FAKE_USER.name)}/mailcow/allow`;
+    const before = statuses(fake, allowPath).length;
+    click("Allow Sign-In In Mailcow Again", panel());
+    confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    click("Cancel", confirm);
+    await waitFor(() => {
+      expect(
+        within(panel()).getByRole("button", { name: "Allow Sign-In In Mailcow Again" }),
+      ).toBeEnabled();
+    });
+    expect(fake.peopleState.mailcowCalls).toHaveLength(calls);
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Refused twice (the page still thought its proof from Block was fresh, so it tried
+    // once more before asking), and never carried out.
+    expect(statuses(fake, allowPath).slice(before)).toEqual([403, 403]);
+  });
+
+  it("locks, unlocks and unlinks a device from a person's panel", async () => {
+    const { fake } = await openPeople();
+    const p = await openPerson(FAKE_USER.name);
+    click("Lock Device", p);
+    const lock = await screen.findByRole("dialog", { name: "Lock PERSON-LAPTOP?" });
+    click("Lock Device", lock);
+    expect(await screen.findByText("PERSON-LAPTOP Locks At Its Next Check-In.")).toBeVisible();
+    expect(await within(panel()).findByText("Lock At Next Check-In")).toBeVisible();
+    const unlock = within(panel()).getByRole("button", { name: "Unlock Device" });
+    await waitFor(() => {
+      expect(unlock).toHaveFocus();
+    });
+    click("Unlock Device", panel());
+    expect(await screen.findByText("PERSON-LAPTOP Is Unlocked.")).toBeVisible();
+    expect(await within(panel()).findByRole("button", { name: "Lock Device" })).toBeVisible();
+    await waitFor(() => {
+      expect(within(panel()).getByRole("button", { name: "Lock Device" })).toHaveFocus();
+    });
+    click("Unlink Device", panel());
+    const unlink = await screen.findByRole("dialog", { name: "Unlink PERSON-LAPTOP?" });
+    click("Unlink Device", unlink);
+    expect(await screen.findByText(/^PERSON-LAPTOP Unlinks At Its Next Check-In\./)).toBeVisible();
+    expect(await within(panel()).findByText("Unlink At Next Check-In")).toBeVisible();
+    expect(
+      fake.peopleState.devices.find((d) => d.name === "PERSON-LAPTOP")?.unlinkRequestedAt,
+    ).not.toBeNull();
+  });
+
+  it("disables Try Again while it runs, and a Try Again after Not Known can succeed", async () => {
+    const { fake } = await openPeople((f) => {
+      f.peopleState.mailcowFails = "not_answering";
+    });
+    await openPerson(FAKE_USER.name);
+    click("Block Person", await blockDialog());
+    expect(await screen.findByText("Partly Done.")).toBeVisible();
+    fake.peopleState.mailcowFails = null;
+    const retry = within(panel()).getByRole("button", { name: "Try Again: Block In Mailcow" });
+    fireEvent.click(retry);
+    expect(retry).toBeDisabled();
+    fireEvent.click(retry);
+    expect(
+      await screen.findByText(`Sign-in to ${FAKE_USER.email} is blocked in Mailcow.`),
+    ).toBeVisible();
+    expect(screen.queryByText("Partly Done.")).toBeNull();
+    // Sent once, not twice.
+    expect(fake.peopleState.mailcowCalls).toEqual([
+      [FAKE_USER.email, true],
+      [FAKE_USER.email, true],
+    ]);
+  });
+
+  it("keeps the WeMailIt half of Partly Done after a failed Try Again", async () => {
+    await openPeople((f) => {
+      f.peopleState.mailcowFails = "refused";
+    });
+    await openPerson(FAKE_USER.name);
+    click("Block Person", await blockDialog());
+    expect(await screen.findByText("Partly Done.")).toBeVisible();
+    click("Try Again: Block In Mailcow", panel());
+    expect(await screen.findByText(/Blocking sign-in in Mailcow did not work/)).toBeVisible();
+    expect(within(panel()).getByText(/Blocked In WeMailIt:/)).toBeVisible();
+  });
+
+  it("offers no Mailcow block for a person without a Mailcow mailbox", async () => {
+    const { fake } = await openPeople();
+    await openPerson(SSO);
+    click("Block Person", panel());
+    const dialog = await screen.findByRole("dialog", { name: `Block ${SSO}?` });
+    const mailcow = within(dialog).getByLabelText("Block Sign-In To The Mailbox In Mailcow");
+    expect(mailcow).not.toBeChecked();
+    expect(mailcow).toBeDisabled();
+    expect(mailcow).toHaveAccessibleDescription(/Mailcow has no mailbox with this address/);
+    click("Block Person", dialog);
+    expect(await screen.findByText(/^Single Sign-On Person Is Blocked\./)).toBeVisible();
+    expect(screen.queryByText("Partly Done.")).toBeNull();
+    expect(within(panel()).queryByRole("button", { name: /Try Again/ })).toBeNull();
+    expect(fake.peopleState.mailcowCalls).toEqual([]);
+  });
+
+  it("says Partly Done honestly when Mailcow turns out to have no mailbox", async () => {
+    await openPeople((f) => {
+      f.peopleState.mailcowFails = "no_such_mailbox";
+    });
+    await openPerson(FAKE_USER.name);
+    click("Block Person", await blockDialog());
+    expect(await screen.findByText("Partly Done.")).toBeVisible();
+    const p = panel();
+    expect(within(p).getByText(/Not Blocked In Mailcow:/).parentElement).toHaveTextContent(
+      "Mailcow has no mailbox with this address. There is nothing to block there.",
+    );
+    expect(within(p).queryByText(/can still sign in to the mailbox/)).toBeNull();
+    expect(within(p).queryByRole("button", { name: /Try Again/ })).toBeNull();
+  });
+
+  it("shows the last-administrator refusal in the panel", async () => {
+    const message = "This is the only administrator who can sign in, so they cannot be blocked.";
+    await openPeople((f) => {
+      const real = f.people.person.bind(f.people);
+      vi.spyOn(f.people, "person").mockImplementation(async (id: string) => {
+        const r = await real(id);
+        return r.kind === "ok"
+          ? { ...r, panel: { ...r.panel, detail: { ...r.panel.detail, blockRefusal: message } } }
+          : r;
+      });
+    });
+    const p = await openPerson(FAKE_USER.name);
+    const block = within(p).getByRole("button", { name: "Block Person" });
+    expect(block).toBeDisabled();
+    expect(block).toHaveAccessibleDescription(message);
+  });
+
+  it("says when Sync Now fails, and marks it busy while it reads", async () => {
+    const { fake } = await openPeople();
+    let fail: (e: Error) => void = () => undefined;
+    vi.spyOn(fake.people, "people").mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    const sync = screen.getByRole("region", { name: "Sync With Mailcow" });
+    click("Sync Now", sync);
+    const busy = within(sync).getByRole("button", { name: "Reading…" });
+    expect(busy).toHaveAttribute("aria-disabled", "true");
+    fail(new Error("offline"));
+    expect(await screen.findByText(/Reading the list again did not work/)).toBeVisible();
+    // The list is still there.
+    expect(rows()).toHaveLength(3);
+  });
+
+  it("says Read From Mailcow after Sync Now", async () => {
+    await openPeople();
+    click("Sync Now", screen.getByRole("region", { name: "Sync With Mailcow" }));
+    expect(await screen.findByText("Read From Mailcow.")).toBeVisible();
+  });
+
+  it("shows the refusal when adding a person whose address is taken", async () => {
+    const { fake } = await openPeople();
+    const sync = screen.getByRole("region", { name: "Sync With Mailcow" });
+    click("Show", sync);
+    click("Add Person mailbox@example.test", sync);
+    const dialog = await screen.findByRole("dialog", { name: "Add Mailbox Person?" });
+    // Someone else adds the address meanwhile.
+    expect((await fake.people.addPerson("mailbox@example.test", "First")).kind).toBe("ok");
+    click("Add Person", dialog);
+    expect(await within(dialog).findByText("Someone already has this address.")).toBeVisible();
+  });
+
+  it("gives the reason for a greyed Sync With Mailcow as text, by Mailcow's state", async () => {
+    await openPeople((f) => {
+      f.peopleState.mailcow = "not_answering";
+    });
+    const sync = screen.getByRole("button", { name: /Sync With Mailcow/ });
+    expect(sync).toBeDisabled();
+    expect(sync).toHaveAccessibleDescription("Mailcow is not answering. Try again later.");
+    expect(screen.getByText("Mailcow is not answering. Try again later.")).toBeVisible();
+  });
+});
+
+describe("administration: people, focus and activity", () => {
+  it("focuses the panel title after Block and Unblock; Close and Escape return to the row", async () => {
+    await openPeople();
+    await openPerson(FAKE_USER.name);
+    click("Block Person", await blockDialog());
+    await screen.findByText(/^Test Person Is Blocked\./);
+    const title = () => within(panel()).getByRole("heading", { level: 2, name: FAKE_USER.name });
+    await waitFor(() => {
+      expect(title()).toHaveFocus();
+    });
+    click("Unblock", panel());
+    click("Unblock", await screen.findByRole("dialog", { name: `Unblock ${FAKE_USER.name}?` }));
+    await screen.findByText(/^Test Person Is Unblocked\./);
+    await waitFor(() => {
+      expect(title()).toHaveFocus();
+    });
+    click("Close", panel());
+    const name = within(row(FAKE_USER.name)).getByRole("button", { name: FAKE_USER.name });
+    await waitFor(() => {
+      expect(name).toHaveFocus();
+    });
+    await openPerson(FAKE_USER.name);
+    fireEvent.keyDown(title(), { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(
+        within(row(FAKE_USER.name)).getByRole("button", { name: FAKE_USER.name }),
+      ).toHaveFocus();
+    });
+  });
+
+  it("words Recent Activity from the panel person's side, with the server's action names", async () => {
+    const { fake } = await openPeople();
+    await openPerson(FAKE_USER.name);
+    click("Block Person", await blockDialog());
+    await screen.findByText(/^Test Person Is Blocked\./);
+    expect(within(panel()).getByText(`Blocked by ${FAKE_ADMIN.email}`)).toBeVisible();
+    // The fake records only the server's names.
+    expect(fake.peopleState.audit.map((a) => a.action)).toEqual([
+      "person.blocked",
+      "person.mailcow_blocked",
+    ]);
+    click(FAKE_ADMIN.name, table());
+    const mine = await screen.findByRole("heading", { level: 2, name: FAKE_ADMIN.name });
+    const p = mine.closest("aside");
+    if (!p) throw new Error("no panel");
+    expect(within(p).getByText(`Blocked ${FAKE_USER.email}`)).toBeVisible();
+    expect(within(p).getByText(`Blocked sign-in in Mailcow for ${FAKE_USER.email}`)).toBeVisible();
+    expect(within(p).queryByText(/Blocked by/)).toBeNull();
+  });
+
+  it("shows how each session signed in", async () => {
+    await openPeople();
+    const p = await openPerson(FAKE_ADMIN.name);
+    expect(
+      within(p).getAllByText(
+        /^(WeMailIt Password|Mail Account|Single Sign-On|Recovery Sign-In) · last active/,
+      )[0],
+    ).toBeVisible();
   });
 });

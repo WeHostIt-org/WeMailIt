@@ -85,7 +85,7 @@
 .search-box input {
   flex: 1;
   min-width: var(--space-0);
-  border: var(--space-0);
+  border: none;
   background: transparent;
   color: var(--color-text);
   font: inherit;
@@ -104,7 +104,7 @@
   background: var(--color-surface-hover);
 }
 
-.people-list tr[aria-selected="true"] td {
+.people-list tr.selected td {
   background: var(--color-surface-selected);
 }
 
@@ -395,6 +395,9 @@
 }
 
 /* ---------- Narrow ---------- */
+/* Below this width the table and the panel (--person-panel-w) no longer fit side by side,
+   so the panel moves above the table. Media queries cannot read custom properties; the
+   literal matches admin.css. */
 @media (max-width: 1100px) {
   .people-layout.with-panel {
     grid-template-columns: minmax(0, 1fr);
@@ -438,7 +441,7 @@
   .devices-list td,
   .devices-list td:first-child {
     padding: var(--space-0);
-    border: var(--space-0);
+    border: none;
   }
 
   .devices-list .act {

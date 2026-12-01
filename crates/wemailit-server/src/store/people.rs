@@ -377,25 +377,65 @@ pub struct Activity {
     pub actor: String,
     /// What.
     pub action: String,
+    /// To whom (`details.target`), when the entry names someone.
+    pub target: Option<String>,
 }
 
-/// The newest audit entries done by or to the person with address `email`.
+/// The audit actions a person's Recent Activity shows; the web has a readable line for
+/// each (`ActivityAction` in the API). Everything else in the audit log (mail, contacts,
+/// failed sign-ins) is left out of the panel.
+pub const PANEL_ACTIONS: &[&str] = &[
+    "person.added",
+    "person.blocked",
+    "person.unblocked",
+    "person.mailcow_blocked",
+    "person.mailcow_block_failed",
+    "person.mailcow_block_unknown",
+    "person.mailcow_allowed",
+    "person.mailcow_allow_failed",
+    "person.mailcow_allow_unknown",
+    "device.linked",
+    "device.signed_in_again",
+    "device.link_approved",
+    "device.link_cancelled",
+    "device.link_cancelled_wrong_codes",
+    "device.locked",
+    "device.unlocked",
+    "device.unlinked",
+    "device.unlink_delivered",
+    "device.checked_in_after_lock",
+    "auth.signed_in",
+    "two_step.turned_on",
+    "two_step.turned_off",
+    "two_step.reset",
+];
+
+/// The newest audit entries done by or to the person with address `email`, of the
+/// [`PANEL_ACTIONS`] only.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn activity(conn: &Conn, email: &str, limit: u32) -> Result<Vec<Activity>> {
+    // The list is a fixed set of literals (no input), so it is spelt into the query.
+    let actions = PANEL_ACTIONS
+        .iter()
+        .map(|a| format!("'{a}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
     Ok(conn
-        .prepare(
-            "SELECT at, actor, action FROM audit_log
-              WHERE actor = ?1 OR details::jsonb ->> 'target' = ?1
-              ORDER BY id DESC LIMIT ?2",
-        )?
+        .prepare(&format!(
+            "SELECT at, actor, action, details::jsonb ->> 'target' FROM audit_log
+              WHERE (actor = ?1 OR details::jsonb ->> 'target' = ?1)
+                AND action IN ({actions})
+              ORDER BY id DESC LIMIT ?2"
+        ))?
         .query_map(params![email, limit], |r| {
             Ok(Activity {
                 at: r.get(0)?,
                 actor: r.get(1)?,
                 action: r.get(2)?,
+                target: r.get(3)?,
             })
         })?
         .collect::<wemailit_sql::Result<Vec<_>>>()?)

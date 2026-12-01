@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App.tsx";
 import { FAKE_ADMIN, FAKE_USER, FakeServer } from "../api/fake.ts";
@@ -61,6 +61,12 @@ describe("administration: devices", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Lock Device" }));
     expect(await screen.findByText("PERSON-LAPTOP Locks At Its Next Check-In.")).toBeVisible();
     expect(within(row("PERSON-LAPTOP")).getByText("Lock At Next Check-In")).toBeVisible();
+    // Focus moves to the button that replaced Lock Device.
+    await waitFor(() => {
+      expect(
+        within(row("PERSON-LAPTOP")).getByRole("button", { name: "Unlock Device PERSON-LAPTOP" }),
+      ).toHaveFocus();
+    });
     // After its check-in it shows as locked; Unlock Device opens it again.
     const id = fake.peopleState.devices.find((d) => d.name === "PERSON-LAPTOP")?.id ?? "";
     fake.peopleState.checkIn(id);
@@ -100,7 +106,9 @@ describe("administration: devices", () => {
       name: "Unlock Device PERSON-LAPTOP",
     });
     expect(unlock).toBeDisabled();
-    expect(unlock).toHaveAttribute("title", "Unblock the person first");
+    // The reason is visible text tied to the button, not a tooltip.
+    expect(unlock).toHaveAccessibleDescription("Unblock the person first.");
+    expect(within(row("PERSON-LAPTOP")).getByText("Unblock the person first.")).toBeVisible();
   });
 
   it("shows your own linked devices read-only on Account Security", async () => {
@@ -207,12 +215,77 @@ describe("linking a desktop app in the browser", () => {
     expect(screen.queryByRole("button", { name: "Link This App" })).toBeNull();
   });
 
-  it("does not show another person's request", async () => {
+  it("does not show another person's sign-in request", async () => {
     const fake = new FakeServer({ start: "signedIn" });
-    await openLinkPage(fake, "lr-unknown");
+    // A desktop app of Test Person asks to sign in again; the administrator opens it.
+    const id = fake.peopleState.addLinkRequest("THEIR-LAPTOP", "AAA-AAA");
+    const r = fake.peopleState.linkRequests.find((x) => x.id === id);
+    if (!r) throw new Error("no request");
+    r.kind = "sign_in";
+    r.personId = fake.peopleState.hostPeople().find((p) => p.email === FAKE_USER.email)?.id ?? "";
+    await openLinkPage(fake, id);
     expect(
       await screen.findByText(/does not exist, or it belongs to another person/),
     ).toBeVisible();
-    expect(FAKE_USER.email).toBeTruthy();
+    expect(document.body.textContent).not.toContain("THEIR-LAPTOP");
+    expect(screen.queryByLabelText("Code From Your App")).toBeNull();
+    expect(r.state).toBe("waiting");
+  });
+
+  it("signs in your own desktop app again (Sign In This App)", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const id = fake.peopleState.addLinkRequest("ADMIN-DESK", "K7F-29Q");
+    const r = fake.peopleState.linkRequests.find((x) => x.id === id);
+    if (!r) throw new Error("no request");
+    r.kind = "sign_in";
+    r.personId = fake.peopleState.hostPeople().find((p) => p.email === FAKE_ADMIN.email)?.id ?? "";
+    window.history.replaceState(null, "", `/link-device?request=${id}`);
+    render(
+      <App
+        clients={fake}
+        runtime="web"
+        loadEngineInfo={engineOk}
+        initialSidebarOpen
+        path="/link-device"
+      />,
+    );
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Sign In This Desktop App?" }),
+    ).toBeVisible();
+    expect(screen.queryByText(/Linking cannot be undone/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Code From Your App"), {
+      target: { value: "K7F-29Q" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Sign In This App" }));
+    expect(await screen.findByText(/^Done\. The desktop app signs in again/)).toBeVisible();
+    expect(r.state).toBe("approved");
+  });
+
+  it("announces the outcome and moves focus to the title", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const id = fake.peopleState.addLinkRequest("PERSON-DESK", "K7F-29Q");
+    const title = await openLinkPage(fake, id);
+    const field = await screen.findByLabelText("Code From Your App");
+    fireEvent.change(field, { target: { value: "K7F-29Q" } });
+    field.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Link This App" }));
+    const status = await screen.findByRole("status");
+    expect(status).toHaveTextContent(/^Done\./);
+    await waitFor(() => {
+      expect(title).toHaveFocus();
+    });
+  });
+
+  it("shows a refusal at load as the page, with Go To Mail", async () => {
+    const fake = new FakeServer({ start: "signedIn" });
+    const id = fake.peopleState.addLinkRequest();
+    vi.spyOn(fake.people, "linkRequest").mockResolvedValue({
+      kind: "refused",
+      message: "Sign in normally to link a desktop app.",
+    });
+    await openLinkPage(fake, id);
+    expect(await screen.findByText("Sign in normally to link a desktop app.")).toBeVisible();
+    expect(screen.queryByText("Loading…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Go To Mail" })).toBeVisible();
   });
 });

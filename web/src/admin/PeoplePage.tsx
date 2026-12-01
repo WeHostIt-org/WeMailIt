@@ -6,6 +6,10 @@
  *
  * Block Person, Unblock and the Mailcow changes ask "Confirm It Is You" only when the
  * server says so (decision 9: when the administrator has two-step verification on).
+ *
+ * A dialog holds the person it was opened for, and an answer that arrives after the
+ * administrator opened someone else only updates that person's row: the panel always
+ * shows the person whose row is selected.
  */
 
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -19,12 +23,14 @@ import type {
   PeoplePage as PeopleData,
   PeopleResult,
   PersonPanel,
+  PersonSession,
   PersonSummary,
 } from "../api/peopleTypes.ts";
 import { Avatar } from "../ui/Avatar.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { useProof } from "../twostep/useProof.tsx";
 import { formatWhen } from "../twostep/text.ts";
+import type { ToastTone } from "../twostep/useToast.tsx";
 import { DeviceDialog } from "./DeviceDialogs.tsx";
 import { AddFromMailboxDialog, BlockDialog, UnblockDialog } from "./PeopleDialogs.tsx";
 import {
@@ -49,6 +55,14 @@ const FILTERS: { value: Filter; label: string }[] = [
   { value: "notlinked", label: "No Linked Mailbox" },
 ];
 
+/** How a web session signed in, for the panel's session lines. */
+const SESSION_METHOD: Record<PersonSession["method"], string> = {
+  local_accounts: "WeMailIt Password",
+  mailbox_login: "Mail Account",
+  single_sign_on: "Single Sign-On",
+  recovery: "Recovery Sign-In",
+};
+
 export function Tag({ tag }: { tag: TagText }) {
   return <span className={tag.tone ? `tag tag-${tag.tone}` : "tag"}>{tag.text}</span>;
 }
@@ -65,8 +79,16 @@ function useLazyProof(proofRun: <T>(action: string, fn: () => Promise<T>) => Pro
   );
 }
 
+/** Focus to move once an answer arrived: the element whose `attr` is `value`. */
+interface PendingFocus {
+  attr: string;
+  value: string;
+  /** Focus only after the state is no longer this (a fresh answer replaced it). */
+  unless: unknown;
+}
+
 interface PeoplePageProps {
-  toast: (message: string) => void;
+  toast: (message: string, tone?: ToastTone) => void;
   /** Injected in tests; Unix milliseconds. */
   now?: () => number;
 }
@@ -77,6 +99,64 @@ interface PartlyDoneState {
   outcome: BlockOutcome;
 }
 
+/** Whether the person has no mailbox in Mailcow, so a Mailcow change cannot work. */
+function noMailbox(detail: PersonPanel["detail"]): boolean {
+  return detail.person.mailbox === "no_such_mailbox" || detail.mailcowFailure === "no_such_mailbox";
+}
+
+/** The toast after Block Person: each part said on its own, the alert icon when partial. */
+function blockToast(outcome: BlockOutcome, fresh: PersonPanel): [string, ToastTone] {
+  const p = fresh.detail.person;
+  if (outcome.signedInBlocked) {
+    const devices = fresh.detail.devices.map((d) => d.name);
+    const parts = [count(outcome.sessionsEnded, "session ended", "sessions ended")];
+    if (devices.length > 0)
+      parts.push(
+        `${devices.join(", ")} ${devices.length === 1 ? "locks" : "lock"} at the next check-in`,
+      );
+    switch (outcome.mailcow) {
+      case "failed":
+        return [`${p.name} Is Partly Blocked. Blocking in Mailcow did not work.`, "alert"];
+      case "unknown":
+        return [
+          `${p.name} Is Partly Blocked. Whether Mailcow blocked the mailbox is not known.`,
+          "alert",
+        ];
+      case "done":
+        parts.push("sign-in to the mailbox is blocked in Mailcow");
+        break;
+      case "not_asked":
+        break;
+    }
+    return [`${p.name} Is Blocked. ${capitalise(parts.join("; "))}.`, "ok"];
+  }
+  // WeMailIt sign-in was not blocked now: only the Mailcow part (or nothing) happened.
+  switch (outcome.mailcow) {
+    case "done":
+      return [`Sign-in to ${p.email} is blocked in Mailcow.`, "ok"];
+    case "failed":
+      return [
+        `Nothing was blocked. Blocking in Mailcow did not work. ${mailcowFailureText(outcome.mailcowFailure)}`,
+        "alert",
+      ];
+    case "unknown":
+      return [`Whether Mailcow blocked sign-in to ${p.email} is not known.`, "alert"];
+    case "not_asked":
+      return [
+        p.status === "blocked"
+          ? `${p.name} was already blocked. Nothing changed.`
+          : "Nothing was blocked.",
+        "ok",
+      ];
+  }
+}
+
+type DialogState =
+  | { kind: "block"; panel: PersonPanel }
+  | { kind: "unblock"; panel: PersonPanel }
+  | { kind: "add"; mailbox: OrphanMailbox }
+  | { kind: "lock" | "unlink"; device: DeviceView };
+
 export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
   const { people: client, account } = useClients();
   const [data, setData] = useState<PeopleData | null>(null);
@@ -85,23 +165,30 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("");
   const [showSync, setShowSync] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [panel, setPanel] = useState<PersonPanel | null>(null);
   const [partial, setPartial] = useState<PartlyDoneState | null>(null);
-  const [dialog, setDialog] = useState<
-    | { kind: "block" | "unblock" }
-    | { kind: "add"; mailbox: OrphanMailbox }
-    | { kind: "lock" | "unlink"; device: DeviceView }
-    | null
-  >(null);
+  const [dialog, setDialog] = useState<DialogState | null>(null);
+  /** An action outside a dialog is under way (Try Again, Allow, Unlock Device). */
+  const [pending, setPending] = useState(false);
   const [revision, setRevision] = useState(0);
   const proof = useProof(account);
   const lazy = useLazyProof(proof.run);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const panelTitleRef = useRef<HTMLHeadingElement>(null);
   const focusPanel = useRef(false);
+  const pendingFocus = useRef<PendingFocus | null>(null);
+  /** The selected person, for answers that arrive later. */
+  const selectedRef = useRef<string | null>(null);
   const searchId = useId();
+  const syncWhyId = useId();
   const nowMs = now();
+
+  const select = (id: string | null) => {
+    selectedRef.current = id;
+    setSelected(id);
+  };
 
   const reload = useCallback(() => {
     setRevision((n) => n + 1);
@@ -132,30 +219,32 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
     if (focusPanel.current && panel) {
       focusPanel.current = false;
       panelTitleRef.current?.focus();
+      return;
+    }
+    const want = pendingFocus.current;
+    if (want && want.unless !== panel && want.unless !== data) {
+      const el = Array.from(document.querySelectorAll<HTMLElement>(`[${want.attr}]`)).find(
+        (x) => x.getAttribute(want.attr) === want.value,
+      );
+      if (el) {
+        pendingFocus.current = null;
+        el.focus();
+      }
     }
   });
 
-  const open = async (id: string) => {
-    setActionError(null);
-    setSelected(id);
-    try {
-      const result = await client.person(id);
-      if (result.kind === "ok") {
-        focusPanel.current = true;
-        setPanel(result.panel);
-      } else {
-        setPanel(null);
-        setSelected(null);
-        setActionError("This person no longer exists. Reload the page.");
-      }
-    } catch (err: unknown) {
-      setActionError(failureMessage(err));
-    }
+  /** The row's name button: where focus goes when the panel closes. */
+  const focusRow = (id: string) => {
+    pendingFocus.current = {
+      attr: "data-person-open",
+      value: id,
+      unless: undefined,
+    };
   };
 
-  /** A fresh panel: also refreshes the row in the list. */
+  /** A fresh panel: refreshes the person's row, and the panel if they are still selected. */
   const showPanel = (fresh: PersonPanel) => {
-    setPanel(fresh);
+    if (selectedRef.current === fresh.detail.person.id) setPanel(fresh);
     setData((d) =>
       d
         ? {
@@ -167,6 +256,61 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
           }
         : d,
     );
+  };
+
+  const open = async (id: string, focus = true) => {
+    setActionError(null);
+    select(id);
+    try {
+      const result = await client.person(id);
+      // Someone else was opened meanwhile: their answer decides the panel.
+      if (selectedRef.current !== id) return;
+      switch (result.kind) {
+        case "ok":
+          if (focus) focusPanel.current = true;
+          showPanel(result.panel);
+          return;
+        case "refused":
+          setPanel(null);
+          select(null);
+          setActionError(result.message);
+          return;
+        case "notFound":
+        case "confirmRequired":
+          setPanel(null);
+          select(null);
+          setActionError("This person no longer exists. Reload the page.");
+          return;
+      }
+    } catch (err: unknown) {
+      if (selectedRef.current === id) setActionError(failureMessage(err));
+    }
+  };
+
+  const closePanel = () => {
+    const id = selectedRef.current;
+    setPanel(null);
+    select(null);
+    setPartial(null);
+    if (id) focusRow(id);
+  };
+
+  const syncNow = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    setLoadError(null);
+    try {
+      const fresh = await client.people();
+      setData(fresh);
+      toast(
+        fresh.sync ? "Read From Mailcow." : "Mailcow could not be read. The list is as it was.",
+        fresh.sync ? "ok" : "alert",
+      );
+    } catch (err: unknown) {
+      setLoadError(failureMessage(err));
+    } finally {
+      setSyncing(false);
+    }
   };
 
   const heading = (
@@ -222,86 +366,97 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
         (filter === "notlinked" && p.mailbox !== "linked")),
   );
   const canRead = data.sync !== null;
+  const syncWhy =
+    data.mailcow.state === "not_answering"
+      ? "Mailcow is not answering. Try again later."
+      : data.mailcow.state === "not_set_up"
+        ? "Mailcow is not set up."
+        : "Mailcow cannot be read right now.";
   const detail = panel?.detail ?? null;
   const person = detail?.person ?? null;
 
   const afterBlock = (outcome: BlockOutcome, fresh: PersonPanel) => {
     const p = fresh.detail.person;
     setDialog(null);
+    focusPanel.current = true;
     showPanel(fresh);
     const notDone = outcome.mailcow === "failed" || outcome.mailcow === "unknown";
     setPartial(notDone ? { personId: p.id, outcome } : null);
-    const devices = fresh.detail.devices.map((d) => d.name);
-    const parts: string[] = [];
-    if (outcome.signedInBlocked) {
-      parts.push(count(outcome.sessionsEnded, "session ended", "sessions ended"));
-      if (devices.length > 0)
-        parts.push(
-          `${devices.join(", ")} ${devices.length === 1 ? "locks" : "lock"} at the next check-in`,
-        );
-    }
-    if (outcome.mailcow === "done") parts.push("sign-in to the mailbox is blocked in Mailcow");
-    if (outcome.mailcow === "failed") {
-      toast(`${p.name} Is Partly Blocked. Blocking in Mailcow did not work.`);
-      return;
-    }
-    if (outcome.mailcow === "unknown") {
-      toast(`${p.name} Is Partly Blocked. Whether Mailcow blocked the mailbox is not known.`);
-      return;
-    }
-    toast(`${p.name} Is Blocked. ${capitalise(parts.join("; "))}.`);
+    toast(...blockToast(outcome, fresh));
   };
 
   const mailcowChange = async (block: boolean) => {
-    if (!person) return;
+    // The person whose panel the button was in, even if another is opened meanwhile.
+    if (!person || pending) return;
+    const who = person;
     setActionError(null);
+    setPending(true);
     try {
       const result = await lazy(
-        block ? `block ${person.name} in Mailcow` : `allow ${person.name} in Mailcow`,
-        () => (block ? client.mailcowBlock(person.id) : client.mailcowAllow(person.id)),
+        block ? `block ${who.name} in Mailcow` : `allow ${who.name} in Mailcow`,
+        () => (block ? client.mailcowBlock(who.id) : client.mailcowAllow(who.id)),
       );
       if (result === null) return;
+      const still = selectedRef.current === who.id;
+      const say = (message: string) => {
+        setActionError(still ? message : `${who.name}: ${message}`);
+      };
       switch (result.kind) {
-        case "ok":
+        case "ok": {
           showPanel(result.panel);
-          if (result.outcome.mailcow === "failed") {
-            setPartial({ personId: person.id, outcome: result.outcome });
-            setActionError(
-              `${block ? "Blocking" : "Allowing"} sign-in in Mailcow did not work. ${mailcowFailureText(result.outcome.mailcowFailure)}`,
+          const o = result.outcome;
+          // A failed retry keeps what Block Person did in WeMailIt; only Mailcow changes.
+          const merged = (prev: PartlyDoneState | null): PartlyDoneState => ({
+            personId: who.id,
+            outcome:
+              prev?.personId === who.id
+                ? { ...prev.outcome, mailcow: o.mailcow, mailcowFailure: o.mailcowFailure }
+                : o,
+          });
+          if (o.mailcow === "failed") {
+            if (block) setPartial(merged);
+            say(
+              `${block ? "Blocking" : "Allowing"} sign-in in Mailcow did not work. ${mailcowFailureText(o.mailcowFailure)}`,
             );
-          } else if (result.outcome.mailcow === "unknown") {
-            setPartial(block ? { personId: person.id, outcome: result.outcome } : null);
-            setActionError(
+          } else if (o.mailcow === "unknown") {
+            if (block) setPartial(merged);
+            else setPartial((prev) => (prev?.personId === who.id ? null : prev));
+            say(
               `Mailcow did not answer in time, so whether sign-in is ${block ? "blocked" : "allowed"} there is not known. Check the mailbox in Mailcow and try again.`,
             );
           } else {
-            setPartial(null);
+            setPartial((prev) => (prev?.personId === who.id ? null : prev));
             toast(
               block
-                ? `Sign-in to ${person.email} is blocked in Mailcow.`
-                : `Sign-in to ${person.email} is allowed in Mailcow again.`,
+                ? `Sign-in to ${who.email} is blocked in Mailcow.`
+                : `Sign-in to ${who.email} is allowed in Mailcow again.`,
             );
           }
           return;
+        }
         case "refused":
-          setActionError(result.message);
+          say(result.message);
           return;
         case "notFound":
-          setActionError("This person no longer exists. Reload the page.");
+          say("This person no longer exists. Reload the page.");
           return;
         case "confirmRequired":
-          setActionError("Confirm it is you, then try again.");
+          say("Confirm it is you, then try again.");
           return;
       }
     } catch (err: unknown) {
       setActionError(failureMessage(err));
+    } finally {
+      setPending(false);
     }
   };
 
-  const deviceAction = async (device: DeviceView, action: "unlock") => {
+  const unlockDevice = async (device: DeviceView) => {
+    if (pending) return;
     setActionError(null);
+    setPending(true);
     try {
-      const result = await client.deviceAction(device.id, action);
+      const result = await client.deviceAction(device.id, "unlock");
       if (result.kind !== "ok") {
         setActionError(
           result.kind === "refused" ? result.message : "This device is no longer linked.",
@@ -309,11 +464,22 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
         return;
       }
       toast(`${device.name} Is Unlocked.`);
-      if (person) void open(person.id);
+      // Its Lock Device button replaces Unlock Device once the panel is read again.
+      pendingFocus.current = {
+        attr: "data-device-act",
+        value: device.id,
+        unless: panel,
+      };
+      await open(device.person.id, false);
     } catch (err: unknown) {
       setActionError(failureMessage(err));
+    } finally {
+      setPending(false);
     }
   };
+
+  const blockTarget = dialog?.kind === "block" ? dialog.panel : null;
+  const unblockTarget = dialog?.kind === "unblock" ? dialog.panel : null;
 
   return (
     <>
@@ -322,6 +488,12 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
         <p className="signin-error" role="alert">
           <Icon name="alert" size="sm" />
           {actionError}
+        </p>
+      )}
+      {loadError && (
+        <p className="signin-error" role="alert">
+          <Icon name="alert" size="sm" />
+          Reading the list again did not work: {loadError}
         </p>
       )}
       <div className={panel ? "people-layout with-panel" : "people-layout"}>
@@ -345,7 +517,7 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
                   type="button"
                   className="btn btn-secondary"
                   disabled={!canRead}
-                  title={canRead ? undefined : "Mailcow is not set up"}
+                  aria-describedby={canRead ? undefined : syncWhyId}
                   onClick={() => {
                     setShowSync(true);
                     document.getElementById("sy-h")?.focus();
@@ -354,6 +526,11 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
                   <Icon name="refresh" size="sm" />
                   Sync With Mailcow
                 </button>
+                {!canRead && (
+                  <span className="why" id={syncWhyId}>
+                    {syncWhy}
+                  </span>
+                )}
               </span>
             </header>
             <div className="toolbar-row">
@@ -424,10 +601,13 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
               people={data.people}
               open={showSync}
               nowMs={nowMs}
+              syncing={syncing}
               onShow={() => {
                 setShowSync(true);
               }}
-              onRead={reload}
+              onRead={() => {
+                void syncNow();
+              }}
               onAdd={(mailbox) => {
                 setActionError(null);
                 setDialog({ kind: "add", mailbox });
@@ -436,7 +616,16 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
           )}
         </div>
         {panel && detail && person && (
-          <aside className="person-panel" aria-labelledby="pn-h">
+          <aside
+            className="person-panel"
+            aria-labelledby="pn-h"
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !dialog) {
+                e.preventDefault();
+                closePanel();
+              }
+            }}
+          >
             <div className="panel-head">
               <Avatar name={person.name} color={2} size="lg" />
               <div>
@@ -460,11 +649,7 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
                 className="icon-btn"
                 aria-label="Close"
                 title="Close"
-                onClick={() => {
-                  setPanel(null);
-                  setSelected(null);
-                  setPartial(null);
-                }}
+                onClick={closePanel}
               >
                 <Icon name="x" />
               </button>
@@ -475,6 +660,8 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
                   outcome={partial.outcome}
                   devices={detail.devices.map((d) => d.name)}
                   name={person.name}
+                  canRetry={panel.mailcow.canBlock && !noMailbox(detail)}
+                  busy={pending}
                   onRetry={() => {
                     void mailcowChange(true);
                   }}
@@ -541,7 +728,9 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
                     <Icon name="globe" size="sm" />
                     <div>
                       <b>{s.label}</b>
-                      <div className="sub">last active {formatWhen(s.lastSeenAt, nowMs)}</div>
+                      <div className="sub">
+                        {SESSION_METHOD[s.method]} · last active {formatWhen(s.lastSeenAt, nowMs)}
+                      </div>
                     </div>
                   </div>
                 ))
@@ -554,12 +743,13 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
                     key={d.id}
                     device={d}
                     nowMs={nowMs}
+                    busy={pending}
                     onLock={() => {
                       setActionError(null);
                       setDialog({ kind: "lock", device: d });
                     }}
                     onUnlock={() => {
-                      void deviceAction(d, "unlock");
+                      void unlockDevice(d);
                     }}
                     onUnlink={() => {
                       setActionError(null);
@@ -578,7 +768,7 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
                   {detail.activity.map((a, i) => (
                     <li key={`${String(a.at)}-${String(i)}`}>
                       <span className="when">{capitalise(formatWhen(a.at, nowMs))}</span>
-                      <span>{activityText(a.action, a.actor)}</span>
+                      <span>{activityText(a)}</span>
                     </li>
                   ))}
                 </ul>
@@ -587,13 +777,14 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
             <div className="panel-foot">
               <PanelFoot
                 detail={detail}
+                busy={pending}
                 onBlock={() => {
                   setActionError(null);
-                  setDialog({ kind: "block" });
+                  setDialog({ kind: "block", panel });
                 }}
                 onUnblock={() => {
                   setActionError(null);
-                  setDialog({ kind: "unblock" });
+                  setDialog({ kind: "unblock", panel });
                 }}
                 onAllow={() => {
                   void mailcowChange(false);
@@ -609,34 +800,41 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
         )}
       </div>
 
-      {dialog?.kind === "block" && person && panel && (
+      {blockTarget && (
         <BlockDialog
-          person={person}
-          mailcow={panel.mailcow.state}
-          canBlockMailcow={panel.mailcow.canBlock}
-          block={(signIn, inMailcow) =>
-            lazy(`block ${person.name}`, () => client.block(person.id, signIn, inMailcow))
-          }
+          person={blockTarget.detail.person}
+          mailcow={blockTarget.mailcow.state}
+          canBlockMailcow={blockTarget.mailcow.canBlock}
+          noMailbox={noMailbox(blockTarget.detail)}
+          block={(signIn, inMailcow) => {
+            const p = blockTarget.detail.person;
+            return lazy(`block ${p.name}`, () => client.block(p.id, signIn, inMailcow));
+          }}
           onCancel={() => {
             setDialog(null);
           }}
           onDone={afterBlock}
         />
       )}
-      {dialog?.kind === "unblock" && person && detail && (
+      {unblockTarget && (
         <UnblockDialog
-          person={person}
-          deviceNames={detail.devices.map((d) => d.name)}
-          mailcowBlocked={detail.mailcowSignIn === "blocked"}
-          unblock={() => lazy(`unblock ${person.name}`, () => client.unblock(person.id))}
+          person={unblockTarget.detail.person}
+          deviceNames={unblockTarget.detail.devices.map((d) => d.name)}
+          mailcowBlocked={unblockTarget.detail.mailcowSignIn === "blocked"}
+          unblock={() => {
+            const p = unblockTarget.detail.person;
+            return lazy(`unblock ${p.name}`, () => client.unblock(p.id));
+          }}
           onCancel={() => {
             setDialog(null);
           }}
           onDone={(fresh) => {
+            const p = unblockTarget.detail.person;
             setDialog(null);
-            setPartial(null);
+            setPartial((prev) => (prev?.personId === p.id ? null : prev));
+            focusPanel.current = true;
             showPanel(fresh);
-            toast(`${person.name} Is Unblocked. They can sign in again.`);
+            toast(`${p.name} Is Unblocked. They can sign in again.`);
           }}
         />
       )}
@@ -649,8 +847,9 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
           }}
           onDone={(fresh) => {
             setDialog(null);
+            select(fresh.detail.person.id);
+            setPartial(null);
             showPanel(fresh);
-            setSelected(fresh.detail.person.id);
             focusPanel.current = true;
             setData((d) =>
               d?.sync
@@ -688,7 +887,14 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
                 ? `${d.name} Locks At Its Next Check-In.`
                 : `${d.name} Unlinks At Its Next Check-In. It keeps its mail and works on its own after that.`,
             );
-            void open(d.person.id);
+            // Lock Device is replaced by Unlock Device once the panel is read again;
+            // after Unlink, the device's row stays with Unlink gone, so its first button.
+            pendingFocus.current = {
+              attr: "data-device-act",
+              value: d.id,
+              unless: panel,
+            };
+            if (selectedRef.current === d.person.id) void open(d.person.id, false);
           }}
         />
       )}
@@ -752,7 +958,7 @@ function PersonRow({
   onOpen: () => void;
 }) {
   return (
-    <tr aria-selected={selected} className="clickable" onClick={onOpen}>
+    <tr className={selected ? "clickable selected" : "clickable"} onClick={onOpen}>
       <td>
         <span className="person">
           <Avatar name={person.name} color={2} size="sm" />
@@ -761,6 +967,8 @@ function PersonRow({
               <button
                 type="button"
                 className="link-btn"
+                data-person-open={person.id}
+                aria-current={selected ? "true" : undefined}
                 onClick={(e) => {
                   e.stopPropagation();
                   onOpen();
@@ -812,6 +1020,7 @@ function SyncCard({
   people,
   open,
   nowMs,
+  syncing,
   onShow,
   onRead,
   onAdd,
@@ -820,6 +1029,7 @@ function SyncCard({
   people: PersonSummary[];
   open: boolean;
   nowMs: number;
+  syncing: boolean;
   onShow: () => void;
   onRead: () => void;
   onAdd: (mailbox: OrphanMailbox) => void;
@@ -843,8 +1053,15 @@ function SyncCard({
           </p>
         </div>
         <span className="head-act">
-          <button type="button" className="btn btn-secondary" onClick={onRead}>
-            Sync Now
+          <button
+            type="button"
+            className="btn btn-secondary"
+            aria-disabled={syncing}
+            onClick={() => {
+              if (!syncing) onRead();
+            }}
+          >
+            {syncing ? "Reading…" : "Sync Now"}
           </button>
         </span>
       </header>
@@ -942,16 +1159,19 @@ function SyncCard({
 function PanelDevice({
   device,
   nowMs,
+  busy,
   onLock,
   onUnlock,
   onUnlink,
 }: {
   device: DeviceView;
   nowMs: number;
+  busy: boolean;
   onLock: () => void;
   onUnlock: () => void;
   onUnlink: () => void;
 }) {
+  const whyId = useId();
   const locked = device.status === "locked" || device.status === "lock_pending";
   const blocked = device.person.blocked;
   return (
@@ -970,14 +1190,20 @@ function PanelDevice({
             <button
               type="button"
               className="btn btn-secondary sm"
-              disabled={blocked}
-              title={blocked ? "Unblock the person first" : undefined}
+              data-device-act={device.id}
+              disabled={blocked || busy}
+              aria-describedby={blocked ? whyId : undefined}
               onClick={onUnlock}
             >
               Unlock Device
             </button>
           ) : (
-            <button type="button" className="btn btn-secondary sm" onClick={onLock}>
+            <button
+              type="button"
+              className="btn btn-secondary sm"
+              data-device-act={device.id}
+              onClick={onLock}
+            >
               <Icon name="lock" size="sm" />
               Lock Device
             </button>
@@ -989,6 +1215,11 @@ function PanelDevice({
             </button>
           )}
         </div>
+        {blocked && (
+          <p className="why" id={whyId}>
+            Unblock the person first: their desktop apps stay locked while they are blocked.
+          </p>
+        )}
       </div>
     </div>
   );
@@ -998,11 +1229,16 @@ function PartlyDone({
   outcome,
   devices,
   name,
+  canRetry,
+  busy,
   onRetry,
 }: {
   outcome: BlockOutcome;
   devices: string[];
   name: string;
+  /** False when Mailcow no longer allows changes, or has no mailbox for the person. */
+  canRetry: boolean;
+  busy: boolean;
   onRetry: () => void;
 }) {
   const wemailit: string[] = [];
@@ -1014,6 +1250,7 @@ function PartlyDone({
       );
     if (outcome.mailPasswordsDeleted > 0) wemailit.push("the stored mail password was removed");
   }
+  const noMailboxThere = outcome.mailcowFailure === "no_such_mailbox";
   return (
     <div className="callout warn" role="status">
       <Icon name="alert" />
@@ -1031,18 +1268,25 @@ function PartlyDone({
             <b>Not Known In Mailcow:</b> Mailcow did not answer in time, so it may or may not have
             blocked sign-in. Check the mailbox in Mailcow, or try again.
           </p>
+        ) : noMailboxThere ? (
+          <p>
+            <b>Not Blocked In Mailcow:</b> {mailcowFailureText(outcome.mailcowFailure)} There is
+            nothing to block there.
+          </p>
         ) : (
           <p>
             <b>Not Blocked In Mailcow:</b> {mailcowFailureText(outcome.mailcowFailure)}{" "}
             {firstName(name)} can still sign in to the mailbox from other mail apps.
           </p>
         )}
-        <div className="acts-row">
-          <button type="button" className="btn btn-secondary" onClick={onRetry}>
-            <Icon name="refresh" size="sm" />
-            Try Again: Block In Mailcow
-          </button>
-        </div>
+        {canRetry && !noMailboxThere && (
+          <div className="acts-row">
+            <button type="button" className="btn btn-secondary" disabled={busy} onClick={onRetry}>
+              <Icon name="refresh" size="sm" />
+              Try Again: Block In Mailcow
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1050,6 +1294,7 @@ function PartlyDone({
 
 function PanelFoot({
   detail,
+  busy,
   onBlock,
   onUnblock,
   onAllow,
@@ -1058,6 +1303,7 @@ function PanelFoot({
   retryShown,
 }: {
   detail: PersonPanel["detail"];
+  busy: boolean;
   onBlock: () => void;
   onUnblock: () => void;
   onAllow: () => void;
@@ -1073,14 +1319,20 @@ function PanelFoot({
         (detail.mailcowSignIn === "blocked" ||
           detail.mailcowSignIn === "allow_failed" ||
           detail.mailcowSignIn === "allow_pending") && (
-          <button type="button" className="btn btn-secondary" onClick={onAllow}>
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={onAllow}>
             Allow Sign-In In Mailcow Again
           </button>
         )}
       {canChangeMailcow &&
         !retryShown &&
+        !noMailbox(detail) &&
         (detail.mailcowSignIn === "block_failed" || detail.mailcowSignIn === "block_pending") && (
-          <button type="button" className="btn btn-secondary" onClick={onRetryBlock}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy}
+            onClick={onRetryBlock}
+          >
             <Icon name="refresh" size="sm" />
             Try Again: Block In Mailcow
           </button>

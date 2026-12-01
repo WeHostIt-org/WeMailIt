@@ -869,3 +869,58 @@ async fn nothing_secret_is_answered_or_recorded() {
         assert!(!audit.contains(secret), "the audit log holds a secret");
     }
 }
+
+/// Recent Activity says who acted: the administrator's own panel shows that they
+/// blocked Sam (with Sam as the target), Sam's panel shows that Sam was blocked. Only
+/// the panel's actions are listed; a mail action is left out.
+#[tokio::test]
+async fn recent_activity_says_who_acted_and_lists_only_panel_actions() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    drop(signed_in(&s, SAM, USER_PASSWORD).await);
+    s.dir.sql(|c| {
+        c.execute(
+            "INSERT INTO audit_log (at, actor, action, details)
+             VALUES (1, ?1, 'mail.contact_created', '{}')",
+            wemailit_sql::params![SAM],
+        )
+        .unwrap();
+    });
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let sam = a
+        .get(&format!("/api/v1/admin/people/{}", id_of(SAM)))
+        .await
+        .json();
+    let acts = sam["detail"]["activity"].as_array().unwrap();
+    let actions: Vec<&str> = acts.iter().map(|x| x["action"].as_str().unwrap()).collect();
+    assert_eq!(actions, ["person.blocked", "auth.signed_in"], "{sam}");
+    assert_eq!(acts[0]["role"], "to_them");
+    assert_eq!(acts[0]["actor"], ADMIN_EMAIL);
+    assert!(acts[0]["target"].is_null());
+    assert_eq!(acts[1]["role"], "by_them");
+    assert!(acts[1]["target"].is_null());
+
+    let you = a.get("/api/v1/auth/session").await.json()["user"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mine = a.get(&format!("/api/v1/admin/people/{you}")).await.json();
+    let blocked = mine["detail"]["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["action"] == "person.blocked")
+        .unwrap()
+        .clone();
+    assert_eq!(blocked["role"], "by_them");
+    assert_eq!(blocked["target"], SAM);
+}

@@ -1541,6 +1541,12 @@ export class FakeServer implements ApiClients {
           return this.withSession(csrf, false, (_token, session) =>
             this.peopleState.ownDevices(this.peopleCaller(session)),
           );
+        // The desktop app's side of linking (POST /device-links, …/poll) is public on the
+        // server, authenticated by its poll token, not a session. The fake does not play
+        // the desktop app: it answers 404 there before any session check, so a later test
+        // against it fails plainly instead of with a misleading 401.
+        if (path === "/device-links" || /^\/device-links\/[^/]+\/poll$/.test(path))
+          return err(404, "not_found", "No such API endpoint");
         if (path.startsWith("/device-links/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.peopleState.linkRoute(method, path, body, this.peopleCaller(session)),

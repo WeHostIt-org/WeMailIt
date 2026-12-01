@@ -12655,18 +12655,56 @@
           }
         }
       },
+      "ActivityAction": {
+        "type": "string",
+        "description": "The audit actions shown in Recent Activity (`store::people::PANEL_ACTIONS`).",
+        "enum": [
+          "person.added",
+          "person.blocked",
+          "person.unblocked",
+          "person.mailcow_blocked",
+          "person.mailcow_block_failed",
+          "person.mailcow_block_unknown",
+          "person.mailcow_allowed",
+          "person.mailcow_allow_failed",
+          "person.mailcow_allow_unknown",
+          "device.linked",
+          "device.signed_in_again",
+          "device.link_approved",
+          "device.link_cancelled",
+          "device.link_cancelled_wrong_codes",
+          "device.locked",
+          "device.unlocked",
+          "device.unlinked",
+          "device.unlink_delivered",
+          "device.checked_in_after_lock",
+          "auth.signed_in",
+          "two_step.turned_on",
+          "two_step.turned_off",
+          "two_step.reset"
+        ]
+      },
+      "ActivityRole": {
+        "type": "string",
+        "description": "Whether the panel's person did it or had it done to them.",
+        "enum": [
+          "by_them",
+          "to_them"
+        ]
+      },
       "ActivityView": {
         "type": "object",
         "description": "An entry of a person's Recent Activity.",
         "required": [
           "at",
           "actor",
-          "action"
+          "action",
+          "role"
         ],
         "properties": {
           "action": {
-            "type": "string",
-            "description": "What (the audit log action, such as `person.blocked`)."
+            "$ref": "#/components/schemas/ActivityAction",
+            "description": "What: the audit log action. Only these are shown in a person's panel."
           },
           "actor": {
             "type": "string",
@@ -12676,6 +12714,17 @@
             "type": "integer",
             "format": "int64",
             "description": "When."
+          },
+          "role": {
+            "$ref": "#/components/schemas/ActivityRole",
+            "description": "Whether the person of the panel did it (`by_them`) or it was done to them by\nsomeone else (`to_them`). An entry they did to themselves is `by_them`."
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The other person, when `by_them` names someone else (for example whom they\nblocked); otherwise null."
           }
         }
       },
