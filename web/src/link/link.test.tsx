@@ -9,10 +9,11 @@ import { memoryFirstRunStore } from "../start/firstRun.ts";
 import { engineOk } from "../test/renderApp.tsx";
 import wire from "../api/desktopLinkWire.json";
 import { LINK_COMMAND_NAMES, parseLinkState, TauriLinkClient } from "../api/tauriLink.ts";
-import { DesktopLinkGate } from "./DesktopLinkGate.tsx";
+import { DesktopLinkGate, LINK_CHANGED_EVENT } from "./DesktopLinkGate.tsx";
+import { LinkStatusItem } from "./LinkStatusItem.tsx";
 import { ServerLinkPage } from "./ServerLinkPage.tsx";
 import { fakeLink, LINKED, locked, Refusal, SERVER, STANDALONE } from "./fakeLink.ts";
-import { lockTexts, timeLeft } from "./linkText.ts";
+import { checkResult, lockTexts, spelledCode, timeLeft } from "./linkText.ts";
 
 const NOW = 1_795_100_100_000;
 const now = () => NOW;
@@ -45,6 +46,7 @@ describe("DesktopLinkGate", () => {
     ["sign_in_required", "Sign In Again To Keep Using This App"],
     ["offline", "This App Needs To Reach Your WeMailIt Server"],
     ["unknown_to_server", "Your WeMailIt Server No Longer Knows This App"],
+    ["check_needed", "Checking This App With Your WeMailIt Server"],
   ] as const)("shows only the lock screen while locked (%s)", async (reason, title) => {
     gate(fakeLink(locked(reason)));
     const heading = await screen.findByRole("heading", { level: 1, name: title });
@@ -120,11 +122,64 @@ describe("DesktopLinkGate", () => {
     expect(
       await screen.findByRole("heading", { name: "Your Account Has Been Blocked" }),
     ).toBeInTheDocument();
-    expect(screen.queryByText("The mail window")).not.toBeInTheDocument();
+    // Kept but hidden and inert: not seen, not reachable, not read out.
+    expect(screen.getByText("The mail window")).not.toBeVisible();
     link.set(STANDALONE);
-    expect(await screen.findByText("The mail window")).toBeInTheDocument();
-    expect(onUnlocked).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.getByText("The mail window")).toBeVisible();
+    });
+    // It was never unmounted, so nothing needs loading again.
+    expect(onUnlocked).not.toHaveBeenCalled();
   });
+
+  it("keeps a message being written through a lock, hidden and inert meanwhile", async () => {
+    const link = fakeLink(LINKED);
+    render(
+      <DesktopLinkGate client={link.client} onUnlocked={vi.fn()} pollMs={60_000} now={now}>
+        <textarea aria-label="Message" />
+      </DesktopLinkGate>,
+    );
+    const field = await screen.findByLabelText("Message");
+    fireEvent.change(field, { target: { value: "Half a sentence" } });
+    link.set(locked("administrator"));
+    act(() => {
+      window.dispatchEvent(new Event(LINK_CHANGED_EVENT));
+    });
+    await screen.findByRole("heading", { name: "This App Has Been Locked By Your Administrator" });
+    // Not in the accessibility tree while locked.
+    expect(screen.queryByRole("textbox", { name: "Message" })).not.toBeInTheDocument();
+    const wrapper = field.closest(".link-mail");
+    expect(wrapper).toHaveAttribute("hidden");
+    expect(wrapper).toHaveAttribute("inert");
+    link.set(LINKED);
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(await screen.findByRole("textbox", { name: "Message" })).toHaveValue("Half a sentence");
+  });
+
+  it("asks at once when the app says the lock changed", async () => {
+    const link = fakeLink(LINKED);
+    gate(link);
+    await screen.findByText("The mail window");
+    link.set(locked("administrator"));
+    act(() => {
+      window.dispatchEvent(new Event(LINK_CHANGED_EVENT));
+    });
+    expect(
+      await screen.findByRole("heading", {
+        name: "This App Has Been Locked By Your Administrator",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it.each(["administrator", "person_blocked"] as const)(
+    "a %s lock whose link is lost says so and offers no Link Again",
+    async (reason) => {
+      gate(fakeLink(locked(reason, "it@example.com", true)));
+      expect(await screen.findByText(/link to webmail\.example\.com is also lost/)).toBeVisible();
+      expect(screen.queryByRole("button", { name: "Link Again" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Sign In Again" })).not.toBeInTheDocument();
+    },
+  );
 
   it("Sign In Again shows the code and unlocks when the browser step is done", async () => {
     const link = fakeLink(locked("sign_in_required"));
@@ -178,7 +233,7 @@ describe("DesktopLinkGate", () => {
     expect(await screen.findByText("The server could not be reached.")).toBeInTheDocument();
   });
 
-  it("counts down while linked and too long without the server", async () => {
+  it("counts down in the status bar while linked and too long without the server", async () => {
     const link = fakeLink({
       ...LINKED,
       unreachable: true,
@@ -188,14 +243,64 @@ describe("DesktopLinkGate", () => {
         limitSeconds: 7 * 86400,
       },
     });
-    gate(link);
-    await screen.findByText("The mail window");
-    const note = screen.getByRole("complementary");
-    expect(within(note).getByText(/locks itself in 2 days and 4 hours/)).toBeInTheDocument();
-    fireEvent.click(within(note).getByRole("button", { name: "Try Again" }));
+    render(
+      <DesktopLinkGate client={link.client} onUnlocked={vi.fn()} pollMs={60_000} now={now}>
+        <footer className="statusbar" aria-label="Status">
+          <LinkStatusItem />
+        </footer>
+      </DesktopLinkGate>,
+    );
+    const bar = await screen.findByRole("contentinfo", { name: "Status" });
+    expect(await within(bar).findByText("Locks In 2 Days And 4 Hours")).toBeInTheDocument();
+    // No fixed corner note any more.
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    fireEvent.click(within(bar).getByRole("button", { name: "Try Again" }));
+    expect(
+      await within(bar).findByText("The server could not be reached. Try again later."),
+    ).toHaveAttribute("role", "status");
+    expect(link.calls("link_check_now")).toHaveLength(1);
+  });
+
+  it("shows no countdown while the server is reached", async () => {
+    render(
+      <DesktopLinkGate client={fakeLink(LINKED).client} onUnlocked={vi.fn()} now={now}>
+        <footer className="statusbar" aria-label="Status">
+          <LinkStatusItem />
+        </footer>
+      </DesktopLinkGate>,
+    );
+    await screen.findByRole("contentinfo", { name: "Status" });
+    expect(screen.queryByText(/Locks In/)).not.toBeInTheDocument();
+  });
+});
+
+describe("the browser step", () => {
+  it("shows the code spelled out for screen readers", async () => {
+    const link = fakeLink({ ...STANDALONE, pending: { ...LINKED_PENDING } });
+    render(<ServerLinkPage client={link.client} now={now} />);
+    expect(await screen.findByText("K7Q-4MX")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByText("Code K 7 Q 4 M X")).toBeInTheDocument();
+    expect(spelledCode("ab-1")).toBe("Code a b 1");
+  });
+
+  it("a second waiter joins the first, and a result nobody waited for is kept", async () => {
+    const link = fakeLink(STANDALONE);
+    await link.client.start(SERVER);
+    const first = link.client.wait();
+    const second = link.client.wait();
     await waitFor(() => {
-      expect(link.calls("link_check_now")).toHaveLength(1);
+      expect(link.waiting()).toBe(2);
     });
+    link.finish("linked");
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.outcome).toBe("linked");
+    expect(b).toEqual(a);
+
+    await link.client.start(SERVER);
+    link.finish("denied");
+    expect((await link.client.wait()).outcome).toBe("denied");
+    // Told once; then there is nothing to wait for.
+    await expect(link.client.wait()).rejects.toMatchObject({ status: 409 });
   });
 });
 
@@ -415,9 +520,22 @@ describe("Settings → WeMailIt Server", () => {
     expect(await screen.findByText("Cannot Reach The Server")).toBeInTheDocument();
     expect(screen.getByText(/locks itself in 5 hours/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
-    await waitFor(() => {
-      expect(link.calls("link_check_now")).toHaveLength(1);
-    });
+    expect(
+      await screen.findByText("The server could not be reached. Try again later."),
+    ).toHaveAttribute("role", "status");
+    expect(link.calls("link_check_now")).toHaveLength(1);
+  });
+
+  it("says the server was not reached even before the countdown starts", async () => {
+    page(fakeLink({ ...LINKED, unreachable: true }));
+    expect(await screen.findByText(/has not reached the server since/)).toBeInTheDocument();
+    expect(screen.getByText(/keeps trying by itself/)).toBeInTheDocument();
+  });
+
+  it("Check Now says what it found", async () => {
+    page(fakeLink(LINKED));
+    fireEvent.click(await screen.findByRole("button", { name: "Check Now" }));
+    expect(await screen.findByText("The server was reached.")).toBeInTheDocument();
   });
 
   it("is read-only while linked: Check Now only", async () => {
@@ -508,5 +626,23 @@ describe("texts", () => {
       offline: { secondsLeft: 0, lockAt: 0, limitSeconds: 3 * 86400 },
     };
     expect(lockTexts(s).text).toContain("for 3 days");
+    // Under a day: hours, never "0 days".
+    expect(
+      lockTexts({ ...s, offline: { secondsLeft: 0, lockAt: 0, limitSeconds: 12 * 3600 } }).text,
+    ).toContain("for 12 hours");
+  });
+
+  it("names a lost link only for an administrator's or blocked person's lock", () => {
+    expect(lockTexts(locked("administrator", null, true)).text).toContain("is also lost");
+    expect(lockTexts(locked("person_blocked", null, true)).text).toContain("is also lost");
+    expect(lockTexts(locked("administrator")).text).not.toContain("is also lost");
+  });
+
+  it("says what Try Again found", () => {
+    expect(checkResult(LINKED)).toBe("The server was reached.");
+    expect(checkResult({ ...LINKED, unreachable: true })).toContain("could not be reached");
+    expect(checkResult(locked("administrator"))).toBe(
+      "The server answered: the app is still locked.",
+    );
   });
 });

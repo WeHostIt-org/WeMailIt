@@ -14,11 +14,15 @@ export const LOCKED_NOT_DELETED =
 export function lockTexts(state: LinkState): { title: string; text: string } {
   const server = state.server ? serverName(state.server) : "your WeMailIt server";
   const reason: LockReason = state.lock?.reason ?? "administrator";
+  // An administrator's or blocked person's lock whose link on this computer is lost.
+  const lost = state.lock?.linkLost
+    ? ` This app's link to ${server} is also lost, so it cannot be unlocked from here: ask your administrator, or set the app up again.`
+    : "";
   switch (reason) {
     case "person_blocked":
       return {
         title: "Your Account Has Been Blocked",
-        text: `Your administrator blocked your account on ${server}, so this app is locked. Only your administrator can unblock it.`,
+        text: `Your administrator blocked your account on ${server}, so this app is locked. Only your administrator can unblock it.${lost}`,
       };
     case "sign_in_required":
       return {
@@ -26,12 +30,18 @@ export function lockTexts(state: LinkState): { title: string; text: string } {
         text: `Your administrator asked you to sign in to ${server} again. Press Sign In Again: your browser opens, and you type the code this app shows.`,
       };
     case "offline": {
-      const days = state.offline ? Math.round(state.offline.limitSeconds / 86400) : 7;
+      // The limit as the server set it: "7 days", "12 hours".
+      const limit = timeLeft(state.offline?.limitSeconds ?? 7 * 86400);
       return {
         title: "This App Needs To Reach Your WeMailIt Server",
-        text: `WeMailIt has not reached ${server} for ${String(days)} days, so it locked itself, as your administrator set it up. It unlocks as soon as it reaches the server again. Check that this computer is online, then press Try Again.`,
+        text: `WeMailIt has not reached ${server} for ${limit}, so it locked itself, as your administrator set it up. It unlocks as soon as it reaches the server again. Check that this computer is online, then press Try Again.`,
       };
     }
+    case "check_needed":
+      return {
+        title: "Checking This App With Your WeMailIt Server",
+        text: `WeMailIt could not confirm this app's link to ${server} on this computer, so it stays locked until it reaches the server. Check that this computer is online, then press Try Again.`,
+      };
     case "unknown_to_server":
       return {
         title: "Your WeMailIt Server No Longer Knows This App",
@@ -40,12 +50,28 @@ export function lockTexts(state: LinkState): { title: string; text: string } {
     case "administrator":
       return {
         title: "This App Has Been Locked By Your Administrator",
-        text: `Your administrator locked WeMailIt on this computer from ${server}. Only your administrator can unlock it.`,
+        text: `Your administrator locked WeMailIt on this computer from ${server}. Only your administrator can unlock it.${lost}`,
       };
   }
 }
 
-/** `https://webmail.example.com/` → `webmail.example.com` (the port stays when there is one). */
+/** The result line of Try Again (the lock screen, Settings and the status bar). */
+export function checkResult(state: LinkState): string {
+  if (state.state === "locked")
+    return state.unreachable
+      ? "The server could not be reached. The app stays locked."
+      : "The server answered: the app is still locked.";
+  return state.unreachable
+    ? "The server could not be reached. Try again later."
+    : "The server was reached.";
+}
+
+/** `K7Q-4MX` → `Code K 7 Q 4 M X`, for screen readers (one character at a time). */
+export function spelledCode(code: string): string {
+  return `Code ${(code.match(/[A-Za-z0-9]/g) ?? []).join(" ")}`;
+}
+
+/** `https://webmail.example.com/` →`webmail.example.com` (the port stays when there is one). */
 export function serverName(address: string): string {
   try {
     return new URL(address).host;

@@ -95,15 +95,25 @@
   max-width: var(--dialog-wide-w);
 }
 
-/* ---------- Countdown while too long without the server ---------- */
-.link-offline-note {
-  position: fixed;
-  left: var(--space-7);
-  bottom: var(--space-7);
-  z-index: var(--z-toast);
-  max-width: var(--toast-w);
+/* ---------- Countdown in the status bar while too long without the server ---------- */
+.statusbar .item.link-countdown {
+  gap: var(--space-2);
+  color: var(--color-warning-text);
 }
 
-.link-offline-note .btn {
-  margin-top: var(--space-4);
+.link-countdown__result {
+  color: var(--color-text-muted);
+}
+
+.link-countdown__result:empty {
+  display: none;
+}
+
+/* ---------- The mail window, kept while locked ---------- */
+.link-mail {
+  display: contents;
+}
+
+.link-mail[hidden] {
+  display: none;
 }

@@ -84,7 +84,11 @@
       "lastCheckIn": 1795100000,
       "unreachable": false,
       "offline": null,
-      "lock": { "reason": "sign_in_required", "administratorContact": "it@example.com" },
+      "lock": {
+        "reason": "sign_in_required",
+        "administratorContact": "it@example.com",
+        "linkLost": false
+      },
       "unlinked": null,
       "pending": {
         "kind": "sign_in",
@@ -100,7 +104,8 @@
     "person_blocked",
     "sign_in_required",
     "offline",
-    "unknown_to_server"
+    "unknown_to_server",
+    "check_needed"
   ],
   "waitOutcomes": ["linked", "denied", "expired", "cancelled"],
   "address": { "serverAddress": "https://webmail.example.com" }

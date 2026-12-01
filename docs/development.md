@@ -2683,12 +2683,13 @@ server unlinks (no unlink command exists).
 | Module | What it does |
 |---|---|
 | `crates/wemailit-core/src/link_http.rs` | `parse_server_address` (an origin only: `https://host[:port]`; no credentials, path, query, fragment or other scheme; `http` to `localhost`/`127.0.0.1`/`::1` only when the caller allows it) and `LinkHttp::post_json`: one JSON `POST` with the engine's connect policy (`ConnectPolicy::desktop()`, every resolved address vetted with `check_connect`) and TLS cache (certificate checks always on), no redirects, 64 KB answers, a 10 s connect and 30 s request limit. The bearer header is marked sensitive. No new dependency. |
-| `server_link/mod.rs` | `LinkHost`: link, poll, check in, Sign In Again, the state for the page, the offline count, and `MailHost::set_locked`. `run` checks in at start and every `checkInSeconds`, and ticks every minute. |
-| `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token), written to a temporary file and renamed. |
+| `server_link/mod.rs` | `LinkHost`: open (the file, the seal and the token decided together in `decide`), check in, the state for the page, the offline count, and `MailHost::set_locked`. One writer: `commit` changes the state, sets the mail lock and saves under the `saving` lock (taken before `live`), then tells the window (`LinkEvents`). `run` checks in at start and every `checkInSeconds`, and ticks every minute. |
+| `server_link/flow.rs` | Linking and Sign In Again: the native confirmation (`NativeLinkConfirm`, an rfd dialog naming the host) before any request, pacing (`Pace`, as `open_outside`), one poll task per request counting `expiresInSeconds` on the monotonic clock, the idempotent `link_wait` (a `watch` channel keeps the last result), and `finish`, which claims the request and links only if it is still current. |
+| `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token): sealed with HMAC-SHA256 (`ring`), bounded when read, written to a unique temporary file and renamed. The `Guard` (server, verdict, offline count, limit, lost link) is kept in the secret store with the key; the stricter of file and guard wins. |
 | `server_link/clock.rs` | `Clock`: a monotonic clock and the wall clock; `TestClock` for tests. |
 | `server_link/tests.rs` | The tests below, against a fake server in the test. |
 | `commands/link.rs` | The eight `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`). |
-| `secrets.rs` | `DeviceTokenStore`: the device token in Credential Manager, target `WeMailIt/<store id>/device-link`, blob `{"v":1,"server","token"}`, under the same process-wide lock as the mail passwords; `MemoryDeviceTokenStore` for tests. |
+| `secrets.rs` | `DeviceTokenStore`: the device token in Credential Manager, target `WeMailIt/<store id>/device-link`, blob `{"v":1,"server","token"}`, and the seal `WeMailIt/<store id>/device-link-seal`, blob `{"v":1,"key","guard"}`, under the same process-wide lock as the mail passwords; `MemoryDeviceTokenStore` for tests. |
 
 - **Who decides http.** `LinkConfig::app` allows plain `http` to loopback only when
   `cfg!(debug_assertions)`; release builds use https only. Opening the server's page
@@ -2712,21 +2713,31 @@ server unlinks (no unlink command exists).
   added only when positive. Tests: `offline_warning_then_lock_until_a_check_in_succeeds`,
   `setting_the_clock_back_never_unlocks`, `a_computer_that_slept_counts_the_wall_clock`.
 - **Answers.** `200` applies `status` (bounded times: check-in 1 minute to 1 hour,
-  limit at least 1 hour); `401`, or a file without its token, locks as
-  `unknown_to_server` and only `link_start` to the same server is allowed;
-  `429` is retried after `Retry-After` and counts as not reached; `unlinked` deletes
-  the token and returns to standalone with a notice. A token without its file comes
-  back linked and locked (offline) until a check-in.
+  limit 1 hour to 90 days; texts cut); a `401 unauthenticated` body, or a file
+  without its token, locks as `unknown_to_server` and only `link_start` to the same
+  server is allowed, except that a saved `administrator` or `person_blocked` lock is
+  kept (with `linkLost`, no Link Again); `429` is retried after `Retry-After` and
+  counts as not reached; `unlinked` is saved first, then the token is deleted (a token
+  left by a crash is deleted at the next start). A token without its file, a file
+  that fails its seal, or a secret store that cannot be read comes back linked and
+  locked (`check_needed`) until a check-in. An answer for a replaced token (`link_gen`)
+  is ignored.
+- **Platform.** `platform_name` sends the Windows major version only (`Windows 11`
+  from build 22000, `Windows 10`, `Windows Server`), read with `windows-version`.
 - **Errors.** `403 forbidden` for every gated command while locked (listed in
   `commands/contract_tests.rs`); `502 server_unreachable` (desktop only, link commands
   only) when the server cannot be reached or did not answer like a WeMailIt server;
   `409 conflict` for starting while linked or Sign In Again when not asked.
 - **Web.** `web/src/api/tauriLink.ts` (client and parsing), `web/src/link/`
-  (`DesktopLinkGate`: polls `link_state` every 30 s and shows only the lock screen while
-  locked; `ServerLinkPage`: Settings → WeMailIt Server; `fakeLink.ts` for tests).
+  (`DesktopLinkGate`: polls `link_state` every 30 s and at once on the
+  `wemailit-link-changed` DOM event, shows the lock screen while locked and keeps an
+  open mail window mounted behind it, hidden and inert; `LinkStatusItem`: the offline
+  countdown in the status bar; `ServerLinkPage`: Settings → WeMailIt Server;
+  `fakeLink.ts` for tests, with the app's one-result-for-every-waiter rule).
   `web/src/api/desktopLinkWire.json` holds example views: the Rust test
-  `the_link_views_match_what_the_web_client_reads` serialises the real views and
-  compares, and `web/src/link/link.test.tsx` parses each with the real client.
+  `the_link_views_match_what_the_web_client_reads` builds them with the real `LinkHost`
+  (fields that depend on the moment are patched to the fixture's values) and compares,
+  and `web/src/link/link.test.tsx` parses each with the real client.
 - **Run the tests:** `cargo test -p wemailit-desktop server_link` and, in `web/`,
   `npx vitest run src/link`.
 

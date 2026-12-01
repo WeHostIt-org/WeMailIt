@@ -37,8 +37,9 @@ export const LINKED: LinkState = {
 export function locked(
   reason: NonNullable<LinkState["lock"]>["reason"],
   administratorContact: string | null = "it@example.com",
+  linkLost = false,
 ): LinkState {
-  return { ...LINKED, state: "locked", lock: { reason, administratorContact } };
+  return { ...LINKED, state: "locked", lock: { reason, administratorContact, linkLost } };
 }
 
 export const PENDING: PendingLink = {
@@ -58,7 +59,18 @@ export class Refusal {
 
 export function fakeLink(initial: LinkState = STANDALONE) {
   let state = initial;
-  let waiter: ((outcome: Outcome) => void) | null = null;
+  // As the app does: every waiter of the request gets the same result, and a result that
+  // came while nobody waited is kept for the next `link_wait`.
+  let waiters: ((answer: { outcome: Outcome; state: LinkState }) => void)[] = [];
+  let kept: { outcome: Outcome; state: LinkState } | null = null;
+  const end = (outcome: Outcome) => {
+    state = outcome === "linked" ? afterLink : { ...state, pending: null };
+    const answer = { outcome, state };
+    const told = waiters;
+    waiters = [];
+    if (told.length === 0) kept = answer;
+    for (const w of told) w(answer);
+  };
   /** A command's answer instead of the usual one (a value or a `Refusal`). */
   const answers: Partial<Record<string, (args: Record<string, unknown>) => unknown>> = {};
   /** The state after a successful browser step. */
@@ -85,21 +97,31 @@ export function fakeLink(initial: LinkState = STANDALONE) {
           kind: command === "link_start" ? "link" : "sign_in",
         };
         state = { ...state, pending };
+        kept = null;
         return pending;
       }
-      case "link_wait":
+      case "link_wait": {
+        if (kept) {
+          const answer = kept;
+          kept = null;
+          return answer;
+        }
+        if (!state.pending)
+          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+          return Promise.reject({
+            status: 409,
+            code: "conflict",
+            message: "Nothing is waiting for the browser.",
+          });
         return new Promise((resolve) => {
-          waiter = (outcome) => {
-            state = outcome === "linked" ? afterLink : { ...state, pending: null };
-            resolve({ outcome, state });
-          };
+          waiters.push(resolve);
         });
+      }
       case "link_open_browser":
         return {};
       case "link_cancel":
-        waiter?.("cancelled");
-        waiter = null;
-        state = { ...state, pending: null };
+        if (state.pending) end("cancelled");
+        kept = null;
         return state;
       default:
         // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
@@ -117,12 +139,12 @@ export function fakeLink(initial: LinkState = STANDALONE) {
     afterLink(next: LinkState) {
       afterLink = next;
     },
-    /** Ends the browser step. */
+    /** Ends the browser step (kept for the next wait when nobody waits). */
     finish(outcome: Outcome) {
-      const w = waiter;
-      waiter = null;
-      w?.(outcome);
+      end(outcome);
     },
+    /** How many `link_wait` calls wait now. */
+    waiting: () => waiters.length,
     calls: (command: string) => invoke.mock.calls.filter(([c]) => c === command),
   };
 }

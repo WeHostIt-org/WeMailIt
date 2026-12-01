@@ -8,7 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { DesktopLinkClient, LinkState, PendingLink } from "../api/tauriLink.ts";
 import { Icon } from "../ui/Icon.tsx";
-import { serverName } from "./linkText.ts";
+import { serverName, spelledCode } from "./linkText.ts";
 
 export interface LinkCodePanelProps {
   client: DesktopLinkClient;
@@ -27,9 +27,23 @@ export function LinkCodePanel({ client, pending, onLinked, onEnded }: LinkCodePa
   const headingRef = useRef<HTMLHeadingElement>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const done = useRef({ onLinked, onEnded });
+  const callbacks = useRef({ onLinked, onEnded });
   useEffect(() => {
-    done.current = { onLinked, onEnded };
+    callbacks.current = { onLinked, onEnded };
+  });
+  // Told once: Cancel answers, and the wait then ends as cancelled too.
+  const ended = useRef(false);
+  const done = useRef({
+    onLinked: (state: LinkState) => {
+      if (ended.current) return;
+      ended.current = true;
+      callbacks.current.onLinked(state);
+    },
+    onEnded: (message: string | null, state: LinkState | null) => {
+      if (ended.current) return;
+      ended.current = true;
+      callbacks.current.onEnded(message, state);
+    },
   });
 
   useLayoutEffect(() => {
@@ -98,11 +112,11 @@ export function LinkCodePanel({ client, pending, onLinked, onEnded }: LinkCodePa
         </div>
       </header>
       <div className="set-body indent">
-        <p className="link-code__label" id="link-code-label">
-          Type This Code In Your Browser
-        </p>
-        <p className="link-code__code mono" aria-labelledby="link-code-label">
-          {pending.code}
+        <p className="link-code__label">Type This Code In Your Browser</p>
+        <p className="link-code__code mono">
+          {/* Read out one character at a time, as the mockup spells it. */}
+          <span aria-hidden="true">{pending.code}</span>
+          <span className="visually-hidden">{spelledCode(pending.code)}</span>
         </p>
         <p className="help">
           Only type it on the page your browser opened just now. The code works once, for 10

@@ -13,7 +13,7 @@
  * account commands (`AccountError`).
  */
 
-import { toError, type AccountError } from "./tauriAccounts.ts";
+import { toError } from "./tauriAccounts.ts";
 
 /** Calls one command; resolves with its result, rejects with its error. */
 export type LinkInvoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -32,9 +32,29 @@ export const LINK_COMMAND_NAMES = [
 
 export type LinkCommand = (typeof LINK_COMMAND_NAMES)[number];
 
-/** Why the app is locked. `offline`: too long without the server; `unknown_to_server`: 401. */
+/**
+ * Why the app is locked. `offline`: too long without the server; `unknown_to_server`: the
+ * server no longer knows the app (Link Again); `check_needed`: the app could not confirm its
+ * link on this computer and stays locked until it reaches the server.
+ */
 export type LockReason =
-  "administrator" | "person_blocked" | "sign_in_required" | "offline" | "unknown_to_server";
+  | "administrator"
+  | "person_blocked"
+  | "sign_in_required"
+  | "offline"
+  | "unknown_to_server"
+  | "check_needed";
+
+/** Wire: `link_state`'s `lock`. */
+export interface LinkLock {
+  reason: LockReason;
+  administratorContact: string | null;
+  /**
+   * An administrator's or blocked person's lock whose link on this computer is lost: it
+   * stays; only the administrator can help, or the app is set up again.
+   */
+  linkLost: boolean;
+}
 
 export interface LinkPerson {
   name: string;
@@ -65,7 +85,7 @@ export interface LinkState {
   unreachable: boolean;
   /** While linked, from the warning time on. */
   offline: { secondsLeft: number; lockAt: number; limitSeconds: number } | null;
-  lock: { reason: LockReason; administratorContact: string | null } | null;
+  lock: LinkLock | null;
   /** The last unlink by a server, shown while standalone. */
   unlinked: { server: string; at: number } | null;
   pending: PendingLink | null;
@@ -103,6 +123,7 @@ const REASONS: readonly LockReason[] = [
   "sign_in_required",
   "offline",
   "unknown_to_server",
+  "check_needed",
 ];
 
 export function parsePending(value: unknown): PendingLink {
@@ -150,10 +171,15 @@ export function parseLinkState(value: unknown): LinkState {
   let lock: LinkState["lock"] = null;
   if (isObject(l)) {
     const reason = REASONS.find((r) => r === l.reason) ?? "administrator";
-    lock = { reason, administratorContact: str(l.administratorContact) };
+    lock = {
+      reason,
+      administratorContact: str(l.administratorContact),
+      linkLost: l.linkLost === true,
+    };
   }
   // Locked without a reason is still locked.
-  if (state === "locked" && !lock) lock = { reason: "administrator", administratorContact: null };
+  if (state === "locked" && !lock)
+    lock = { reason: "administrator", administratorContact: null, linkLost: false };
   const u = value.unlinked;
   const unlinked =
     isObject(u) && typeof u.server === "string" && num(u.at) !== null
@@ -236,5 +262,3 @@ export class TauriLinkClient implements DesktopLinkClient {
     return this.call("link_check_now", {}, parseLinkState);
   }
 }
-
-export type { AccountError as LinkError };

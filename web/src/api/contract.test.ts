@@ -321,6 +321,17 @@ describe("contract with api/openapi.json", () => {
       expect(spec.paths[path], path).toBeDefined();
   });
 
+  it("a desktop link request says how long it lasts, not only until when (clocks differ)", () => {
+    const schemas = (spec as unknown as { components: { schemas: Record<string, unknown> } })
+      .components.schemas;
+    const created = schemas.LinkRequestCreated as {
+      required?: string[];
+      properties?: Record<string, unknown>;
+    };
+    expect(created.required).toContain("expiresInSeconds");
+    expect(created.required).toContain("expiresAt");
+  });
+
   it("the only mail routes that change anything are sync, send, flags, move, the sync choice, the filters and contacts", () => {
     const mail = Object.entries(spec.paths)
       .filter(([path]) => path.startsWith("/mail/"))

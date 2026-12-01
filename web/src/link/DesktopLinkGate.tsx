@@ -5,10 +5,15 @@
  * (`403 forbidden`, `apps/desktop/src-tauri/src/commands/`); this screen is what the
  * person sees meanwhile.
  *
- * The state is asked at start, every `pollMs` and after each action. When the app
- * unlocks, `onUnlocked` is called so the mail window is loaded again.
+ * The state is asked at start, every `pollMs`, after each action, and at once when the app
+ * says the lock changed (the `wemailit-link-changed` event).
  *
- * While linked and too long without the server, a short note counts down to the lock.
+ * A mail window that was open when the lock came stays mounted, hidden and inert behind the
+ * lock screen (nothing in it can be seen, reached or read out), so a message being written
+ * is not lost; it is shown again as it was when the app unlocks. When the app was locked
+ * from the start, `onUnlocked` is called so the mail window is loaded.
+ *
+ * The countdown before an offline lock is in the status bar (`LinkStatusItem`).
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -17,17 +22,12 @@ import type { DesktopLinkClient, LinkState, PendingLink } from "../api/tauriLink
 import { StartChecking } from "../start/StartMessage.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { LinkCodePanel } from "./LinkCodePanel.tsx";
-import {
-  LOCKED_NOT_DELETED,
-  day,
-  lockTexts,
-  serverName,
-  signedInAs,
-  timeLeft,
-  when,
-} from "./linkText.ts";
+import { LOCKED_NOT_DELETED, checkResult, lockTexts, signedInAs, when } from "./linkText.ts";
 import { LinkStateContext, type LinkStateApi } from "./linkState.ts";
 import "./link.css";
+
+/** The DOM event the desktop app fires when the lock changes (`server_link::LINK_CHANGED_EVENT`). */
+export const LINK_CHANGED_EVENT = "wemailit-link-changed";
 
 export interface DesktopLinkGateProps {
   client: DesktopLinkClient;
@@ -48,6 +48,9 @@ export function DesktopLinkGate({
 }: DesktopLinkGateProps) {
   const [state, setState] = useState<LinkState | null>(null);
   const [failed, setFailed] = useState(false);
+  /** The mail window was shown unlocked: it is kept (hidden) through a lock. */
+  const [mailShown, setMailShown] = useState(false);
+  const mailShownRef = useRef(false);
   const wasLocked = useRef(false);
   const unlocked = useRef(onUnlocked);
   useEffect(() => {
@@ -58,7 +61,12 @@ export function DesktopLinkGate({
     setState(next);
     setFailed(false);
     const locked = next.state === "locked";
-    if (wasLocked.current && !locked) unlocked.current();
+    // Locked from the start: the mail window was never loaded, so load it now.
+    if (wasLocked.current && !locked && !mailShownRef.current) unlocked.current();
+    if (!locked) {
+      mailShownRef.current = true;
+      setMailShown(true);
+    }
     wasLocked.current = locked;
   }, []);
 
@@ -72,81 +80,44 @@ export function DesktopLinkGate({
         () => {
           // The app did not answer: keep what is shown; the first time, open as usual
           // (the commands refuse mail themselves while locked).
-          if (!cancelled) setFailed(true);
+          if (cancelled) return;
+          setFailed(true);
+          if (!wasLocked.current) {
+            mailShownRef.current = true;
+            setMailShown(true);
+          }
         },
       );
     };
     ask();
     const timer = setInterval(ask, pollMs);
+    window.addEventListener(LINK_CHANGED_EVENT, ask);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      window.removeEventListener(LINK_CHANGED_EVENT, ask);
     };
   }, [client, pollMs, update]);
 
   const api: LinkStateApi = { client, state, update };
+  const locked = state?.state === "locked";
 
   let content: ReactNode;
   if (state === null && !failed) content = <StartChecking />;
-  else if (state?.state === "locked") content = <LockScreen api={api} now={now} />;
   else
     content = (
       <>
-        {children}
-        {state?.state === "linked" && state.offline && (
-          <OfflineNote state={state} client={client} update={update} />
+        {(mailShown || !locked) && (
+          // Hidden and inert while locked: not shown, not focusable, not read out.
+          <div className="link-mail" hidden={locked} inert={locked}>
+            {children}
+          </div>
         )}
+        {locked && <LockScreen api={api} now={now} />}
       </>
     );
 
   return <LinkStateContext value={api}>{content}</LinkStateContext>;
-}
-
-/** The countdown while linked and too long without the server. */
-function OfflineNote({
-  state,
-  client,
-  update,
-}: {
-  state: LinkState;
-  client: DesktopLinkClient;
-  update: (next: LinkState) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const offline = state.offline;
-  if (!offline) return null;
-  return (
-    <aside className="link-offline-note callout warn" aria-labelledby="link-offline-h">
-      <Icon name="clock" />
-      <div>
-        <p role="status">
-          <strong id="link-offline-h">Cannot Reach The Server.</strong> This app locks itself in{" "}
-          {timeLeft(offline.secondsLeft)} ({day(offline.lockAt)}) unless it reaches{" "}
-          {state.server ? serverName(state.server) : "your WeMailIt server"}. Your mail stays on
-          this computer.
-        </p>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          disabled={busy}
-          onClick={() => {
-            setBusy(true);
-            client.checkNow().then(
-              (next) => {
-                setBusy(false);
-                update(next);
-              },
-              () => {
-                setBusy(false);
-              },
-            );
-          }}
-        >
-          Try Again
-        </button>
-      </div>
-    </aside>
-  );
 }
 
 /** Only this while locked: why, what stays, and the way out. */
@@ -183,12 +154,7 @@ function LockScreen({ api, now }: { api: LinkStateApi; now: () => number }) {
     run(async () => {
       const next = await client.checkNow();
       update(next);
-      if (next.state === "locked")
-        setMessage(
-          next.unreachable
-            ? "The server could not be reached. The app stays locked."
-            : "The server answered: the app is still locked.",
-        );
+      if (next.state === "locked") setMessage(checkResult(next));
     });
 
   const signInAgain = () =>

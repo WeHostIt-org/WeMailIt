@@ -14,7 +14,7 @@ import { FieldError } from "../setup/controls.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { LinkCodePanel } from "./LinkCodePanel.tsx";
 import { useLinkState } from "./linkState.ts";
-import { day, serverName, signedInAs, timeLeft, when } from "./linkText.ts";
+import { checkResult, day, serverName, signedInAs, timeLeft, when } from "./linkText.ts";
 import "./link.css";
 
 type Step =
@@ -52,8 +52,11 @@ export function ServerLinkPage({ client: clientProp, now = Date.now }: ServerLin
     tellGate.current?.(next);
   };
 
+  // Inside the gate its state is current already (it asks the app itself); only a page
+  // without the gate asks once.
+  const hasGate = gate !== null;
   useEffect(() => {
-    if (!client) return;
+    if (!client || hasGate) return;
     let cancelled = false;
     client.state().then(
       (next) => {
@@ -70,7 +73,7 @@ export function ServerLinkPage({ client: clientProp, now = Date.now }: ServerLin
     return () => {
       cancelled = true;
     };
-  }, [client]);
+  }, [client, hasGate]);
 
   let body;
   if (!client) {
@@ -383,6 +386,10 @@ function LinkWarning({
           </li>
           <li>Your mail still goes directly between this computer and your mail server.</li>
           <li>
+            Before anything is sent, WeMailIt asks you in a separate window to confirm this server.
+            Confirm only if it is the address your administrator gave you.
+          </li>
+          <li>
             Linking does not encrypt the files on this computer. Someone who can use this Windows
             account could install WeMailIt again without the link.
           </li>
@@ -442,13 +449,18 @@ function Linked({
   onState: (next: LinkState) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const offline = state.state === "linked" ? state.offline : null;
+  const [result, setResult] = useState<string | null>(null);
+  // Settings is shown only while unlocked (the gate shows the lock screen otherwise).
+  const offline = state.offline;
   const checkNow = async () => {
     setBusy(true);
+    setResult(null);
     try {
-      onState(await client.checkNow());
-    } catch {
-      // The state stays as shown.
+      const next = await client.checkNow();
+      onState(next);
+      setResult(checkResult(next));
+    } catch (err) {
+      setResult(err instanceof Error ? err.message : "The desktop app did not answer.");
     } finally {
       setBusy(false);
     }
@@ -467,16 +479,14 @@ function Linked({
           <p className="set-desc">Only your administrator can unlink this app.</p>
         </div>
         <span className="head-act">
-          {state.state === "locked" ? (
-            <span className="tag tag-bad">Locked</span>
-          ) : state.unreachable ? (
+          {state.unreachable ? (
             <span className="tag tag-warn">Cannot Reach The Server</span>
           ) : (
             <span className="tag tag-on">Linked</span>
           )}
         </span>
       </header>
-      {offline && (
+      {(state.unreachable || offline) && (
         <div className="set-body">
           <div className="callout warn">
             <Icon name="clock" />
@@ -485,7 +495,9 @@ function Linked({
                 <strong>
                   WeMailIt has not reached the server since {when(state.lastCheckIn, nowMs)}.
                 </strong>{" "}
-                {`If it still cannot reach it, this app locks itself in ${timeLeft(offline.secondsLeft)}, on ${day(offline.lockAt)}.`}{" "}
+                {offline
+                  ? `If it still cannot reach it, this app locks itself in ${timeLeft(offline.secondsLeft)}, on ${day(offline.lockAt)}.`
+                  : "It keeps trying by itself. Check that this computer is online, then press Try Again."}{" "}
                 Your mail stays on this computer.
               </p>
             </div>
@@ -514,6 +526,9 @@ function Linked({
         <p className="help">
           Only your administrator can unlink this app. If this computer is lost or no longer yours,
           tell them.
+        </p>
+        <p className="link-page__message" role="status">
+          {busy ? "Checking…" : result}
         </p>
         <button
           type="button"
