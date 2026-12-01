@@ -89,7 +89,7 @@ export interface EventEditorProps {
   calendars: WritableCalendar[];
   /** The event as read for editing; null: a new event. */
   editor: EventEditorWire | null;
-  /** A new event: its first fields and calendar. */
+  /** A new event: its first fields and calendar (an event read: its fields as changed). */
   initial?: EventFieldsWire;
   initialCalendarId?: string;
   /** The viewer's zone (new events and "Change Time Zone"). */
@@ -131,7 +131,9 @@ export function EventEditor({
   const f = (s: string) => `${id}-${s}`;
   // The version the change is made on (changes after "Changed Elsewhere").
   const [stored, setStored] = useState<EventEditorWire | null>(opened);
-  const start = opened?.fields ?? initial;
+  // `initial` with an event read: the fields shown start changed (a move's new time,
+  // "Edit The Event First"); the change is still made over the version read.
+  const start = initial ?? opened?.fields;
   const [fields, setFields] = useState<EventFieldsWire | null>(start ?? null);
   const [calendarId, setCalendarId] = useState(
     opened?.calendarId ?? initialCalendarId ?? calendars[0]?.id ?? "",
@@ -1320,6 +1322,7 @@ export function ConflictDialog({
   mine,
   mismatch = false,
   busy,
+  labels,
   onKeep,
   onTheirs,
   onMine,
@@ -1330,6 +1333,8 @@ export function ConflictDialog({
   /** The server's version is another editor (the series, not the one day being changed). */
   mismatch?: boolean;
   busy: boolean;
+  /** The buttons' words outside the editor (moving an event): keep, theirs, mine. */
+  labels?: { keep: string; theirs: string; mine: string };
   onKeep: () => void;
   onTheirs: () => void;
   onMine: () => void;
@@ -1394,12 +1399,14 @@ export function ConflictDialog({
         <p className="dlg-text">{current.reason}</p>
       )}
       <div className="acts ev-acts-wrap">
-        <button type="button" className="btn btn-ghost" onClick={onKeep} disabled={busy}>
-          Keep Editing
-        </button>
+        {(!labels || canOverwrite) && (
+          <button type="button" className="btn btn-ghost" onClick={onKeep} disabled={busy}>
+            {labels?.keep ?? "Keep Editing"}
+          </button>
+        )}
         {canOverwrite && (
           <button type="button" className="btn btn-secondary" onClick={onMine} disabled={busy}>
-            Save Mine Over It
+            {labels?.mine ?? "Save Mine Over It"}
           </button>
         )}
         <button
@@ -1409,7 +1416,7 @@ export function ConflictDialog({
           disabled={busy}
           data-autofocus
         >
-          {canOverwrite ? "Use The Server's Version" : "Close The Editor"}
+          {labels ? labels.theirs : canOverwrite ? "Use The Server's Version" : "Close The Editor"}
         </button>
       </div>
     </Modal>

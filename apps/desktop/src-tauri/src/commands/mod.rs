@@ -21,8 +21,9 @@
 //!   `mail_merge_preview`, `_contacts`, `_finish`, `_undo`) in
 //!   [`contacts_merge`]; the Calendar
 //!   commands (`mail_calendars`, `mail_calendar_*`) in [`calendar`], their
-//!   changes, Settings → Calendar and reminders (`mail_calendar_event_editor`,
-//!   `_create`, `_update`, `_delete`, `mail_calendar_deleted`, `_restore`,
+//!   changes, Settings â†’ Calendar and reminders (`mail_calendar_event_editor`,
+//!   `_create`, `_update`, `_delete`, `_transfer`, `mail_calendar_deleted`,
+//!   `_restore`,
 //!   `_settings`, `_set_settings`, `_reminders`, `_reminder_state`) in
 //!   [`calendar_write`], and meetings (`mail_calendar_event_answer`,
 //!   `mail_message_invitation`, `_answer`, `_update`, `_remove`) in
@@ -142,6 +143,9 @@ pub const COMMANDS: &[&str] = &[
     "mail_calendar_event_create",
     "mail_calendar_event_update",
     "mail_calendar_event_delete",
+    "mail_calendar_event_transfer",
+    "mail_calendar_transfers",
+    "mail_calendar_transfer_resolve",
     "mail_calendar_deleted",
     "mail_calendar_restore",
     "mail_calendar_settings",
@@ -193,8 +197,8 @@ pub fn engine_info(state: State<'_, EngineState>) -> EngineInfo {
     )
 }
 
-/// Whether the engine started: `{"status":"ok","dataDir":…}` or
-/// `{"status":"error","kind":…,"message":…,"dataDir":…}` (fixed text, no detail,
+/// Whether the engine started: `{"status":"ok","dataDir":â€¦}` or
+/// `{"status":"error","kind":â€¦,"message":â€¦,"dataDir":â€¦}` (fixed text, no detail,
 /// never a secret).
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri injects `State` by value.
@@ -302,6 +306,9 @@ mail_commands!(
     mail_calendar_event_create,
     mail_calendar_event_update,
     mail_calendar_event_delete,
+    mail_calendar_event_transfer,
+    mail_calendar_transfers,
+    mail_calendar_transfer_resolve,
     mail_calendar_deleted,
     mail_calendar_restore,
     mail_calendar_settings,

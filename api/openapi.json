@@ -1043,6 +1043,2824 @@
         ]
       }
     },
+    "/admin/mailcow": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Mailcow control's state, without contacting Mailcow.",
+        "operationId": "get_status",
+        "responses": {
+          "200": {
+            "description": "The state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailcowStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: not an administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/aliases": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Every alias. Two reads.",
+        "operationId": "get_aliases",
+        "responses": {
+          "200": {
+            "description": "Read from Mailcow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AliasList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Adds an alias (on, visible in SOGo, sending as it allowed, as Mailcow's own\npage makes them).",
+        "operationId": "add_alias",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddAliasInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` or `mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/aliases/{id}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Changes where an alias's mail goes. Its on/off state is kept.",
+        "operationId": "edit_alias",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Mailcow's alias id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AliasTargetsInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` or `mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/aliases/{id}/state": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Turns an alias off (mail to it is refused from then on) or on. Reads it\nfirst and sends its targets again (Mailcow resets a discard or learn flag\nthat is not sent).",
+        "operationId": "set_alias_state",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Mailcow's alias id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActiveInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done or already so",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/changes": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Every Mailcow change and attempt made through WeMailIt (the `mailcow.*`\naudit entries). Does not contact Mailcow.",
+        "operationId": "get_changes",
+        "responses": {
+          "200": {
+            "description": "The entries",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/changes-allowed": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Turns Allow Changes From WeMailIt on (a read-write key and a fresh Confirm\nIt Is You, every time) or off (no proof; every session must confirm again\nafter it is turned on). Does not contact Mailcow.",
+        "operationId": "put_changes_allowed",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangesInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailcowStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/connection": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Saves the connection after testing it again (three requests). A new key\n(from `apiKey` or First Time Setup) and turning changes on need a fresh\nConfirm It Is You (`403 confirm_required`); that proof also counts as this\nsession's confirmation for Mailcow changes. A read-only key cannot have\nchanges on. Replacing the key makes every session confirm again.",
+        "operationId": "put_connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailcowStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_key_refused` or `mailcow_read_only_key` (changes asked with a read-only key); nothing was saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/connection/remove": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Removes the saved connection and key (changes go off; nothing in Mailcow is\ntouched; the key itself stays in Mailcow until removed there). No proof\nneeded: it only takes power away.",
+        "operationId": "remove_connection",
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailcowStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/domains": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Domains and domain aliases (read-only in WeMailIt), with each domain's DKIM\nkey length and selector (never the key). Two reads and one per domain (at\nmost 50; three at once, at most 20 s in all). A DKIM read that fails is\nmarked (`dkimFailed`); the list is still shown.",
+        "operationId": "get_domains",
+        "responses": {
+          "200": {
+            "description": "Read from Mailcow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/logs/{kind}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The last 100 lines of one of Mailcow's logs (read-only; nothing is stored).",
+        "operationId": "get_log",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`postfix`, `dovecot`, `spam_filter` or `api`",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LogKind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read from Mailcow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LogView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`: unknown log",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/mailboxes": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Every mailbox with its state, quota, last sign-in, access by protocol and\nthe WeMailIt person with its address. Two reads.",
+        "operationId": "get_mailboxes",
+        "responses": {
+          "200": {
+            "description": "Read from Mailcow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailboxList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Adds a mailbox with a random password nobody sees and sign-in blocked\n(`active: 2`, `force_pw_update: 0`) until the person sets a password with the\none-time link returned here. Optionally adds a WeMailIt person (role User, no\npassword).",
+        "operationId": "add_mailbox",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddMailboxInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailboxAdded"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` or `mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/mailboxes/{address}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Changes a mailbox's name or quota.",
+        "operationId": "edit_mailbox",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailboxEditInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` or `mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/mailboxes/{address}/app-passwords": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "A mailbox's app passwords: name, protocols, made, state. Never the password.",
+        "operationId": "get_app_passwords",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read from Mailcow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppPasswordList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: not a mailbox address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Makes an app password for a mailbox (on, for the protocols given). WeMailIt\nchooses the value and returns it **once** in this answer; it is not stored,\nlogged or recorded.",
+        "operationId": "create_app_password",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppPasswordInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Made; the password is in this answer only",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppPasswordCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` or `mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Turns an app password off (the app stops at its next sign-in) or on. Sends\nits name, protocols and mailbox again (an edit without the mailbox moves it\nin Mailcow).",
+        "operationId": "set_app_password_state",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Mailcow's app password id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActiveInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done or already so",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/mailboxes/{address}/password-link": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Makes a one-time Reset Password link (24 hours; earlier unused links of the\nmailbox stop working). With `blockSignIn`, an allowed mailbox's sign-in is\nblocked (`active: 2`) now and allowed again when the password is set. A\nmailbox already blocked by WeMailIt for a link (Add Mailbox or an earlier\nlink) keeps that block on the new link, so using it allows sign-in; a block\nan administrator set stays (`staysBlocked`). A turned-off mailbox gets no\nlink. WeMailIt never sees or keeps the password.",
+        "operationId": "password_link",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordLinkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Made",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasswordLinkCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict` (the mailbox is turned off), `mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/mailboxes/{address}/password-link/withdraw": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Withdraws the mailbox's open Reset Password link: it stops working at once\n(the row is kept for the record). Does not contact Mailcow, so it works\nalso with changes switched off. A sign-in block the link made stays: a new\nlink carries it (using that link allows sign-in), or an administrator\nallows sign-in. `already` when no link was open.",
+        "operationId": "withdraw_password_link",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Withdrawn, or no link was open (`already`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/mailboxes/{address}/protocols": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Sets access by protocol. Only the fields sent are changed; `ActiveSync` and\nCalDAV/CardDAV only on a Mailcow that reports them.",
+        "operationId": "set_protocols",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Protocols"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` or `mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/mailboxes/{address}/state": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Blocks or allows sign-in, or turns a mailbox off or on. Reads the mailbox\nfirst and sends nothing when it already is so (`already`), so Try Again\nafter an unknown outcome never changes twice. Block Sign-In is not instant:\nopen sessions stay until they end, and Mailcow may accept a cached sign-in\nfor about 5 minutes.",
+        "operationId": "set_mailbox_state",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MailboxStateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Done or already so",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/overview": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Mailcow at a glance: version, domains, mailboxes, quota used, mail queue,\nquarantine, and what needs attention. Six reads.",
+        "operationId": "get_overview",
+        "responses": {
+          "200": {
+            "description": "Read from Mailcow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Overview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/quarantine": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The quarantine: sender, recipient, subject, score and the spam filter's\nreasons. Reasons come only with the whole message in Mailcow's answer, so\nthe server reads the newest 25 items (3 at once, at most 20 s and 24 MiB in\nall), keeps only the reasons and drops the rest of the answer (the message\nis never stored, logged or sent to the browser). An item that cannot be read\nis marked (`reasonsFailed`); the list is still shown.",
+        "operationId": "get_quarantine",
+        "responses": {
+          "200": {
+            "description": "Read from Mailcow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuarantineList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/quarantine/{id}/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Releases a quarantined message: Mailcow delivers it as if it had passed the\nspam check, **learns it as not spam**, and removes it from the quarantine.",
+        "operationId": "release_quarantine",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Mailcow's quarantine id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Released",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/queue": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "The mail queue: mail Mailcow accepted but has not delivered yet.",
+        "operationId": "get_queue",
+        "responses": {
+          "200": {
+            "description": "Read from Mailcow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueueList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/queue/retry": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Asks Mailcow to try delivering now: one message (`deliver`) or the whole\nqueue (`flush`). Nothing is deleted; mail that still fails stays queued.",
+        "operationId": "retry_queue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueueRetryInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Asked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`, `csrf_rejected` or `confirm_required`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_not_set_up`, `mailcow_changes_off`, `mailcow_read_only_key` or `mailcow_key_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` or `mailcow_refused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/mailcow/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Tests a connection without saving anything: reads Mailcow's version and\ndomains and finds out what the key may do (an `edit` of a category Mailcow\ndoes not have, with no items: read-only keys are refused with 403,\nread-write keys get 404; nothing is changed). Three requests to Mailcow at\nmost; a refused key is counted towards the pause and never retried. Testing\nthe saved key clears its refused mark when it is accepted.",
+        "operationId": "test_connection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Mailcow answered and accepted the key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`mailcow_key_refused`: nothing was saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: the address or key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`mailcow_paused`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_unreachable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mailcow_unreachable`: no answer in time",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/people": {
       "get": {
         "tags": [
@@ -1236,7 +4054,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every\nsession of the person now (web, Mailbox Login, single sign-on), refuses\nevery sign-in method from the next request on (the same answer as a wrong\npassword), stops background sync, removes the stored mail password, and\nmakes every linked desktop app lock at its next check-in. The person is\nkept with all their data; nothing is deleted in Mailcow. With\n`blockMailcow`, sign-in to the mailbox is then blocked in Mailcow too\n(`active: 2`: mail still arrives; it is not instant, open sessions and\nabout five minutes of cached sign-in remain). Refused for yourself, and for\na person already blocked when only WeMailIt sign-in is asked. Needs a fresh\n\"Confirm It Is You\" when you have two-step verification on. Recorded as\n`person.blocked` when WeMailIt sign-in is blocked now, otherwise (only the\nMailcow block asked, or the person was already blocked) as\n`person.mailcow_block_asked`; the Mailcow outcome then as\n`person.mailcow_blocked`, `person.mailcow_block_failed`, or\n`person.mailcow_block_unknown` when Mailcow did not answer in time\n(outcome `unknown`: it may have done it). Every Mailcow call of the request\nshares one time limit (20 seconds by default), so the answer comes in time\neven when Mailcow hangs.",
+        "summary": "Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every\nsession of the person now (web, Mailbox Login, single sign-on), refuses\nevery sign-in method from the next request on (the same answer as a wrong\npassword), stops background sync, removes the stored mail password,\nwithdraws the open Reset Password links of their mailbox, and makes every\nlinked desktop app lock at its next check-in. The person is kept with all\ntheir data; nothing is deleted in Mailcow. With `blockMailcow`, sign-in to\nthe mailbox is then blocked in Mailcow too (`active: 2`: mail still\narrives; it is not instant, open sessions and about five minutes of cached\nsign-in remain). Mailcow never stops the WeMailIt block: when the Mailcow\nhalf cannot be sent (Confirm It Is You for Mailcow needed, Mailcow does not\nallow changes, another Mailcow change of the person runs), WeMailIt sign-in\nis still blocked and `outcome` says the Mailcow half failed and why. Refused\nfor yourself, and for a person already blocked when only WeMailIt sign-in\nis asked. Needs a fresh \"Confirm It Is You\" when you have two-step\nverification on. Recorded as `person.blocked` when WeMailIt sign-in is\nblocked now, otherwise (only the Mailcow block asked, or the person was\nalready blocked) as `person.mailcow_block_asked`; the Mailcow outcome then\nas `person.mailcow_blocked`, `person.mailcow_block_failed`, or\n`person.mailcow_block_unknown` when Mailcow did not answer in time\n(outcome `unknown`: it may have done it). The request waits for Mailcow at\nmost 20 seconds by default; a change still running then answers `running`\nand its outcome is recorded when Mailcow answers.",
         "operationId": "block",
         "parameters": [
           {
@@ -1261,7 +4079,7 @@
         },
         "responses": {
           "200": {
-            "description": "Blocked (see `outcome`: the Mailcow part may have failed)",
+            "description": "Blocked (see `outcome`: the Mailcow part may have failed, or still run)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1281,7 +4099,7 @@
             }
           },
           "403": {
-            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`",
+            "description": "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required` (two-step verification on; or, when only the Mailcow block is asked, Confirm It Is You for Mailcow)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1301,7 +4119,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: yourself, already blocked, Mailcow does not allow changes, another Mailcow change for the person still runs, or neither part asked",
+            "description": "`conflict`: yourself, already blocked, or neither part asked. When only the Mailcow block is asked: `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off`, `mailcow_key_refused`, or `conflict` (another Mailcow change for the person still runs)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1324,7 +4142,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Allow Sign-In In Mailcow Again (`active: 1`). Only when Mailcow allows\nchanges, and only after WeMailIt blocked (or tried to block or allow) the\nmailbox's sign-in: never from `unchanged` or `block_failed`, so a block made\nin Mailcow itself is not lifted from here. Recorded as\n`person.mailcow_allowed`, `person.mailcow_allow_failed` or\n`person.mailcow_allow_unknown`.",
+        "summary": "Allow Sign-In In Mailcow Again (`active: 1`). Only when Mailcow allows\nchanges, and only after WeMailIt blocked (or tried to block or allow) the\nmailbox's sign-in: never from `unchanged` or `block_failed`, so a block made\nin Mailcow itself is not lifted from here. Recorded as\n`person.mailcow_allow_asked`, then `person.mailcow_allowed`,\n`person.mailcow_allow_failed` or `person.mailcow_allow_unknown`.",
         "operationId": "mailcow_allow",
         "parameters": [
           {
@@ -1379,7 +4197,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: Mailcow does not allow changes, WeMailIt has not blocked it, or another Mailcow change for the person still runs",
+            "description": "`conflict`: WeMailIt has not blocked it, WeMailIt cannot tell whether Mailcow allows changes, or another Mailcow change for the person still runs; `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off` or `mailcow_key_refused` when Mailcow does not allow changes",
             "content": {
               "application/json": {
                 "schema": {
@@ -1402,7 +4220,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Try Again: Block In Mailcow. Blocks sign-in to the person's mailbox in\nMailcow (`active: 2`; mail still arrives). Only when Mailcow allows\nchanges. Recorded as `person.mailcow_blocked`,\n`person.mailcow_block_failed` or `person.mailcow_block_unknown`.",
+        "summary": "Try Again: Block In Mailcow. Blocks sign-in to the person's mailbox in\nMailcow (`active: 2`; mail still arrives) and withdraws its open Reset\nPassword links. Only when Mailcow allows changes. Recorded as\n`person.mailcow_block_asked`, then `person.mailcow_blocked`,\n`person.mailcow_block_failed` or `person.mailcow_block_unknown`.",
         "operationId": "mailcow_block",
         "parameters": [
           {
@@ -1457,7 +4275,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: yourself, Mailcow does not allow changes, or another Mailcow change for the person still runs",
+            "description": "`conflict`: yourself, WeMailIt cannot tell whether Mailcow allows changes, or another Mailcow change for the person still runs; `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off` or `mailcow_key_refused` when Mailcow does not allow changes",
             "content": {
               "application/json": {
                 "schema": {
@@ -7915,6 +10733,144 @@
         ]
       }
     },
+    "/mail/calendars/events/{eventId}/transfer": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Moves or copies an event (the whole event, every occurrence) to another\nof your calendars. A move keeps a copy under Recently Deleted first and\nis made only over the version `revision`; how it is done (the mail\nserver's `MOVE`, or copy, check and remove) is the engine's\n`calendar::transfer::move_plan`. A copy is a new event with no people.",
+        "operationId": "transfer_calendar_event",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "description": "Event id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferEventRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventTransferView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such event or calendar of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`calendarId`: the event is already there; `mode`; `revision`: a move needs it); or `mail_action_refused` (a read-only calendar on either side, a meeting to another account, a meeting the server did not move, something of the same name in the other calendar, a meeting organized by someone else)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars/reminders": {
       "get": {
         "tags": [
@@ -8095,6 +11051,200 @@
           },
           "429": {
             "description": "`rate_limited` (60 calendar changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/transfers": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Moves between calendars that ended half done, whose outcome is not\nknown, or that stopped between their steps, each with where the event\nis now (both calendars are read again).",
+        "operationId": "open_calendar_transfers",
+        "responses": {
+          "200": {
+            "description": "The open moves, oldest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenTransfersView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/calendars/transfers/{transferId}": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The person's choice for an open move: read both calendars again, remove\nthe original (only when `canRemove`, and only the version that was\ncopied), or keep both.",
+        "operationId": "resolve_calendar_transfer",
+        "parameters": [
+          {
+            "name": "transferId",
+            "in": "path",
+            "description": "Open move id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveTransferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferResolvedView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such open move of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`choice`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy` (the move is still running)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
             "content": {
               "application/json": {
                 "schema": {
@@ -13989,6 +17139,172 @@
         ]
       }
     },
+    "/mailbox-password/check": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Checks a Reset Password link (public; throttled per client address).",
+        "operationId": "check_link",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkTokenInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The link works",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: used, expired or unknown",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mailbox-password/set": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Sets a mailbox's password with a Reset Password link (public; throttled per\nclient address; the link works once).",
+        "description": "The link is claimed (\"in use\") in a write transaction before Mailcow is\ncontacted, so two requests at once set a password only once; the other gets\n`404`. If nothing was changed in Mailcow (its password rules refused it, or\nit could not be reached), the claim is given back and the link works again.\nIf Mailcow's answer was lost, the link is spent: the password may be set,\nand a link that may have done its work does not stay open.\n\nA link that was withdrawn (Withdraw Link, Block Sign-In, Turn Off, a newer\nlink) does not work, nor does one for a mailbox that is turned off. Setting\nthe password allows sign-in again only if this link blocked it; a block an\nadministrator set later withdrew the link. Errors use words for the\nmailbox's owner, never the server's setup.",
+        "operationId": "set_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPasswordInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The password is set"
+          },
+          "400": {
+            "description": "`invalid_body`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: used, in use, withdrawn, expired or unknown, or the mailbox is turned off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` or `mailcow_refused` (the link still works)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mailcow_outcome_unknown`: the link is spent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`mail_server_unavailable`: the mail server cannot take a password now (the link still works)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/setup/complete": {
       "post": {
         "tags": [
@@ -14644,6 +17960,20 @@
           }
         }
       },
+      "ActiveInput": {
+        "type": "object",
+        "description": "On or off.",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "On or off."
+          }
+        },
+        "additionalProperties": false
+      },
       "ActivityAction": {
         "type": "string",
         "description": "The audit actions shown in Recent Activity\n(`store_pg_schema::PANEL_ACTIONS_SQL`, checked against [`Self::ALL`] by a\nunit test).",
@@ -14658,6 +17988,7 @@
           "person.mailcow_allowed",
           "person.mailcow_allow_failed",
           "person.mailcow_allow_unknown",
+          "person.mailcow_allow_asked",
           "device.linked",
           "device.signed_in_again",
           "device.link_approved",
@@ -14719,6 +18050,38 @@
           }
         }
       },
+      "AddAliasInput": {
+        "type": "object",
+        "description": "A new alias.",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The alias address."
+          },
+          "goto": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses (at least one), unless `special` is set."
+          },
+          "special": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SpecialTarget",
+                "description": "A special target instead."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "AddFromMailboxInput": {
         "type": "object",
         "description": "A person to add from a Mailcow mailbox.",
@@ -14734,6 +18097,41 @@
           "name": {
             "type": "string",
             "description": "Their name. 1–100 characters."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AddMailboxInput": {
+        "type": "object",
+        "description": "A new mailbox.",
+        "required": [
+          "localPart",
+          "domain",
+          "name",
+          "quotaMib"
+        ],
+        "properties": {
+          "addPerson": {
+            "type": "boolean",
+            "description": "Also add a WeMailIt person (role User, no password) with this address."
+          },
+          "domain": {
+            "type": "string",
+            "description": "The domain (one of Mailcow's)."
+          },
+          "localPart": {
+            "type": "string",
+            "description": "The part before `@`."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name."
+          },
+          "quotaMib": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Quota in MiB, at least 1 (Mailcow may read 0 as \"no limit\", so 0 is\nrefused).",
+            "minimum": 0
           }
         },
         "additionalProperties": false
@@ -14964,6 +18362,125 @@
         },
         "additionalProperties": false
       },
+      "AliasDomainView": {
+        "type": "object",
+        "description": "A domain alias.",
+        "required": [
+          "aliasDomain",
+          "targetDomain",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "On."
+          },
+          "aliasDomain": {
+            "type": "string",
+            "description": "The alias domain."
+          },
+          "targetDomain": {
+            "type": "string",
+            "description": "Where its mail goes."
+          }
+        }
+      },
+      "AliasList": {
+        "type": "object",
+        "description": "The aliases.",
+        "required": [
+          "aliases",
+          "aliasDomains",
+          "readAt"
+        ],
+        "properties": {
+          "aliasDomains": {
+            "type": "integer",
+            "description": "Domain aliases (see Domains).",
+            "minimum": 0
+          },
+          "aliases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AliasView"
+            },
+            "description": "Every alias."
+          },
+          "readAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this was read."
+          }
+        }
+      },
+      "AliasTargetsInput": {
+        "type": "object",
+        "description": "Where an alias's mail goes.",
+        "properties": {
+          "goto": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses (at least one), unless `special` is set."
+          },
+          "special": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SpecialTarget",
+                "description": "A special target instead."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AliasView": {
+        "type": "object",
+        "description": "One alias.",
+        "required": [
+          "id",
+          "address",
+          "goto",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "On."
+          },
+          "address": {
+            "type": "string",
+            "description": "The address (`@domain` for a catch-all)."
+          },
+          "goto": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Where its mail goes."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Mailcow's id."
+          },
+          "special": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SpecialTarget",
+                "description": "A special target instead (discard, learn as spam, learn as not spam)."
+              }
+            ]
+          }
+        }
+      },
       "AllowRelinkAllResponse": {
         "type": "object",
         "description": "The answer to \"Allow Re-Link For All Not Linked\".",
@@ -15027,6 +18544,129 @@
           }
         }
       },
+      "AppPasswordCreated": {
+        "type": "object",
+        "description": "A new app password, **shown once**.",
+        "required": [
+          "mailbox",
+          "name",
+          "protocols",
+          "password"
+        ],
+        "properties": {
+          "mailbox": {
+            "type": "string",
+            "description": "The mailbox."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name."
+          },
+          "password": {
+            "type": "string",
+            "description": "The password. This is the only time it is shown: WeMailIt does not keep,\nlog or record it."
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppProtocol"
+            },
+            "description": "What it may be used for."
+          }
+        }
+      },
+      "AppPasswordInput": {
+        "type": "object",
+        "description": "A new app password.",
+        "required": [
+          "name",
+          "protocols"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A name, so the person can tell it apart."
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppProtocol"
+            },
+            "description": "What it may be used for (at least one)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AppPasswordList": {
+        "type": "object",
+        "description": "A mailbox's app passwords.",
+        "required": [
+          "mailbox",
+          "appPasswords"
+        ],
+        "properties": {
+          "appPasswords": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppPasswordView"
+            },
+            "description": "Its app passwords."
+          },
+          "mailbox": {
+            "type": "string",
+            "description": "The mailbox."
+          }
+        }
+      },
+      "AppPasswordView": {
+        "type": "object",
+        "description": "One app password (never the password or its hash).",
+        "required": [
+          "id",
+          "name",
+          "protocols",
+          "created",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "On."
+          },
+          "created": {
+            "type": "string",
+            "description": "When it was made, as Mailcow wrote it."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Mailcow's id."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name."
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppProtocol"
+            },
+            "description": "What it may be used for."
+          }
+        }
+      },
+      "AppProtocol": {
+        "type": "string",
+        "description": "A protocol an app password may be used for.",
+        "enum": [
+          "imap",
+          "smtp",
+          "dav",
+          "eas",
+          "pop3",
+          "sieve"
+        ]
+      },
       "ApproveInput": {
         "type": "object",
         "description": "Link This App: the code the person typed from their desktop app.",
@@ -15067,6 +18707,125 @@
           }
         },
         "additionalProperties": false
+      },
+      "Attention": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A mailbox at 90% of its quota or more.",
+            "required": [
+              "address",
+              "percent",
+              "quotaBytes",
+              "kind"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "description": "The mailbox."
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "nearQuota"
+                ]
+              },
+              "percent": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Percent used."
+              },
+              "quotaBytes": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Its quota, bytes."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Mail waiting in the queue.",
+            "required": [
+              "count",
+              "oldest",
+              "kind"
+            ],
+            "properties": {
+              "count": {
+                "type": "integer",
+                "description": "Messages.",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "queue"
+                ]
+              },
+              "oldest": {
+                "type": "integer",
+                "format": "int64",
+                "description": "The oldest arrival, Unix seconds."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Quarantined mail addressed to a mailbox no WeMailIt person has.",
+            "required": [
+              "count",
+              "address",
+              "kind"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "description": "The address with the most."
+              },
+              "count": {
+                "type": "integer",
+                "description": "Messages.",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "quarantineUnread"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "WeMailIt people with an address in a Mailcow domain but no mailbox.",
+            "required": [
+              "names",
+              "count",
+              "kind"
+            ],
+            "properties": {
+              "count": {
+                "type": "integer",
+                "description": "How many.",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "peopleWithoutMailbox"
+                ]
+              },
+              "names": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Their names (at most 5)."
+              }
+            }
+          }
+        ],
+        "description": "Something the Overview points out."
       },
       "AuditEntry": {
         "type": "object",
@@ -15814,6 +19573,42 @@
           }
         }
       },
+      "ChangeDone": {
+        "type": "object",
+        "description": "What a change did.",
+        "required": [
+          "result",
+          "linksWithdrawn"
+        ],
+        "properties": {
+          "linksWithdrawn": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Open Reset Password links of the mailbox that stopped working with this\nchange (Block Sign-In, Turn Off, Withdraw Link); 0 otherwise.",
+            "minimum": 0
+          },
+          "result": {
+            "$ref": "#/components/schemas/ChangeResult",
+            "description": "`done`, or `already` when Mailcow already had it so (nothing was sent)."
+          }
+        }
+      },
+      "ChangeList": {
+        "type": "object",
+        "description": "Changes made through WeMailIt.",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEntry"
+            },
+            "description": "The latest 200 `mailcow.*` audit entries, newest first."
+          }
+        }
+      },
       "ChangePasswordRequest": {
         "type": "object",
         "description": "Current and new password.",
@@ -15833,6 +19628,28 @@
             "format": "password",
             "description": "The new password: at least 12 characters, at most 256, not the email address.\nWrite-only.",
             "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChangeResult": {
+        "type": "string",
+        "description": "`done` or `already`.",
+        "enum": [
+          "done",
+          "already"
+        ]
+      },
+      "ChangesInput": {
+        "type": "object",
+        "description": "Allow Changes From WeMailIt on or off.",
+        "required": [
+          "allowed"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean",
+            "description": "On or off."
           }
         },
         "additionalProperties": false
@@ -16282,6 +20099,109 @@
           "summary": {
             "type": "string",
             "description": "Its title (show as text only)."
+          }
+        }
+      },
+      "ConnectionInput": {
+        "type": "object",
+        "description": "A connection to test or save.",
+        "required": [
+          "address",
+          "keySource"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Mailcow's address: `mail.example.com`, `mail.example.com:8443` or\n`https://mail.example.com`. HTTPS only; no user name, password, path or\nquery."
+          },
+          "apiKey": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "description": "The key, with `keySource: \"new\"`. Write-only: never returned.",
+            "writeOnly": true
+          },
+          "changesAllowed": {
+            "type": "boolean",
+            "description": "Save only: Allow Changes From WeMailIt (needs a read-write key and a\nfresh Confirm It Is You). Ignored by Test."
+          },
+          "keySource": {
+            "$ref": "#/components/schemas/KeySource",
+            "description": "Which key."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ConnectionView": {
+        "type": "object",
+        "description": "The saved connection. Never the key: only that one is saved and when.",
+        "required": [
+          "address",
+          "keySavedAt",
+          "keyTestedAt",
+          "keyAccess",
+          "changesAllowed",
+          "privateNetwork",
+          "adminPage"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "`https://host[:port]`."
+          },
+          "adminPage": {
+            "type": "string",
+            "description": "Mailcow's own admin page (`<address>/admin`), for what WeMailIt does not do."
+          },
+          "changesAllowed": {
+            "type": "boolean",
+            "description": "Allow Changes From WeMailIt (off by default)."
+          },
+          "keyAccess": {
+            "$ref": "#/components/schemas/KeyAccess",
+            "description": "What the key may do."
+          },
+          "keyRefused": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/KeyRefusedView",
+                "description": "Mailcow refused the saved key: nothing is sent with it until it is\ntested again or replaced."
+              }
+            ]
+          },
+          "keySavedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the key was saved."
+          },
+          "keyTestedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the key was last tested and accepted."
+          },
+          "lastContactAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last answer from Mailcow."
+          },
+          "mailcowVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mailcow's version, as it reported it."
+          },
+          "privateNetwork": {
+            "type": "boolean",
+            "description": "A private address may be contacted (the Mail Server with the same host is\nmarked as on a private network)."
           }
         }
       },
@@ -17715,6 +21635,140 @@
           }
         }
       },
+      "DomainChoice": {
+        "type": "object",
+        "description": "A domain a mailbox can be added in.",
+        "required": [
+          "name",
+          "defaultMailboxBytes"
+        ],
+        "properties": {
+          "defaultMailboxBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The default mailbox quota, bytes."
+          },
+          "freeBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Quota not yet given to mailboxes, bytes (`null`: no limit)."
+          },
+          "name": {
+            "type": "string",
+            "description": "The domain."
+          }
+        }
+      },
+      "DomainList": {
+        "type": "object",
+        "description": "The domains.",
+        "required": [
+          "domains",
+          "aliasDomains",
+          "incomplete",
+          "readAt"
+        ],
+        "properties": {
+          "aliasDomains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AliasDomainView"
+            },
+            "description": "Domain aliases."
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainView"
+            },
+            "description": "Domains."
+          },
+          "incomplete": {
+            "type": "boolean",
+            "description": "Some domains' DKIM keys could not be read (`dkimFailed`)."
+          },
+          "readAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this was read."
+          }
+        }
+      },
+      "DomainView": {
+        "type": "object",
+        "description": "One domain (read-only in WeMailIt).",
+        "required": [
+          "name",
+          "active",
+          "mailboxes",
+          "maxMailboxes",
+          "aliases",
+          "maxAliases",
+          "usedBytes",
+          "givenBytes",
+          "maxBytes",
+          "dkimFailed"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "On."
+          },
+          "aliases": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Aliases."
+          },
+          "dkim": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The DKIM key in words, `null` when there is none or it was not read."
+          },
+          "dkimFailed": {
+            "type": "boolean",
+            "description": "Reading the DKIM key failed or ran out of time (Try Again may get it)."
+          },
+          "givenBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes given to mailboxes."
+          },
+          "mailboxes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Mailboxes."
+          },
+          "maxAliases": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most aliases."
+          },
+          "maxBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The domain's quota, bytes."
+          },
+          "maxMailboxes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most mailboxes."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name."
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes used."
+          }
+        }
+      },
       "DraftChosenView": {
         "type": "object",
         "description": "The outcome of a choice.",
@@ -18207,6 +22261,14 @@
           "filter_service_failed",
           "drafts_folder_missing",
           "mailbox_full",
+          "mailcow_not_set_up",
+          "mailcow_changes_off",
+          "mailcow_read_only_key",
+          "mailcow_key_refused",
+          "mailcow_paused",
+          "mailcow_unreachable",
+          "mailcow_refused",
+          "mailcow_outcome_unknown",
           "internal"
         ]
       },
@@ -18613,6 +22675,60 @@
           "tentative",
           "cancelled"
         ]
+      },
+      "EventTransferView": {
+        "type": "object",
+        "description": "How moving or copying an event ended.",
+        "required": [
+          "outcome",
+          "withoutPeople"
+        ],
+        "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EventEditorView",
+                "description": "`changed`: the version there now."
+              }
+            ]
+          },
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`moved`, `copied`: the event in the new calendar (`null` until the\nnext sync when it could not be stored here)."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`moved`; `copied`; `half_done` (not finished, or not known whether it\nwas: `transfer` says what is known and what can be done);\n`changed` (changed on the mail server since it was read: nothing was\ndone; `current` the version there now); `gone` (no longer on the\nserver); `copy_not_kept` (no copy could be kept under Recently\nDeleted, so nothing was done)."
+          },
+          "transfer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OpenTransferView",
+                "description": "`half_done`: the move as recorded (also listed by\n`GET /mail/calendars/transfers` until it is resolved)."
+              }
+            ]
+          },
+          "way": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`moved`: `server_move` (the mail server moved it) or\n`copy_then_remove` (copied, compared, then the original removed)."
+          },
+          "withoutPeople": {
+            "type": "boolean",
+            "description": "`copied`: the organizer and attendees were left out."
+          }
+        }
       },
       "EventView": {
         "type": "object",
@@ -20470,6 +24586,50 @@
           }
         }
       },
+      "KeyAccess": {
+        "type": "string",
+        "description": "What the saved key may do.",
+        "enum": [
+          "read_only",
+          "read_write"
+        ]
+      },
+      "KeyRefusal": {
+        "type": "string",
+        "description": "Which refusal a 401 is.",
+        "enum": [
+          "wrong_key",
+          "address_not_allowed"
+        ]
+      },
+      "KeyRefusedView": {
+        "type": "object",
+        "description": "When and why Mailcow refused the saved key.",
+        "required": [
+          "at",
+          "reason"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/KeyRefusal",
+            "description": "Why: a wrong key, or the key does not allow WeMailIt's address."
+          }
+        }
+      },
+      "KeySource": {
+        "type": "string",
+        "description": "Which key a Test or Save uses.",
+        "enum": [
+          "new",
+          "saved",
+          "setup"
+        ]
+      },
       "LabelRequest": {
         "type": "object",
         "description": "The label of an email address, phone number or postal address.",
@@ -20522,6 +24682,25 @@
           "fr",
           "nl"
         ]
+      },
+      "LinkInfo": {
+        "type": "object",
+        "description": "What a live link is for.",
+        "required": [
+          "mailbox",
+          "expiresAt"
+        ],
+        "properties": {
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the link ends."
+          },
+          "mailbox": {
+            "type": "string",
+            "description": "The mailbox."
+          }
+        }
       },
       "LinkInput": {
         "type": "object",
@@ -20667,6 +24846,21 @@
             "description": "Where it stands."
           }
         }
+      },
+      "LinkTokenInput": {
+        "type": "object",
+        "description": "A Reset Password link's token (from the page address after `#`).",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "The token.",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
       },
       "ListMemberRequest": {
         "type": "object",
@@ -20866,6 +25060,76 @@
           "person_blocked",
           "sign_in_required"
         ]
+      },
+      "LogKind": {
+        "type": "string",
+        "description": "The logs shown.",
+        "enum": [
+          "postfix",
+          "dovecot",
+          "spam_filter",
+          "api"
+        ]
+      },
+      "LogLevel": {
+        "type": "string",
+        "description": "How serious a log line is.",
+        "enum": [
+          "info",
+          "warning",
+          "error"
+        ]
+      },
+      "LogLineView": {
+        "type": "object",
+        "description": "One log line.",
+        "required": [
+          "time",
+          "level",
+          "text"
+        ],
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/LogLevel",
+            "description": "How serious."
+          },
+          "text": {
+            "type": "string",
+            "description": "The text."
+          },
+          "time": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          }
+        }
+      },
+      "LogView": {
+        "type": "object",
+        "description": "One log.",
+        "required": [
+          "kind",
+          "lines",
+          "readAt"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LogKind",
+            "description": "Which log."
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogLineView"
+            },
+            "description": "The last 100 lines, newest first."
+          },
+          "readAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this was read."
+          }
+        }
       },
       "LoginMethod": {
         "type": "string",
@@ -21459,6 +25723,140 @@
         ],
         "description": "The stored mail server as returned by the API."
       },
+      "MailboxAdded": {
+        "type": "object",
+        "description": "A mailbox was added.",
+        "required": [
+          "address",
+          "linkToken",
+          "linkExpiresAt",
+          "personAdded"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address."
+          },
+          "linkBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server's configured public address to build the link on (`null`:\nnone configured)."
+          },
+          "linkExpiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the link ends."
+          },
+          "linkToken": {
+            "type": "string",
+            "description": "The one-time link's token, **shown once**: the person opens\n`/mailbox-password#<token>` within 24 hours to choose the password.\nUntil then nobody can sign in to the mailbox."
+          },
+          "personAdded": {
+            "type": "boolean",
+            "description": "A WeMailIt person was added."
+          },
+          "personNotAdded": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the person was not added, when asked (`email_taken`)."
+          }
+        }
+      },
+      "MailboxCounts": {
+        "type": "object",
+        "description": "A count with a part.",
+        "required": [
+          "total",
+          "signInBlocked",
+          "turnedOff"
+        ],
+        "properties": {
+          "signInBlocked": {
+            "type": "integer",
+            "description": "Sign-in blocked.",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "description": "All mailboxes.",
+            "minimum": 0
+          },
+          "turnedOff": {
+            "type": "integer",
+            "description": "Turned off.",
+            "minimum": 0
+          }
+        }
+      },
+      "MailboxEditInput": {
+        "type": "object",
+        "description": "A mailbox's name and quota.",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new name."
+          },
+          "quotaMib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A new quota in MiB, at least 1.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailboxList": {
+        "type": "object",
+        "description": "The mailboxes.",
+        "required": [
+          "mailboxes",
+          "skipped",
+          "domains",
+          "domainCount",
+          "readAt"
+        ],
+        "properties": {
+          "domainCount": {
+            "type": "integer",
+            "description": "Domains in all.",
+            "minimum": 0
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainChoice"
+            },
+            "description": "Domains turned on, for Add Mailbox."
+          },
+          "mailboxes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MailboxView"
+            },
+            "description": "Every mailbox WeMailIt can show and change."
+          },
+          "readAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this was read."
+          },
+          "skipped": {
+            "type": "integer",
+            "description": "Mailboxes Mailcow listed that WeMailIt cannot show (an address it does\nnot accept, or an unknown state); they are managed in Mailcow.",
+            "minimum": 0
+          }
+        }
+      },
       "MailboxLoginMethod": {
         "type": "object",
         "description": "Mailbox Login on the sign-in page.",
@@ -21537,18 +25935,111 @@
           "custom"
         ]
       },
-      "MailboxView": {
+      "MailboxState": {
         "type": "string",
-        "description": "The Mailcow Mailbox column.",
+        "description": "A mailbox's sign-in state.",
         "enum": [
-          "linked",
-          "not_linked",
-          "no_such_mailbox",
+          "allowed",
           "sign_in_blocked",
-          "block_failed",
-          "allow_failed",
-          "unknown"
+          "turned_off"
         ]
+      },
+      "MailboxStateInput": {
+        "type": "object",
+        "description": "The sign-in state to set.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/MailboxState",
+            "description": "`allowed` (Allow Sign-In, Turn On Mailbox), `sign_in_blocked` (Block\nSign-In: mail still arrives) or `turned_off` (Turn Off Mailbox: mail is\nrefused, every message kept)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MailboxView": {
+        "type": "object",
+        "description": "One mailbox.",
+        "required": [
+          "address",
+          "name",
+          "domain",
+          "state",
+          "quotaBytes",
+          "usedBytes",
+          "messages",
+          "lastSignIn",
+          "protocols",
+          "blockedForLink"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address."
+          },
+          "blockedForLink": {
+            "type": "boolean",
+            "description": "Sign-in is blocked by WeMailIt for a password link (Add Mailbox or\nReset Password), not by an administrator: a new link keeps the block and\nallows sign-in when used."
+          },
+          "domain": {
+            "type": "string",
+            "description": "The domain."
+          },
+          "lastSignIn": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SignInTime"
+            },
+            "description": "Last sign-ins, newest first."
+          },
+          "messages": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Messages."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name."
+          },
+          "person": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PersonRef",
+                "description": "The WeMailIt person with this address."
+              }
+            ]
+          },
+          "protocols": {
+            "$ref": "#/components/schemas/Protocols",
+            "description": "Access by protocol (`null`: this Mailcow does not report it)."
+          },
+          "quotaBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Quota, bytes (0: none)."
+          },
+          "resetLinkExpiresAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "An unused Reset Password link ends then."
+          },
+          "state": {
+            "$ref": "#/components/schemas/MailboxState",
+            "description": "Sign-in state."
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Used, bytes."
+          }
+        }
       },
       "MailcowFailureView": {
         "type": "string",
@@ -21559,8 +26050,11 @@
           "not_answering",
           "unreachable",
           "refused",
+          "key_refused",
           "no_such_mailbox",
-          "turned_off"
+          "turned_off",
+          "busy",
+          "confirm_required"
         ]
       },
       "MailcowOutcome": {
@@ -21570,7 +26064,8 @@
           "not_asked",
           "done",
           "failed",
-          "unknown"
+          "unknown",
+          "running"
         ]
       },
       "MailcowSignInView": {
@@ -21595,6 +26090,55 @@
           "not_answering",
           "key_refused"
         ]
+      },
+      "MailcowStatus": {
+        "type": "object",
+        "description": "Mailcow control's state, read without contacting Mailcow.",
+        "required": [
+          "setupKeyAvailable",
+          "sessionConfirmed",
+          "recoverySession"
+        ],
+        "properties": {
+          "connection": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ConnectionView",
+                "description": "The saved connection, if any."
+              }
+            ]
+          },
+          "pausedForSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Requests to Mailcow are held back for this many seconds after refused keys."
+          },
+          "recoverySession": {
+            "type": "boolean",
+            "description": "This is the recovery sign-in: Mailcow control is read-only."
+          },
+          "sessionConfirmed": {
+            "type": "boolean",
+            "description": "This session already confirmed it is the administrator for Mailcow\nchanges."
+          },
+          "setupKeyAvailable": {
+            "type": "boolean",
+            "description": "First Time Setup saved an API key for the Mail Server's Mailcow."
+          },
+          "suggestedAddress": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Mail Server's Mailcow address, offered for setup."
+          }
+        }
       },
       "MailcowStatusView": {
         "type": "object",
@@ -22350,6 +26894,97 @@
           "pending"
         ]
       },
+      "OpenTransferView": {
+        "type": "object",
+        "description": "A move between calendars that ended half done, whose outcome is not\nknown, or that stopped between its steps.",
+        "required": [
+          "id",
+          "account",
+          "fromCalendarId",
+          "toCalendarId",
+          "summary",
+          "why",
+          "place",
+          "canRemove",
+          "startedAt"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "The account of the original."
+          },
+          "canRemove": {
+            "type": "boolean",
+            "description": "Remove The Original is offered: in both calendars, the copy is the\nsame as what was sent, and the original is the version copied."
+          },
+          "deletedId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The copy of the original kept under Recently Deleted, if any."
+          },
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The event in the new calendar (when it is there and stored)."
+          },
+          "fromCalendarId": {
+            "type": "string",
+            "description": "The calendar the event was in."
+          },
+          "id": {
+            "type": "string",
+            "description": "The open move (for `POST /mail/calendars/transfers/{transferId}`)."
+          },
+          "originalEventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The original, in its old calendar (when it is there and stored)."
+          },
+          "place": {
+            "type": "string",
+            "description": "Where the event is, as read just now: `both`, `target_only`,\n`source_only`, `neither` or `unknown` (a calendar could not be read)."
+          },
+          "startedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "summary": {
+            "type": "string",
+            "description": "The event's title (the server's text: show it as text)."
+          },
+          "toCalendarId": {
+            "type": "string",
+            "description": "The calendar it was moving to."
+          },
+          "why": {
+            "type": "string",
+            "description": "Why: `not_removed` (the original could not be removed),\n`original_changed` (the original changed meanwhile and was kept),\n`removal_unanswered` (removing the original got no answer),\n`not_checked` (the copy could not be read back), `copy_differs` (the\ncopy read back is not what was sent), `copy_unanswered` (writing the\ncopy got no answer), `move_unanswered` (the mail server's move got no\nanswer that says), `interrupted` (the program stopped between the\nsteps)."
+          }
+        }
+      },
+      "OpenTransfersView": {
+        "type": "object",
+        "description": "The open moves.",
+        "required": [
+          "transfers"
+        ],
+        "properties": {
+          "transfers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpenTransferView"
+            },
+            "description": "Oldest first."
+          }
+        }
+      },
       "OpenedDraftView": {
         "type": "object",
         "description": "A saved draft, read back for the composer.",
@@ -22511,6 +27146,84 @@
           }
         }
       },
+      "Overview": {
+        "type": "object",
+        "description": "Mailcow at a glance.",
+        "required": [
+          "domains",
+          "domainsOn",
+          "mailboxes",
+          "usedBytes",
+          "domainQuotaBytes",
+          "queue",
+          "quarantine",
+          "readAt",
+          "needsAttention"
+        ],
+        "properties": {
+          "domainQuotaBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Total quota of the domains, bytes."
+          },
+          "domains": {
+            "type": "integer",
+            "description": "Domains.",
+            "minimum": 0
+          },
+          "domainsOn": {
+            "type": "integer",
+            "description": "Domains turned on.",
+            "minimum": 0
+          },
+          "mailboxes": {
+            "$ref": "#/components/schemas/MailboxCounts",
+            "description": "Mailboxes."
+          },
+          "mailcowVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mailcow's version."
+          },
+          "needsAttention": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Attention"
+            },
+            "description": "What needs attention."
+          },
+          "quarantine": {
+            "type": "integer",
+            "description": "Quarantined messages.",
+            "minimum": 0
+          },
+          "queue": {
+            "type": "integer",
+            "description": "Messages in the mail queue.",
+            "minimum": 0
+          },
+          "queueOldest": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Oldest message in the queue, Unix seconds."
+          },
+          "readAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this was read."
+          },
+          "usedBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes used by mailboxes."
+          }
+        }
+      },
       "OwnDeviceView": {
         "type": "object",
         "description": "One of your linked desktop apps.",
@@ -22593,6 +27306,56 @@
           "mailbox",
           "single_sign_on"
         ]
+      },
+      "PasswordLinkCreated": {
+        "type": "object",
+        "description": "A Reset Password link was made.",
+        "required": [
+          "linkToken",
+          "expiresAt",
+          "blockedSignIn",
+          "staysBlocked"
+        ],
+        "properties": {
+          "blockedSignIn": {
+            "type": "boolean",
+            "description": "Sign-in is blocked until this link is used, and using it allows sign-in\nagain (a block this link made, or one WeMailIt made for an earlier link\nor Add Mailbox and carried forward)."
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it ends (24 hours)."
+          },
+          "linkBase": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The server's configured public address (`WEMAILIT_PUBLIC_URL`) to build\nthe link on, so it works for the person whatever address the\nadministrator uses; `null` when none is configured."
+          },
+          "linkToken": {
+            "type": "string",
+            "description": "The link's token, **shown once**: the person opens\n`/mailbox-password#<token>`."
+          },
+          "staysBlocked": {
+            "type": "boolean",
+            "description": "An administrator blocked sign-in: it stays blocked after the password\nis set, until an administrator allows it."
+          }
+        }
+      },
+      "PasswordLinkInput": {
+        "type": "object",
+        "description": "A Reset Password link.",
+        "required": [
+          "blockSignIn"
+        ],
+        "properties": {
+          "blockSignIn": {
+            "type": "boolean",
+            "description": "Block sign-in until the new password is set (on by default in the page)."
+          }
+        },
+        "additionalProperties": false
       },
       "PasswordView": {
         "type": "object",
@@ -22838,6 +27601,38 @@
           }
         }
       },
+      "PersonMailbox": {
+        "type": "string",
+        "description": "The Mailcow Mailbox column. Named `PersonMailbox` in the contract: Mailcow\ncontrol's `MailboxView` is a different schema.",
+        "enum": [
+          "linked",
+          "not_linked",
+          "no_such_mailbox",
+          "sign_in_blocked",
+          "turned_off",
+          "block_failed",
+          "allow_failed",
+          "unknown"
+        ]
+      },
+      "PersonRef": {
+        "type": "object",
+        "description": "The WeMailIt person with a mailbox's address.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Person id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Name."
+          }
+        }
+      },
       "PersonResponse": {
         "type": "object",
         "description": "`GET /admin/people/{userId}` and the answers of the changes.",
@@ -22925,7 +27720,7 @@
             "description": "Last sign-in or activity of a session."
           },
           "mailbox": {
-            "$ref": "#/components/schemas/MailboxView",
+            "$ref": "#/components/schemas/PersonMailbox",
             "description": "The Mailcow Mailbox column."
           },
           "name": {
@@ -23215,6 +28010,61 @@
           "linked"
         ]
       },
+      "Protocols": {
+        "type": "object",
+        "description": "Per-protocol access of a mailbox. `None`: this Mailcow does not report it\n(`ActiveSync` and CalDAV/CardDAV before 2026-01).",
+        "properties": {
+          "dav": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "CalDAV and CardDAV."
+          },
+          "eas": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Exchange `ActiveSync`."
+          },
+          "imap": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "IMAP."
+          },
+          "pop3": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "POP3."
+          },
+          "sieve": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Sieve (filters)."
+          },
+          "smtp": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "SMTP (sending)."
+          },
+          "sogo": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "SOGo (webmail)."
+          }
+        }
+      },
       "ProviderChangeEffects": {
         "type": "object",
         "description": "What saving a provider change would do. Nothing is saved.",
@@ -23366,6 +28216,217 @@
           }
         },
         "additionalProperties": false
+      },
+      "QuarantineList": {
+        "type": "object",
+        "description": "The quarantine.",
+        "required": [
+          "items",
+          "incomplete",
+          "readAt"
+        ],
+        "properties": {
+          "incomplete": {
+            "type": "boolean",
+            "description": "Some items' reasons could not be read (`reasonsFailed`)."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuarantineView"
+            },
+            "description": "Newest first."
+          },
+          "readAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this was read."
+          }
+        }
+      },
+      "QuarantineView": {
+        "type": "object",
+        "description": "One quarantined message: who, what, score and why. Never its text.",
+        "required": [
+          "id",
+          "sender",
+          "recipient",
+          "subject",
+          "action",
+          "virus",
+          "created",
+          "reasonsFailed"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What the filter did."
+          },
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was held, Unix seconds."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Mailcow's id."
+          },
+          "reasons": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Reason"
+            },
+            "description": "The spam filter's main reasons (`null`: not read for this item)."
+          },
+          "reasonsFailed": {
+            "type": "boolean",
+            "description": "Reading this item's reasons failed or ran out of time (Try Again may\nget them); `false` for items past the newest 25, which are not read."
+          },
+          "recipient": {
+            "type": "string",
+            "description": "Recipient."
+          },
+          "score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Spam score."
+          },
+          "sender": {
+            "type": "string",
+            "description": "Sender."
+          },
+          "subject": {
+            "type": "string",
+            "description": "Subject."
+          },
+          "virus": {
+            "type": "boolean",
+            "description": "A virus was found."
+          }
+        }
+      },
+      "QueueList": {
+        "type": "object",
+        "description": "The mail queue.",
+        "required": [
+          "items",
+          "readAt"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueueView"
+            },
+            "description": "Oldest first."
+          },
+          "readAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this was read."
+          }
+        }
+      },
+      "QueueRecipient": {
+        "type": "object",
+        "description": "A recipient of a queued message and why it waits.",
+        "required": [
+          "address",
+          "reason"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it waits, as Postfix says it."
+          }
+        }
+      },
+      "QueueRetryInput": {
+        "type": "object",
+        "description": "Which queued mail to retry.",
+        "properties": {
+          "queueId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "One message's queue id; `null` retries the whole queue. Nothing is\ndeleted either way."
+          }
+        },
+        "additionalProperties": false
+      },
+      "QueueView": {
+        "type": "object",
+        "description": "One queued message (never its text).",
+        "required": [
+          "queueId",
+          "queueName",
+          "arrival",
+          "size",
+          "sender",
+          "recipients"
+        ],
+        "properties": {
+          "arrival": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Arrived, Unix seconds."
+          },
+          "queueId": {
+            "type": "string",
+            "description": "Postfix's queue id."
+          },
+          "queueName": {
+            "type": "string",
+            "description": "Which queue."
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QueueRecipient"
+            },
+            "description": "Recipients."
+          },
+          "sender": {
+            "type": "string",
+            "description": "Sender."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes."
+          }
+        }
+      },
+      "Reason": {
+        "type": "object",
+        "description": "A spam filter reason (Rspamd symbol) with its score.",
+        "required": [
+          "name",
+          "score"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The rule's name."
+          },
+          "score": {
+            "type": "number",
+            "format": "double",
+            "description": "Its score."
+          }
+        }
       },
       "RecentAddressView": {
         "type": "object",
@@ -23875,6 +28936,20 @@
               "null"
             ],
             "description": "Optional reason for the audit log, at most 200 characters."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResolveTransferRequest": {
+        "type": "object",
+        "description": "The person's choice for an open move.",
+        "required": [
+          "choice"
+        ],
+        "properties": {
+          "choice": {
+            "type": "string",
+            "description": "`check` (read both calendars again), `remove_original` (only when\n`canRemove`), `keep_both`."
           }
         },
         "additionalProperties": false
@@ -24946,6 +30021,28 @@
           }
         }
       },
+      "SetPasswordInput": {
+        "type": "object",
+        "description": "A new mailbox password.",
+        "required": [
+          "token",
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string",
+            "format": "password",
+            "description": "The new password. Sent to Mailcow; never stored, logged or shown.",
+            "writeOnly": true
+          },
+          "token": {
+            "type": "string",
+            "description": "The link's token.",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
       "SetupCompleteRequest": {
         "type": "object",
         "description": "Everything the setup wizard collected.",
@@ -25099,6 +30196,25 @@
           }
         }
       },
+      "SignInTime": {
+        "type": "object",
+        "description": "A last sign-in.",
+        "required": [
+          "service",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds."
+          },
+          "service": {
+            "type": "string",
+            "description": "`imap`, `smtp`, `pop3` or `sogo`."
+          }
+        }
+      },
       "SignedOutResponse": {
         "type": "object",
         "description": "How many sessions were signed out.",
@@ -25230,6 +30346,15 @@
             "description": "Providers in button order."
           }
         }
+      },
+      "SpecialTarget": {
+        "type": "string",
+        "description": "Mailcow's special targets: an alias that discards mail, or one that trains\nthe spam filter. Its flag must be sent again on every edit.",
+        "enum": [
+          "discard",
+          "learn_spam",
+          "learn_ham"
+        ]
       },
       "SsoButton": {
         "type": "object",
@@ -25990,6 +31115,37 @@
           }
         }
       },
+      "TestResult": {
+        "type": "object",
+        "description": "What a Test found.",
+        "required": [
+          "address",
+          "keyAccess",
+          "domains"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The address as WeMailIt will use it."
+          },
+          "domains": {
+            "type": "integer",
+            "description": "Domains Mailcow reported.",
+            "minimum": 0
+          },
+          "keyAccess": {
+            "$ref": "#/components/schemas/KeyAccess",
+            "description": "What the key may do."
+          },
+          "mailcowVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mailcow's version."
+          }
+        }
+      },
       "TestSsoRequest": {
         "type": "object",
         "description": "An identity provider to test.",
@@ -26019,6 +31175,56 @@
           "light",
           "dark"
         ]
+      },
+      "TransferEventRequest": {
+        "type": "object",
+        "description": "Moving or copying an event to another calendar.",
+        "required": [
+          "calendarId",
+          "mode"
+        ],
+        "properties": {
+          "calendarId": {
+            "type": "string",
+            "description": "The calendar to move or copy it to (one of yours, not read-only)."
+          },
+          "mode": {
+            "type": "string",
+            "description": "`move` (it leaves its calendar) or `copy` (a new event without\npeople; the original stays)."
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`move`: the `revision` of the event as read (required). `copy`:\nignored."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TransferResolvedView": {
+        "type": "object",
+        "description": "How a choice for an open move ended.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "description": "`moved` (the move is finished), `closed` (forgotten as it is), `open`\n(still open: `transfer` as it is now)."
+          },
+          "transfer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OpenTransferView",
+                "description": "`open`: the move as it is now."
+              }
+            ]
+          }
+        }
       },
       "TransportSecurity": {
         "type": "string",

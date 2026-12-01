@@ -24,6 +24,7 @@
  * like every request and kept only in component state; message bodies are plain text.
  */
 
+import { HttpMailcowClient } from "./mailcow.ts";
 import {
   ApiError,
   type AccountClient,
@@ -83,6 +84,13 @@ import {
   type EventFieldsWire,
   type EventRestoreWire,
   type EventSaveWire,
+  type EventTransferRequestWire,
+  type EventTransferWire,
+  type EventHalfDone,
+  type OpenTransferWire,
+  type TransferChoice,
+  type TransferPlace,
+  type TransferResolvedWire,
   type EventAnswerRequestWire,
   type EventAnswerWire,
   type InvitationActionWire,
@@ -2198,6 +2206,9 @@ export interface MailExchange {
   createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply>;
   updateEvent(eventId: string, request: EventChangeWire): Promise<Reply>;
   deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<Reply>;
+  transferEvent(eventId: string, request: EventTransferRequestWire): Promise<Reply>;
+  openTransfers(): Promise<Reply>;
+  resolveTransfer(transferId: string, request: { choice: TransferChoice }): Promise<Reply>;
   deletedEvents(): Promise<Reply>;
   restoreEvents(request: { ids: string[] }): Promise<Reply>;
   calendarSettings(): Promise<Reply>;
@@ -2742,6 +2753,28 @@ class HttpMailExchange implements MailExchange {
     return this.http.request(
       "POST",
       `/mail/calendars/events/${encodeURIComponent(eventId)}/delete`,
+      "session",
+      request,
+    );
+  }
+
+  transferEvent(eventId: string, request: EventTransferRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}/transfer`,
+      "session",
+      request,
+    );
+  }
+
+  openTransfers(): Promise<Reply> {
+    return this.http.request("GET", "/mail/calendars/transfers", "none");
+  }
+
+  resolveTransfer(transferId: string, request: { choice: TransferChoice }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/transfers/${encodeURIComponent(transferId)}`,
       "session",
       request,
     );
@@ -4214,6 +4247,78 @@ export class ReplyMailClient implements MailClient {
     };
   }
 
+  /** POST /mail/calendars/events/{id}/transfer `{ calendarId, mode, revision }` → 200. */
+  async transferEvent(
+    eventId: string,
+    request: EventTransferRequestWire,
+  ): Promise<EventTransferWire> {
+    const reply = await this.exchange.transferEvent(eventId, request);
+    if (reply.status !== 200)
+      throw eventWriteFailure(
+        reply,
+        request.mode === "copy" ? "Copying the event" : "Moving the event",
+        this.texts,
+        "event",
+      );
+    const body = reply.body;
+    const transfer =
+      isObject(body) && isObject(body.transfer) ? openTransferOf(body.transfer) : null;
+    if (
+      !isObject(body) ||
+      !EVENT_TRANSFER_OUTCOMES.includes(body.outcome as string) ||
+      !isOptionalString(body.eventId) ||
+      !(
+        body.way === undefined ||
+        body.way === null ||
+        EVENT_MOVE_WAYS.includes(body.way as string)
+      ) ||
+      (body.outcome === "half_done" && !transfer)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    const text = (v: unknown) => (typeof v === "string" ? v : null);
+    return {
+      outcome: body.outcome as EventTransferWire["outcome"],
+      eventId: text(body.eventId),
+      way: text(body.way) as NonNullable<EventTransferWire["way"]> | null,
+      withoutPeople: body.withoutPeople === true,
+      transfer,
+      current: isObject(body.current) ? editorOf(body.current) : null,
+    };
+  }
+
+  /** GET /mail/calendars/transfers → 200 `{ transfers }`. */
+  async openTransfers(): Promise<OpenTransferWire[]> {
+    const reply = await this.exchange.openTransfers();
+    if (reply.status !== 200) throw calendarFailure(reply, "Loading unfinished moves", this.texts);
+    const body = reply.body;
+    if (!isObject(body) || !Array.isArray(body.transfers))
+      throw new ApiError("Unexpected answer from the server", 200);
+    const out: OpenTransferWire[] = [];
+    for (const item of body.transfers) {
+      const t = isObject(item) ? openTransferOf(item) : null;
+      if (!t) throw new ApiError("Unexpected answer from the server", 200);
+      out.push(t);
+    }
+    return out;
+  }
+
+  /** POST /mail/calendars/transfers/{id} `{ choice }` → 200. */
+  async resolveTransfer(transferId: string, choice: TransferChoice): Promise<TransferResolvedWire> {
+    const reply = await this.exchange.resolveTransfer(transferId, { choice });
+    if (reply.status !== 200)
+      throw eventWriteFailure(reply, "Finishing the move", this.texts, "event");
+    const body = reply.body;
+    const transfer =
+      isObject(body) && isObject(body.transfer) ? openTransferOf(body.transfer) : null;
+    if (
+      !isObject(body) ||
+      !["moved", "closed", "open"].includes(body.outcome as string) ||
+      (body.outcome === "open" && !transfer)
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return { outcome: body.outcome as TransferResolvedWire["outcome"], transfer };
+  }
+
   /** GET /mail/calendars/deleted → 200 `{ items }`. */
   async deletedEvents(): Promise<DeletedEventWire[]> {
     const reply = await this.exchange.deletedEvents();
@@ -4600,6 +4705,57 @@ function invitationFailure(reply: Reply, action: string, texts: MailTexts): ApiE
 }
 
 const EVENT_DELETE_OUTCOMES = ["deleted", "changed", "gone", "unavailable", "copy_not_kept"];
+const EVENT_TRANSFER_OUTCOMES = [
+  "moved",
+  "copied",
+  "half_done",
+  "changed",
+  "gone",
+  "copy_not_kept",
+];
+const EVENT_MOVE_WAYS = ["server_move", "copy_then_remove"];
+const EVENT_HALF_DONE = [
+  "not_removed",
+  "original_changed",
+  "removal_unanswered",
+  "not_checked",
+  "copy_differs",
+  "copy_unanswered",
+  "move_unanswered",
+  "interrupted",
+];
+const TRANSFER_PLACES = ["both", "target_only", "source_only", "neither", "unknown"];
+
+/** An `OpenTransferView`, checked (`null` when it is not one). */
+function openTransferOf(t: Record<string, unknown>): OpenTransferWire | null {
+  const ids = ["id", "account", "fromCalendarId", "toCalendarId", "summary"] as const;
+  if (
+    !ids.every((k) => typeof t[k] === "string") ||
+    !EVENT_HALF_DONE.includes(t.why as string) ||
+    !TRANSFER_PLACES.includes(t.place as string) ||
+    !isOptionalString(t.originalEventId) ||
+    !isOptionalString(t.eventId) ||
+    !isOptionalString(t.deletedId) ||
+    typeof t.canRemove !== "boolean" ||
+    typeof t.startedAt !== "number"
+  )
+    return null;
+  const text = (v: unknown) => (typeof v === "string" ? v : null);
+  return {
+    id: t.id as string,
+    account: t.account as string,
+    fromCalendarId: t.fromCalendarId as string,
+    toCalendarId: t.toCalendarId as string,
+    summary: t.summary as string,
+    why: t.why as EventHalfDone,
+    place: t.place as TransferPlace,
+    originalEventId: text(t.originalEventId),
+    eventId: text(t.eventId),
+    canRemove: t.canRemove,
+    deletedId: text(t.deletedId),
+    startedAt: t.startedAt,
+  };
+}
 const EVENT_RESTORE_OUTCOMES = ["restored", "exists", "calendar_gone", "unavailable", "not_tried"];
 const EDITOR_SCOPES = ["single", "series", "occurrence"];
 
@@ -5679,6 +5835,9 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
     twoStep: new HttpTwoStepClient(transport),
     account: new HttpAccountClient(transport),
     admin: new HttpAdminClient(transport),
+    mailcow: new HttpMailcowClient((method, path, csrf, body) =>
+      transport.request(method, path, csrf, body),
+    ),
     people: new HttpPeopleClient(transport),
   };
 }

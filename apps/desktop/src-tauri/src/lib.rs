@@ -189,7 +189,7 @@ pub fn run() -> ExitCode {
             let handle = app.handle().clone();
             let state = engine_host::start(|| handle.path().app_local_data_dir().ok());
             let mail = MailHost::new(state.engine().cloned());
-            // The background sync choice (Settings → Mail), read before
+            // The background sync choice (Settings â†’ Mail), read before
             // background sync starts.
             if let EngineState::Running(host) = &state {
                 mail.set_settings_file(host.paths().dir().join(commands::mail::SYNC_SETTINGS_FILE));
@@ -274,6 +274,9 @@ pub fn run() -> ExitCode {
             commands::mail_calendar_event_create,
             commands::mail_calendar_event_update,
             commands::mail_calendar_event_delete,
+            commands::mail_calendar_event_transfer,
+            commands::mail_calendar_transfers,
+            commands::mail_calendar_transfer_resolve,
             commands::mail_calendar_deleted,
             commands::mail_calendar_restore,
             commands::mail_calendar_settings,

@@ -1,4 +1,7 @@
-//! A fake Mailcow for the People And Devices tests. Never contacts anything.
+//! A stand-in for People's Mailcow control (the `MailcowControl` seam) in the
+//! People And Devices tests. Never contacts anything. The tests of the real
+//! adapter over the Mailcow client use the HTTP fake in `mailcowfake.rs`
+//! (`tests/mailcow.rs`).
 
 use std::sync::Mutex;
 
@@ -20,6 +23,9 @@ pub struct FakeMailcow {
     pub hang: Mutex<bool>,
     /// Notified when a change is asked.
     pub asked: tokio::sync::Notify,
+    /// When set, `set_sign_in_blocked` answers only after this long (a slow
+    /// Mailcow that still answers).
+    pub delay: Mutex<Option<std::time::Duration>>,
 }
 
 impl FakeMailcow {
@@ -35,6 +41,7 @@ impl FakeMailcow {
                         name: format!("Mailbox {a}"),
                         created_at: Some(1_700_000_000),
                         sign_in_blocked: false,
+                        turned_off: false,
                     })
                     .collect(),
             ),
@@ -42,11 +49,16 @@ impl FakeMailcow {
             calls: Mutex::new(Vec::new()),
             hang: Mutex::new(false),
             asked: tokio::sync::Notify::new(),
+            delay: Mutex::new(None),
         }
     }
 
     pub fn hang(&self, on: bool) {
         *self.hang.lock().unwrap() = on;
+    }
+
+    pub fn delay(&self, by: Option<std::time::Duration>) {
+        *self.delay.lock().unwrap() = by;
     }
 
     pub fn set_state(&self, s: MailcowState) {
@@ -80,7 +92,7 @@ impl MailcowControl for FakeMailcow {
             match state {
                 MailcowState::NotSetUp => Err(MailcowFailure::NotSetUp),
                 MailcowState::NotAnswering => Err(MailcowFailure::NotAnswering),
-                MailcowState::KeyRefused => Err(MailcowFailure::Refused),
+                MailcowState::KeyRefused => Err(MailcowFailure::KeyRefused),
                 MailcowState::ReadOnly | MailcowState::ChangesAllowed => Ok(MailcowMailboxes {
                     read_at: 1_800_000_000,
                     mailboxes: list,
@@ -109,10 +121,15 @@ impl MailcowControl for FakeMailcow {
             (None, MailcowState::NotSetUp) => Err(MailcowFailure::NotSetUp),
             (None, MailcowState::ReadOnly) => Err(MailcowFailure::ReadOnly),
             (None, MailcowState::NotAnswering) => Err(MailcowFailure::NotAnswering),
-            (None, MailcowState::KeyRefused) => Err(MailcowFailure::Refused),
+            (None, MailcowState::KeyRefused) => Err(MailcowFailure::KeyRefused),
             (None, MailcowState::ChangesAllowed) => {
                 let mut list = self.mailboxes.lock().unwrap();
-                match list.iter_mut().find(|m| m.address == address) {
+                // Mailcow's addresses are compared without case.
+                match list
+                    .iter_mut()
+                    .find(|m| m.address.eq_ignore_ascii_case(address))
+                {
+                    Some(m) if m.turned_off => Err(MailcowFailure::TurnedOff),
                     Some(m) => {
                         m.sign_in_blocked = blocked;
                         Ok(())
@@ -121,6 +138,12 @@ impl MailcowControl for FakeMailcow {
                 }
             }
         };
-        Box::pin(async move { result })
+        let delay = *self.delay.lock().unwrap();
+        Box::pin(async move {
+            if let Some(by) = delay {
+                tokio::time::sleep(by).await;
+            }
+            result
+        })
     }
 }

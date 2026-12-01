@@ -4,6 +4,7 @@
 #![allow(dead_code, clippy::missing_panics_doc)]
 
 pub mod mailcow_fake;
+pub mod mailcowfake;
 pub mod mailfake;
 
 use std::collections::HashMap;
@@ -208,7 +209,8 @@ impl Builder {
         self
     }
 
-    /// What WeMailIt can do in Mailcow (see `FakeMailcow`).
+    /// A stand-in for People's Mailcow control (see `mailcow_fake::FakeMailcow`);
+    /// without it People uses the connection saved on Administration · Mailcow.
     pub fn mailcow(mut self, m: Arc<dyn wemailit_server::mailcow_control::MailcowControl>) -> Self {
         self.mailcow = Some(m);
         self
@@ -269,7 +271,7 @@ impl Builder {
             options.mail = m;
         }
         if let Some(m) = self.mailcow {
-            options.mailcow = m;
+            options.people_mailcow = Some(m);
         }
         if let Some(l) = self.mailcow_limits {
             options.mailcow_limits = l;

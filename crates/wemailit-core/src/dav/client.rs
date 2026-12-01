@@ -351,6 +351,9 @@ pub(crate) struct DavRequest {
     /// `Schedule-Reply` (RFC 6638 8.1) of a `DELETE` of an attendee's copy:
     /// whether the calendar server tells the organizer (`T`) or not (`F`).
     pub schedule_reply: Option<bool>,
+    /// `Destination` of a `MOVE` (RFC 4918 10.3), sent with `Overwrite: F`
+    /// so nothing already there is ever written over.
+    pub destination: Option<url::Url>,
     /// The largest answer body accepted.
     pub cap: usize,
 }
@@ -367,6 +370,7 @@ impl DavRequest {
             accept: "application/xml, text/xml",
             condition: None,
             schedule_reply: None,
+            destination: None,
             cap,
         }
     }
@@ -390,6 +394,7 @@ impl DavRequest {
             accept,
             condition: None,
             schedule_reply: None,
+            destination: None,
             cap,
         }
     }
@@ -425,6 +430,63 @@ pub(crate) enum WriteOutcome {
     Changed,
     /// Not there (`404`, `410`).
     Gone,
+}
+
+/// What a `MOVE` answer means (review M1): only what the answer proves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveOutcome {
+    /// `201` or `204` (or a `207` whose one answer is one of them): moved.
+    Moved,
+    /// `412`: the item changed on the server, or something is already at
+    /// the destination (`Overwrite: F`).
+    Precondition,
+    /// `404`, `410`: the item, or the place it goes, is not there; which is
+    /// not known until both are read again.
+    NotFound,
+    /// The server said no (nothing moved).
+    Refused(MoveRefusal),
+    /// Not known whether it moved (`5xx` other than `501`/`502`/`507`, a
+    /// `207` that cannot be read, any other answer); the status code.
+    Unknown(u16),
+}
+
+/// Why a `MOVE` was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveRefusal {
+    /// `401`: the sign-in was refused.
+    SignIn,
+    /// `403`: not allowed.
+    Forbidden,
+    /// A redirect (never followed for a change).
+    Redirect,
+    /// `405`, `409`, `415`, `501`, `502`, `507` or another `4xx`: the server
+    /// does not move it (the status code).
+    NotSupported(u16),
+}
+
+/// The meaning of a `MOVE` answer with `status` and `body`.
+pub(crate) fn move_outcome(status: u16, body: &[u8]) -> MoveOutcome {
+    match status {
+        201 | 204 => MoveOutcome::Moved,
+        207 => {
+            // One answer inside, for the one item moved.
+            let inner: Vec<u16> = super::xml::multistatus(body).map_or_else(
+                |_| Vec::new(),
+                |m| m.responses.iter().filter_map(|r| r.status).collect(),
+            );
+            match inner.as_slice() {
+                [one] if *one != 207 => move_outcome(*one, &[]),
+                _ => MoveOutcome::Unknown(207),
+            }
+        }
+        412 => MoveOutcome::Precondition,
+        404 | 410 => MoveOutcome::NotFound,
+        401 => MoveOutcome::Refused(MoveRefusal::SignIn),
+        403 => MoveOutcome::Refused(MoveRefusal::Forbidden),
+        300..=399 => MoveOutcome::Refused(MoveRefusal::Redirect),
+        400..=499 | 501 | 502 | 507 => MoveOutcome::Refused(MoveRefusal::NotSupported(status)),
+        status => MoveOutcome::Unknown(status),
+    }
 }
 
 /// Ends the connection task when dropped.
@@ -815,6 +877,15 @@ impl DavSession {
         if let Some(reply) = request.schedule_reply {
             builder = builder.header("Schedule-Reply", if reply { "T" } else { "F" });
         }
+        if let Some(destination) = &request.destination {
+            builder = builder
+                .header(
+                    "Destination",
+                    HeaderValue::from_str(destination.as_str())
+                        .map_err(|_| Error::Internal("DAV destination".into()))?,
+                )
+                .header("Overwrite", "F");
+        }
         builder
             .body(Full::new(Bytes::from(
                 request.body.clone().unwrap_or_default(),
@@ -934,6 +1005,7 @@ impl DavSession {
             accept: "*/*",
             condition: Some(condition),
             schedule_reply: None,
+            destination: None,
             cap: super::MAX_SMALL_BYTES,
         })
         .await
@@ -965,10 +1037,48 @@ impl DavSession {
                 accept: "*/*",
                 condition: Some(Condition::IfMatch(etag)),
                 schedule_reply,
+                destination: None,
                 cap: super::MAX_SMALL_BYTES,
             })
             .await?;
         write_outcome("DELETE", &response)
+    }
+
+    /// `MOVE`s the item at `from` to `to` (RFC 4918 9.9) if its `ETag` is
+    /// still `etag`, with `Overwrite: F`: never over something already at
+    /// `to`. Never retried, never redirected.
+    pub(crate) async fn move_item(
+        &mut self,
+        from: url::Url,
+        to: url::Url,
+        etag: String,
+    ) -> Result<MoveOutcome> {
+        let sent = self
+            .send(DavRequest {
+                method: "MOVE",
+                url: from,
+                depth: None,
+                body: None,
+                content_type: None,
+                accept: "*/*",
+                condition: Some(Condition::IfMatch(etag)),
+                schedule_reply: None,
+                destination: Some(to),
+                cap: super::MAX_SMALL_BYTES,
+            })
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            // A redirect of a change is never followed: nothing moved.
+            Err(Error::Protocol(text)) if text == WRITE_REDIRECTED => {
+                return Ok(MoveOutcome::Refused(MoveRefusal::Redirect))
+            }
+            Err(e) => return Err(e),
+        };
+        if response.redirect_refused {
+            return Ok(MoveOutcome::Refused(MoveRefusal::Redirect));
+        }
+        Ok(move_outcome(response.status, &response.body))
     }
 
     /// `OPTIONS` of `url`: the classes in its `DAV` header
@@ -985,6 +1095,7 @@ impl DavSession {
                 accept: "*/*",
                 condition: None,
                 schedule_reply: None,
+                destination: None,
                 cap: super::MAX_SMALL_BYTES,
             })
             .await?;

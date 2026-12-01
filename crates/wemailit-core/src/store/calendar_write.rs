@@ -26,6 +26,12 @@ use crate::owner::OwnerId;
 const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND (c.components = '' \
      OR upper(',' || c.components || ',') LIKE '%,VEVENT,%')";
 
+/// The SQL condition of a Recently Deleted copy `d` that is not the safety
+/// copy of a move still running (review H1: never listed, never put back
+/// while the move runs; a move that worked drops its copy).
+const NOT_MOVING: &str = "NOT EXISTS (SELECT 1 FROM calendar_transfers t \
+     WHERE t.deleted_copy = d.id AND t.account_id = d.account_id AND t.state = 'running')";
+
 /// How long a dismissed or snoozed reminder is remembered after its
 /// occurrence started.
 pub(crate) const REMINDER_STATE_KEEP_SECS: i64 = 30 * 86_400;
@@ -380,7 +386,8 @@ impl Store {
             "SELECT d.id, d.account_id, d.collection_id, d.calendar_name, d.summary, d.start, \
                  d.all_day, d.start_date, d.deleted_at \
              FROM calendar_deleted d JOIN accounts a ON a.id = d.account_id \
-             WHERE a.owner = ? AND {clause} ORDER BY d.deleted_at DESC, d.id DESC"
+             WHERE a.owner = ? AND {clause} AND {NOT_MOVING} \
+             ORDER BY d.deleted_at DESC, d.id DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
@@ -417,7 +424,7 @@ impl Store {
         let sql = format!(
             "SELECT d.id, d.account_id, d.host, d.collection_id, d.href, d.raw \
              FROM calendar_deleted d JOIN accounts a ON a.id = d.account_id \
-             WHERE d.id = ? AND a.owner = ? AND d.deleted_at >= ? AND {clause}"
+             WHERE d.id = ? AND a.owner = ? AND d.deleted_at >= ? AND {clause} AND {NOT_MOVING}"
         );
         Ok(self
             .conn

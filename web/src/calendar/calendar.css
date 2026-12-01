@@ -1933,3 +1933,117 @@ button.tg-dh:hover {
   gap: var(--space-4);
   margin-top: var(--space-3);
 }
+
+/* ------------------------------------------------ moving events (calendar-next.html, view 7) */
+
+/* The event at its old place while it moves. */
+.ev.ghost,
+.ad-ev.ghost,
+.mchip.ghost {
+  opacity: var(--ev-ghost-opacity);
+  border-style: dashed;
+  border-color: var(--ev-fg);
+  pointer-events: none;
+}
+
+.ev.moving,
+.ad-ev.moving,
+.mchip.moving {
+  z-index: 3;
+  overflow: visible;
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--space-0);
+  cursor: grabbing;
+  touch-action: none;
+}
+
+.ev.saving,
+.ad-ev.saving,
+.mchip.saving {
+  cursor: progress;
+}
+
+/* "Wed 2 Dec · 14:30 – 15:30" above the event moving, "Saving…" once let go. */
+.ev-tip {
+  position: absolute;
+  bottom: calc(100% + var(--space-2));
+  left: var(--space-0);
+  z-index: var(--z-tooltip);
+  padding: var(--space-1) var(--space-4);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.ad-ev,
+.mchip {
+  position: relative;
+}
+
+/* The bottom edge of a timed event: dragged, the event gets longer or shorter. */
+.ev-grip {
+  position: absolute;
+  right: var(--space-0);
+  bottom: var(--space-0);
+  left: var(--space-0);
+  height: var(--ev-grip-h);
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.ev.ghost .ev-grip {
+  display: none;
+}
+
+/* The calendar picker (Move To Calendar…, Copy To Calendar…, Copy To My Calendar…). */
+.mv-cals {
+  display: grid;
+  gap: var(--space-6);
+  margin: var(--space-6) var(--space-0);
+}
+
+.mv-acct {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-0);
+  padding: var(--space-0);
+  border: none;
+}
+
+.mv-acct legend {
+  margin-bottom: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+}
+
+.mv-cal {
+  align-items: center;
+}
+
+.mv-cal.off {
+  color: var(--color-text-faint);
+}
+
+.mv-dot {
+  flex: none;
+  width: var(--space-5);
+  height: var(--space-5);
+  border-radius: var(--radius-pill);
+  background: var(--ev-fg);
+}
+
+.ev-acts-wrap {
+  flex-wrap: wrap;
+}
+
+@media (pointer: coarse) {
+  .ev-grip {
+    height: calc(var(--ev-grip-h) * 2);
+  }
+}

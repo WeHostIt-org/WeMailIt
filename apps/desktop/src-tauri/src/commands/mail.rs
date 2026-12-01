@@ -127,6 +127,9 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_calendar_event_create",
     "mail_calendar_event_update",
     "mail_calendar_event_delete",
+    "mail_calendar_event_transfer",
+    "mail_calendar_transfers",
+    "mail_calendar_transfer_resolve",
     "mail_calendar_deleted",
     "mail_calendar_restore",
     "mail_calendar_settings",
@@ -189,7 +192,7 @@ struct Inner {
     background: Mutex<Option<BackgroundSync<AccountId>>>,
     /// The one sync slot, for `mail_sync_account` and background syncs.
     sync_slots: SyncSlots<(), Shared>,
-    /// How often mail syncs by itself (Settings → Mail), as saved.
+    /// How often mail syncs by itself (Settings â†’ Mail), as saved.
     sync_choice: Mutex<SyncChoice>,
     /// Where the choice is saved ([`MailHost::set_settings_file`]); without
     /// one (tests) it is kept in memory only.
@@ -524,7 +527,7 @@ impl MailHost {
     }
 
     /// Counts one calendar change (an event added, changed, deleted or
-    /// restored, Settings → Calendar saved, a reminder dismissed or
+    /// restored, Settings â†’ Calendar saved, a reminder dismissed or
     /// snoozed), before anything is looked at.
     pub(super) fn hit_calendar_write(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.calendar_write, |p| p.calendar_write)
@@ -1173,7 +1176,7 @@ async fn run_account_sync(host: &MailHost, mail: &OwnerHandle, account: AccountI
 // ---------------------------------------------------------------------------
 
 /// How often each account syncs by itself on the desktop at most: the
-/// person's choice in Settings → Mail ([`SyncChoice`]) can only make it less
+/// person's choice in Settings â†’ Mail ([`SyncChoice`]) can only make it less
 /// frequent, or turn it off ("Only When I Press Sync").
 pub const BACKGROUND_SYNC_INTERVAL: Duration = wemailit_core::background::DEFAULT_INTERVAL;
 
