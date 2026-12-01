@@ -127,7 +127,8 @@ access or deploy token that has `read_registry`. To stay on a version, use its t
 recreating the container; the server updates its database when it starts. Back up the
 database and the data volume first (see
 [Install: Data And Backups](install.md#data-and-backups)). Coming from a version
-without PostgreSQL, follow [Upgrading To PostgreSQL](install.md#upgrading-to-postgresql).
+without PostgreSQL, follow
+[Upgrading A Docker Install To PostgreSQL](install.md#upgrading-a-docker-install-to-postgresql).
 
 Desktop app: download the zip from the release, unzip it anywhere and run
 `wemailit-desktop.exe`. Keep `WebView2Loader.dll` beside it. To upgrade, close the app

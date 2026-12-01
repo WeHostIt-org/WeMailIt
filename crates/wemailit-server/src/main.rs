@@ -298,7 +298,12 @@ async fn serve(config: Config) -> Result<()> {
     for warning in wemailit_server::config::database_warnings(&database) {
         tracing::warn!("{warning}");
     }
+    tracing::info!(
+        schema = %config.database_mail_schema,
+        "mail store: same database, schema of its own"
+    );
     let mut options = ServerOptions::new(&config.data_dir, database);
+    options.mail_schema = config.database_mail_schema.clone();
     options.secure_cookies = config.secure_cookies;
     options.trusted_proxies = config.trusted_proxies.clone();
     options.public_origin = config.public_origin.clone();
@@ -308,6 +313,7 @@ async fn serve(config: Config) -> Result<()> {
     options.mail.html_worker = html_worker_setting(&config)?;
     check_html_worker(&options.mail.html_worker, &options.mail.limits).await;
     options.sso.max_people = config.sso_max_people;
+    options.import = config.import;
     let engine_limits = options.mail.limits.clone();
     let state = AppState::open(options, keys)?;
     let _housekeeping = state.spawn_housekeeping();

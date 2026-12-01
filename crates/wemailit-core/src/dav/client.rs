@@ -315,7 +315,9 @@ impl Endpoint {
             return None;
         }
         let url = base.join(href).ok()?;
-        (self.allows(&url) && url.query().is_none()).then_some(url)
+        // Escaping can make the resolved path longer than the href.
+        (self.allows(&url) && url.query().is_none() && url.path().len() <= super::MAX_HREF_BYTES)
+            .then_some(url)
     }
 
     /// The address as shown to the person (`https://host/path`).
