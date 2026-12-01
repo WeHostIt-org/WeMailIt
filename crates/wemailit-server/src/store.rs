@@ -633,14 +633,15 @@ fn migrate_locked(conn: &Conn, schema: &str) -> Result<()> {
         }
         let next = version + 1;
         let parts = PG_MIGRATIONS[usize::try_from(version)?];
-        for part in parts {
-            tx.batch(part)
-                .with_context(|| format!("server database migration {next} failed"))?;
-        }
-        tx.execute(
-            "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
-            params![next, crate::clock::Clock::system().now()],
-        )?;
+        // The same step as the import of an old server.db runs
+        // (`wemailit_sql::apply_after_baseline`).
+        wemailit_sql::apply_migration(
+            &tx,
+            parts,
+            i64::from(next),
+            crate::clock::Clock::system().now(),
+        )
+        .with_context(|| format!("server database migration {next} failed"))?;
         tx.commit()?;
     }
 }
@@ -4727,18 +4728,20 @@ pub(crate) fn has_version_table(conn: &Conn, schema: &str) -> Result<bool> {
     )?)
 }
 
-/// Whether the server's schema (named by `config`) already holds server tables
-/// at some version. Connects on a thread of its own.
+/// Whether the schema `config` names already holds a store at some version
+/// (a `schema_version` above 0): the server's or the mail engine's. Used by
+/// the start-up check of the old files (`import::check_old_files`).
+/// Connects on a thread of its own, with `config`'s settings; never creates
+/// or changes anything.
 ///
 /// # Errors
 ///
 /// Database errors, or no schema in `config`.
 pub fn schema_in_use(config: &PgConfig) -> Result<bool> {
-    let schema = config
-        .schema()
-        .context("no database schema configured for the server")?;
+    let schema = config.schema().context("no database schema configured")?;
     off_runtime(|| {
-        let conn = Conn::connect(config).context("cannot connect to the server database")?;
+        let conn = Conn::connect(config)
+            .with_context(|| format!("cannot connect to the database (schema \"{schema}\")"))?;
         Ok(has_version_table(&conn, schema)? && schema_version(&conn)? > 0)
     })
 }

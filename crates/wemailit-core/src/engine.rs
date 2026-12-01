@@ -964,6 +964,10 @@ pub struct TestHooks {
     /// may use loopback addresses (a test's local listeners).
     #[cfg(feature = "test-support")]
     detect_ports: Option<(u16, u16)>,
+    /// A host that would open its store elsewhere opens this SQLite file
+    /// instead (a test that needs a store the SQLite engine wrote).
+    #[cfg(feature = "test-support")]
+    sqlite_store: Option<std::path::PathBuf>,
     /// Every account added counts as made for a Mailcow server (a test's
     /// fake cannot listen on Mailcow's own ports).
     #[cfg(feature = "test-support")]
@@ -995,6 +999,17 @@ impl TestHooks {
             None
         }
     }
+
+    /// The store a host opens: `location`, or the SQLite file of
+    /// [`TestHooks::with_sqlite_store`]. Always `location` without the
+    /// `test-support` feature, that is in every release build.
+    pub fn store_location(&self, location: StoreLocation) -> StoreLocation {
+        #[cfg(feature = "test-support")]
+        if let Some(path) = &self.sqlite_store {
+            return StoreLocation::File(path.clone());
+        }
+        location
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -1017,8 +1032,18 @@ impl TestHooks {
             dav_port: None,
             filters_time: None,
             detect_ports: None,
+            sqlite_store: None,
             mailcow_accounts: false,
         })
+    }
+
+    /// The host opens its store in the SQLite file at `path` instead of
+    /// where it would (see [`TestHooks::store_location`]): a test of what
+    /// the SQLite engine writes.
+    #[must_use]
+    pub fn with_sqlite_store(mut self, path: std::path::PathBuf) -> Self {
+        self.sqlite_store = Some(path);
+        self
     }
 
     /// Every account added counts as made for a Mailcow server

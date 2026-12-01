@@ -161,8 +161,13 @@ pub const MAX_SYNC_ROUNDS: usize = 50;
 /// Most homes read from one `*-home-set`.
 pub const MAX_HOMES: usize = 4;
 
-/// Longest `href` used, in bytes.
-pub const MAX_HREF_BYTES: usize = 4096;
+/// Longest `href` used, in bytes, as the server sent it and once resolved
+/// (the path the store keeps): 2,000 (the store's limit on a whole index
+/// key, `MAX_INDEXED_TEXT_BYTES`), so
+/// its key fits one PostgreSQL index entry (with the room a file name the
+/// engine adds for a new item needs) on both back ends. Items and
+/// collections with longer ones are left out.
+pub const MAX_HREF_BYTES: usize = crate::store::MAX_INDEXED_TEXT_BYTES;
 /// Longest `ETag` kept.
 pub const MAX_ETAG_BYTES: usize = 512;
 /// Longest ctag or sync-token kept.

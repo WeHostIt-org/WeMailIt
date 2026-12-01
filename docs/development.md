@@ -93,7 +93,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `api/send.rs` | Sending (`POST /mail/accounts/{accountId}/send`), the draft limits (`GET /mail/limits`) and Sent-copy outcomes (`GET /mail/accounts/{accountId}/sent-copies/{idempotencyKey}`): the route's own body limit and deadline, validation, rate limits, one send per person, the Sent-copy registry (module docs) |
 | `api/mail_actions.rs` | Mail actions (`POST /mail/folders/{folderId}/flags` and `/move`): request types, the folder checked before the body, limits (`ACTIONS_PER_PERSON`, `ACTIONS_SERVER_WIDE`, `Policies::mail_action`), the error mapping (module docs) |
 | `background.rs` | Background sync on the server: who takes part (recently active sessions), `ServerHost`, `BackgroundOptions` (module docs; **Background sync** below) |
-| `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over the server's database), owner ids, the connect policy from the admin settings, `MailOptions` |
+| `mail.rs` | The engine inside the server: its PostgreSQL schema (`check_mail_schema`), `MailSecrets` (the engine's `SecretStore` over the server's database), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
 | `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
 | `api/mailcow.rs` | `/admin/mailcow/*` and the public `/mailbox-password/check` and `/set`: Mailcow control (see [Mailcow Control](#mailcow-control)); who may do what, the change gate `require_change`, the audit entries, the one secret shown (module docs) |
@@ -106,6 +106,7 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `legacy_sqlite.rs` | The old SQLite `server.db` migrations, kept for the import of an old data directory and its tests |
 | `import/mod.rs` | The generic parts of carrying an old SQLite file over into PostgreSQL (file copy, checks, row copy, sequences, verification, the import record, the rename); see [Importing An Old server.db](#importing-an-old-serverdb) |
 | `import/server.rs` | The import of an old `server.db` at start: the table list, the order of steps, the start-up reminder |
+| `import/mail.rs` | The import of an old `mail.db` (the engine's SQLite store) at start, with the table list from `wemailit_core::mail_import`; see [Importing An Old mail.db](#importing-an-old-maildb) |
 | `crypto.rs` | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash |
 | `password.rs` | Password rules and Argon2id hashing on the blocking pool, in three lanes (sign-in, recovery, signed-in work) with bounded queues |
 | `throttle.rs` | In-memory limits: per-address windows (IPv6 per /64 and /48), per-(account, address) locks, per-account budgets, the server-wide ceiling, remembered addresses; bounded tables with expiry sweeps |
@@ -4270,9 +4271,9 @@ the statement cache bound, a silent `COMMIT` of an aborted transaction), print
 
 The server keeps its own data (people, sessions, sign-in settings, stored secrets,
 the audit log) in PostgreSQL 18, in one schema (`server` by default). The mail
-engine can keep its store in PostgreSQL too (Mail Store On PostgreSQL), but the
-server does not use that yet: it still keeps `mail.db` in the data directory
-until it is wired up. The connection comes from these variables (`config.rs`):
+engine keeps its store in another schema of the same database (`mail` by default;
+Mail Store On PostgreSQL, and **The server's mail store** below). The connection
+comes from these variables (`config.rs`):
 
 | Variable | Meaning |
 |---|---|
@@ -4280,6 +4281,7 @@ until it is wired up. The connection comes from these variables (`config.rs`):
 | `WEMAILIT_DATABASE_PASSWORD_FILE` | File holding the password (preferred) |
 | `WEMAILIT_DATABASE_PASSWORD` | The password itself |
 | `WEMAILIT_DATABASE_SCHEMA` | Schema name (default `server`; up to 63 lowercase letters, digits and `_`, not starting with a digit or `pg_`, not `public` or `information_schema`) |
+| `WEMAILIT_DATABASE_MAIL_SCHEMA` | The mail store's schema (default `mail`; the same rules, and never the same name as `WEMAILIT_DATABASE_SCHEMA`) |
 
 At start the server warns when the password is inside the URL, and when
 `sslmode=disable` is used towards a host that is neither loopback nor a
@@ -4380,6 +4382,46 @@ How `store.rs` uses the database:
   use without an import, the file is ignored with a warning that it still holds
   secrets.
 
+**The server's mail store.** `AppState::open` opens the engine with
+`StoreLocation::Postgres(options.mail_database())`: the server's `PgConfig` (same
+URL, role, password and TLS settings, same connect timeout) with the schema
+`ServerOptions::mail_schema` (`WEMAILIT_DATABASE_MAIL_SCHEMA`, default
+`wemailit_core::DEFAULT_MAIL_SCHEMA`). The engine makes its own connections (one
+writer, up to four readers) beside the server's one. At start, in this order:
+
+1. The mail schema name is checked (`mail::check_mail_schema`: the server schema's
+   rules, and never the server's schema; refused already when the configuration is
+   read, and again in `AppState::open` for callers that build `ServerOptions`
+   themselves).
+2. The `server.db` import (`import::server::import_at_start`) runs, then the
+   server's schema is opened and migrated (`Db::open`), and its reminder logged.
+3. The `mail.db` import (`import::mail::import_at_start`, see
+   [Importing An Old mail.db](#importing-an-old-maildb)) runs, then its reminder.
+   With `mail.db` there and the mail schema empty (no `schema_version` above 0) it
+   imports; a failure stops the start ("cannot import the old mail store ...
+   Nothing was changed in the mail store"), while the `server.db` import of step 2
+   stays committed. With the mail schema in use without an import of the file, one
+   warning is logged and the file is ignored; with an import of another state of
+   the file, the start is refused and both ways out are named. Then secrets are
+   re-sealed.
+4. `Engine::open` opens, creates and migrates the mail schema on a thread of its
+   own and takes its one-engine lock (`MAIL_INSTANCE_LOCK_WAIT`, 3 s; a second
+   server on the same mail schema is refused with "only one server may use it at a
+   time"). A failure is reported as "cannot open the mail store in the PostgreSQL
+   schema "mail" (<server, database, user>)", with the adapter's error, which never
+   carries the password or the database's own message. The waits are the server
+   store's: the connect timeout of the URL (default 10 s) and 60 s for the
+   migration lock.
+
+`AppState` exists only once both stores are open, and the listener binds after it,
+so `GET /health` never answers before the mail store is open. When the server stops,
+the engine is dropped with the state: its sessions end and the schema's lock goes
+with them. Tests: `tests/mail_store.rs` (same schema refused, an old `mail.db` that
+cannot be imported refused and left byte for byte, an old `mail.db` beside a schema
+in use noted once, mail
+synced through the API landing in the mail schema, a second server on the same mail
+schema refused).
+
 SQL differences from the SQLite version, for anyone adding queries: flags are
 `BOOLEAN` (`TRUE`, `FALSE`, `NOT disabled`); a parameter that stands alone in an
 expression needs a cast (`?1::bigint IS NULL`, the select list of an
@@ -4394,7 +4436,10 @@ without `WEMAILIT_TEST_DATABASE_URL` the tests that start a server through
 `TestDb::or_skip` and prints `SKIPPED` unless `WEMAILIT_REQUIRE_PG=1`). Each test
 server gets its own schema, created and migrated by the server itself (so every
 test also tests the migrations) and dropped when the test's `TempDir` drops; the
-first test schema of a run also drops leftovers older than six hours.
+first test schema of a run also drops leftovers older than six hours. Each test
+server also gets a mail store schema of its own (`TempDir::mail_schema`; build
+`ServerOptions` with `TempDir::options`, never `ServerOptions::new` alone, which
+names the shared default `mail`), dropped after the server's schema.
 `tests/pg_schema.rs` checks the migrations (also on a schema that does not exist
 yet, and as a role without `CREATE` on the database that owns its schema), the
 refusal of a schema or objects another role owns, the trigger rules, the write
@@ -4406,8 +4451,9 @@ named after its schema and drops it at the end.
 ### Mail Store On PostgreSQL
 
 The mail engine's store (`crates/wemailit-core/src/store`) runs on SQLite (the
-desktop app, and the server for now) or on PostgreSQL 18 behind the cargo feature
-`postgres` of `wemailit-core` (which turns on `wemailit-sql/postgres`). The desktop
+desktop app) or on PostgreSQL 18 behind the cargo feature `postgres` of
+`wemailit-core` (which turns on `wemailit-sql/postgres`; the server enables it and
+opens its mail store there, see Server Store On PostgreSQL). The desktop
 app does not enable it, so its build has no PostgreSQL client (`cargo tree -p
 wemailit-desktop -i postgres` finds nothing).
 
@@ -4601,9 +4647,10 @@ of runs that ended (`pg-test.ps1 reset` drops every test schema).
 ### Importing An Old server.db
 
 `AppState::open` calls `import::server::import_at_start` before the store is
-opened. With no `server.db` (and no side file) in the data directory it removes any
-copy left in `import-tmp` and returns at once, without connecting. Otherwise, on a
-plain thread:
+opened (after `import::mail::check_paths`, so a link or an unreadable path at
+`mail.db` stops the start before this import commits). With no `server.db` (and no
+side file) in the data directory it removes any copy left in its scratch directories
+and returns at once, without connecting. Otherwise, on a plain thread:
 
 1. **One importer per schema.** It connects (a database not in `UTF8` is refused,
    `store::check_encoding`, also by `Db::open`) and takes a session advisory lock
@@ -4613,12 +4660,18 @@ plain thread:
    and logs `another WeMailIt server is importing ...; waiting` every 30 s: a second
    server starting at once waits as long as the import takes, then finds it done. A
    session lock needs a direct connection (or a pooler in session mode); install.md
-   says so.
-2. **Clear left-overs.** Under the lock, `import::sweep_scratch` removes the four
-   names a copy can have in `import-tmp` (`server.db`, `-journal`, `-wal`, `-shm`,
-   whoever made them) and the directory when empty. It runs on every start path (also
-   without a file, after an import and when the schema is in use); a copy that cannot
-   be removed is a warning at every start. Only `import-tmp` is touched.
+   says so. The session sets `idle_session_timeout = 0` (it sits idle while SQLite
+   works), and `import::check_lock_held` asks `pg_locks` whether it still holds the
+   lock after the copy, after the SQLite checks, after the old migrations and right
+   before the transaction: a lost connection stops the import there with a plain
+   message, before anything is written.
+2. **Clear left-overs.** Under the lock, `import::sweep_scratch_in` removes the four
+   names a copy can have (`server.db`, `-journal`, `-wal`, `-shm`, whoever made them)
+   in each of this schema's scratch directories (`import::ScratchName`: the old fixed
+   `import-tmp`, and `import-tmp-server-<schema>-<16 hex>`), and each directory when
+   empty. It runs on every start path (also without a file, after an import and when
+   the schema is in use); a copy that cannot be removed is a warning at every start.
+   Nothing else is touched, another schema's directories included.
 3. **Decide.** The schema holds server data (version table, version above 0) and an
    `import_log` row for `server.db`: the import is done; only the rename is finished
    or checked, and a `server.db` that is not the imported file (by SHA-256: the
@@ -4627,9 +4680,15 @@ plain thread:
    or empty the schema to import it again); the server never picks one. Server data
    without an `import_log` row: the file is ignored with a warning, as before. No
    server data and the file is there: import.
-4. **Copy, never touch.** `Scratch::create` sweeps `import-tmp`, refuses it when it
-   still holds other files, and makes it new (`DirBuilder::create` fails on anything
-   at the name, a link included; mode 0700 on Unix). The file and its `-journal` and
+4. **Copy, never touch.** `Scratch::create_in` sweeps, then makes a directory with a
+   name of its own for this run (`<prefix>-<16 random hex>`; `DirBuilder::create`
+   fails on anything at the name, a link included; mode 0700 on Unix), so a scratch
+   directory holding someone else's files is left alone with a warning and never used
+   (a copy that cannot be removed still stops the import, naming its path).
+   `import::check_free_space`
+   refuses the copy when the data directory has less than twice the files plus 64 MiB
+   free (`statvfs` on Unix; on Windows the free space is not read without unsafe code,
+   so nothing is checked there). The file and its `-journal` and
    `-wal` are copied byte for byte into it, hashing the main file (SHA-256). Each is
    opened without following links (`O_NOFOLLOW | O_NONBLOCK` on Unix,
    `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and checked on the handle: a regular
@@ -4639,7 +4698,14 @@ plain thread:
    read, so a growing file is refused instead of filling the disk. The main file and
    its side files together may hold at most `Limits::file_bytes` (1 GiB). SQLite never
    opens the original: opening it, even read-only, could roll back a hot journal,
-   replay a WAL or create a `-shm`.
+   replay a WAL or create a `-shm`. For the same reason an old server that is still
+   running and idle cannot be detected (SQLite's locks are only seen by opening the
+   file); install.md says so in bold. A copied `-journal` whose trailer names a
+   super-journal is refused before SQLite opens the copy
+   (`import::refuse_super_journal`): playing it back, SQLite deletes the named file.
+   SQLite 3.54 does so only for a super-journal-shaped name whose file lists this
+   journal (`tests/import.rs`, `sqlite_deletes_the_file_a_hot_journal_names`), but
+   WeMailIt never attached a database, so such a journal is never honest.
 5. **Open the copy safely** (`import::open_copy`), before anything in it runs:
    `SQLITE_DBCONFIG_DEFENSIVE` on, `trusted_schema` off, triggers and views off
    (`SQLITE_DBCONFIG_ENABLE_TRIGGER`/`_VIEW`; `CREATE`/`DROP TRIGGER` in the old
@@ -4649,8 +4715,8 @@ plain thread:
    operations, 16 function arguments, no attached database, `LIKE` pattern 100,
    trigger depth 1, no worker threads); `temp_store = MEMORY` (no temporary file
    outside the owner-only directory), `mmap_size = 0`, `cell_size_check = ON`; and a
-   progress handler that interrupts SQLite once `Limits::sqlite_time` (2 minutes) is
-   spent. The budget covers opening (a hot journal or WAL is applied to the copy
+   progress handler that interrupts SQLite once `Limits::sqlite_time` (2 minutes;
+   `WEMAILIT_IMPORT_SQLITE_MINUTES` sets it) is spent. The budget covers opening (a hot journal or WAL is applied to the copy
    here), the structure check, `quick_check`, the old migrations and the column and
    size checks; it is turned off for reading the rows, when only plain tables are
    left and the time is bounded by the file size.
@@ -4666,9 +4732,12 @@ plain thread:
 7. **Check the source** (`import::check_source`): every table of the fixed list
    `import::server::TABLES` is a real table (`type = 'table'`, root page above 0)
    with exactly the described columns, and `pragma_foreign_key_check` finds nothing;
-   `import::check_value_sizes`: no text or blob above `Limits::value_bytes` (16 MiB;
-   `octet_length` reads the size from the record header without loading the value),
-   naming table, column and `rowid`.
+   `import::check_value_sizes`: no text or blob above its column's limit
+   (`Column::max_bytes`, at most `Limits::value_bytes`, 16 MiB; `octet_length` reads
+   the size from the record header without loading the value), naming table, column
+   and `rowid`; `import::check_id_range`: no id, `rowid` that fills a `seq` column or
+   `sqlite_sequence` high-water mark above `MAX_IMPORTED_ID` (2^62), so every
+   sequence can still hand out ids after the import.
 8. **One transaction** under the migrations' lock: `prepare_schema` (create or check
    ownership, version table), the version re-checked under the lock (above 0 means a
    program that does not take the import lock set the schema up meanwhile: the import
@@ -4680,7 +4749,7 @@ plain thread:
    schema version rows, and the `import_log` row; then the commit. A commit that fails
    because the connection was lost is reported as "may or may not have been saved;
    start again" (the next start finds the `import_log` row or imports anew), any other
-   failure as "nothing was changed". The copy in `import-tmp` is removed afterwards.
+   failure as "nothing was changed". The run's scratch copy is removed afterwards.
 9. **Rename after the commit** (`import::finish_renames`): `server.db` becomes
    `server.db.imported-<UTC time, YYYYMMDDTHHMMSSZ>` in the same directory, then its
    `-journal`, `-wal` and `-shm` follow with the same suffixes, so SQLite still pairs
@@ -4692,9 +4761,12 @@ plain thread:
    the removal of the old name; when the new name already holds the same bytes (a
    crash between the two), only the old name is removed. A taken new name is a
    warning, nothing is deleted. On Unix the renamed files are made owner-only. A failed
-   rename is a warning: the server starts and tries again at the next start. A file
-   system without hard links cannot finish the rename; the warning then repeats and the
-   file keeps its old name (the next start finds it with the record and leaves it).
+   rename is a warning: the server starts and tries again at the next start. On a file
+   system without hard links (the link fails with anything but "exists" or "not
+   found"), `rename_no_replace` checks that nothing, not even a dangling link, is at
+   the new name and renames in place (a short window remains in which a file someone
+   else puts at that exact name would be replaced). Once the file has its new name,
+   later starts only look at the old name and never hash the file again.
 
 **Setting up a schema waits for an import.** `store::migrate` (from `Db::open`) takes
 the same import lock while it sets up a schema that is not in use yet, and releases it
@@ -4705,8 +4777,8 @@ Lock order is always the import lock, then the migrations' transaction lock.
 
 How values cross (`import::copy_table`): SQL names come only from the fixed list,
 checked as lowercase identifiers and quoted, never from the file. Rows are read in
-primary-key order (`COLLATE BINARY` in SQLite, `COLLATE "C"` in PostgreSQL: both byte
-order) and inserted in multi-row `INSERT`s inside a savepoint: at most 200 rows, and
+`rowid` order (the table's own B-tree order: no sort, so a table of any size streams
+with bounded memory) and inserted in multi-row `INSERT`s inside a savepoint: at most 200 rows, and
 sent early once the values reach 8 MiB (checked after each row, so a batch can pass
 8 MiB by one row of at most 16 MiB per value). The values are bound by reference, not
 copied. When a batch fails, its rows are tried one by one to name the first that
@@ -4727,10 +4799,13 @@ Errors: SQLite's own messages are never shown (`import::sqlite` renders a class 
 the result code): for a failed constraint they quote the file's constraint names and
 CHECK expressions. Table, column and row are added where known.
 
-Verification: each table is read back from PostgreSQL in the same key order and
-must give the same row count and the same SHA-256 over every value (a kind tag, a
-length and the bytes; flags as 0/1) as the rows read from SQLite. A difference rolls
-everything back. Foreign keys and unique constraints are checked by PostgreSQL as
+Verification: each table is read back from PostgreSQL (in no particular order) and
+must give the same row count and the same digest as the rows written: the digest is
+the sum of each row's SHA-256 (over every value: a kind tag, a length and the bytes;
+flags as 0/1), in four wrapping 64-bit lanes, so it does not depend on the order of
+the rows and neither side sorts. It is taken of the values as written (after the
+mail store's changes, see [Importing An Old mail.db](#importing-an-old-maildb)). A
+difference rolls everything back. Foreign keys and unique constraints are checked by PostgreSQL as
 the rows arrive.
 
 `import_log` (made by the import, not by a migration; a fresh schema has none; its
@@ -4742,10 +4817,10 @@ present means "imported, never again"; its `renamed_to` is the name to finish.
 
 | A crash or failure... | Leaves | Next start |
 |---|---|---|
-| before the transaction (copy, SQLite checks) | schema empty, file untouched, maybe a copy in `import-tmp` | removes the old copy, imports |
+| before the transaction (copy, SQLite checks) | schema empty, file untouched, maybe a scratch copy | removes the old copy, imports |
 | inside the transaction (any table, sequences, verification) | rollback: schema empty, file untouched | imports from scratch |
 | the connection lost during the commit | either of the rows above or below | imports, or finds the record and renames |
-| after the commit, before the copy's removal | schema complete, a copy in `import-tmp` | removes the copy (on every path) |
+| after the commit, before the copy's removal | schema complete, a scratch copy | removes the copy (on every path) |
 | after the commit, before the rename | schema complete with `import_log`, file at its old name | renames (if the SHA-256 matches); never imports again |
 | between the hard link and the removal of the old name | both names, same file | removes the old name |
 | between the main file's rename and its side files' | schema complete, `server.db` renamed, side files at the old names | renames the side files |
@@ -4756,20 +4831,35 @@ file is there, the start-up log names it; from 30 days after the import on, as a
 warning that it still holds password hashes, sealed mail passwords and authenticator
 secrets. WeMailIt never deletes it.
 
-For the mail store import (`mail.db`, to come), the same module gives the generic
-steps: describe the tables as `import::Table` values, then `Scratch::create`,
-`copy_file_set`, `open_copy`, `check_structure` (against the engine's own schema at
-the file's version), `quick_check` (bring the copy up with the engine's own SQLite
-migrations), `check_source`, `check_value_sizes`, and in one transaction
-`copy_table`, `reset_sequences`, `verify_table`, `ensure_import_log` and
-`record_import`; after the commit `finish_renames`. `import_log` lives in each schema,
-keyed by source file name.
+The mail store import (`import::mail`, see
+[Importing An Old mail.db](#importing-an-old-maildb)) uses the same module.
+`import_log` lives in each schema, keyed by source file name.
 
 Not built: a dry-run command (the plan has none); a `COPY`-based load (the server's
 tables are small; for `mail.db` binary `COPY` through the adapter may be worth it).
-Left as they are for now: the import applies later PostgreSQL migrations with its own
-loop rather than through `store::migrate` (only the baseline exists yet), and
-`import_log` is made outside the migration list.
+The later PostgreSQL migrations run through `wemailit_sql::apply_migration` (one
+migration and its version row), the same step `store::migrate` and the engine's
+`migrate` use; both imports call `wemailit_sql::apply_after_baseline` inside their
+transaction (tested by `the_later_migrations_run_after_the_baseline` in
+`wemailit_core::store::import_desc`). The server's import runs them after the load
+(`server.db` holds the baseline's data; migration 2, People And Devices, then makes
+its tables on the imported people). The mail import runs them right after the
+baseline's tables, before the load: the copy was brought to the last SQLite version,
+whose rows already have the last PostgreSQL shape (SQLite 23 = PostgreSQL 2
+`image_senders`, SQLite 24 = PostgreSQL 3 `contact_deleted.is_list` and
+`contact_list_undo`); `the_later_migrations_only_make_things` keeps every later
+engine migration to new tables, columns and indexes so that order stays right.
+`contact_list_undo` rows are copied like every other table (the engine offers only
+those younger than `LIST_UNDO_SECS`, so imported ones are normally inert, and drops
+them at its next change). `import_log` stays outside the migration list
+on purpose: it is made by the import only, a fresh schema never has one, its shape is
+frozen, and emptying the schema forgets it with the data.
+
+Windows: the scratch directory and the renamed files keep the data directory's
+permissions (owner-only is set on Unix only); install.md tells administrators to keep
+that directory readable by administrators only. The test fault points
+(`Fault`, `ImportOptions::fault`) are `#[doc(hidden)]` fields set only by tests;
+`ImportOptions::default()`, which the server uses, never sets one.
 
 Tests (`tests/import.rs`, PostgreSQL required): the table list against both schemas
 (SQLite types against `Kind`, primary keys against `key`, `AUTOINCREMENT`, the
@@ -4796,6 +4886,205 @@ password and two-step code, a person with their password. "Without connecting" i
 checked against an address where nothing listens. A subscriber captures every log
 line of the test binary, and no fixture value may appear in a log or an error; log
 checks count only lines naming the test's own path or schema.
+
+### Importing An Old mail.db
+
+`AppState::open` calls `import::mail::import_at_start` after the server's own store
+is open (and after the `server.db` import) and before `Engine::open`. It follows the
+`server.db` import step for step (one importer per schema, left-overs cleared, copy
+never touch, the copy opened safely, the structure and source checked, one
+transaction, the rename after the commit, the reminder), with these differences.
+
+**Where things are.** The scratch directory is `import-tmp-mail-<schema>-<16 hex>`,
+new for each run (the old fixed `import-tmp-mail` is still swept; a copy one import
+left never blocks the other, and two mail schemas on one data directory never remove
+each other's copy). The session advisory lock is
+`wemailit.mail.import/<schema>`; inside it, the transaction takes the engine's own
+migration lock (`wemailit.mail.migrate/<schema>`, `mail_import::migrate_lock_key`),
+so an engine setting the same schema up waits for the import to end, and an engine
+that set it up first makes the import stop with "another program set the mail
+store's database schema up". Lock order: the import lock, then the migration lock;
+the engine's one-instance lock is taken only by `Engine::open`, after the import has
+released both, so a second server waiting for the import never holds anything the
+first needs. The engine's own `migrate` does not wait for the mail import lock (as
+`store::migrate` does for `server.db`): an engine without `mail.db` on the same
+schema while another server imports is a misconfiguration (one server per mail
+schema); it waits on the migration lock (up to its 60 s) and then opens the imported
+store or fails. The `import_log` row for `mail.db` is in the mail schema, written in
+the import's transaction: emptying the mail schema (`DROP SCHEMA mail CASCADE`)
+forgets the import with the mail, which is what "use the file instead" needs.
+
+**The table description** comes from the engine: `wemailit_core::mail_import`
+(feature `postgres`; `store/import_desc.rs`) lists the 23 tables both stores have,
+parents first, each column in PostgreSQL's order with a `Kind` that says how a value
+becomes what the PostgreSQL store writes. `the_table_list_matches_both_schemas` checks
+it against the engine's SQLite migrations (names, types, primary keys,
+`AUTOINCREMENT`) and the PostgreSQL baseline (names, order, types, `COLLATE "C"`,
+identity columns, primary keys). `import::mail::tables` turns it into
+`import::Table` values (`Fix` on each text column).
+
+**The search index.** SQLite's FTS5 table `message_search`, its view
+`message_search_source`, its shadow tables (`message_search_data`, `_idx`,
+`_config`, `_docsize`, `_content`) and its six triggers are accepted only exactly as
+the engine's own migrations made them at the file's version
+(`check_structure_with` with `mail_import::is_sqlite_search_object`: a virtual table
+or a view is allowed only under such a name and only when it equals the reference
+entry, kind, name, table and SQL text) and are never read: views and triggers are
+off on the copy, the FTS5 table is never queried (so its module never runs on the
+file's data), the whole-file `quick_check` is replaced by a `quick_check` per table of
+the engine's (which would otherwise check the FTS5 table through its module), and the
+copy is brought up to date with `mail_import::import_sqlite_migrations`: the engine's
+migrations with 4 reduced to adding `message_bodies.search_text` and 5 to nothing
+(`the_import_migrations_match_the_engines_without_search` proves they make the same
+tables, columns and indexes from every version). In PostgreSQL every message's
+search document is written by `mail_import::rebuild_search` (the store's own
+`refresh_search`, from `search::tsvector_text`) in rounds by id, each ending at 500
+messages or at 32 MiB of the text a document is made from (subject, address lists,
+preview, body text; at least one message), whichever comes first, inside the
+import's transaction, after all rows are in; the count of documents must
+equal the count of messages.
+
+**What changes on the way** (each as the PostgreSQL store writes it; the digest is
+taken of the values as written):
+
+| Column kind | Tables and columns | Change |
+|---|---|---|
+| `Flag` | every yes/no column | 0 or 1 stays (`SMALLINT` with a `CHECK`); anything else refuses the import with table, column and row |
+| `Text` | every other text column | U+0000 becomes U+FFFD (`nul_text::clean_str`, what the engine does where text enters) |
+| `Json` | `messages.keywords_json`, `from_json`, `to_json`, `cc_json`; `calendar_events.data`, `details` | as `Text`, then `\u0000` escapes in strings and keys become U+FFFD (`nul_text::clean_json`; a value is written again only when it had one; text that does not parse is kept) |
+| `Key` | `messages.message_id_header`, `message_refs.ref`, `conversations.subject_key` | as `Text`, then cut to 2000 bytes at a character boundary (`PG_MAX_KEY_BYTES`, where the store cuts) |
+| `KeyList` | `messages.in_reply_to_json`, `references_json` | as `Json`, then, when an id is longer than 2000 bytes, each id cut and the list written again as the store serialises it |
+| `Rowid` | `seq` of `send_keys`, `recent_recipients`, `calendar_reminders`, `draft_sent_copies` | SQLite's `rowid` (the order the store trims and lists by) |
+| `Int`, `Blob` | the rest | as they are |
+
+Besides: `dav_collections.item_count` and `item_bytes` are counted again on the copy
+from its items before the rows are read (PostgreSQL's triggers keep them from then
+on; the copy's migrations run with triggers off, so items they dropped are still in
+the old totals); the baseline's own `meta` rows are deleted and the file's copied
+(its `store_id` stays, and its re-index flags, so the engine re-indexes exactly what
+the old one would have); the identity sequences go past the loaded ids and SQLite's
+high-water marks (`AUTOINCREMENT` tables). `config_json`, `report_json`,
+`sent_copy_json` and `calendar_settings.settings` are `Text`: the engine never reads
+them as `jsonb` and writes them from its own values. Not handled, as the store would
+not handle them either: two references of one message that are equal after the cut
+stay two rows (`message_refs` has no unique key); a NUL cleaning that makes two
+unique keys equal is refused with the table and row.
+
+**Indexed text that is not cut.** A PostgreSQL B-tree entry holds at most about 2,700
+bytes on 8 KiB pages (`index row size exceeds btree maximum`), less the key's other
+columns; a value that does not compress fails above it. The text columns that are a
+whole key and are not `Key` (`mail_import::INDEXED_TEXT_COLUMNS`, 22 of them;
+`the_indexed_text_columns_are_listed` checks the list against the PostgreSQL schema)
+are not crafted when long: an older engine kept DAV hrefs up to 4,096 bytes and folder
+paths of any length. Most of the list is short by the engine's own rules (owner ids,
+kinds, `meta.key`, `send_keys.key`, 32-character event keys, contact uid and file keys
+of at most 255 characters, draft and message ids). The long ones are limited now to
+`MAX_INDEXED_TEXT_BYTES` (2,000) on both back ends: `dav::MAX_HREF_BYTES` is 2,000,
+checked on the href and on the resolved path (`dav_collections.href_key`,
+`dav_items.href_key`), a longer `folders.path` is left out of the folder list, a
+longer `address_key` is left out of `contact_emails` and `recent_recipients`
+(`image_senders` takes at most 320 bytes already), and `contacts::name_key` is cut at
+2,000 bytes on both the stored and the compared side (`contact_index.name_key`). The
+import refuses an older row
+with such a value before the load (`import::mail::check_indexed_text`), naming the
+table, column and `rowid` and the way on (delete that row from a backup copy with
+`sqlite3`, foreign keys on, or move `mail.db` away).
+
+**Large files.** Every table is read in `rowid` order and written in batches (a batch
+ends at 200 rows, or with the row that takes it to 8 MiB or past it, so one batch is
+at most 8 MiB plus one row), so memory stays bounded whatever the size; the digest needs no
+sort on either side. A heartbeat thread logs `still importing the old mail store`
+with the step, the table and the rows so far (never a value) at least every 30 s,
+also while PostgreSQL runs one long statement. One info line per table gives its rows
+and bytes. Limits (`ImportOptions::default`), generous but bounded: a file of at most
+256 GiB with its side files (a server caches up to 512 MiB of bodies per mailbox by
+default; this leaves room for hundreds of mailboxes at the largest setting); one
+value of at most 256 MiB (`mail_import::MAX_VALUE_BYTES`, the IMAP response limit,
+the largest body the engine can have cached); SQLite's checks and the old migrations
+10 minutes plus 1 minute per GiB of the file, at most 6 hours (`sqlite_time`; the
+reading of plain tables after the checks is bounded by the file's size instead).
+`WEMAILIT_IMPORT_SQLITE_MINUTES` (1 to 1440, `import::StartOptions::sqlite_minutes`)
+replaces the base of both imports' budgets (here the 10 minutes; the per-GiB part
+stays, and the cap is then the larger of 6 hours and that base); unset keeps the
+defaults.
+
+**Both files, or one** (`import::check_old_files`, `import/start.rs`, called in
+`AppState::open` after the `mail.db` path check and before the `server.db` import):
+when exactly one of `server.db` and `mail.db` is in the data directory, its own store
+is not in use (so it would be imported) and the other file's store is not in use
+either, the start is refused before either import commits, changing nothing, with a
+message naming the missing file and what to do: importing one alone would set the
+other store up empty and the missing file could never be imported. It connects only
+in that case. `WEMAILIT_IMPORT_WITHOUT` (`mail.db` or `server.db`,
+`import::StartOptions::without`, parsed in `config.rs`) states that the named file
+really does not exist; it is refused when that file is there. With only `mail.db` and
+the opt-out, a warning says there are no people and First Time Setup will be offered
+(the setup code then follows in the log as on any first start). Tests in
+`tests/mail_import.rs`: only `server.db`, only `mail.db` (no setup code), neither,
+both (`both_old_files_are_imported_in_one_start`), each opt-out, and the opt-out
+naming a file that is there.
+
+**Crash table** (as for `server.db`, in the mail schema):
+
+| Stops at | Leaves | Next start |
+|---|---|---|
+| before the transaction (copy, checks, the copy's migrations) | mail schema empty, `mail.db` untouched, maybe a scratch copy | removes the copy, imports |
+| inside the transaction (any table, the search documents, indexes, verification, just before the commit) | rollback: mail schema empty, file untouched | imports from scratch |
+| the connection lost during the commit | either row above or below | imports, or finds the record and renames |
+| after the commit, before the copy's removal | mail complete, a copy | removes the copy |
+| after the commit, before the rename | mail complete with `import_log`, `mail.db` at its old name | renames (if the SHA-256 matches); never imports again |
+| between the main file's rename and its side files' | `mail.db` renamed, side files at the old names | renames the side files |
+| a different `mail.db` later (going back, a restored backup) | mail complete, another file at the old name | refuses to start, names both ways out (move the file away, or empty the mail schema), changes nothing |
+
+A mail import failure never undoes the `server.db` import of the same start: that one
+committed first. The server refuses to start without its mail store.
+
+Tests (`tests/mail_import.rs`, PostgreSQL required; core: `store::import_desc` tests
+with `--features postgres`): every row of every table from the last schema with edge
+values (extremes, NULLs, empty and every-byte blobs, U+0000 in text and in JSON, raw
+and escaped, keys longer than 2000 bytes, `rowid`s out of order, deleted ids above
+the kept ones, wrong item totals) arrives as the store writes it, compared as sets of
+rows, with the sequences, search documents, schema version and record; every old
+version 0 to 22, with the items old migrations drop and their totals; a WAL; a hot
+journal; a failure after several tables, during the search documents and before the
+commit, a crash after the commit and between the renames; a different file after an
+import; two servers at once; a schema in use; both old files in one start, and a
+failed mail import keeping the server's; a view, unknown and changed triggers, the
+search index's view and FTS5 table changed, a virtual table, an endless CHECK stopped
+by the time budget, a value and a file above the limits, a non-database, a directory,
+a newer version, a hard link (and a symbolic link on Unix); and two round trips
+through the API (mail with accents, a cached body, a draft, contacts with a list, a
+calendar series): a store the SQLite engine itself wrote (the server opens its store
+in a SQLite file through the test-only `TestHooks::with_sqlite_store`, never in a
+release build), which becomes `mail.db` and is imported at the next start, every
+table compared with the file's rows; and a PostgreSQL store exported to `mail.db`,
+the schema emptied, the server restarted. In both, every folder, conversation, body,
+search (accents, phrases), contact, list, calendar and the draft read the same.
+Vacation Reply is not in the store (it is the mail server's Sieve script). No
+fixture value and no mailbox password may appear in a log or an error, and the
+import's own lines carry no address, subject, body, contact or event text. Some
+values the store writes are also spelled out by hand in
+`every_row_arrives_as_the_postgresql_store_writes_it` (U+FFFD in text and JSON, the
+cut of a key at a character boundary), so the check does not rest only on the
+import's own cleaning functions. Also: a lost connection (the session ended by the
+server) and a lost lock before the load, a schema set up meanwhile (its own message,
+without "the schema is still empty"), an indexed text too long for PostgreSQL (named
+by table, column and row), the mail import's own rename branches (new name taken,
+changed record, a rename that fails and the next start that finishes it), a side file
+whose new name is taken (`TargetTaken`, warned with both paths), and "without
+connecting" checked against an address where nothing listens. In the core:
+`the_later_migrations_only_make_things` (an allow-list of statement kinds: `CREATE
+TABLE`, `CREATE [UNIQUE] INDEX`, `ALTER TABLE … ADD COLUMN` with one action; nothing
+the baseline names), `the_later_steps_match_by_content` (each SQLite migration from 23
+on adds exactly the tables, columns and named indexes its PostgreSQL migration adds)
+and `the_indexed_text_columns_are_listed`.
+
+**Renames that stay undone.** `finish_renames` looks at sizes first: a file at the
+old name whose size differs from the recorded `source_bytes` is another file
+(`DifferentFile`) without being read, and a new name held by a file of another size
+or modification time is taken (`TargetTaken`) without reading either; only a file
+that could be the imported one is hashed. A side file whose new name is taken stays,
+with a warning naming both paths, and the outcome is `TargetTaken`.
 
 ### People And Devices
 

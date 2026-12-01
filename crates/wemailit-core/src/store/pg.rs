@@ -61,6 +61,12 @@ fn schema_of(config: &PgConfig) -> Result<String> {
     let schema = config
         .schema()
         .ok_or_else(|| store_error("no database schema configured for the mail store"))?;
+    check_schema_name(schema)?;
+    Ok(schema.to_owned())
+}
+
+/// The checks of [`schema_of`] on a schema name.
+pub(super) fn check_schema_name(schema: &str) -> Result<()> {
     wemailit_sql::validate_schema_name(schema)?;
     if matches!(schema, "public" | "information_schema") {
         return Err(store_error(format!(
@@ -68,7 +74,7 @@ fn schema_of(config: &PgConfig) -> Result<String> {
              its own (default {DEFAULT_MAIL_SCHEMA})"
         )));
     }
-    Ok(schema.to_owned())
+    Ok(())
 }
 
 /// The store's settings for its connections.
@@ -79,7 +85,7 @@ fn store_config(config: &PgConfig) -> PgConfig {
         .with_idle_in_transaction_timeout(Some(MAIL_IDLE_IN_TRANSACTION_TIMEOUT))
 }
 
-fn known_version() -> Result<i64> {
+pub(super) fn known_version() -> Result<i64> {
     i64::try_from(PG_MIGRATIONS.len()).map_err(|_| store_error("too many migrations"))
 }
 
@@ -153,43 +159,60 @@ fn check_schema_is_the_mail_stores(conn: &Conn, schema: &str, version: i64) -> R
     Ok(())
 }
 
+/// The transaction advisory key the migrations of `schema` run under (and
+/// the import of an old `mail.db` into it, in `wemailit-server`). The name
+/// must have passed [`schema_of`] or [`wemailit_sql::validate_schema_name`].
+pub(super) fn migrate_lock_key(schema: &str) -> i64 {
+    wemailit_sql::lock_key(&format!("wemailit.mail.migrate/{schema}"))
+}
+
+/// Inside a transaction holding [`migrate_lock_key`]: creates the schema
+/// when it does not exist, refuses one that another role owns (or that
+/// holds objects another role owns, or the server's own store), creates the
+/// version table if needed, and returns the schema's version (0: nothing
+/// set up yet). The name must have been checked ([`schema_of`]).
+pub(super) fn prepare_schema(tx: &Conn, schema: &str) -> Result<i64> {
+    match schema_owner_is_me(tx, schema)? {
+        // Checked by `schema_of`: nothing from outside reaches the SQL
+        // unvalidated.
+        None => tx.batch(&format!("CREATE SCHEMA \"{schema}\""))?,
+        Some(true) => {}
+        Some(false) => {
+            return Err(store_error(format!(
+                "the database schema \"{schema}\" belongs to another role; the mail store \
+                 only uses a schema its own database user owns"
+            )))
+        }
+    }
+    let others = objects_owned_by_others(tx, schema)?;
+    if others != 0 {
+        return Err(store_error(format!(
+            "the database schema \"{schema}\" holds {others} tables or functions that \
+             belong to another role; the mail store only uses a schema whose contents its \
+             own database user owns"
+        )));
+    }
+    tx.batch(&format!(
+        "CREATE TABLE IF NOT EXISTS \"{schema}\".schema_version (
+             version INT PRIMARY KEY,
+             applied_at BIGINT NOT NULL
+         );"
+    ))?;
+    let version = schema_version(tx)?;
+    check_schema_is_the_mail_stores(tx, schema, version)?;
+    Ok(version)
+}
+
 /// Creates the schema (only when it does not exist: `CREATE SCHEMA` needs
 /// the database's `CREATE` privilege even with `IF NOT EXISTS`) and its
 /// version table if needed, then applies the missing migrations, each in one
 /// transaction under an advisory lock for the schema.
 fn migrate(conn: &Conn, schema: &str) -> Result<()> {
-    let lock = wemailit_sql::lock_key(&format!("wemailit.mail.migrate/{schema}"));
+    let lock = migrate_lock_key(schema);
     let known = known_version()?;
     loop {
         let tx = conn.write_immediate(lock)?;
-        match schema_owner_is_me(&tx, schema)? {
-            // Checked by `schema_of`: nothing from outside reaches the SQL
-            // unvalidated.
-            None => tx.batch(&format!("CREATE SCHEMA \"{schema}\""))?,
-            Some(true) => {}
-            Some(false) => {
-                return Err(store_error(format!(
-                    "the database schema \"{schema}\" belongs to another role; the mail store \
-                     only uses a schema its own database user owns"
-                )))
-            }
-        }
-        let others = objects_owned_by_others(&tx, schema)?;
-        if others != 0 {
-            return Err(store_error(format!(
-                "the database schema \"{schema}\" holds {others} tables or functions that \
-                 belong to another role; the mail store only uses a schema whose contents its \
-                 own database user owns"
-            )));
-        }
-        tx.batch(&format!(
-            "CREATE TABLE IF NOT EXISTS \"{schema}\".schema_version (
-                 version INT PRIMARY KEY,
-                 applied_at BIGINT NOT NULL
-             );"
-        ))?;
-        let version = schema_version(&tx)?;
-        check_schema_is_the_mail_stores(&tx, schema, version)?;
+        let version = prepare_schema(&tx, schema)?;
         if version > known {
             return Err(store_error(format!(
                 "the mail store's database schema has version {version}, newer than this \
@@ -204,13 +227,9 @@ fn migrate(conn: &Conn, schema: &str) -> Result<()> {
             .ok()
             .and_then(|v| PG_MIGRATIONS.get(v))
             .ok_or_else(|| store_error("no such migration"))?;
-        for part in *parts {
-            tx.batch(part)?;
-        }
-        tx.execute(
-            "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
-            params![version + 1, now()],
-        )?;
+        // The same step as the import of an old mail.db runs
+        // (`import_desc::apply_later_migrations`).
+        wemailit_sql::apply_migration(&tx, parts, version + 1, now())?;
         tx.commit()?;
         tracing::info!(
             version = version + 1,
