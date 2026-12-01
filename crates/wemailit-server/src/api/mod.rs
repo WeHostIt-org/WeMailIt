@@ -59,6 +59,7 @@ pub mod mail;
 pub mod mail_actions;
 pub mod mail_html;
 pub mod mail_images;
+pub mod mail_pictures;
 pub mod mailbox_login;
 pub mod mailcow;
 pub mod oidc;
@@ -930,6 +931,37 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/messages/{messageId}/images",
             mail_images::load_images,
         )
+        // Pictures in mail (see `mail_pictures`).
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/pictures",
+            mail_pictures::pictures,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/pictures/{index}",
+            mail_pictures::picture,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/picture-archive",
+            mail_pictures::picture_archive,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/trusted-sender",
+            mail_pictures::trust_sender,
+        )
+        .mail(
+            Method::GET,
+            "/mail/trusted-senders",
+            mail_pictures::trusted_senders,
+        )
+        .mail(
+            Method::DELETE,
+            "/mail/trusted-senders/{senderId}",
+            mail_pictures::remove_trusted_sender,
+        )
         .mail(Method::POST, "/mail/search", mail::search)
         .mail(
             Method::GET,
@@ -1582,6 +1614,12 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail_html::message_document,
         mail_html::message_document_with_images,
         mail_images::load_images,
+        mail_pictures::pictures,
+        mail_pictures::picture,
+        mail_pictures::picture_archive,
+        mail_pictures::trust_sender,
+        mail_pictures::trusted_senders,
+        mail_pictures::remove_trusted_sender,
         mail::search,
         mail_actions::set_flags,
         mail_actions::move_messages,

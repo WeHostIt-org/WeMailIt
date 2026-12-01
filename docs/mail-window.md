@@ -193,8 +193,8 @@ that one message only:
   message, and when, and sees the WeMailIt server's address, not yours; in the desktop
   app they also see your internet address.
 - **For this message only, and not remembered.** Other messages stay blocked, and this
-  one is blocked again when you open it again later. There is no "always load from
-  this sender" yet.
+  one is blocked again when you open it again later, unless you choose **Always Load
+  From …** (see [Always Load From A Sender](#always-load-from-a-sender) below).
 - **Never in Junk.** In the Junk folder the strip says "Images are never loaded in
   Junk." and has no button: junk mail often uses pictures to check that your address
   is read. Press **Not Junk** first if the message is not junk.
@@ -225,6 +225,85 @@ that one message only:
   server.
 - While the pictures load, the message stays readable; the message is shown again once
   with all the pictures in place.
+
+### Always Load From A Sender
+
+Next to **Load Images**, a message can offer **Always Load From news@example.com**. Press
+it and that sender's remote images load by themselves whenever you open one of their
+messages (with Load Images, so everything above still applies). The strip then says
+"Remote images loaded, because you chose to always load them from …", with **Stop
+Loading From This Sender**.
+
+- **Only for a sender your mail server confirmed.** WeMailIt offers it only when your
+  own receiving mail server checked the message and recorded, in exactly one DMARC
+  result, that the sender's domain passed DMARC (a DKIM signature alone is not enough).
+  The newest `Authentication-Results` line must name your mail server (the account's
+  incoming mail server), and it must be the only line that does: a line added by any
+  other server, a second line naming your server, two DMARC results, a failed DMARC
+  check, a message with more than one sender address or anything WeMailIt cannot read
+  strictly means the offer is not shown. So a message that only pretends to come from
+  your bank, or comes from a look-alike address, cannot be trusted this way.
+- **Only on Mailcow accounts.** The check above is only as good as the receiving mail
+  server: it must add its own line to every message and put it on top. WeMailIt knows a
+  Mailcow server does, so it offers Always Load only for accounts set up for Mailcow:
+  in the desktop app, an account added with Detect Settings (the Mailcow layout, without
+  typing the servers yourself); on a WeMailIt server, accounts on a Mail Server the
+  administrator set up as Mailcow. On any other account it is never offered, because a
+  sender could write a line that looks like your server's own.
+- **Only for mail that came in.** Messages in Sent and Drafts never came through your
+  receiving server's check (they were saved by a mail program, which could also put any
+  line in them), so it is not offered there either.
+- **The exact address.** The button shows the address that will be trusted; it is taken
+  from the message, never typed, and compared ignoring capital letters, as elsewhere in
+  WeMailIt. Another address of the same company is not included.
+- **Never in Junk.** In the Junk folder it is never offered and never applied.
+- **Yours only.** The list is kept for you and the account the message is in (with your
+  mail on the WeMailIt server, or on your computer in the desktop app). Settings → Mail
+  → **Always Load Images From** lists the senders, each with **Remove**; removing one
+  only stops the automatic loading.
+
+### Pictures Sent Inside A Message
+
+Pictures that came inside the message (not loaded from the internet) are shown as the
+message opens, up to 2 MB each and 5 MB together. Showing them tells nobody that you
+read the message. Under the message, **Pictures In This Message** lists them (folded
+away when there are more than six), each with its type, size and the sender's
+description; press one to open it larger. **Save All…** saves them all: a ZIP file
+(`pictures.zip`) on the web, a folder you choose in the desktop app (an existing file is
+never replaced; a new name like `logo (2).png` is used instead).
+
+- **Large pictures** (over 2 MB) are held back so messages open quickly: the strip "N
+  large pictures sent inside this message are not shown yet" offers **Show Large
+  Pictures**, which shows them for this message, up to 15 MB each and 40 MB together.
+- **Pictures that cannot be shown** are said in a strip and in the list: types WeMailIt
+  never shows (SVG and others), pictures that cannot be read, and ones too large (over
+  15 MB, over 40 megapixels, or more than one message shows together: a picture used
+  several times in the text counts each time, and one message shows at most 100
+  megapixels in all). **Save Picture** still saves the file as it came, without opening
+  it. In the message itself such a picture is a dashed box with the sender's description;
+  the box does not yet say why the picture is not shown.
+- **Only pictures the message places in its text are listed.** An attachment that merely
+  carries an id for that (some mail programs give one to every attachment) stays under
+  Attachments.
+- **If the list cannot be had** (for example after opening many messages quickly), a line
+  says so with **Try Again**; in Junk, **Show Pictures Sent Inside** is still offered.
+- **In Junk**, the pictures sent inside are hidden too, because junk mail often uses them
+  to look like a bank or a shop: **Show Pictures Sent Inside** shows them for that
+  message. Remote images are never loaded in Junk.
+- **The viewer** opens over the reading pane (the whole screen on a phone): the picture
+  never larger than it is, the sender's description, **Save Picture…**, **Copy Picture**
+  where the browser allows it, and small pictures to move between them. Left and Right
+  move (on a phone, swipe), Escape closes it and returns to the picture you opened. A
+  picture that could not be fetched (for example while two downloads are running)
+  offers **Try Again**.
+- Only PNG, JPEG, GIF and WebP are ever shown, decided by the picture's own bytes, not
+  by what the message says it is. The page shows a picture from a private copy of its
+  bytes made in the page (a `data:` address rather than the `blob:` one the mockup
+  named), never from the message.
+- **Always Load From** lists each sender under **Settings → Mail → Always Load Images
+  From**; with several accounts, each row says which account it is for. In the desktop
+  app, when Save All stops part-way, the message says how many pictures are already in
+  the folder.
 
 ## Your Mail in the Desktop App
 
@@ -632,7 +711,9 @@ You can browse folders, filter and sort the list, search, open conversations, ex
 and collapse messages, sync (web client), write, reply to and forward messages (web
 client), download attachments (web client) or save them where you choose (desktop app), archive, delete (move to Trash),
 junk, move, mark read or unread and flag conversations (one or several at once, from the
-toolbar, the right-click menu or the keyboard), load a message's remote images, use suggestions from your contacts and Recently Written To, open the sender's card, see saved names and look-alike warnings in the list, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
+toolbar, the right-click menu or the keyboard), load a message's remote images (and always
+load them from a sender your mail server confirmed), see, open and save the pictures sent
+inside a message, use suggestions from your contacts and Recently Written To, open the sender's card, see saved names and look-alike warnings in the list, collapse the contact sidebar, and change the theme and density. With the desktop app's sample data you can also browse tags;
 its attachments cannot be downloaded.
 
 Everything else is visible but **not available yet**: More Filters (advanced search),

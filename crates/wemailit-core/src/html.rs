@@ -1144,7 +1144,7 @@ fn image_source(context: &Context, counts: &mut Counts, value: &str) -> Option<S
 
 /// The Content-ID a `cid:` URL names (RFC 2392: percent-encoded, no angle
 /// brackets).
-fn content_id_of(value: &str) -> Option<String> {
+pub(crate) fn content_id_of(value: &str) -> Option<String> {
     let rest = value.trim();
     let rest = rest
         .get(4..)
@@ -1175,7 +1175,7 @@ fn percent_decode(input: &[u8]) -> Option<Vec<u8>> {
 /// The decoded bytes of a base64 `data:` URL of at most `limit` decoded bytes.
 /// The media type it declares is ignored (the bytes decide, see
 /// [`raster_type`]); a URL that is not base64 is refused.
-fn decode_data_url(value: &str, limit: usize) -> Option<Vec<u8>> {
+pub(crate) fn decode_data_url(value: &str, limit: usize) -> Option<Vec<u8>> {
     let value = value.trim();
     let rest = value
         .get(5..)
@@ -1216,6 +1216,22 @@ pub(crate) fn raster_type(data: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The image type of a message part declared `declared` (lower case, as
+/// [`crate::mime::content_type_of`] gives it) holding `data`, only when its
+/// bytes are the raster type it claims (`image/jpg` and `image/pjpeg` count as
+/// JPEG). A part that claims one type and holds another, or holds no raster
+/// picture, is not a picture sent inside: it is neither shown nor listed and
+/// stays an ordinary attachment.
+pub(crate) fn claimed_raster(declared: &str, data: &[u8]) -> Option<&'static str> {
+    let sniffed = raster_type(data)?;
+    let declared = declared.trim();
+    let same = match sniffed {
+        "image/jpeg" => matches!(declared, "image/jpeg" | "image/jpg" | "image/pjpeg"),
+        other => declared == other,
+    };
+    same.then_some(sniffed)
 }
 
 // --------------------------------------------------------------------- measure

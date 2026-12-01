@@ -1893,3 +1893,346 @@
 .skel-row .skel .b {
   width: var(--skel-w-sum);
 }
+
+/* ------------------------------------------------------------------------------------
+ * Pictures in mail (design/mockups/pictures-in-mail.html): the list under a message and
+ * the viewer over the reading pane (the whole screen on a phone).
+ */
+
+.reader {
+  position: relative;
+}
+
+.img-note + .img-note,
+.img-note + .reader-error {
+  margin-top: var(--space-3);
+}
+
+.pics {
+  margin-top: var(--space-7);
+  padding-left: calc(var(--avatar-md) + var(--space-5));
+}
+
+.pics-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.pics-head .spacer {
+  flex: 1;
+}
+
+.disclose {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+  border-radius: var(--radius-xs);
+}
+
+.disclose .icon {
+  color: var(--color-text-muted);
+}
+
+.pic-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+}
+
+.pic-strip[hidden] {
+  display: none;
+}
+
+.pic {
+  width: var(--pic-tile-w);
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  text-align: left;
+  color: var(--color-text);
+}
+
+.pic:hover {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-hover);
+}
+
+.pic .thumb {
+  height: var(--pic-thumb-h);
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+  background: var(--color-surface-sunken);
+  display: grid;
+  place-items: center;
+  color: var(--color-text-faint);
+}
+
+.pic .thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.pic .nm {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pic .sz {
+  font-size: var(--font-size-2xs);
+  color: var(--color-text-muted);
+}
+
+.pic.held .thumb {
+  border: var(--border-width) dashed var(--color-border-strong);
+  background: var(--color-surface);
+}
+
+.pics-said:empty,
+.vw-said:empty {
+  display: none;
+}
+
+.pics-said,
+.vw-said {
+  margin-top: var(--space-3);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.viewer {
+  position: absolute;
+  inset: var(--space-0);
+  z-index: var(--z-dialog);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  background: var(--color-bg-app);
+  border: var(--border-width) solid var(--color-border-strong);
+}
+
+.vw-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--toolbar-pad-y) var(--space-6);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-border);
+}
+
+.vw-head .ttl {
+  display: grid;
+  gap: var(--space-1);
+  min-width: var(--space-0);
+  margin-right: auto;
+}
+
+.vw-head .ttl b {
+  font-weight: var(--font-weight-semibold);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vw-head .ttl span {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.vw-head .ttl .short,
+.vw-touch {
+  display: none;
+}
+
+.vw-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  padding: var(--viewer-pad);
+  min-height: var(--space-0);
+}
+
+/* Never larger than the picture itself, never larger than the stage. */
+.vw-pic {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: var(--radius-xs);
+}
+
+.vw-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--touch-min);
+  height: var(--touch-min);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-raised);
+  border: var(--border-width) solid var(--color-border-strong);
+  color: var(--color-text);
+}
+
+.vw-nav.prev {
+  left: var(--space-7);
+}
+
+.vw-nav.next {
+  right: var(--space-7);
+}
+
+/* Still focusable at the ends (focus must never fall out of the viewer). */
+.vw-nav[aria-disabled="true"] {
+  cursor: default;
+  color: var(--color-text-faint);
+  border-color: var(--color-border);
+}
+
+.vw-foot {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-8) var(--space-6);
+  background: var(--color-surface);
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+.vw-desc {
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+.vw-desc .l {
+  color: var(--color-text-muted);
+}
+
+.vw-desc.none {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.vw-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.vw-thumbs button {
+  width: var(--viewer-thumb);
+  height: var(--viewer-thumb);
+  border-radius: var(--radius-xs);
+  overflow: hidden;
+  border: var(--border-width-strong) solid transparent;
+  background: var(--color-surface-sunken);
+  display: grid;
+  place-items: center;
+  color: var(--color-text-faint);
+}
+
+.vw-thumbs button[aria-current="true"] {
+  border-color: var(--color-accent);
+}
+
+.vw-thumbs img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.vw-msg {
+  max-width: var(--field-max);
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: var(--space-4);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+  line-height: var(--line-height-body);
+}
+
+.vw-msg h2 {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.vw-msg .ic {
+  width: var(--avatar-lg);
+  height: var(--avatar-lg);
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning-soft);
+  color: var(--color-warning-text);
+}
+
+.pics .icon.spin,
+.viewer .icon.spin {
+  animation: img-note-spin var(--spin);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pics .icon.spin,
+  .viewer .icon.spin {
+    animation: none;
+  }
+}
+
+/* Phone: two tiles a row; the viewer takes the whole screen with touch buttons. */
+.reader--phone .pics {
+  padding-left: var(--space-0);
+}
+
+.reader--phone .pic {
+  width: calc(50% - var(--space-2));
+}
+
+/* Drawn on the page itself (not inside the reading pane, a size container), so fixed
+   means the screen. */
+.viewer--phone {
+  position: fixed;
+}
+
+.viewer--phone .vw-wide,
+.viewer--phone .vw-head .ttl .long,
+.viewer--phone .vw-nav {
+  display: none;
+}
+
+.viewer--phone .vw-head .ttl .short {
+  display: inline;
+}
+
+.viewer--phone .vw-stage {
+  padding: var(--space-4);
+  touch-action: pan-y;
+}
+
+.viewer--phone .vw-foot {
+  padding: var(--space-4);
+}
+
+.viewer--phone .vw-touch {
+  display: flex;
+  gap: var(--space-3);
+}
+
+.viewer--phone .vw-touch .btn {
+  flex: 1;
+  min-height: var(--touch-min);
+}

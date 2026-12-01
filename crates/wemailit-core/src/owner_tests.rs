@@ -159,7 +159,48 @@ async fn attempt(
         | Operation::CalendarSettings
         | Operation::SetCalendarSettings
         | Operation::CalendarReminders
-        | Operation::ForgetRecent => Vec::new(),
+        | Operation::ForgetRecent
+        | Operation::TrustedSenders => Vec::new(),
+        // No owner's sender has this id; a foreign sender is covered in
+        // `pictures_tests` (engine).
+        Operation::RemoveTrustedSender => {
+            vec![handle.remove_trusted_sender(ids.message.0).await]
+        }
+        Operation::RenderFrameHtml => {
+            let all = crate::pictures::FrameOptions {
+                with_images: true,
+                large: true,
+                inside: true,
+            };
+            vec![
+                handle.render_frame_html(ids.cached, all).await.map(drop),
+                handle.render_frame_html(ids.message, all).await.map(drop),
+                handle
+                    .render_frame_html(ids.cached, crate::pictures::FrameOptions::default())
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::MessagePictures => vec![
+            handle.message_pictures(ids.cached).await.map(drop),
+            handle.message_pictures(ids.message).await.map(drop),
+        ],
+        Operation::FetchPicture => vec![
+            handle.fetch_picture(ids.cached, 0).await.map(drop),
+            handle.fetch_picture(ids.message, 0).await.map(drop),
+        ],
+        Operation::PicturesArchive => vec![
+            handle.pictures_archive(ids.cached).await.map(drop),
+            handle.pictures_archive(ids.message).await.map(drop),
+        ],
+        Operation::PictureFiles => vec![
+            handle.picture_files(ids.cached).await.map(drop),
+            handle.picture_files(ids.message).await.map(drop),
+        ],
+        Operation::AllowSenderImages => vec![
+            handle.allow_sender_images(ids.cached).await.map(drop),
+            handle.allow_sender_images(ids.message).await.map(drop),
+        ],
         Operation::RemoveAccount => vec![handle.remove_account(ids.account).await],
         Operation::SetPassword => vec![
             handle

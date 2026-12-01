@@ -19,6 +19,9 @@
  *   `/mail/messages/{id}/html`.
  * - Attachments are not handed to the page: `saveAttachment` asks the app to save one,
  *   and the app shows its own Save dialog and writes the file (`mail_save_attachment`).
+ *   Pictures sent inside a message are saved the same way (`mail_save_picture`), and
+ *   Save All asks for a folder (`mail_save_pictures`); only the pictures shown in the
+ *   viewer reach the page, as bytes the app typed (`mail_picture_data`).
  * - A refused password is not fixed by signing in again (`DESKTOP_MAIL_TEXTS`).
  */
 
@@ -51,6 +54,7 @@ import {
   type FiltersSaveRequestWire,
   type VacationSaveRequestWire,
   type FlagsRequestWire,
+  type FrameOptions,
   type MoveRequestWire,
   type SaveOutcome,
   type SearchParamsWire,
@@ -210,6 +214,72 @@ export class TauriMailExchange implements MailExchange {
       if (!Number.isSafeInteger(index) || index < 0) throw new BadId();
       return { messageId: id(messageId), index };
     });
+  }
+
+  pictures(messageId: string): Promise<Reply> {
+    return this.call("mail_pictures", () => ({ messageId: id(messageId) }));
+  }
+
+  /**
+   * `mail_picture_data`: one picture for the viewer and the tiles, `{ contentType, data }`
+   * (base64), only for a picture the app typed by its bytes as PNG, JPEG, GIF or WebP.
+   * The page decides the type again from the bytes before it shows it.
+   */
+  async picture(messageId: string, index: number): Promise<Reply & { file: Blob | null }> {
+    const answer = await this.call("mail_picture_data", () => {
+      if (!Number.isSafeInteger(index) || index < 0) throw new BadId();
+      return { messageId: id(messageId), index };
+    });
+    const body = answer.body;
+    if (
+      answer.status === 200 &&
+      isObject(body) &&
+      typeof body.contentType === "string" &&
+      typeof body.data === "string"
+    ) {
+      try {
+        const binary = atob(body.data);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        return { ...answer, file: new Blob([bytes], { type: body.contentType }) };
+      } catch {
+        return { ...reply(500, { code: "internal", message: "Unexpected answer." }), file: null };
+      }
+    }
+    return { ...answer, file: null };
+  }
+
+  /** Save All in the desktop app is a folder of files (`savePictures`), never a ZIP. */
+  pictureArchive(): Promise<Reply & { file: Blob | null }> {
+    return Promise.resolve({
+      ...reply(501, { code: "not_available_yet", message: DESKTOP_DOWNLOAD_TEXT }),
+      file: null,
+    });
+  }
+
+  /** The app's Save dialog for one picture; only the two ids travel. */
+  savePicture(messageId: string, index: number): Promise<Reply> {
+    return this.call("mail_save_picture", () => {
+      if (!Number.isSafeInteger(index) || index < 0) throw new BadId();
+      return { messageId: id(messageId), index };
+    });
+  }
+
+  /** Save All: the app asks for a folder and writes every picture into it. */
+  savePictures(messageId: string): Promise<Reply> {
+    return this.call("mail_save_pictures", () => ({ messageId: id(messageId) }));
+  }
+
+  trustSender(messageId: string): Promise<Reply> {
+    return this.call("mail_trust_sender", () => ({ messageId: id(messageId) }));
+  }
+
+  trustedSenders(): Promise<Reply> {
+    return this.call("mail_trusted_senders", () => ({}));
+  }
+
+  removeTrustedSender(senderId: string): Promise<Reply> {
+    return this.call("mail_remove_trusted_sender", () => ({ senderId: id(senderId) }));
   }
 
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply> {
@@ -648,18 +718,25 @@ function tauriConvertFileSrc(): ConvertFileSrc | undefined {
 /**
  * The address of a message's frame document on the app's scheme, from its id only: null
  * for an id that is not a positive whole number, or outside the app (the text is shown).
- * `withImages`: the document with the pictures Load Images fetched (`{id}-images`).
+ * `withImages`: the document with the pictures Load Images fetched (`{id}-images`);
+ * `options.large`: Show Large Pictures (`-large`); `options.inside`: Show Pictures Sent
+ * Inside, in Junk (`-inside`). The suffixes come in that order (`apps/desktop/src-tauri/
+ * src/mail_frame.rs` accepts no other).
  */
 export function mailFrameUrl(
   messageId: string,
   convert: ConvertFileSrc | undefined = tauriConvertFileSrc(),
   withImages = false,
+  options?: FrameOptions,
 ): string | null {
   if (!/^[1-9][0-9]{0,15}$/.test(messageId) || !Number.isSafeInteger(Number(messageId)))
     return null;
-  return convert
-    ? convert(withImages ? `${messageId}-images` : messageId, MAIL_FRAME_SCHEME)
-    : null;
+  const path =
+    messageId +
+    (withImages ? "-images" : "") +
+    (options?.large === true ? "-large" : "") +
+    (options?.inside === true ? "-inside" : "");
+  return convert ? convert(path, MAIL_FRAME_SCHEME) : null;
 }
 
 /** The mail client of the desktop app (see the module docs). */
@@ -670,7 +747,8 @@ export class TauriMailClient extends ReplyMailClient {
   constructor(invoke: Invoke = tauriInvoke, convert?: ConvertFileSrc) {
     const exchange = new TauriMailExchange(invoke);
     super(exchange, {
-      htmlUrl: (messageId, withImages) => mailFrameUrl(messageId, convert, withImages),
+      htmlUrl: (messageId, withImages, options) =>
+        mailFrameUrl(messageId, convert, withImages, options),
       texts: DESKTOP_MAIL_TEXTS,
     });
     this.desktop = exchange;

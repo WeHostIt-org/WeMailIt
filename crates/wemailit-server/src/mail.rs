@@ -45,6 +45,14 @@ pub const DOWNLOADS_PER_PERSON: usize = 2;
 /// ends it (see [`MailOptions::download_send_time`]): 64 KiB per second.
 pub const DOWNLOAD_MIN_BYTES_PER_SECOND: u64 = 64 * 1024;
 
+/// Picture lists (`GET /mail/messages/{id}/pictures`) one person may have
+/// being worked out at once: each holds the whole message and decodes its
+/// pictures.
+pub const PICTURE_LISTS_PER_PERSON: usize = 2;
+
+/// Picture lists that may be worked out at once on the whole server.
+pub const PICTURE_LISTS_SERVER_WIDE: usize = 4;
+
 /// Mail searches one person may have running at once.
 pub const SEARCHES_PER_PERSON: usize = 2;
 
@@ -358,6 +366,9 @@ pub fn account_config(server: &MailServer, email: &str, display_name: &str) -> A
         imap,
         smtp,
         filters: mail_filter_server(server),
+        // The administrator set the Mail Server up as Mailcow: its receiving
+        // server adds its own verdict on top of every message (Always Load).
+        made_for_mailcow: matches!(server, MailServer::Mailcow { .. }),
     }
 }
 

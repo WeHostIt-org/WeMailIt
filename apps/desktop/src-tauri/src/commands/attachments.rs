@@ -44,8 +44,14 @@ use wemailit_core::{ErrorCode as MailCode, MessageId};
 use super::error::{mail_error, CommandError, ErrorCode};
 use super::mail::{id, json_size, parse, to_json, MailHost, MAX_ARGS_BYTES};
 
-/// The attachment command names.
-pub const ATTACHMENT_COMMANDS: &[&str] = &["mail_save_attachment"];
+/// The attachment command names, with the pictures' file commands
+/// ([`super::pictures::PICTURE_FILE_COMMANDS`]).
+pub const ATTACHMENT_COMMANDS: &[&str] = &[
+    "mail_save_attachment",
+    "mail_picture_data",
+    "mail_save_picture",
+    "mail_save_pictures",
+];
 
 /// The largest piece written at once (the server's download frame).
 pub const WRITE_CHUNK_BYTES: usize = 64 * 1024;
@@ -275,6 +281,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
     }
     match name {
         "mail_save_attachment" => to_json(save(host, parse(args)?).await),
+        name if super::pictures::PICTURE_FILE_COMMANDS.contains(&name) => {
+            super::pictures::dispatch(host, name, args).await
+        }
         _ => Err(CommandError::not_found()),
     }
 }

@@ -1071,6 +1071,26 @@ export class FakeServer implements ApiClients {
   readonly imagesAnswers: (number | Record<string, unknown>)[] = [];
   /** Tests: Load Images waits for this before it answers. */
   imagesHold: Promise<void> | null = null;
+  /**
+   * Tests: the pictures sent inside a message (`GET /mail/messages/{id}/pictures`), by
+   * message id: each a `PictureView` without `label`, and the sender as the server judged
+   * it (its own Authentication-Results). A message not listed has no pictures and no
+   * verified sender. The bytes are `pictureBytes` (`messageId/index`), else zeros.
+   */
+  readonly pictureLists = new Map<
+    string,
+    { pictures: FakePicture[]; sender: { address: string | null; verified: boolean } }
+  >();
+  /** Tests: the bytes of a picture, by `messageId/index`. */
+  readonly pictureBytes = new Map<string, Uint8Array<ArrayBuffer>>();
+  /** Tests: the next picture downloads answer this status (413, 429…), one per request. */
+  readonly pictureTroubles: number[] = [];
+  /** The senders each person always loads images from, by email (as the engine keeps them). */
+  private readonly imageSenders = new Map<
+    string,
+    { id: string; accountId: string; address: string; addedAt: number }[]
+  >();
+  private imageSenderSeq = 0;
   /** Tests: conversation ids whose message lists answer `502 mail_server_unavailable`. */
   readonly failingConversations = new Set<string>();
   /** Tests: folder conversation lists wait for this before they are answered. */
@@ -4630,6 +4650,140 @@ export class FakeServer implements ApiClients {
     return ok({ total, loaded: total, failed: 0, leftOut: 0, reasons: [], asked: total > 0 });
   }
 
+  /** A synced message of `box` and whether it is in Junk, or null (as the server's 404). */
+  private messageOf(box: FakeMailbox, messageId: string) {
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    if (!message) return null;
+    const folder = box.folders.find((f) => f.id === message.meta.folderId);
+    return { message, inJunk: folder?.role === "junk" };
+  }
+
+  /** The always-load record of `email` for the sender `address` (ignoring case), if any. */
+  private imageSenderFor(email: string, address: string | null) {
+    if (!address) return undefined;
+    const key = address.toLowerCase();
+    return this.imageSenders.get(email)?.find((s) => s.address.toLowerCase() === key);
+  }
+
+  /**
+   * The pictures routes like the server's: `GET messages/{id}/pictures` (the list),
+   * `…/pictures/{index}` (the bytes as a download), `…/picture-archive` (a ZIP),
+   * `GET trusted-senders` and `DELETE trusted-senders/{id}`. The same 404 for a missing
+   * message, another person's and a picture not listed.
+   */
+  private picturesRoute(box: FakeMailbox, email: string, method: string, parts: string[]): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    if (parts[0] === "trusted-senders") {
+      const mine = this.imageSenders.get(email) ?? [];
+      if (method === "GET" && parts.length === 1) return ok({ senders: [...mine].reverse() });
+      if (method === "DELETE" && parts.length === 2) {
+        const id = decodeURIComponent(parts[1] ?? "");
+        const at = mine.findIndex((s) => s.id === id);
+        if (at < 0) return notFound;
+        mine.splice(at, 1);
+        return { status: 204 };
+      }
+      return err(404, "not_found", "No such API endpoint");
+    }
+    const messageId = decodeURIComponent(parts[1] ?? "");
+    const found = this.messageOf(box, messageId);
+    if (!found || method !== "GET") return notFound;
+    const seeded = this.pictureLists.get(messageId);
+    const pictures = seeded?.pictures ?? [];
+    if (parts[2] === "pictures" && parts.length === 3) {
+      const verified = seeded?.sender.verified === true && seeded.sender.address !== null;
+      const trusted = verified ? this.imageSenderFor(email, seeded.sender.address) : undefined;
+      return ok({
+        messageId,
+        inJunk: found.inJunk,
+        pictures: pictures.map((p) => ({ ...p, label: FAKE_PICTURE_LABELS[p.kind] })),
+        sender: {
+          address: verified ? seeded.sender.address : null,
+          verified,
+          canAlwaysLoad: verified && !found.inJunk && !trusted,
+          alwaysLoad: verified && !found.inJunk && trusted !== undefined,
+          trustedId: trusted?.id ?? null,
+        },
+      });
+    }
+    const trouble = this.pictureTroubles.shift();
+    if (trouble === 429)
+      return err(429, "mail_busy", "You are downloading many attachments at once.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === 413)
+      return err(413, "message_too_large", "This is larger than this server downloads.");
+    if (trouble !== undefined) return err(trouble, "internal", "Something went wrong.");
+    const headers = (type: string, name: string) => ({
+      "Content-Type": type,
+      "Content-Disposition": `attachment; filename="${name}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+      "Cross-Origin-Resource-Policy": "same-origin",
+    });
+    if (parts[2] === "pictures" && parts.length === 4) {
+      const index = parts[3] ?? "";
+      const picture = /^\d{1,10}$/.test(index)
+        ? pictures.find((p) => p.index === Number(index))
+        : undefined;
+      if (!picture) return notFound;
+      const file = this.pictureBytes.get(`${messageId}/${index}`) ?? new Uint8Array(picture.size);
+      // As the server: the type from the bytes only, and only for what the list shows as a
+      // picture (never the declared kind).
+      const sniffed =
+        picture.state === "not_picture" || picture.state === "unreadable"
+          ? null
+          : fakeRasterType(file);
+      return {
+        status: 200,
+        file,
+        headers: headers(sniffed ?? "application/octet-stream", picture.filename),
+      };
+    }
+    if (parts[2] === "picture-archive" && parts.length === 3) {
+      // Every listed picture, as the server's Save All.
+      if (pictures.length === 0) return notFound;
+      // Not a real ZIP: the page only hands the bytes to the browser.
+      const file = new TextEncoder().encode(`PK\u0003\u0004${String(pictures.length)}`);
+      return { status: 200, file, headers: headers("application/zip", "pictures.zip") };
+    }
+    return err(404, "not_found", "No such API endpoint");
+  }
+
+  /**
+   * POST /mail/messages/{id}/trusted-sender like the server's: `409 conflict` in Junk or
+   * for a sender the server did not verify (nothing added), else the record (once).
+   */
+  private trustSender(box: FakeMailbox, email: string, messageId: string): Answer {
+    const found = this.messageOf(box, messageId);
+    if (!found) return err(404, "not_found", "Not found.");
+    const sender = this.pictureLists.get(messageId)?.sender;
+    if (found.inJunk) return err(409, "conflict", "Images are never loaded in Junk.");
+    if (!sender?.verified || !sender.address)
+      return err(
+        409,
+        "conflict",
+        "WeMailIt cannot confirm who sent this message, so images cannot always be loaded from this sender.",
+      );
+    const known = this.imageSenderFor(email, sender.address);
+    if (known) return ok(known);
+    this.imageSenderSeq += 1;
+    const record = {
+      id: String(this.imageSenderSeq),
+      accountId: box.account.id,
+      // As it was shown; only the lookup ignores case (the server's `address_key`).
+      address: sender.address,
+      addedAt: this.now,
+    };
+    const mine = this.imageSenders.get(email) ?? [];
+    mine.push(record);
+    this.imageSenders.set(email, mine);
+    return ok(record);
+  }
+
   private download(box: FakeMailbox, messageId: string, index: string): Answer {
     const notFound = err(404, "not_found", "Not found.");
     if (!/^\d{1,10}$/.test(index)) return notFound;
@@ -5780,6 +5934,13 @@ export class FakeServer implements ApiClients {
       parts[2] === "attachments"
     )
       return this.download(box, id, parts[3] ?? "");
+    if (
+      parts[0] === "trusted-senders" ||
+      (parts[0] === "messages" && parts[2]?.startsWith("pictur"))
+    )
+      return this.picturesRoute(box, session.email, method, parts);
+    if (route === "POST messages/{id}/trusted-sender")
+      return this.trustSender(box, session.email, id);
     const folder = box.folders.find((f) => f.id === id);
     switch (route) {
       case "GET accounts/{id}/folders":
@@ -5867,6 +6028,38 @@ interface FakeMeta {
   flags: { seen: boolean; flagged: boolean };
   hasAttachments: boolean;
   size: number;
+}
+
+/** A picture sent inside a message, as the pictures route lists it (`PictureView`). */
+/** The server's short names of the picture kinds (`PictureKind::label`). */
+const FAKE_PICTURE_LABELS: Record<FakePicture["kind"], string> = {
+  png: "PNG",
+  jpeg: "JPEG",
+  gif: "GIF",
+  webp: "WebP",
+  svg: "SVG",
+  other: "Other",
+};
+
+/** The raster type of `bytes` by their signature, as the server's `raster_type`. */
+function fakeRasterType(bytes: Uint8Array): string | null {
+  const starts = (sig: readonly number[], from = 0) => sig.every((b, i) => bytes[from + i] === b);
+  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (starts([0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (starts([0x47, 0x49, 0x46, 0x38])) return "image/gif";
+  if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) return "image/webp";
+  return null;
+}
+
+export interface FakePicture {
+  index: number;
+  filename: string;
+  kind: "png" | "jpeg" | "gif" | "webp" | "svg" | "other";
+  size: number;
+  width: number | null;
+  height: number | null;
+  description: string | null;
+  state: "shown" | "large" | "too_large" | "too_big" | "not_picture" | "unreadable";
 }
 
 /** A stored message's attachment as the body route lists it (`MailAttachmentWire`). */

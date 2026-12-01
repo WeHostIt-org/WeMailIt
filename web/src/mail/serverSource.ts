@@ -1,16 +1,22 @@
 import type {
   ActionReportWire,
   ConversationSummaryWire,
+  FrameOptions,
   MailAddressWire,
   MailAttachmentWire,
   MailClient,
   MailFolderWire,
   MailLimits,
+  PictureListWire,
   ReadOptions,
+  SaveAllOutcome,
   SaveOutcome,
   SessionUser,
   SyncResult,
+  TrustedSenderWire,
 } from "../api/types.ts";
+import { pictureDataUrl } from "./pictures.ts";
+import { saveFile } from "./saveFile.ts";
 import type {
   Account,
   ActionOutcome,
@@ -474,6 +480,59 @@ export class ServerMailSource implements MailSource {
   async loadImages(messageId: string): Promise<RemoteImages> {
     const report = await this.client.loadImages(messageId);
     return { ...report, src: this.client.htmlUrl(messageId, true) };
+  }
+
+  frameSrc(messageId: string, options: FrameOptions): string | null {
+    return this.client.htmlUrl(messageId, options.withImages === true, options);
+  }
+
+  getPictures(messageId: string): Promise<PictureListWire> {
+    if (!this.client.pictures) return Promise.reject(new Error("Pictures are not available."));
+    return this.client.pictures(messageId);
+  }
+
+  async pictureData(messageId: string, index: number): Promise<string> {
+    if (!this.client.picture) throw new Error("This picture cannot be shown here.");
+    return pictureDataUrl(await this.client.picture(messageId, index));
+  }
+
+  async savePicture(
+    messageId: string,
+    index: number,
+    fileName: string,
+  ): Promise<SaveOutcome | "downloaded"> {
+    if (this.desktop) {
+      if (!this.client.savePicture) throw new Error("This picture cannot be saved.");
+      return this.client.savePicture(messageId, index);
+    }
+    if (!this.client.picture) throw new Error("This picture cannot be saved.");
+    saveFile(await this.client.picture(messageId, index), fileName);
+    return "downloaded";
+  }
+
+  async saveAllPictures(messageId: string): Promise<SaveAllOutcome | { outcome: "downloaded" }> {
+    if (this.desktop) {
+      if (!this.client.savePictures) throw new Error("These pictures cannot be saved.");
+      return this.client.savePictures(messageId);
+    }
+    if (!this.client.pictureArchive) throw new Error("These pictures cannot be saved.");
+    saveFile(await this.client.pictureArchive(messageId), "pictures.zip");
+    return { outcome: "downloaded" };
+  }
+
+  trustSender(messageId: string): Promise<TrustedSenderWire> {
+    if (!this.client.trustSender) return Promise.reject(new Error("Not available."));
+    return this.client.trustSender(messageId);
+  }
+
+  trustedSenders(): Promise<TrustedSenderWire[]> {
+    if (!this.client.trustedSenders) return Promise.resolve([]);
+    return this.client.trustedSenders();
+  }
+
+  removeTrustedSender(senderId: string): Promise<void> {
+    if (!this.client.removeTrustedSender) return Promise.reject(new Error("Not available."));
+    return this.client.removeTrustedSender(senderId);
   }
 
   private download(messageId: string, attachmentId: string): Promise<Blob> {

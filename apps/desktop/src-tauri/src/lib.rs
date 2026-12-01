@@ -42,6 +42,7 @@ extern "C" {}
 
 use crate::commands::accounts::NativeServerConfirm;
 use crate::commands::attachments::NativeSaveDialog;
+use crate::commands::pictures::NativeFolderDialog;
 use crate::commands::window::CloseGuard;
 use crate::commands::MailHost;
 use crate::engine_host::EngineState;
@@ -194,6 +195,7 @@ pub fn run() -> ExitCode {
                 mail.set_settings_file(host.paths().dir().join(commands::mail::SYNC_SETTINGS_FILE));
             }
             mail.set_save_dialog(Arc::new(NativeSaveDialog::new(app.handle().clone())));
+            mail.set_folder_dialog(Arc::new(NativeFolderDialog::new(app.handle().clone())));
             mail.set_server_confirm(Arc::new(NativeServerConfirm::new(app.handle().clone())));
             // Stopped before the app exits (see the exit hold below).
             mail.start_background_sync(
@@ -278,6 +280,10 @@ pub fn run() -> ExitCode {
             commands::mail_open_draft,
             commands::mail_choose_draft_copy,
             commands::mail_save_draft_to_sent,
+            commands::mail_pictures,
+            commands::mail_trust_sender,
+            commands::mail_trusted_senders,
+            commands::mail_remove_trusted_sender,
             commands::account_list,
             commands::account_detect,
             commands::account_add,
@@ -287,6 +293,9 @@ pub fn run() -> ExitCode {
             commands::account_update_servers,
             commands::account_set_filter_server,
             commands::mail_save_attachment,
+            commands::mail_picture_data,
+            commands::mail_save_picture,
+            commands::mail_save_pictures,
             commands::window_close_guard,
             commands::window_close,
             commands::window_request_attention,

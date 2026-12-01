@@ -348,7 +348,10 @@ describe("contract with api/openapi.json", () => {
     // the same filter script as the filters; turning it off keeps its text. Drafts round
     // two: choosing a copy moves the copy not kept to Trash (never removed for good), and
     // Save To Sent removes the draft only once its copy is in Sent.
+    // Pictures in mail: Always Load From This Sender adds the sender to the person's own
+    // trusted senders, and Settings removes one; neither touches any mail.
     expect(mail.sort()).toEqual([
+      "DELETE /mail/trusted-senders/{senderId}",
       "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
       "POST /mail/accounts/{accountId}/drafts",
@@ -381,6 +384,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/messages/{messageId}/invitation/answer",
       "POST /mail/messages/{messageId}/invitation/remove",
       "POST /mail/messages/{messageId}/invitation/update",
+      "POST /mail/messages/{messageId}/trusted-sender",
       "POST /mail/search",
       "PUT /mail/accounts/{accountId}/filters",
       "PUT /mail/accounts/{accountId}/vacation",
@@ -389,6 +393,50 @@ describe("contract with api/openapi.json", () => {
       "PUT /mail/contacts/{contactId}",
       "PUT /mail/sync-settings",
     ]);
+  });
+
+  it("pictures in mail: the list and the trusted senders match the contract", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    fake.pictureLists.set("m2", {
+      pictures: [
+        {
+          index: 0,
+          filename: "logo.png",
+          kind: "webp",
+          size: 1200,
+          width: 60,
+          height: 20,
+          description: "Logo",
+          state: "shown",
+        },
+        {
+          index: 1,
+          filename: "big.jpg",
+          kind: "jpeg",
+          size: 9_000_000,
+          width: 4000,
+          height: 3000,
+          description: null,
+          state: "large",
+        },
+      ],
+      sender: { address: "News@Example.test", verified: true },
+    });
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    if (!mail.pictures || !mail.trustSender || !mail.trustedSenders || !mail.removeTrustedSender)
+      throw new Error("the HTTP client has the pictures routes");
+    const list = await mail.pictures("m2");
+    // The labels are the server's ("WebP", not "WEBP").
+    expect(list.pictures.map((p) => p.label)).toEqual(["WebP", "JPEG"]);
+    const added = await mail.trustSender("m2");
+    // Kept as it was shown; only the lookup ignores case.
+    expect(added.address).toBe("News@Example.test");
+    expect(await mail.trustedSenders()).toEqual([added]);
+    await mail.removeTrustedSender(added.id);
+    expectContract(fake);
   });
 
   it("sending: every request and answer matches, and HTML is never echoed", async () => {

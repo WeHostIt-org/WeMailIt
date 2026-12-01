@@ -253,10 +253,15 @@ pub fn content_disposition(name: &str) -> String {
 #[schema(value_type = String, format = Binary)]
 pub struct AttachmentFile(Vec<u8>);
 
-/// Parses the attachment index of the path: digits only. Anything else is "not
-/// found", like an index the message has no attachment at.
-fn parse_index(raw: &str) -> ApiResult<u32> {
-    if raw.is_empty() || raw.len() > 10 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+/// Parses the attachment index of the path: digits only, with no leading zero
+/// (one spelling per index). Anything else is "not found", like an index the
+/// message has no attachment at.
+pub fn parse_index(raw: &str) -> ApiResult<u32> {
+    if raw.is_empty()
+        || raw.len() > 10
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+        || (raw.len() > 1 && raw.starts_with('0'))
+    {
         return Err(not_found());
     }
     raw.parse::<u32>().map_err(|_| not_found())
@@ -307,11 +312,7 @@ pub async fn attachment(
     // `HEAD` would fetch and decode the whole attachment only to drop it: the
     // route answers `GET` only.
     if method == Method::HEAD {
-        let mut res = Response::new(Body::empty());
-        *res.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
-        res.headers_mut()
-            .insert(header::ALLOW, HeaderValue::from_static("GET"));
-        return Ok(res);
+        return Ok(head_refused());
     }
     let id = MessageId(parse_id(&message)?);
     let index = parse_index(&index)?;
@@ -333,11 +334,41 @@ pub async fn attachment(
         }
         Err(e) => return Err(mail_error(&e)),
     };
-    let disposition = HeaderValue::from_str(&content_disposition(&safe_filename(
-        content.filename.as_deref(),
-    )))
-    .map_err(|e| AppError::Internal(anyhow::anyhow!("content disposition: {e}")))?;
-    let length = content.data.len();
+    send_file(
+        &mail,
+        deadline,
+        slot,
+        content.data,
+        &safe_filename(content.filename.as_deref()),
+        "application/octet-stream",
+    )
+}
+
+/// `HEAD` refused: `405` with `Allow: GET` (it would fetch and decode the
+/// whole file to send headers only).
+pub fn head_refused() -> Response {
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+    res.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("GET"));
+    res
+}
+
+/// Sends `data` as a download named `name` (already safe, see
+/// [`safe_filename`]) of type `content_type` (a fixed value chosen by the
+/// server, never the sender's), holding `slot` until the connection has
+/// ended, with the download headers (see the module docs).
+pub fn send_file(
+    mail: &MailAccess,
+    deadline: Option<Extension<ResponseDeadline>>,
+    slot: DownloadSlot,
+    data: Vec<u8>,
+    name: &str,
+    content_type: &'static str,
+) -> ApiResult<Response> {
+    let disposition = HeaderValue::from_str(&content_disposition(name))
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("content disposition: {e}")))?;
+    let length = data.len();
     // The slot counts until the connection has ended (everything flushed to the
     // client, or the connection closed), never past the sending deadline: then
     // the server drops the connection, with the slot and every queued byte of
@@ -353,14 +384,11 @@ pub async fn attachment(
         }
         None => Some(slot),
     };
-    let body = DeadlineBody::new(Bytes::from(content.data), slot, at);
+    let body = DeadlineBody::new(Bytes::from(data), slot, at);
     let mut res = Response::new(Body::new(body));
     let h = res.headers_mut();
     h.insert(header::CONNECTION, HeaderValue::from_static("close"));
-    h.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/octet-stream"),
-    );
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(header::CONTENT_DISPOSITION, disposition);
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     h.insert(
@@ -450,6 +478,8 @@ mod tests {
             "-1",
             "+1",
             "1.0",
+            "01",
+            "00",
             "a",
             "4294967296",
             "99999999999",
