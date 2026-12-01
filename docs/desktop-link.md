@@ -206,9 +206,12 @@ What the app does, in `apps/desktop/src-tauri/src/server_link/` (user guide:
   (not the page) shows a native dialog, **Link To A WeMailIt Server**, naming the
   server's host, with the buttons **Link This App** and **Cancel**. Cancel sends
   nothing (`409 conflict`, "WeMailIt did not link this app. Nothing was sent to the
-  server."). The page's warning and its tick stay as well. Starting, Sign In Again
-  and Open The Browser Again are paced like other links the app opens (a few at
-  once, then one every few seconds; `429 rate_limited` otherwise).
+  server."). The page's warning and its tick stay as well. Only one such dialog is
+  open at a time (`409` for another), and after a Cancel no new one opens for
+  5 seconds (`429`). A host name longer than 253 characters is refused, so the
+  name in the dialog is always readable. Starting, Sign In Again, Open The
+  Browser Again and Check Now / Try Again are paced like other links the app
+  opens (a few at once, then one every second; `429 rate_limited` otherwise).
 - **Linking and Sign In Again.** The app opens `<server><linkPath>` (only when
   it is on the same server) in the system browser and shows the code; it polls
   every `pollSeconds` until `linked`, `denied` or `expired`, or until
@@ -228,13 +231,26 @@ What the app does, in `apps/desktop/src-tauri/src/server_link/` (user guide:
   limit 1 hour to 90 days).
 - **The file is sealed.** `server-link.json` carries an HMAC-SHA256 whose key is
   a second secret-store entry (`…/device-link-seal`), next to the token. The same
-  entry holds a guard: the server, the last verdict, the offline count and the
-  limit. At start the stricter of the file and the guard wins (the harder lock,
-  the higher count, the lower limit), so an edited or older copy of the file can
-  never lift a lock, lower the count or raise the limit. A file that fails the
-  check, or a token whose file is missing, means linked and locked
-  (`check_needed`, "Checking This App With Your WeMailIt Server") until a
-  check-in succeeds.
+  entry holds the anchor of the lock state: while linked a guard (the server, the
+  last verdict, the offline count, the limit), after an unlink the server that
+  unlinked the app, and an epoch that goes up on every link and unlink (the file
+  carries it too). At start:
+  - the file is believed only when its check passes and its epoch is the seal
+    entry's, so an older copy, even one the app sealed, is not;
+  - while there is a guard it wins whatever the file says: the link is the
+    guard's server, and the stricter of file and guard is kept (the harder lock,
+    the guard's when both are as hard, the higher count, the lower limit);
+  - an unlink counts only when the seal entry records it (it is written there
+    before the file), and only then is a device token for that server removed as
+    a leftover;
+  - a file that is not believed, or a token whose file is missing, means linked
+    and locked (`check_needed`, "Checking This App With Your WeMailIt Server")
+    until a check-in succeeds.
+
+  A seal entry that cannot be read is replaced, with a new key, after a check-in
+  the server answers `active`; until then every start is `check_needed`. The file
+  is written when something changes and once per minute of offline count, not
+  each time the page asks for the state.
 - **Check-ins** at start and every `checkInSeconds` (bounded to 1 minute to
   1 hour). `200` applies `status`; a `401 unauthenticated` from the server
   (a `401` whose body is not the server's error is not reached, as from a proxy)
@@ -249,7 +265,12 @@ What the app does, in `apps/desktop/src-tauri/src/server_link/` (user guide:
   the lock changes the app tells the page at once (the DOM event
   `wemailit-link-changed`); the page also asks every 30 seconds. A mail window
   that was open stays mounted behind the lock screen, hidden and inert, so a
-  message being written is not lost; nothing in it can be seen or reached.
+  message being written is not lost; nothing in it can be seen or reached, and
+  neither can anything it put into the page body (sheets, dialogs, notes, the
+  app's toast); reminders neither sound nor notify. What the page already holds
+  stays in its memory until it unlocks. A send or another action already under
+  way in the engine when the lock arrives still finishes (the lock refuses new
+  commands; it does not cut one off halfway).
 - **Offline count.** Counted while the app runs from a monotonic clock, or the
   wall clock when it moved further (a computer that slept); a wall clock set
   back adds nothing. The count is saved every minute; time while the app is
@@ -257,15 +278,26 @@ What the app does, in `apps/desktop/src-tauri/src/server_link/` (user guide:
   countdown starts `offlineWarningSeconds` before `offlineLimitSeconds` and is
   shown in the status bar ("Locks In 2 Days", with Try Again); at the limit the
   app locks itself until a check-in reaches the server.
-- **Unlinked.** The app first saves that it is unlinked, then deletes the token,
-  forgets the server and goes back to standalone use, keeping its mail and mail
-  accounts, and says so once in Settings → WeMailIt Server. A token left behind
-  by a crash at that moment is deleted at the next start. Saves of the file go
-  through one writer, one at a time, each to its own temporary file.
+- **Unlinked.** The app first records the unlink in the seal entry, then in the
+  file, then deletes the token, forgets the server and goes back to standalone
+  use, keeping its mail and mail accounts, and says so once in Settings →
+  WeMailIt Server. A token left behind by a crash at that moment is deleted at
+  the next start (the seal entry says so). If the seal entry could not record it,
+  the next start is `check_needed` and the server is asked again. Saves of the
+  file go through one writer, one at a time, each to its own temporary file.
+  Before a new link to a server that unlinked the app stores its token, that
+  unlink is cleared from the seal entry, so a crash then never removes the new
+  token.
 - **A token that is gone.** Only a saved administrator or blocked-person lock
   survives it: the app stays locked, says its link is lost, and offers no Link
   Again (the administrator must unlock it, or the app must be set up again).
-  Otherwise a link without its token is treated like a `401`. A secret store
-  that cannot be read at start locks the app until a check-in answers.
+  Otherwise a link without its token is treated like a `401`, with Link Again
+  only to a server the seal entry, a believed file or the token entry vouched
+  for; a link nothing vouches for stays `check_needed`. A secret store that
+  cannot be read at start locks the app until a check-in answers.
+- **Failing closed.** If the device token of a finished link or Sign In Again
+  was stored but the app changed meanwhile (an unlink came in), the new token is
+  removed again; for Sign In Again the server has already replaced the old
+  token, so the app then asks to be linked again. Neither unlocks anything.
 
 There is no unlink control in the app: only the server unlinks.

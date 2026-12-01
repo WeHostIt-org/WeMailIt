@@ -82,7 +82,9 @@ and the app itself refuses to open them. Every lock screen says that your mail s
 the computer, locked, not deleted, and shows the server, who the app is linked for and
 the last check-in. **Contact Your Administrator** shows the administrator address the
 server gave, if any. A message you were writing when the lock came is kept, out of
-sight, and is there again when the app unlocks.
+sight, and is there again when the app unlocks. Open sheets and notes are hidden too,
+and reminders stay silent until the app unlocks. A message that was already being sent
+when the lock came still goes out; nothing new can be sent until the app unlocks.
 
 | Screen | Why | The way out |
 |---|---|---|

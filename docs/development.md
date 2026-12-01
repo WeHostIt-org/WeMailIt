@@ -2685,7 +2685,7 @@ server unlinks (no unlink command exists).
 | `crates/wemailit-core/src/link_http.rs` | `parse_server_address` (an origin only: `https://host[:port]`; no credentials, path, query, fragment or other scheme; `http` to `localhost`/`127.0.0.1`/`::1` only when the caller allows it) and `LinkHttp::post_json`: one JSON `POST` with the engine's connect policy (`ConnectPolicy::desktop()`, every resolved address vetted with `check_connect`) and TLS cache (certificate checks always on), no redirects, 64 KB answers, a 10 s connect and 30 s request limit. The bearer header is marked sensitive. No new dependency. |
 | `server_link/mod.rs` | `LinkHost`: open (the file, the seal and the token decided together in `decide`), check in, the state for the page, the offline count, and `MailHost::set_locked`. One writer: `commit` changes the state, sets the mail lock and saves under the `saving` lock (taken before `live`), then tells the window (`LinkEvents`). `run` checks in at start and every `checkInSeconds`, and ticks every minute. |
 | `server_link/flow.rs` | Linking and Sign In Again: the native confirmation (`NativeLinkConfirm`, an rfd dialog naming the host) before any request, pacing (`Pace`, as `open_outside`), one poll task per request counting `expiresInSeconds` on the monotonic clock, the idempotent `link_wait` (a `watch` channel keeps the last result), and `finish`, which claims the request and links only if it is still current. |
-| `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token): sealed with HMAC-SHA256 (`ring`), bounded when read, written to a unique temporary file and renamed. The `Guard` (server, verdict, offline count, limit, lost link) is kept in the secret store with the key; the stricter of file and guard wins. |
+| `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token): sealed with HMAC-SHA256 (`ring`), bounded when read, written to a unique temporary file and renamed. The `SealState` (epoch, the `Guard`: server, verdict, offline count, limit, lost link; or the server that unlinked) is kept in the secret store with the key; the guard anchors the link and the stricter of file and guard wins. |
 | `server_link/clock.rs` | `Clock`: a monotonic clock and the wall clock; `TestClock` for tests. |
 | `server_link/tests.rs` | The tests below, against a fake server in the test. |
 | `commands/link.rs` | The eight `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`). |
@@ -2717,11 +2717,33 @@ server unlinks (no unlink command exists).
   without its token, locks as `unknown_to_server` and only `link_start` to the same
   server is allowed, except that a saved `administrator` or `person_blocked` lock is
   kept (with `linkLost`, no Link Again); `429` is retried after `Retry-After` and
-  counts as not reached; `unlinked` is saved first, then the token is deleted (a token
-  left by a crash is deleted at the next start). A token without its file, a file
-  that fails its seal, or a secret store that cannot be read comes back linked and
-  locked (`check_needed`) until a check-in. An answer for a replaced token (`link_gen`)
-  is ignored.
+  counts as not reached; `unlinked` is recorded in the seal entry first, then the file,
+  then the token is deleted (a token left by a crash is deleted at the next start only
+  when the seal entry records the unlink for its server). A token without its file, a
+  file that fails its seal or carries another epoch, or a secret store that cannot be
+  read comes back linked and locked (`check_needed`) until a check-in. An answer for a
+  replaced token (`link_gen`) is ignored.
+- **The seal state.** The seal entry's `guard` is a `SealState` (`saved.rs`):
+  `epoch`, `link` (the `Guard`) and `unlinked` (the server that unlinked the app). The
+  epoch goes up on every link and unlink (and when an old unlink is cleared before a
+  new token is stored); `write` saves the seal first when the epoch changed. The file
+  is believed only when sealed and of the seal's epoch; a guard always names the
+  link's server, whatever the file says, and `merge_into` keeps the stricter of the
+  two (the guard's verdict at equal rank). An unparsable entry is unreadable: every
+  start is `check_needed`, and `repair_seal` writes a new key after an `active`
+  check-in. `proven_server` (believed file, guard, matching or recovered token, a
+  `401`, an active check-in, a finished link) decides whether a lost token may offer
+  Link Again. Tests: `a_token_deleted_and_the_server_edited_stays_locked`,
+  `a_sealed_file_from_an_earlier_unlink_put_back_stays_locked`,
+  `equal_locks_take_the_seal_entrys_verdict`,
+  `a_seal_entry_that_cannot_be_read_is_renewed_by_an_active_check_in`.
+- **Saving and pacing.** `tick` saves the offline count once a minute of it and
+  `commit` when the lock changes, so `link_state` never writes
+  (`asking_for_the_state_does_not_write_the_file_each_time`); `link_check_now` goes
+  through `check_now`, paced like `link_start`. One native confirmation at a time
+  (`409`), 5 s after a Cancel (`429`), hosts up to 253 characters
+  (`one_confirmation_at_a_time_and_a_pause_after_a_decline`); `finish` of a replaced
+  request leaves the new one alone.
 - **Platform.** `platform_name` sends the Windows major version only (`Windows 11`
   from build 22000, `Windows 10`, `Windows Server`), read with `windows-version`.
 - **Errors.** `403 forbidden` for every gated command while locked (listed in
@@ -2731,7 +2753,10 @@ server unlinks (no unlink command exists).
 - **Web.** `web/src/api/tauriLink.ts` (client and parsing), `web/src/link/`
   (`DesktopLinkGate`: polls `link_state` every 30 s and at once on the
   `wemailit-link-changed` DOM event, shows the lock screen while locked and keeps an
-  open mail window mounted behind it, hidden and inert; `LinkStatusItem`: the offline
+  open mail window mounted behind it, hidden and inert; `useCoverOutside` hides and
+  makes inert every other child of `document.body` (portaled sheets, dialogs, notes)
+  while locked, the app's toast renders inside the gate, and `Reminders` neither polls,
+  sounds nor notifies while locked; `LinkStatusItem`: the offline
   countdown in the status bar; `ServerLinkPage`: Settings → WeMailIt Server;
   `fakeLink.ts` for tests, with the app's one-result-for-every-waiter rule).
   `web/src/api/desktopLinkWire.json` holds example views: the Rust test
