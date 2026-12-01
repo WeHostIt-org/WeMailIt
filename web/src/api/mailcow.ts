@@ -272,6 +272,8 @@ export interface AppPasswordCreated {
 /** Wire: `ChangeDone`. `already`: Mailcow was already that way; nothing was sent. */
 export interface ChangeDone {
   result: "done" | "already";
+  /** Open Reset Password links that stopped working with this change (Block Sign-In, Turn Off, Withdraw Link). */
+  linksWithdrawn: number;
 }
 
 /** Wire: `LinkInfo`. */
@@ -331,6 +333,8 @@ export interface MailcowClient {
   ): Promise<MailcowResult<ChangeDone>>;
   setProtocols(address: string, protocols: Protocols): Promise<MailcowResult<ChangeDone>>;
   passwordLink(address: string, blockSignIn: boolean): Promise<MailcowResult<PasswordLinkCreated>>;
+  /** Stops the mailbox's open Reset Password link at once; no change switch needed. */
+  withdrawPasswordLink(address: string): Promise<MailcowResult<ChangeDone>>;
   addAlias(
     address: string,
     goto: string[],
@@ -552,6 +556,12 @@ export class HttpMailcowClient implements MailcowClient {
       { blockSignIn },
       200,
       (b) => shape<PasswordLinkCreated>(b, "the link"),
+    );
+  }
+  withdrawPasswordLink(address: string) {
+    return this.change(
+      `/admin/mailcow/mailboxes/${enc(address)}/password-link/withdraw`,
+      undefined,
     );
   }
   addAlias(address: string, goto: string[], special: SpecialTarget | null) {

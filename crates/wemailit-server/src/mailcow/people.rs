@@ -118,6 +118,45 @@ pub async fn set_mailbox_sign_in_blocked(
     } else {
         "mailcow.mailbox.sign_in_allowed"
     };
+    // In order with a password being set through a link for this mailbox.
+    let _lock = state.mailcow().lock_mailbox(&mailbox).await;
+    if blocked && client::valid_mailbox(&mailbox) {
+        // A block takes every open Reset Password link away first, whatever
+        // Mailcow answers, so a link made earlier cannot undo it.
+        let now = state.clock().now();
+        let who = actor.clone();
+        let target = mailbox.clone();
+        state
+            .db()
+            .call(move |c| {
+                let tx = crate::store::write_tx(c)?;
+                let n = super::store::withdraw_links(
+                    &tx,
+                    &target,
+                    super::store::Withdrawal::SignInBlocked,
+                    now,
+                )?;
+                if n > 0 {
+                    crate::store::audit(
+                        &tx,
+                        &crate::store::NewAudit {
+                            actor_user_id: Some(who.user_id),
+                            actor: &who.email,
+                            action: "mailcow.mailbox.password_link_withdrawn",
+                            client_ip: Some(&who.client_ip),
+                            details: serde_json::json!({
+                                "target": target, "via": "people", "result": "done",
+                                "count": n, "why": "sign_in_blocked"
+                            }),
+                        },
+                        now,
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+    }
     let result = change_sign_in(state, &mailbox, blocked).await;
     let now = state.clock().now();
     let actor = actor.clone();

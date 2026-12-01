@@ -425,6 +425,24 @@ fn float(v: Option<&Value>) -> Option<f64> {
     }
 }
 
+/// Invisible formatting characters that can make text look like something else
+/// (direction overrides and isolates, zero-width characters, the byte order
+/// mark, the soft hyphen).
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
 fn text(v: Option<&Value>, max: usize) -> String {
     let s = match v {
         Some(Value::String(s)) => s.clone(),
@@ -432,6 +450,7 @@ fn text(v: Option<&Value>, max: usize) -> String {
         _ => String::new(),
     };
     s.chars()
+        .filter(|c| !is_format(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .take(max)
         .collect()
@@ -694,17 +713,28 @@ pub struct Alias {
     pub special: Option<SpecialTarget>,
     /// On.
     pub active: bool,
+    /// `goto` was read exactly as Mailcow has it (a plain string, or absent),
+    /// so it can be sent back unchanged. When `false`, WeMailIt changes nothing
+    /// of this alias's targets or state.
+    pub goto_whole: bool,
 }
 
 impl Alias {
     /// One element of `get/alias/all`. Catch-all aliases (`@domain`) are read too.
+    /// The targets are read without a length limit (the whole answer is limited
+    /// to [`MAX_LIST_BYTES`]), so a long list is never cut.
     pub fn of(v: &Value) -> Option<Self> {
         let id = int(v.get("id"))?;
         let address = normalise_address(&text(v.get("address"), 254));
         if address.is_empty() || address.chars().any(|c| c.is_whitespace() || c == '/') {
             return None;
         }
-        let goto_raw = text(v.get("goto"), 8000);
+        let goto_whole = match v.get("goto") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(s)) => !s.chars().any(|c| c.is_control() || is_format(c)),
+            Some(_) => false,
+        };
+        let goto_raw = text(v.get("goto"), usize::MAX);
         let mut special = None;
         let mut goto = Vec::new();
         for t in goto_raw.split(',').map(str::trim).filter(|t| !t.is_empty()) {
@@ -721,6 +751,7 @@ impl Alias {
             active: flag(v.get("active_int"))
                 .or_else(|| flag(v.get("active")))
                 .unwrap_or(false),
+            goto_whole,
         })
     }
 }
@@ -1194,5 +1225,23 @@ mod tests {
         .unwrap();
         assert_eq!(q.recipients[0].1, "connection timed out");
         assert!(QueueItem::of(&json!({ "queue_id": "ALL;rm" })).is_none());
+    }
+
+    #[test]
+    fn text_from_mailcow_loses_invisible_direction_marks() {
+        assert_eq!(
+            text(Some(&json!("invoice\u{202E}fdp.exe\u{200B}")), 100),
+            "invoicefdp.exe"
+        );
+        assert_eq!(text(Some(&json!("a\tb")), 100), "a b");
+        // An alias whose targets carry such marks is not written back.
+        let a = Alias::of(&json!({ "id": 1, "address": "x@example.com",
+                                    "goto": "a@example.com,\u{202E}b@example.com" }))
+        .unwrap();
+        assert!(!a.goto_whole);
+        let long = vec!["someone@example.com"; 600].join(",");
+        let a = Alias::of(&json!({ "id": 2, "address": "y@example.com", "goto": long })).unwrap();
+        assert!(a.goto_whole);
+        assert_eq!(a.goto.len(), 600);
     }
 }

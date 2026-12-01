@@ -94,11 +94,23 @@ export function MailboxPasswordPage({
     const field = f.fields.find((p) => p.field === "password");
     if (field) setError(field.message);
     else if (f.code === "not_found") setStage({ kind: "bad" });
-    else if (f.code === "mailcow_outcome_unknown" || f.code === "network")
+    // Only wording meant for the mailbox owner: never administrator or setup details.
+    else if (f.code === "mailcow_outcome_unknown")
       setFormError(
-        "The mail server did not answer, so WeMailIt cannot tell whether the password was set. Try signing in with the new password; if that fails, try again here.",
+        "The mail server did not answer, so it is not known whether your new password was set. Try signing in with it. If that does not work, ask your administrator for a new link.",
       );
-    else setFormError(f.message);
+    else if (f.code === "network")
+      setFormError(
+        "WeMailIt did not answer, so it is not known whether your new password was set. Try signing in with it. If that does not work, try again here or ask your administrator for a new link.",
+      );
+    else if (
+      f.code === "mail_server_unavailable" ||
+      f.code === "mailcow_refused" ||
+      f.code === "rate_limited"
+    )
+      setFormError(f.message);
+    else
+      setFormError("The mail server cannot take a new password right now. Ask your administrator.");
   };
 
   return (
@@ -123,8 +135,8 @@ export function MailboxPasswordPage({
           <p className="signin-note">
             <Icon name="info" size="sm" />
             <span>
-              The link was already used, has run out (links work for 24 hours) or was copied only in
-              part. Ask your administrator for a new one.
+              The link was already used, has run out (links work for 24 hours), was withdrawn or was
+              copied only in part. Ask your administrator for a new one.
             </span>
           </p>
         )}
@@ -149,8 +161,8 @@ export function MailboxPasswordPage({
             <p className="signin-note">
               <Icon name="info" size="sm" />
               <span>
-                For <b>{stage.link.mailbox}</b>. Nobody else sees this password, WeMailIt and your
-                administrator included, and it is not kept. The link works once.
+                For <b>{stage.link.mailbox}</b>. WeMailIt passes this password to the mail server
+                and does not keep it; your administrator never sees it. The link works once.
               </span>
             </p>
             <input

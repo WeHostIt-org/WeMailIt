@@ -42,6 +42,13 @@
 //! `POST /mailbox-password/check` and `POST /mailbox-password/set` (throttled per
 //! client address). Setting it sends the password to Mailcow and allows sign-in
 //! again if the link blocked it. WeMailIt never keeps the password.
+//!
+//! An open link stops working (it is withdrawn; the row is kept) when an
+//! administrator presses Withdraw Link, Block Sign-In or Turn Off (here or from
+//! People, also when the mailbox already was so), makes a newer link, removes
+//! the connection or saves it with another address. These and setting a
+//! password through a link take a per-mailbox lock, so they never overlap on
+//! one server.
 
 // Handler errors are the `ApiError` responses listed in each `#[utoipa::path]`.
 #![allow(clippy::missing_errors_doc)]
@@ -609,6 +616,10 @@ pub async fn put_connection(
                 mstore::clear_confirmed(&tx)?;
             }
             mstore::save_control(&tx, &address, tested.access, tested.version.as_deref(), now)?;
+            if before.as_ref().is_some_and(|b| b.address != address) {
+                // Links were made through the old Mailcow: they stop working.
+                mstore::withdraw_all_links(&tx, mstore::Withdrawal::AddressChanged, now)?;
+            }
             let was_on = before
                 .as_ref()
                 .is_some_and(|b| b.changes_allowed && b.address == address);
@@ -774,7 +785,7 @@ pub async fn remove_connection(
         .call(move |c| {
             let tx = store::write_tx(c)?;
             if let Some(ctl) = mstore::control(&tx)? {
-                mstore::remove_control(&tx)?;
+                mstore::remove_control(&tx, now)?;
                 audit_detail(
                     &tx,
                     &who,
@@ -894,6 +905,9 @@ async fn finish<T: Send + 'static>(
 pub struct ChangeDone {
     /// `done`, or `already` when Mailcow already had it so (nothing was sent).
     pub result: ChangeResult,
+    /// Open Reset Password links of the mailbox that stopped working with this
+    /// change (Block Sign-In, Turn Off, Withdraw Link); 0 otherwise.
+    pub links_withdrawn: u32,
 }
 
 /// `done` or `already`.
@@ -909,7 +923,46 @@ pub enum ChangeResult {
 fn done() -> Json<ChangeDone> {
     Json(ChangeDone {
         result: ChangeResult::Done,
+        links_withdrawn: 0,
     })
+}
+
+fn already() -> Json<ChangeDone> {
+    Json(ChangeDone {
+        result: ChangeResult::Already,
+        links_withdrawn: 0,
+    })
+}
+
+/// Withdraws a mailbox's open Reset Password links in one write transaction
+/// with their audit entry (the rows are kept). Returns how many.
+async fn withdraw_mailbox_links(
+    state: &AppState,
+    who: Actor,
+    mailbox: &str,
+    why: mstore::Withdrawal,
+) -> ApiResult<u32> {
+    let now = state.clock().now();
+    let mailbox = mailbox.to_owned();
+    let n = state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let n = mstore::withdraw_links(&tx, &mailbox, why, now)?;
+            if n > 0 {
+                audit_detail(
+                    &tx,
+                    &who,
+                    "mailcow.mailbox.password_link_withdrawn",
+                    json!({ "target": mailbox, "result": "done", "count": n, "why": why.as_str() }),
+                    now,
+                )?;
+            }
+            tx.commit()?;
+            Ok(n)
+        })
+        .await?;
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,10 +1089,7 @@ pub struct Overview {
 pub async fn get_overview(State(state): State<AppState>) -> ApiResult<Json<Overview>> {
     let loaded = loaded_for_read(&state).await?;
     let version = read(&state, &loaded, Read::Version).await?;
-    let version = version
-        .get("version")
-        .and_then(Value::as_str)
-        .map(|v| v.chars().take(40).collect::<String>());
+    let version = mailcow::version_of(&version);
     let domains: Vec<Domain> = client::elements(&read(&state, &loaded, Read::Domains).await?)
         .into_iter()
         .filter_map(Domain::of)
@@ -1916,7 +1966,8 @@ pub struct AddMailboxInput {
     pub domain: String,
     /// The name.
     pub name: String,
-    /// Quota in MiB (0: none).
+    /// Quota in MiB, at least 1 (Mailcow may read 0 as "no limit", so 0 is
+    /// refused).
     pub quota_mib: u64,
     /// Also add a WeMailIt person (role User, no password) with this address.
     #[serde(default)]
@@ -1984,9 +2035,7 @@ pub async fn add_mailbox(
     if name.is_empty() {
         return Err(field("name", "required", "Enter a name."));
     }
-    if input.quota_mib > 10_000_000 {
-        return Err(field("quotaMib", "too_large", "Enter a smaller quota."));
-    }
+    check_quota(input.quota_mib)?;
     let loaded = require_change(&state, &current, ip).await?;
     let who = actor(&current, ip);
     // A random password nobody sees: sign-in stays blocked until the link is used.
@@ -2124,10 +2173,25 @@ pub async fn set_mailbox_state(
 ) -> ApiResult<Json<ChangeDone>> {
     let mailbox = mailbox_param(&address)?;
     let loaded = require_change(&state, &current, ip).await?;
-    let action = match input.state {
-        MailboxState::Allowed => "mailcow.mailbox.sign_in_allowed",
-        MailboxState::SignInBlocked => "mailcow.mailbox.sign_in_blocked",
-        MailboxState::TurnedOff => "mailcow.mailbox.turned_off",
+    let (action, withdraw) = match input.state {
+        MailboxState::Allowed => ("mailcow.mailbox.sign_in_allowed", None),
+        MailboxState::SignInBlocked => (
+            "mailcow.mailbox.sign_in_blocked",
+            Some(mstore::Withdrawal::SignInBlocked),
+        ),
+        MailboxState::TurnedOff => (
+            "mailcow.mailbox.turned_off",
+            Some(mstore::Withdrawal::TurnedOff),
+        ),
+    };
+    // In order with a password being set through a link for this mailbox.
+    let _lock = state.mailcow().lock_mailbox(&mailbox).await;
+    // Blocking or turning off takes every open link away first, whatever
+    // Mailcow answers (also when it is already so): a link made earlier must
+    // not undo the administrator's block.
+    let links_withdrawn = match withdraw {
+        Some(why) => withdraw_mailbox_links(&state, actor(&current, ip), &mailbox, why).await?,
+        None => 0,
     };
     let result = async {
         let m = current_mailbox(&state, &loaded, &mailbox).await?;
@@ -2147,6 +2211,7 @@ pub async fn set_mailbox_state(
     if matches!(result, Ok(ChangeResult::Already)) {
         return Ok(Json(ChangeDone {
             result: ChangeResult::Already,
+            links_withdrawn,
         }));
     }
     let r = finish(
@@ -2158,7 +2223,54 @@ pub async fn set_mailbox_state(
         result,
     )
     .await?;
-    Ok(Json(ChangeDone { result: r }))
+    Ok(Json(ChangeDone {
+        result: r,
+        links_withdrawn,
+    }))
+}
+
+/// Withdraws the mailbox's open Reset Password link: it stops working at once
+/// (the row is kept for the record). Does not contact Mailcow, so it works
+/// also with changes switched off; a sign-in block the link made stays until
+/// an administrator allows sign-in or makes a new link. `already` when no link
+/// was open.
+#[utoipa::path(
+    post,
+    path = "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+    tag = "admin",
+    security(("session" = [], "csrf" = [])),
+    params(("address" = String, Path, description = "The mailbox address")),
+    responses(
+        (status = 200, description = "Withdrawn, or no link was open (`already`)", body = ChangeDone),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (also the recovery sign-in) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`", body = ApiError),
+    )
+)]
+pub async fn withdraw_password_link(
+    State(state): State<AppState>,
+    current: CurrentSession,
+    ClientIp(ip): ClientIp,
+    Path(address): Path<String>,
+) -> ApiResult<Json<ChangeDone>> {
+    refuse_from_recovery(&current, "Mailcow control")?;
+    let mailbox = mailbox_param(&address)?;
+    let _lock = state.mailcow().lock_mailbox(&mailbox).await;
+    let n = withdraw_mailbox_links(
+        &state,
+        actor(&current, ip),
+        &mailbox,
+        mstore::Withdrawal::Withdrawn,
+    )
+    .await?;
+    Ok(Json(ChangeDone {
+        result: if n > 0 {
+            ChangeResult::Done
+        } else {
+            ChangeResult::Already
+        },
+        links_withdrawn: n,
+    }))
 }
 
 /// A mailbox's name and quota.
@@ -2168,9 +2280,24 @@ pub struct MailboxEditInput {
     /// A new name.
     #[serde(default)]
     pub name: Option<String>,
-    /// A new quota in MiB (0: none).
+    /// A new quota in MiB, at least 1.
     #[serde(default)]
     pub quota_mib: Option<u64>,
+}
+
+/// A quota of 1 MiB to 10 TB: never 0, which Mailcow may read as "no limit".
+fn check_quota(mib: u64) -> ApiResult<()> {
+    if mib < 1 {
+        return Err(field(
+            "quotaMib",
+            "too_small",
+            "Enter a quota of at least 1 MiB.",
+        ));
+    }
+    if mib > 10_000_000 {
+        return Err(field("quotaMib", "too_large", "Enter a smaller quota."));
+    }
+    Ok(())
 }
 
 /// Changes a mailbox's name or quota.
@@ -2213,9 +2340,7 @@ pub async fn edit_mailbox(
         extra.insert("name".into(), true.into());
     }
     if let Some(q) = input.quota_mib {
-        if q > 10_000_000 {
-            return Err(field("quotaMib", "too_large", "Enter a smaller quota."));
-        }
+        check_quota(q)?;
         attr.insert("quota".into(), q.into());
         extra.insert("quotaMib".into(), q.into());
     }
@@ -2355,6 +2480,7 @@ pub async fn password_link(
     let mailbox = mailbox_param(&address)?;
     let loaded = require_change(&state, &current, ip).await?;
     let who = actor(&current, ip);
+    let _lock = state.mailcow().lock_mailbox(&mailbox).await;
     let m = current_mailbox(&state, &loaded, &mailbox)
         .await
         .map_err(api_error)?;
@@ -2579,6 +2705,16 @@ pub async fn edit_alias(
     let alias = current_alias(&state, &loaded, id)
         .await
         .map_err(api_error)?;
+    if !alias.goto_whole {
+        // The page showed a list WeMailIt could not read whole: saving it would
+        // drop targets the administrator never saw.
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "WeMailIt cannot read this alias's targets whole, so it does not change them. \
+             Change them in Mailcow.",
+        ));
+    }
     attr.insert("active".into(), u8::from(alias.active).into());
     let extra = json!({ "goto": attr.get("goto").cloned().unwrap_or(Value::Null), "special": input.special });
     let body = json!({ "items": [id], "attr": attr });
@@ -2638,9 +2774,17 @@ pub async fn set_alias_state(
         .await
         .map_err(api_error)?;
     if alias.active == input.active {
-        return Ok(Json(ChangeDone {
-            result: ChangeResult::Already,
-        }));
+        return Ok(already());
+    }
+    if !alias.goto_whole {
+        // Its targets are sent again with the change; never a list WeMailIt
+        // could not read whole.
+        return Err(AppError::new(
+            StatusCode::CONFLICT,
+            ErrorCode::Conflict,
+            "WeMailIt cannot read this alias's targets whole, so it does not change it. \
+             Turn it off or on in Mailcow.",
+        ));
     }
     let mut attr = serde_json::Map::new();
     attr.insert("active".into(), u8::from(input.active).into());
@@ -2842,9 +2986,7 @@ pub async fn set_app_password_state(
         .find(|a| a.id == id)
         .ok_or_else(|| not_found("app password"))?;
     if app.active == input.active {
-        return Ok(Json(ChangeDone {
-            result: ChangeResult::Already,
-        }));
+        return Ok(already());
     }
     let body = json!({
         "items": [id],
@@ -3028,7 +3170,7 @@ fn link_throttle(state: &AppState, ip: std::net::IpAddr) -> ApiResult<()> {
     let now = state.clock().now();
     state
         .mailcow()
-        .link_attempt(&ip.to_string(), now)
+        .link_attempt(ip, now)
         .map_err(AppError::rate_limited)
 }
 
@@ -3077,11 +3219,74 @@ pub struct SetPasswordInput {
     pub password: SecretString,
 }
 
+/// What the public password page may say when Mailcow cannot take the
+/// password: words for the mailbox's owner only, never how the server or its
+/// Mailcow connection is set up. Mailcow's password rules (`mailcow_refused`)
+/// are passed on, so the person can choose another.
+fn public_error(e: MailcowError) -> AppError {
+    match e {
+        MailcowError::Refused(_) => api_error(e),
+        MailcowError::OutcomeUnknown => AppError::new(
+            StatusCode::BAD_GATEWAY,
+            ErrorCode::MailcowOutcomeUnknown,
+            "The mail server did not answer, so it is not known whether your new password \
+             was set. Try signing in with it. If that does not work, ask your administrator \
+             for a new link.",
+        ),
+        MailcowError::Database(e) => AppError::Internal(e),
+        _ => AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::MailServerUnavailable,
+            "The mail server cannot take a new password right now. Ask your administrator.",
+        ),
+    }
+}
+
+/// Records a link's use (or a failed try) in the audit log.
+fn audit_password_set(
+    c: &wemailit_sql::Conn,
+    ip: &str,
+    mailbox: &str,
+    unblocked: bool,
+    outcome: Result<(), (&'static str, String)>,
+    now: i64,
+) -> anyhow::Result<()> {
+    let mut details = json!({ "target": mailbox, "unblocked": unblocked });
+    match outcome {
+        Ok(()) => details["result"] = "done".into(),
+        Err((r, reason)) => {
+            details["result"] = r.into();
+            details["reason"] = reason.into();
+        }
+    }
+    store::audit(
+        c,
+        &store::NewAudit {
+            actor_user_id: None,
+            actor: store::ANONYMOUS_ACTOR,
+            action: "mailcow.mailbox.password_set",
+            client_ip: Some(ip),
+            details,
+        },
+        now,
+    )
+}
+
 /// Sets a mailbox's password with a Reset Password link (public; throttled per
-/// client address; the link works once). Sends the password to Mailcow and, if
-/// the link blocked sign-in, allows it again in the same change. Mailcow's
-/// password rules apply (`mailcow_refused`: choose another; the link still
-/// works).
+/// client address; the link works once).
+///
+/// The link is claimed ("in use") in a write transaction before Mailcow is
+/// contacted, so two requests at once set a password only once; the other gets
+/// `404`. If nothing was changed in Mailcow (its password rules refused it, or
+/// it could not be reached), the claim is given back and the link works again.
+/// If Mailcow's answer was lost, the link is spent: the password may be set,
+/// and a link that may have done its work does not stay open.
+///
+/// A link that was withdrawn (Withdraw Link, Block Sign-In, Turn Off, a newer
+/// link) does not work, nor does one for a mailbox that is turned off. Setting
+/// the password allows sign-in again only if this link blocked it; a block an
+/// administrator set later withdrew the link. Errors use words for the
+/// mailbox's owner, never the server's setup.
 #[utoipa::path(
     post,
     path = "/mailbox-password/set",
@@ -3091,14 +3296,14 @@ pub struct SetPasswordInput {
         (status = 204, description = "The password is set"),
         (status = 400, description = "`invalid_body`", body = ApiError),
         (status = 403, description = "`csrf_rejected`", body = ApiError),
-        (status = 404, description = "`not_found`: used, expired or unknown", body = ApiError),
-        (status = 409, description = "`mailcow_*`: Mailcow control is not available now", body = ApiError),
-        (status = 422, description = "`validation_failed` or `mailcow_refused`", body = ApiError),
-        (status = 429, description = "`rate_limited` or `mailcow_paused`", body = ApiError),
-        (status = 502, description = "`mailcow_unreachable` or `mailcow_outcome_unknown`", body = ApiError),
-        (status = 504, description = "`mailcow_unreachable`", body = ApiError),
+        (status = 404, description = "`not_found`: used, in use, withdrawn, expired or unknown, or the mailbox is turned off", body = ApiError),
+        (status = 422, description = "`validation_failed` or `mailcow_refused` (the link still works)", body = ApiError),
+        (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 502, description = "`mailcow_outcome_unknown`: the link is spent", body = ApiError),
+        (status = 503, description = "`mail_server_unavailable`: the mail server cannot take a password now (the link still works)", body = ApiError),
     )
 )]
+#[allow(clippy::too_many_lines)] // claim, read, write, then record and settle the link
 pub async fn set_password(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -3107,18 +3312,61 @@ pub async fn set_password(
     link_throttle(&state, ip)?;
     let hash = link_hash(&input.token).ok_or_else(link_gone)?;
     let now = state.clock().now();
-    let link = state
+    let peek = state
         .db()
         .call(move |c| mstore::live_link(c, &hash, now))
         .await?
         .ok_or_else(link_gone)?;
-    if let Err(v) = crate::password::check_policy(input.password.expose(), &link.mailbox) {
+    if let Err(v) = crate::password::check_policy(input.password.expose(), &peek.mailbox) {
         return Err(field("password", "policy", &v.message()));
     }
-    let loaded = mailcow::load(&state, false).await.map_err(api_error)?;
-    let m = current_mailbox(&state, &loaded, &link.mailbox)
-        .await
-        .map_err(api_error)?;
+    // In order with Block Sign-In, Turn Off and Withdraw Link for this mailbox.
+    let _lock = state.mailcow().lock_mailbox(&peek.mailbox).await;
+    let now = state.clock().now();
+    let link = state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let link = mstore::claim_link(&tx, &hash, now)?;
+            tx.commit()?;
+            Ok(link)
+        })
+        .await?
+        .ok_or_else(link_gone)?;
+    let release = |state: &AppState| {
+        let st = state.clone();
+        async move { st.db().call(move |c| mstore::release_link(c, &hash)).await }
+    };
+    let ip_s = ip.to_string();
+    let loaded = match mailcow::load(&state, false).await {
+        Ok(l) => l,
+        Err(e) => {
+            release(&state).await?;
+            return Err(public_error(e));
+        }
+    };
+    let m = match current_mailbox(&state, &loaded, &link.mailbox).await {
+        Ok(m) => m,
+        Err(e) => {
+            release(&state).await?;
+            return Err(public_error(e));
+        }
+    };
+    if m.state == MailboxState::TurnedOff {
+        // Turned off (perhaps in Mailcow itself): the link stops working.
+        let mailbox = link.mailbox.clone();
+        state
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                mstore::withdraw_links(&tx, &mailbox, mstore::Withdrawal::TurnedOff, now)?;
+                mstore::release_link(&tx, &hash)?;
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        return Err(link_gone());
+    }
     let mut attr = serde_json::Map::new();
     attr.insert("password".into(), input.password.expose().into());
     attr.insert("password2".into(), input.password.expose().into());
@@ -3132,46 +3380,48 @@ pub async fn set_password(
     let result = mailcow::write(&state, &loaded, Write::EditMailbox, &body).await;
     drop(body);
     let outcome = result.as_ref().copied().map_err(MailcowError::audit);
+    // Spent when the password is or may be set; given back when nothing changed.
+    let spend = matches!(result, Ok(()) | Err(MailcowError::OutcomeUnknown));
     let mailbox = link.mailbox.clone();
-    let ip_s = ip.to_string();
-    let used = state
+    let withdrawn_meanwhile = state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            let used = if outcome.is_ok() {
+            let withdrawn = if spend {
                 mstore::use_link(&tx, &hash, now)?
             } else {
+                mstore::release_link(&tx, &hash)?;
                 false
             };
-            let mut details =
-                json!({ "target": mailbox, "unblocked": unblocks && outcome.is_ok() });
-            match outcome {
-                Ok(()) => details["result"] = "done".into(),
-                Err((r, reason)) => {
-                    details["result"] = r.into();
-                    details["reason"] = reason.into();
-                }
-            }
-            store::audit(
+            audit_password_set(
                 &tx,
-                &store::NewAudit {
-                    actor_user_id: None,
-                    actor: store::ANONYMOUS_ACTOR,
-                    action: "mailcow.mailbox.password_set",
-                    client_ip: Some(&ip_s),
-                    details,
-                },
+                &ip_s,
+                &mailbox,
+                unblocks && outcome.is_ok(),
+                outcome,
                 now,
             )?;
             tx.commit()?;
-            Ok(used)
+            Ok(withdrawn)
         })
         .await?;
-    result.map_err(api_error)?;
-    if !used {
-        // Used at the same moment by another request: the password was still
-        // set by this one; nothing else to do.
-        tracing::info!("a mailbox password link was used twice at once");
+    if withdrawn_meanwhile && unblocks && spend {
+        // Another WeMailIt server withdrew the link (a block or turn-off) while
+        // this request was setting the password: put the block back.
+        let again = mailcow::write(
+            &state,
+            &loaded,
+            Write::EditMailbox,
+            &client::mailbox_active(&link.mailbox, MailboxState::SignInBlocked.active()),
+        )
+        .await;
+        if let Err(e) = again {
+            tracing::warn!(
+                result = e.audit().0,
+                "a mailbox's block could not be put back after its link was withdrawn"
+            );
+        }
     }
+    result.map_err(public_error)?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -247,7 +247,7 @@ export function BlockSignInDialog({
   box: MailcowMailbox;
   block: Run<ChangeDone>;
   onCancel: () => void;
-  onDone: (already: boolean) => void;
+  onDone: (done: ChangeDone) => void;
 }) {
   const { busy, failure, run } = useChange();
   const first = firstName(box.name || box.address);
@@ -265,9 +265,7 @@ export function BlockSignInDialog({
             className="btn btn-primary"
             disabled={busy}
             onClick={() => {
-              void run(block, (v) => {
-                onDone(v.result === "already");
-              });
+              void run(block, onDone);
             }}
           >
             {failure ? "Try Again" : "Block Sign-In"}
@@ -292,6 +290,7 @@ export function BlockSignInDialog({
           then.
         </li>
         <li>Mail keeps arriving. Nothing is deleted.</li>
+        {box.resetLinkExpiresAt !== null && <li>Its open password link stops working.</li>}
         <li>{first}&rsquo;s WeMailIt account is not changed (that is Block Person on People).</li>
       </ul>
       <p className="help">
@@ -310,7 +309,7 @@ export function TurnOffMailboxDialog({
   box: MailcowMailbox;
   turnOff: Run<ChangeDone>;
   onCancel: () => void;
-  onDone: () => void;
+  onDone: (done: ChangeDone) => void;
 }) {
   const { busy, failure, run } = useChange();
   return (
@@ -346,6 +345,7 @@ export function TurnOffMailboxDialog({
         <li>Nobody can sign in to {box.address}, with any app or app password.</li>
         <li>Mail sent to it is refused by Mailcow from then on.</li>
         <li>Its {thousands(box.messages)} messages are kept. Nothing is deleted.</li>
+        {box.resetLinkExpiresAt !== null && <li>Its open password link stops working.</li>}
       </ul>
       <p className="help">You can turn it on again at any time. This is recorded under Changes.</p>
     </McDialog>

@@ -451,7 +451,11 @@ FOR EACH ROW EXECUTE FUNCTION sso_identity_linked();
 ///   the session, and cleared when the key is replaced or removed.
 /// - `mailcow_password_links`: one-time Reset Password links (24 hours): the
 ///   SHA-256 of the token, the mailbox, who made it, whether making it blocked
-///   the mailbox's sign-in, and when it was used. Never a password.
+///   the mailbox's sign-in, when a request started using it (`claimed_at`: two
+///   requests at once cannot both set a password), when it was used, and when
+///   and why it was withdrawn (Withdraw Link, Block Sign-In, Turn Off, a newer
+///   link, the connection removed or moved). Withdrawn rows are kept, not
+///   deleted. Never a password.
 pub const MAILCOW_CONTROL: &str = r"
 CREATE TABLE mailcow_control (
     id BIGINT PRIMARY KEY CHECK (id = 1),
@@ -482,7 +486,12 @@ CREATE TABLE mailcow_password_links (
     created_at BIGINT NOT NULL,
     expires_at BIGINT NOT NULL,
     used_at BIGINT,
-    blocked_sign_in BOOLEAN NOT NULL
+    blocked_sign_in BOOLEAN NOT NULL,
+    claimed_at BIGINT,
+    withdrawn_at BIGINT,
+    withdrawn_reason TEXT CHECK (withdrawn_reason IN ('withdrawn', 'sign_in_blocked',
+        'turned_off', 'replaced', 'connection_removed', 'address_changed')),
+    CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL))
 );
 CREATE INDEX mailcow_password_links_by_mailbox ON mailcow_password_links (mailbox);
 ";

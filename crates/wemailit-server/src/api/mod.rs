@@ -686,6 +686,12 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             mailcow::password_link,
         )
         .add(
+            Method::POST,
+            "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+            Administrator,
+            mailcow::withdraw_password_link,
+        )
+        .add(
             Method::GET,
             "/admin/mailcow/mailboxes/{address}/app-passwords",
             Administrator,
@@ -1424,6 +1430,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mailcow::edit_mailbox,
         mailcow::set_protocols,
         mailcow::password_link,
+        mailcow::withdraw_password_link,
         mailcow::add_alias,
         mailcow::edit_alias,
         mailcow::set_alias_state,

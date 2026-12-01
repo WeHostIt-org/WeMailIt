@@ -230,14 +230,15 @@ pub fn set_changes_allowed(conn: &Conn, on: bool, now: i64) -> Result<bool> {
 }
 
 /// Forgets the connection: the row and the sealed key, and every session's
-/// Mailcow confirmation.
+/// Mailcow confirmation. Open Reset Password links are withdrawn.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn remove_control(conn: &Conn) -> Result<()> {
+pub fn remove_control(conn: &Conn, now: i64) -> Result<()> {
     conn.execute("DELETE FROM mailcow_control WHERE id = 1", [])?;
     crate::store::delete_secret(conn, API_KEY_SLOT)?;
+    withdraw_all_links(conn, Withdrawal::ConnectionRemoved, now)?;
     clear_confirmed(conn)
 }
 
@@ -299,8 +300,71 @@ pub struct PasswordLink {
     pub blocked_sign_in: bool,
 }
 
+/// Why a link stopped working before it was used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Withdrawal {
+    /// Withdraw Link.
+    Withdrawn,
+    /// Block Sign-In (here or from People).
+    SignInBlocked,
+    /// Turn Off Mailbox, or the mailbox was found turned off.
+    TurnedOff,
+    /// A newer link for the same mailbox.
+    Replaced,
+    /// The connection was removed.
+    ConnectionRemoved,
+    /// The connection was saved with another address.
+    AddressChanged,
+}
+
+impl Withdrawal {
+    /// As stored and audited.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Withdrawn => "withdrawn",
+            Self::SignInBlocked => "sign_in_blocked",
+            Self::TurnedOff => "turned_off",
+            Self::Replaced => "replaced",
+            Self::ConnectionRemoved => "connection_removed",
+            Self::AddressChanged => "address_changed",
+        }
+    }
+}
+
+/// A claim is given up after this long (a server that stopped while it used
+/// the link): longer than any Mailcow call can take.
+pub const CLAIM_SECONDS: i64 = 60;
+
+/// Withdraws a mailbox's open links (also one a request is using right now:
+/// that request then finds it withdrawn). The rows are kept. Returns how many.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn withdraw_links(conn: &Conn, mailbox: &str, why: Withdrawal, now: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE mailcow_password_links SET withdrawn_at = ?2, withdrawn_reason = ?3
+          WHERE mailbox = ?1 AND used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?2",
+        params![mailbox, now, why.as_str()],
+    )?)
+}
+
+/// Withdraws every open link (the connection was removed or moved).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn withdraw_all_links(conn: &Conn, why: Withdrawal, now: i64) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE mailcow_password_links SET withdrawn_at = ?1, withdrawn_reason = ?2
+          WHERE used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?1",
+        params![now, why.as_str()],
+    )?)
+}
+
 /// Stores a new link (its hash) and withdraws earlier unused links of the same
-/// mailbox; also deletes links that ended more than a day ago.
+/// mailbox; also deletes WeMailIt's own rows of links that ended more than a
+/// day ago.
 ///
 /// # Errors
 ///
@@ -314,12 +378,10 @@ pub fn insert_link(
     now: i64,
     expires_at: i64,
 ) -> Result<()> {
+    withdraw_links(conn, mailbox, Withdrawal::Replaced, now)?;
     conn.execute(
-        "DELETE FROM mailcow_password_links WHERE mailbox = ?1 AND used_at IS NULL",
-        params![mailbox],
-    )?;
-    conn.execute(
-        "DELETE FROM mailcow_password_links WHERE expires_at < ?1 OR used_at < ?1",
+        "DELETE FROM mailcow_password_links
+          WHERE expires_at < ?1 OR used_at < ?1 OR withdrawn_at < ?1",
         params![now - 24 * 3600],
     )?;
     conn.execute(
@@ -338,7 +400,7 @@ pub fn insert_link(
     Ok(())
 }
 
-/// An unused, unexpired link.
+/// An unused, unexpired, not withdrawn link.
 ///
 /// # Errors
 ///
@@ -347,7 +409,8 @@ pub fn live_link(conn: &Conn, token_hash: &[u8], now: i64) -> Result<Option<Pass
     Ok(conn
         .query_row(
             "SELECT mailbox, expires_at, blocked_sign_in FROM mailcow_password_links
-              WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
+              WHERE token_hash = ?1 AND used_at IS NULL AND withdrawn_at IS NULL
+                AND expires_at > ?2",
             params![token_hash, now],
             |r| {
                 Ok(PasswordLink {
@@ -360,21 +423,64 @@ pub fn live_link(conn: &Conn, token_hash: &[u8], now: i64) -> Result<Option<Pass
         .optional()?)
 }
 
-/// Marks a link used. `false` if it was not live any more (used at the same time).
+/// Claims a live link for one request ("in use"), so that two requests at once
+/// cannot both set a password. `None` when it is not live or another request
+/// is using it. Call inside a write transaction.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn claim_link(conn: &Conn, token_hash: &[u8], now: i64) -> Result<Option<PasswordLink>> {
+    let n = conn.execute(
+        "UPDATE mailcow_password_links SET claimed_at = ?2
+          WHERE token_hash = ?1 AND used_at IS NULL AND withdrawn_at IS NULL
+            AND expires_at > ?2 AND (claimed_at IS NULL OR claimed_at < ?3)",
+        params![token_hash, now, now - CLAIM_SECONDS],
+    )?;
+    if n != 1 {
+        return Ok(None);
+    }
+    live_link(conn, token_hash, now)
+}
+
+/// Gives a claimed link back: nothing was changed in Mailcow, so it works again.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn release_link(conn: &Conn, token_hash: &[u8]) -> Result<()> {
+    conn.execute(
+        "UPDATE mailcow_password_links SET claimed_at = NULL
+          WHERE token_hash = ?1 AND used_at IS NULL",
+        params![token_hash],
+    )?;
+    Ok(())
+}
+
+/// Marks a link used (also when it was withdrawn while it was in use: Mailcow
+/// may already have the password). Returns whether it was withdrawn meanwhile.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn use_link(conn: &Conn, token_hash: &[u8], now: i64) -> Result<bool> {
-    let n = conn.execute(
-        "UPDATE mailcow_password_links SET used_at = ?2
-          WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
+    let withdrawn: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT withdrawn_at FROM mailcow_password_links
+              WHERE token_hash = ?1 AND used_at IS NULL",
+            params![token_hash],
+            |r| r.get(0),
+        )
+        .optional()?;
+    conn.execute(
+        "UPDATE mailcow_password_links SET used_at = ?2, claimed_at = NULL
+          WHERE token_hash = ?1 AND used_at IS NULL",
         params![token_hash, now],
     )?;
-    Ok(n == 1)
+    Ok(withdrawn.flatten().is_some())
 }
 
-/// Unused, unexpired links per mailbox (for the Mailboxes list).
+/// Unused, unexpired, not withdrawn links per mailbox (for the Mailboxes list).
 ///
 /// # Errors
 ///
@@ -382,7 +488,7 @@ pub fn use_link(conn: &Conn, token_hash: &[u8], now: i64) -> Result<bool> {
 pub fn open_links(conn: &Conn, now: i64) -> Result<Vec<(String, i64)>> {
     let mut stmt = conn.prepare(
         "SELECT mailbox, expires_at FROM mailcow_password_links
-          WHERE used_at IS NULL AND expires_at > ?1 ORDER BY mailbox",
+          WHERE used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?1 ORDER BY mailbox",
     )?;
     let rows = stmt
         .query_map(params![now], |r| {

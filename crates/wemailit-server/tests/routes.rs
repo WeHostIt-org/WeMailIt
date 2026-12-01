@@ -43,6 +43,10 @@ const MAILCOW_ADMIN: &[(&str, &str)] = &[
     ("POST", "/admin/mailcow/mailboxes/{address}/state"),
     ("PUT", "/admin/mailcow/mailboxes/{address}/protocols"),
     ("POST", "/admin/mailcow/mailboxes/{address}/password-link"),
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+    ),
     ("GET", "/admin/mailcow/mailboxes/{address}/app-passwords"),
     ("POST", "/admin/mailcow/mailboxes/{address}/app-passwords"),
     (

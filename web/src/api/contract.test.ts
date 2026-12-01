@@ -1667,6 +1667,24 @@ describe("contract with api/openapi.json", () => {
     expect(await mailcow.setPassword(token, "short")).toMatchObject({ kind: "failed" });
     expect(await mailcow.setPassword(token, "correct horse battery")).toMatchObject({ kind: "ok" });
     expect(await mailcow.checkLink(token)).toMatchObject({ kind: "failed" });
+    // Withdraw Link stops an open link; a second time nothing is open.
+    const second = await mailcow.passwordLink(lee, false);
+    const secondToken = second.kind === "ok" ? second.value.linkToken : "";
+    expect(await mailcow.withdrawPasswordLink(lee)).toEqual({
+      kind: "ok",
+      value: { result: "done", linksWithdrawn: 1 },
+    });
+    expect(await mailcow.withdrawPasswordLink(lee)).toEqual({
+      kind: "ok",
+      value: { result: "already", linksWithdrawn: 0 },
+    });
+    expect(await mailcow.checkLink(secondToken)).toMatchObject({ kind: "failed" });
+    // Block Sign-In withdraws an open link too.
+    await mailcow.passwordLink(lee, false);
+    expect(await mailcow.setMailboxState(lee, "sign_in_blocked")).toEqual({
+      kind: "ok",
+      value: { result: "done", linksWithdrawn: 1 },
+    });
     // Turning changes off and removing the connection need no proof.
     expect(await mailcow.setChangesAllowed(false)).toMatchObject({ kind: "ok" });
     expect(await mailcow.removeConnection()).toMatchObject({ kind: "ok" });

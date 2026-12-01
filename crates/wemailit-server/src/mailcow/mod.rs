@@ -47,11 +47,35 @@ pub const LINK_ATTEMPTS: u32 = 20;
 /// The window of [`LINK_ATTEMPTS`].
 pub const LINK_WINDOW_SECONDS: i64 = 15 * 60;
 
+/// Entries the link throttle keeps at most; the oldest go first.
+const LINK_CLIENTS: usize = 10_000;
+
+/// Refused keys remembered for requests that were waiting when the refusal
+/// came back.
+const RECENT_REFUSALS: usize = 16;
+
+/// Which keys Mailcow accepted or refused, for [`send`]: a key that has not
+/// been accepted since start-up or since its last refusal goes out one request
+/// at a time, and requests that waited while it was refused are not sent.
+#[derive(Default)]
+struct Keys {
+    /// Counts refusals; a request remembers it when it starts.
+    epoch: u64,
+    /// `(epoch after it, key fingerprint, why)`, newest last.
+    refused: Vec<(u64, [u8; 32], KeyRefusal)>,
+    /// The fingerprint of the last key Mailcow accepted.
+    trusted: Option<[u8; 32]>,
+}
+
 /// Mailcow control's in-memory state, one per server.
 pub struct Runtime {
     transport: Transport,
     guard: Mutex<Guard>,
+    keys: Mutex<Keys>,
+    /// One request at a time for a key not yet accepted.
+    serial: tokio::sync::Mutex<()>,
     link_attempts: Mutex<HashMap<String, (i64, u32)>>,
+    mailbox_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -67,7 +91,10 @@ impl Runtime {
         Self {
             transport: Transport::new(tls_override),
             guard: Mutex::new(Guard::default()),
+            keys: Mutex::new(Keys::default()),
+            serial: tokio::sync::Mutex::new(()),
             link_attempts: Mutex::new(HashMap::new()),
+            mailbox_locks: Mutex::new(HashMap::new()),
         }
     }
 
@@ -77,34 +104,91 @@ impl Runtime {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn keys(&self) -> std::sync::MutexGuard<'_, Keys> {
+        self.keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Holds one mailbox's reset link and sign-in changes in order on this
+    /// server: Block Sign-In, Turn Off, Withdraw Link and setting a password
+    /// through a link never overlap for the same mailbox.
+    pub async fn lock_mailbox(&self, mailbox: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut map = self
+                .mailbox_locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.retain(|_, l| Arc::strong_count(l) > 1);
+            map.entry(mailbox.to_owned()).or_default().clone()
+        };
+        lock.lock_owned().await
+    }
+
     /// Seconds until requests to Mailcow may go out again, while they are held
     /// back after refused keys.
     pub fn paused(&self, now: i64) -> Option<i64> {
         self.guard().check(now).err()
     }
 
-    /// Counts one Reset Password page request of `client`; `Err(seconds)` when
-    /// it has made too many.
+    /// Counts one Reset Password page request of `client` (an IPv6 address by
+    /// its /64, which one sender usually holds whole); `Err(seconds)` when it
+    /// has made too many. When too many clients are counted, the oldest are
+    /// forgotten first; nobody's count is reset wholesale.
     ///
     /// # Errors
     ///
     /// The seconds to wait.
-    pub fn link_attempt(&self, client: &str, now: i64) -> Result<(), i64> {
+    pub fn link_attempt(&self, client: std::net::IpAddr, now: i64) -> Result<(), i64> {
+        let key = throttle_key(client);
         let mut map = self
             .link_attempts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         map.retain(|_, (start, _)| *start > now - LINK_WINDOW_SECONDS);
-        if map.len() > 10_000 {
-            map.clear();
+        while map.len() >= LINK_CLIENTS && !map.contains_key(&key) {
+            let oldest = map
+                .iter()
+                .min_by_key(|(_, (start, _))| *start)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => map.remove(&k),
+                None => break,
+            };
         }
-        let entry = map.entry(client.to_owned()).or_insert((now, 0));
+        let entry = map.entry(key).or_insert((now, 0));
         if entry.1 >= LINK_ATTEMPTS {
             return Err((entry.0 + LINK_WINDOW_SECONDS - now).max(1));
         }
         entry.1 += 1;
         Ok(())
     }
+}
+
+/// The link throttle's key: an IPv4 address whole (also written as IPv6), an
+/// IPv6 address by its /64.
+fn throttle_key(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(a) => a.to_string(),
+        std::net::IpAddr::V6(a) => a.to_ipv4_mapped().map_or_else(
+            || {
+                let s = a.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            },
+            |v4| v4.to_string(),
+        ),
+    }
+}
+
+/// Which key went where, for telling keys apart in memory only (never stored
+/// or logged).
+fn fingerprint(target: &Target) -> [u8; 32] {
+    let both = Zeroizing::new(format!(
+        "{}\n{}",
+        target.address.origin(),
+        target.key.as_str()
+    ));
+    crate::crypto::hash_token(&both)
 }
 
 /// Why a Mailcow call did not give an answer.
@@ -312,7 +396,8 @@ fn open_key(
 }
 
 /// The First Time Setup key, when the Mail Server is a Mailcow with the same
-/// host as `address`.
+/// address as `address`: scheme (always `https`), host and port, so the key is
+/// never sent to another service on the same host.
 ///
 /// # Errors
 ///
@@ -323,7 +408,9 @@ pub fn setup_key_for(
     address: &Address,
 ) -> anyhow::Result<Option<Zeroizing<String>>> {
     match crate::store::mail_server(conn)? {
-        Some(MailServer::Mailcow { host }) if mail_server_host(&host) == address.host() => {
+        Some(MailServer::Mailcow { host })
+            if Address::parse(&host).ok().as_ref() == Some(address) =>
+        {
             open_key(state, conn, crate::store::MAILCOW_API_KEY)
         }
         _ => Ok(None),
@@ -386,6 +473,15 @@ fn unreachable_of(e: &TransportError) -> Unreachable {
 
 /// Sends one request through the guard. A 401 is counted, the saved key is
 /// marked refused, and nothing is retried.
+///
+/// The guard is checked when the request starts and again once it holds a
+/// connection slot, and a request whose key was refused while it waited is not
+/// sent. A key Mailcow has not accepted since start-up or since its last
+/// refusal goes out one request at a time, so requests queued behind a refused
+/// one never reach Mailcow; an accepted key uses all slots (at most
+/// [`http::MAX_CONCURRENT`] refusals can then come back at once, far below
+/// Mailcow's ban).
+#[allow(clippy::too_many_lines)] // the checks before, the request, the 401 after
 async fn send(
     state: &AppState,
     target: &Target,
@@ -395,14 +491,48 @@ async fn send(
     max_bytes: usize,
     is_write: bool,
 ) -> Result<Answer, MailcowError> {
+    let rt = state.mailcow();
+    let print = fingerprint(target);
+    let (epoch, trusted) = {
+        let k = rt.keys();
+        (k.epoch, k.trusted == Some(print))
+    };
     let now = state.clock().now();
-    if let Err(retry_after) = state.mailcow().guard().check(now) {
+    if let Err(retry_after) = rt.guard().check(now) {
         return Err(MailcowError::Paused { retry_after });
     }
-    let answer = match state
-        .mailcow()
+    let _serial = if trusted {
+        None
+    } else {
+        Some(
+            tokio::time::timeout(http::PERMIT_WAIT, rt.serial.lock())
+                .await
+                .map_err(|_| MailcowError::Unreachable(Unreachable::Busy))?,
+        )
+    };
+    let slot = rt
+        .transport
+        .slot()
+        .await
+        .map_err(|e| MailcowError::Unreachable(unreachable_of(&e)))?;
+    // Again, now that the slot is taken: a refusal that came back while this
+    // request waited holds it back.
+    let refused_meanwhile = rt
+        .keys()
+        .refused
+        .iter()
+        .find(|(after, p, _)| *after > epoch && *p == print)
+        .map(|(_, _, why)| *why);
+    if let Some(why) = refused_meanwhile {
+        return Err(MailcowError::KeyRefused(why));
+    }
+    if let Err(retry_after) = rt.guard().check(state.clock().now()) {
+        return Err(MailcowError::Paused { retry_after });
+    }
+    let answer = match rt
         .transport
         .send(
+            &slot,
             &target.address,
             target.reach,
             &target.key,
@@ -416,9 +546,14 @@ async fn send(
         Ok(a) => a,
         Err(e) => {
             tracing::warn!(error = %e, address = ?target.address, "Mailcow request failed");
+            // A redirect answered a request that was sent: for a change, the
+            // honest answer is that it is not known whether Mailcow acted.
             let sent = matches!(
                 e,
-                TransportError::Lost(_) | TransportError::Timeout | TransportError::TooLarge
+                TransportError::Lost(_)
+                    | TransportError::Timeout
+                    | TransportError::TooLarge
+                    | TransportError::Redirect(_)
             );
             return Err(if is_write && sent {
                 MailcowError::OutcomeUnknown
@@ -427,10 +562,23 @@ async fn send(
             });
         }
     };
+    drop(slot);
     if answer.status == 401 {
         let why = KeyRefusal::of(&answer.body);
         let now = state.clock().now();
-        state.mailcow().guard().refused(now);
+        rt.guard().refused(now);
+        {
+            let mut k = rt.keys();
+            k.epoch += 1;
+            let after = k.epoch;
+            k.refused.push((after, print, why));
+            if k.refused.len() > RECENT_REFUSALS {
+                k.refused.remove(0);
+            }
+            if k.trusted == Some(print) {
+                k.trusted = None;
+            }
+        }
         tracing::warn!(
             reason = why.as_str(),
             saved = target.saved,
@@ -444,6 +592,8 @@ async fn send(
         }
         return Err(MailcowError::KeyRefused(why));
     }
+    // Mailcow accepted the key (any answer but 401 means it did).
+    rt.keys().trusted = Some(print);
     Ok(answer)
 }
 
@@ -547,6 +697,21 @@ pub async fn write(
     }
 }
 
+/// Mailcow's version from `get/status/version`, kept to letters, digits, `-`,
+/// `.` and `_` (at most 40), as stored and shown.
+pub fn version_of(answer: &Value) -> Option<String> {
+    answer
+        .get("version")
+        .and_then(Value::as_str)
+        .map(|v| {
+            v.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+                .take(40)
+                .collect::<String>()
+        })
+        .filter(|v| !v.is_empty())
+}
+
 /// What a Test found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tested {
@@ -567,17 +732,7 @@ pub struct Tested {
 ///
 /// See [`MailcowError`].
 pub async fn test(state: &AppState, target: &Target) -> Result<Tested, MailcowError> {
-    let version = read(state, target, &Read::Version).await?;
-    let version = version
-        .get("version")
-        .and_then(Value::as_str)
-        .map(|v| {
-            v.chars()
-                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
-                .take(40)
-                .collect::<String>()
-        })
-        .filter(|v| !v.is_empty());
+    let version = version_of(&read(state, target, &Read::Version).await?);
     let domains = read(state, target, &Read::Domains).await?;
     let domains = client::elements(&domains).len();
     let probe =
@@ -659,4 +814,59 @@ pub fn audit(
         },
         now,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(s: &str) -> std::net::IpAddr {
+        s.parse().unwrap()
+    }
+
+    fn v4(n: u32) -> std::net::IpAddr {
+        std::net::IpAddr::V4(std::net::Ipv4Addr::from(n))
+    }
+
+    #[test]
+    fn the_link_throttle_counts_ipv6_by_64() {
+        let rt = Runtime::new(None);
+        // Twenty from one /64, each address different: the 21st is refused.
+        for i in 0..LINK_ATTEMPTS {
+            assert!(rt
+                .link_attempt(ip(&format!("2001:db8:1:2::{:x}", i + 1)), 1000)
+                .is_ok());
+        }
+        assert!(rt.link_attempt(ip("2001:db8:1:2:ffff::1"), 1000).is_err());
+        // Another /64 has its own budget; IPv4 written as IPv6 is IPv4.
+        assert!(rt.link_attempt(ip("2001:db8:1:3::1"), 1000).is_ok());
+        assert_eq!(throttle_key(ip("::ffff:192.0.2.7")), "192.0.2.7");
+        assert_eq!(throttle_key(ip("2001:db8:1:2::5")), "2001:db8:1:2::/64");
+    }
+
+    #[test]
+    fn the_link_throttle_forgets_the_oldest_first_never_everyone() {
+        // A full table forgets its oldest clients one by one: a busy client
+        // that came later stays counted. All within one window.
+        let rt = Runtime::new(None);
+        let busy = ip("198.51.100.1");
+        let others = u32::try_from(LINK_CLIENTS - 1).unwrap();
+        for i in 0..others {
+            rt.link_attempt(v4(0x0A00_0000 + i), 1000).unwrap();
+        }
+        for _ in 0..LINK_ATTEMPTS {
+            rt.link_attempt(busy, 1100).unwrap();
+        }
+        for i in 0..100 {
+            rt.link_attempt(v4(0x0B00_0000 + i), 1200).unwrap();
+        }
+        assert!(rt.link_attempt(busy, 1300).is_err(), "still counted");
+        assert!(rt.link_attempts.lock().unwrap().len() <= LINK_CLIENTS);
+        // The newest of the others are still counted too.
+        assert!(rt
+            .link_attempts
+            .lock()
+            .unwrap()
+            .contains_key(&throttle_key(v4(0x0B00_0000 + 99))));
+    }
 }

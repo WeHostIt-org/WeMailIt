@@ -2600,6 +2600,74 @@
         ]
       }
     },
+    "/admin/mailcow/mailboxes/{address}/password-link/withdraw": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Withdraws the mailbox's open Reset Password link: it stops working at once\n(the row is kept for the record). Does not contact Mailcow, so it works\nalso with changes switched off; a sign-in block the link made stays until\nan administrator allows sign-in or makes a new link. `already` when no link\nwas open.",
+        "operationId": "withdraw_password_link",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "description": "The mailbox address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Withdrawn, or no link was open (`already`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeDone"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (also the recovery sign-in) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/admin/mailcow/mailboxes/{address}/protocols": {
       "put": {
         "tags": [
@@ -13492,7 +13560,8 @@
         "tags": [
           "admin"
         ],
-        "summary": "Sets a mailbox's password with a Reset Password link (public; throttled per\nclient address; the link works once). Sends the password to Mailcow and, if\nthe link blocked sign-in, allows it again in the same change. Mailcow's\npassword rules apply (`mailcow_refused`: choose another; the link still\nworks).",
+        "summary": "Sets a mailbox's password with a Reset Password link (public; throttled per\nclient address; the link works once).",
+        "description": "The link is claimed (\"in use\") in a write transaction before Mailcow is\ncontacted, so two requests at once set a password only once; the other gets\n`404`. If nothing was changed in Mailcow (its password rules refused it, or\nit could not be reached), the claim is given back and the link works again.\nIf Mailcow's answer was lost, the link is spent: the password may be set,\nand a link that may have done its work does not stay open.\n\nA link that was withdrawn (Withdraw Link, Block Sign-In, Turn Off, a newer\nlink) does not work, nor does one for a mailbox that is turned off. Setting\nthe password allows sign-in again only if this link blocked it; a block an\nadministrator set later withdrew the link. Errors use words for the\nmailbox's owner, never the server's setup.",
         "operationId": "set_password",
         "requestBody": {
           "content": {
@@ -13529,17 +13598,7 @@
             }
           },
           "404": {
-            "description": "`not_found`: used, expired or unknown",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "`mailcow_*`: Mailcow control is not available now",
+            "description": "`not_found`: used, in use, withdrawn, expired or unknown, or the mailbox is turned off",
             "content": {
               "application/json": {
                 "schema": {
@@ -13549,7 +13608,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` or `mailcow_refused`",
+            "description": "`validation_failed` or `mailcow_refused` (the link still works)",
             "content": {
               "application/json": {
                 "schema": {
@@ -13559,7 +13618,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` or `mailcow_paused`",
+            "description": "`rate_limited`",
             "content": {
               "application/json": {
                 "schema": {
@@ -13569,7 +13628,7 @@
             }
           },
           "502": {
-            "description": "`mailcow_unreachable` or `mailcow_outcome_unknown`",
+            "description": "`mailcow_outcome_unknown`: the link is spent",
             "content": {
               "application/json": {
                 "schema": {
@@ -13578,8 +13637,8 @@
               }
             }
           },
-          "504": {
-            "description": "`mailcow_unreachable`",
+          "503": {
+            "description": "`mail_server_unavailable`: the mail server cannot take a password now (the link still works)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14321,7 +14380,7 @@
           "quotaMib": {
             "type": "integer",
             "format": "int64",
-            "description": "Quota in MiB (0: none).",
+            "description": "Quota in MiB, at least 1 (Mailcow may read 0 as \"no limit\", so 0 is\nrefused).",
             "minimum": 0
           }
         },
@@ -15652,9 +15711,16 @@
         "type": "object",
         "description": "What a change did.",
         "required": [
-          "result"
+          "result",
+          "linksWithdrawn"
         ],
         "properties": {
+          "linksWithdrawn": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Open Reset Password links of the mailbox that stopped working with this\nchange (Block Sign-In, Turn Off, Withdraw Link); 0 otherwise.",
+            "minimum": 0
+          },
           "result": {
             "$ref": "#/components/schemas/ChangeResult",
             "description": "`done`, or `already` when Mailcow already had it so (nothing was sent)."
@@ -21072,7 +21138,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "A new quota in MiB (0: none).",
+            "description": "A new quota in MiB, at least 1.",
             "minimum": 0
           }
         },

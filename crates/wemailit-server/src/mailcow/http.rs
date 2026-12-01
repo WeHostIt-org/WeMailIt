@@ -261,6 +261,10 @@ impl std::fmt::Debug for Answer {
     }
 }
 
+/// One of the transport's connection slots, held while a request runs.
+#[derive(Debug)]
+pub struct Slot<'a>(#[allow(dead_code)] tokio::sync::SemaphorePermit<'a>);
+
 /// The HTTPS transport. Cheap to share.
 pub struct Transport {
     tls_override: Option<Arc<ClientConfig>>,
@@ -313,8 +317,24 @@ impl Transport {
         Ok(config)
     }
 
-    /// Sends one request. `path` is a fixed template from [`super::client`]
-    /// (already percent-encoded), `body` JSON for a `POST`.
+    /// Waits (at most [`PERMIT_WAIT`]) for one of the [`MAX_CONCURRENT`]
+    /// connection slots. The caller checks what may have changed while it
+    /// waited, then sends with it.
+    ///
+    /// # Errors
+    ///
+    /// [`TransportError::Busy`].
+    pub async fn slot(&self) -> Result<Slot<'_>, TransportError> {
+        let permit = tokio::time::timeout(PERMIT_WAIT, self.permits.acquire())
+            .await
+            .map_err(|_| TransportError::Busy)?
+            .map_err(|_| TransportError::Busy)?;
+        Ok(Slot(permit))
+    }
+
+    /// Sends one request in a slot taken with [`Self::slot`]. `path` is a fixed
+    /// template from [`super::client`] (already percent-encoded), `body` JSON
+    /// for a `POST`.
     ///
     /// # Errors
     ///
@@ -322,6 +342,7 @@ impl Transport {
     #[allow(clippy::too_many_arguments)] // one request's parts, all needed, none optional
     pub async fn send(
         &self,
+        _slot: &Slot<'_>,
         address: &Address,
         reach: Reach,
         key: &str,
@@ -330,10 +351,6 @@ impl Transport {
         body: Option<Vec<u8>>,
         max_bytes: usize,
     ) -> Result<Answer, TransportError> {
-        let _permit = tokio::time::timeout(PERMIT_WAIT, self.permits.acquire())
-            .await
-            .map_err(|_| TransportError::Busy)?
-            .map_err(|_| TransportError::Busy)?;
         tokio::time::timeout(
             REQUEST_TIMEOUT,
             self.send_inner(address, reach, key, method, path, body, max_bytes),

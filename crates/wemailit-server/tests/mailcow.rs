@@ -1084,3 +1084,515 @@ async fn people_can_block_and_allow_sign_in() {
     assert!(audit.body.contains("\"via\":\"people\""), "{}", audit.body);
     assert_nothing_deleted(&fake);
 }
+
+/// Makes a Reset Password link for `mailbox`; returns its token.
+async fn make_link(c: &mut Client<'_>, mailbox: &str, block: bool) -> String {
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/{mailbox}/password-link"),
+            &json!({ "blockSignIn": block }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    r.json()["linkToken"].as_str().unwrap().to_owned()
+}
+
+async fn set_with(p: &mut Client<'_>, token: &str, password: &str) -> common::Res {
+    p.post(
+        "/api/v1/mailbox-password/set",
+        &json!({ "token": token, "password": password }),
+    )
+    .await
+}
+
+async fn check(p: &mut Client<'_>, token: &str) -> StatusCode {
+    p.post("/api/v1/mailbox-password/check", &json!({ "token": token }))
+        .await
+        .status
+}
+
+fn withdrawn_rows(s: &TestServer) -> i64 {
+    s.dir.sql(|c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM mailcow_password_links WHERE withdrawn_at IS NOT NULL",
+            [],
+            |r| r.get::<i64>(0),
+        )
+        .unwrap()
+    })
+}
+
+#[tokio::test]
+async fn block_sign_in_and_turn_off_withdraw_open_links() {
+    use wemailit_server::mailcow::people::{set_mailbox_sign_in_blocked, SignInChange};
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let mut p = s.client();
+    let lee = "lee.chen@example.com";
+
+    // Monday: a link that blocks sign-in. Tuesday: the administrator presses
+    // Block Sign-In; Mailcow already has it blocked (because of the link), and
+    // the link stops working anyway.
+    let token = make_link(&mut c, lee, true).await;
+    assert_eq!(fake.active(lee), 2);
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/{lee}/state"),
+            &json!({ "state": "sign_in_blocked" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["result"], "already");
+    assert_eq!(r.json()["linksWithdrawn"], 1);
+    fake.clear_seen();
+    assert_eq!(check(&mut p, &token).await, StatusCode::NOT_FOUND);
+    let r = set_with(&mut p, &token, "Lee-New-Pa55phrase-Harbor").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(fake.active(lee), 2, "the block stays");
+    assert!(fake.seen().is_empty(), "Mailcow was not contacted");
+    // The mailbox list shows no open link any more.
+    let list = c.get(&format!("{BASE}/mailboxes")).await.json();
+    let row = list["mailboxes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["address"] == lee)
+        .unwrap()
+        .clone();
+    assert_eq!(row["resetLinkExpiresAt"], Value::Null, "{row}");
+
+    // Turn Off withdraws too (the link holder could otherwise still set a
+    // password that works once the mailbox is turned on again).
+    let token = make_link(&mut c, "dana@example.com", false).await;
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/dana@example.com/state"),
+            &json!({ "state": "turned_off" }),
+        )
+        .await;
+    assert_eq!(r.json()["result"], "done");
+    assert_eq!(r.json()["linksWithdrawn"], 1);
+    fake.clear_seen();
+    let r = set_with(&mut p, &token, "Dana-New-Pa55phrase-River").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert!(fake.seen().is_empty());
+
+    // People's Block Sign-In withdraws as well.
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes/{lee}/state"),
+            &json!({ "state": "allowed" }),
+        )
+        .await;
+    assert_eq!(r.json()["linksWithdrawn"], 0);
+    let token = make_link(&mut c, lee, true).await;
+    let who = wemailit_server::mailcow::Actor {
+        user_id: 1,
+        email: ADMIN_EMAIL.to_owned(),
+        client_ip: "203.0.113.10".to_owned(),
+    };
+    let r = set_mailbox_sign_in_blocked(&s.state, &who, lee, true).await;
+    assert_eq!(r.unwrap(), SignInChange::AlreadyBlocked);
+    let r = set_with(&mut p, &token, "Lee-Other-Pa55phrase-Bay").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert_eq!(fake.active(lee), 2);
+
+    // The rows are kept, marked withdrawn; each withdrawal is audited.
+    assert_eq!(withdrawn_rows(&s), 3);
+    let audit = c.get("/api/v1/admin/audit-log?limit=200").await;
+    assert_eq!(
+        audit
+            .body
+            .matches("mailcow.mailbox.password_link_withdrawn")
+            .count(),
+        3,
+        "{}",
+        audit.body
+    );
+    assert!(!audit.body.contains(&token));
+    assert_nothing_deleted(&fake);
+}
+
+#[tokio::test]
+async fn withdraw_link_stops_a_link_at_once() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let mut p = s.client();
+    let lee = "lee.chen@example.com";
+    let token = make_link(&mut c, lee, false).await;
+    assert_eq!(check(&mut p, &token).await, StatusCode::OK);
+    // Withdraw Link works with changes switched off: it only takes power away
+    // and does not contact Mailcow.
+    let r = c
+        .put(
+            &format!("{BASE}/changes-allowed"),
+            &json!({ "allowed": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    fake.clear_seen();
+    let path = format!("{BASE}/mailboxes/{lee}/password-link/withdraw");
+    let r = c.post(&path, &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["result"], "done");
+    assert_eq!(r.json()["linksWithdrawn"], 1);
+    assert!(fake.seen().is_empty());
+    assert_eq!(check(&mut p, &token).await, StatusCode::NOT_FOUND);
+    // Nothing open any more.
+    let r = c.post(&path, &json!({})).await;
+    assert_eq!(r.json()["result"], "already");
+    assert_eq!(r.json()["linksWithdrawn"], 0);
+    // Administrators only.
+    let mut user = s.client();
+    s.add_user("user@example.com", USER_PASSWORD).await;
+    user.login("user@example.com", USER_PASSWORD).await;
+    let r = user.post(&path, &json!({})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let audit = c.get("/api/v1/admin/audit-log?limit=200").await;
+    assert!(
+        audit.body.contains("\"why\":\"withdrawn\""),
+        "{}",
+        audit.body
+    );
+
+    // A link for a mailbox that was turned off in Mailcow itself does not
+    // set a password, and stops working.
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let token = make_link(&mut c, "dana@example.com", false).await;
+    fake.set_active("dana@example.com", 0);
+    fake.clear_seen();
+    let r = set_with(&mut p, &token, "Dana-New-Pa55phrase-River").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    assert!(
+        !fake.seen().iter().any(|x| x.path == "/api/v1/edit/mailbox"),
+        "no password was sent"
+    );
+    fake.set_active("dana@example.com", 1);
+    assert_eq!(check(&mut p, &token).await, StatusCode::NOT_FOUND);
+    // A newer link replaces an older one (kept, marked withdrawn).
+    let first = make_link(&mut c, lee, false).await;
+    let second = make_link(&mut c, lee, false).await;
+    assert_eq!(check(&mut p, &first).await, StatusCode::NOT_FOUND);
+    assert_eq!(check(&mut p, &second).await, StatusCode::OK);
+    // Removing the connection withdraws every open link.
+    let r = c
+        .post(&format!("{BASE}/connection/remove"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(check(&mut p, &second).await, StatusCode::NOT_FOUND);
+    assert_nothing_deleted(&fake);
+}
+
+#[tokio::test]
+async fn a_link_used_while_it_is_withdrawn_never_undoes_the_block() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let lee = "lee.chen@example.com";
+    let state_path = format!("{BASE}/mailboxes/{lee}/state");
+    let mut outcomes = std::collections::BTreeSet::new();
+    for round in 0..4 {
+        // Allow, then a link that blocks sign-in.
+        c.post(&state_path, &json!({ "state": "allowed" })).await;
+        let token = make_link(&mut c, lee, true).await;
+        let mut p = s.client();
+        let password = format!("Lee-Round{round}-Pa55phrase-Harbor");
+        let blocked = json!({ "state": "sign_in_blocked" });
+        let (set, block) = tokio::join!(
+            set_with(&mut p, &token, &password),
+            c.post(&state_path, &blocked),
+        );
+        assert_eq!(block.status, StatusCode::OK, "{}", block.body);
+        // Whichever came first, the block holds at the end.
+        assert_eq!(
+            fake.active(lee),
+            2,
+            "round {round}: {} {}",
+            set.body,
+            block.body
+        );
+        match set.status {
+            StatusCode::NO_CONTENT => {
+                // The password was set first; the block then found sign-in
+                // allowed and blocked it, with no link left to withdraw.
+                assert_eq!(block.json()["result"], "done");
+                assert_eq!(block.json()["linksWithdrawn"], 0);
+            }
+            StatusCode::NOT_FOUND => {
+                assert_eq!(block.json()["linksWithdrawn"], 1);
+            }
+            other => panic!("round {round}: {other} {}", set.body),
+        }
+        outcomes.insert(set.status.as_u16());
+    }
+    // Withdraw Link against a use at the same moment: one of them wins whole.
+    for round in 0..4 {
+        let token = make_link(&mut c, lee, false).await;
+        let mut p = s.client();
+        let password = format!("Lee-Race{round}-Pa55phrase-Lake");
+        let path = format!("{BASE}/mailboxes/{lee}/password-link/withdraw");
+        let empty = json!({});
+        let (set, withdraw) =
+            tokio::join!(set_with(&mut p, &token, &password), c.post(&path, &empty),);
+        let n = withdraw.json()["linksWithdrawn"].as_i64().unwrap();
+        assert!(
+            (set.status == StatusCode::NO_CONTENT && n == 0)
+                || (set.status == StatusCode::NOT_FOUND && n == 1),
+            "round {round}: {} {}",
+            set.body,
+            withdraw.body
+        );
+    }
+    assert!(!outcomes.is_empty());
+    assert_nothing_deleted(&fake);
+}
+
+#[tokio::test]
+async fn two_uses_at_once_set_the_password_once_and_failures_are_honest() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let lee = "lee.chen@example.com";
+    let token = make_link(&mut c, lee, true).await;
+    fake.clear_seen();
+    let mut p1 = s.client();
+    let mut p2 = s.client();
+    let (a, b) = tokio::join!(
+        set_with(&mut p1, &token, "Lee-First-Pa55phrase-Harbor"),
+        set_with(&mut p2, &token, "Lee-Second-Pa55phrase-Lake"),
+    );
+    let mut statuses = [a.status.as_u16(), b.status.as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [204, 404], "{} {}", a.body, b.body);
+    let edits = fake
+        .seen()
+        .into_iter()
+        .filter(|x| x.path == "/api/v1/edit/mailbox")
+        .count();
+    assert_eq!(edits, 1, "the password went to Mailcow once");
+    assert_eq!(fake.active(lee), 1);
+
+    // Mailcow refuses the password (its own rules): nothing changed, so the
+    // link works again.
+    let token = make_link(&mut c, lee, false).await;
+    let mut p = s.client();
+    fake.trouble(|t| {
+        t.next_write = Some(json!([{ "type": "danger", "msg": ["password_complexity"] }]));
+    });
+    let r = set_with(&mut p, &token, "Lee-Third-Pa55phrase-Harbor").await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, "mailcow_refused"),
+        "{}",
+        r.body
+    );
+    assert_eq!(check(&mut p, &token).await, StatusCode::OK);
+    // Mailcow cannot take it now (changes switched off): owner's words only,
+    // and the link still works.
+    c.put(
+        &format!("{BASE}/changes-allowed"),
+        &json!({ "allowed": false }),
+    )
+    .await;
+    let r = set_with(&mut p, &token, "Lee-Third-Pa55phrase-Harbor").await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, "mail_server_unavailable"),
+        "{}",
+        r.body
+    );
+    let message = r.json()["message"].as_str().unwrap().to_owned();
+    assert_eq!(
+        message,
+        "The mail server cannot take a new password right now. Ask your administrator."
+    );
+    for word in ["Mailcow", "Connection", "API", "key", "switched"] {
+        assert!(!r.body.contains(word), "{word}: {}", r.body);
+    }
+    assert_eq!(check(&mut p, &token).await, StatusCode::OK);
+    // The answer is lost: the password may be set, so the link is spent.
+    connect(&mut c, &fake, RW_KEY, true).await;
+    fake.trouble(|t| t.next_write_status = Some(500));
+    let r = set_with(&mut p, &token, "Lee-Fourth-Pa55phrase-Harbor").await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::BAD_GATEWAY, "mailcow_outcome_unknown"),
+        "{}",
+        r.body
+    );
+    assert!(!r.body.contains("Mailcow"), "{}", r.body);
+    assert_eq!(check(&mut p, &token).await, StatusCode::NOT_FOUND);
+    assert_nothing_deleted(&fake);
+}
+
+#[tokio::test]
+async fn requests_queued_behind_a_refused_key_are_not_sent() {
+    use wemailit_server::mailcow::client::Read;
+    use wemailit_server::mailcow::http::{Address, Reach};
+    use wemailit_server::mailcow::{self as mc, Target};
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    // Ten Tests of a wrong key at once: the key was never accepted, so they go
+    // one at a time, and the nine behind the first 401 are never sent.
+    fake.clear_seen();
+    let address = Address::parse(&fake.address()).unwrap();
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..10 {
+        let st = s.state.clone();
+        let target = Target::unsaved(
+            address.clone(),
+            Reach {
+                private_network: true,
+            },
+            zeroize::Zeroizing::new("Wrong-Mailcow-Key-3k4l5m".to_owned()),
+        );
+        tasks.spawn(async move { mc::test(&st, &target).await.map(|_| ()) });
+    }
+    let mut refused = 0;
+    while let Some(r) = tasks.join_next().await {
+        match r.unwrap() {
+            Err(mc::MailcowError::KeyRefused(_)) => refused += 1,
+            Err(mc::MailcowError::Paused { .. } | mc::MailcowError::Unreachable(_)) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(refused >= 1);
+    assert_eq!(fake.seen().len(), 1, "{:?}", fake.seen());
+
+    // A saved key Mailcow accepted, then stops accepting while ten reads are
+    // under way at once: no more reach Mailcow than run at the same moment.
+    s.clock.advance(601);
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, false).await;
+    fake.trouble(|t| {
+        t.refuse_all = true;
+        t.slow = Some(std::time::Duration::from_millis(300));
+    });
+    fake.clear_seen();
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..10 {
+        let st = s.state.clone();
+        tasks.spawn(async move {
+            let loaded = mc::load(&st, false).await?;
+            mc::read(&st, &loaded.target, &Read::Version)
+                .await
+                .map(|_| ())
+        });
+    }
+    while let Some(r) = tasks.join_next().await {
+        assert!(r.unwrap().is_err());
+    }
+    let sent = fake.seen().len();
+    assert!(
+        (1..=mc::http::MAX_CONCURRENT).contains(&sent),
+        "{sent} reached Mailcow"
+    );
+    // Afterwards nothing is sent with the refused saved key.
+    fake.clear_seen();
+    let r = c.get(&format!("{BASE}/overview")).await;
+    assert_eq!(r.code(), "mailcow_key_refused");
+    assert!(fake.seen().is_empty());
+}
+
+#[tokio::test]
+async fn quotas_setup_keys_and_long_aliases_are_handled_safely() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    let mut c = admin(&s).await;
+    // The First Time Setup key goes only to the Mail Server's own address,
+    // port included.
+    fake.clear_seen();
+    let r = c
+        .post(
+            &format!("{BASE}/test"),
+            &json!({ "address": "https://127.0.0.1:1", "keySource": "setup" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.field_errors(), ["keySource"]);
+    assert!(fake.seen().is_empty());
+    let r = c
+        .post(
+            &format!("{BASE}/test"),
+            &json!({ "address": fake.address(), "keySource": "setup" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    connect(&mut c, &fake, RW_KEY, true).await;
+    // A quota below 1 MiB is refused before anything is sent.
+    fake.clear_seen();
+    let r = c
+        .post(
+            &format!("{BASE}/mailboxes"),
+            &json!({ "localPart": "ravi", "domain": "example.com", "name": "Ravi Patel",
+                     "quotaMib": 0, "addPerson": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.field_errors(), ["quotaMib"]);
+    let r = c
+        .put(
+            &format!("{BASE}/mailboxes/lee.chen@example.com"),
+            &json!({ "quotaMib": 0 }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.field_errors(), ["quotaMib"]);
+    assert!(fake.seen().is_empty());
+
+    // An alias with 400 targets (far past 8000 characters) is sent back whole
+    // when it is turned off.
+    let long: Vec<String> = (0..400)
+        .map(|i| format!("member{i:03}.with.a.long.name@example.com"))
+        .collect();
+    let long = long.join(",");
+    assert!(long.len() > 8000);
+    fake.add_alias(
+        json!({ "id": 4, "address": "everyone@example.com", "goto": long, "active": "1" }),
+    );
+    fake.clear_seen();
+    let r = c
+        .post(
+            &format!("{BASE}/aliases/4/state"),
+            &json!({ "active": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let edit = fake
+        .seen()
+        .into_iter()
+        .find(|x| x.path == "/api/v1/edit/alias")
+        .unwrap();
+    assert_eq!(edit.body["attr"]["goto"], long.as_str());
+    // Targets WeMailIt cannot read exactly are never written back.
+    fake.add_alias(json!({ "id": 5, "address": "odd@example.com",
+                           "goto": ["a@example.com"], "active": "1" }));
+    fake.add_alias(json!({ "id": 6, "address": "rtl@example.com",
+                           "goto": "a@example.com,\u{202E}b@example.com", "active": "1" }));
+    fake.clear_seen();
+    for id in [5, 6] {
+        let r = c
+            .post(
+                &format!("{BASE}/aliases/{id}/state"),
+                &json!({ "active": false }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{id}: {}", r.body);
+        let r = c
+            .put(
+                &format!("{BASE}/aliases/{id}"),
+                &json!({ "goto": ["a@example.com"] }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{id}: {}", r.body);
+    }
+    assert!(!fake.seen().iter().any(|x| x.method == "POST"));
+    assert_nothing_deleted(&fake);
+}

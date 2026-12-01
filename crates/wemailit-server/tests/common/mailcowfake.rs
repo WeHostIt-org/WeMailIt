@@ -63,6 +63,8 @@ pub struct McState {
     pub trouble: Trouble,
     pub mailboxes: BTreeMap<String, Value>,
     pub app_passwords: Vec<Value>,
+    /// Aliases listed after the usual one.
+    pub extra_aliases: Vec<Value>,
 }
 
 pub struct FakeMailcow {
@@ -182,6 +184,19 @@ impl FakeMailcow {
         self.state.lock().unwrap().mailboxes[address]["active"]
             .as_i64()
             .unwrap()
+    }
+
+    /// Changes a mailbox's `active` as an administrator would in Mailcow itself.
+    pub fn set_active(&self, address: &str, active: i64) {
+        let mut s = self.state.lock().unwrap();
+        let m = s.mailboxes.get_mut(address).unwrap();
+        m["active"] = json!(active);
+        m["active_int"] = json!(active);
+    }
+
+    /// Lists another alias after the usual one.
+    pub fn add_alias(&self, alias: Value) {
+        self.state.lock().unwrap().extra_aliases.push(alias);
     }
 
     /// A set-up WeMailIt server whose Mail Server is this Mailcow (stated to be
@@ -314,10 +329,14 @@ async fn handle(
         }]),
         "/api/v1/get/alias-domain/all" => json!({}),
         "/api/v1/get/mailbox/all" => Value::Array(s.mailboxes.values().cloned().collect()),
-        "/api/v1/get/alias/all" => json!([{
-            "id": 3, "address": "sales@example.com",
-            "goto": "dana@example.com,lee.chen@example.com", "active": "1"
-        }]),
+        "/api/v1/get/alias/all" => {
+            let mut list = vec![json!({
+                "id": 3, "address": "sales@example.com",
+                "goto": "dana@example.com,lee.chen@example.com", "active": "1"
+            })];
+            list.extend(s.extra_aliases.iter().cloned());
+            Value::Array(list)
+        }
         "/api/v1/get/quarantine/all" => json!([{
             "id": 11, "sender": "billing@paypa1-support.example", "rcpt": "lee.chen@example.com",
             "subject": "Your account is on hold", "score": "18.4", "action": "reject",

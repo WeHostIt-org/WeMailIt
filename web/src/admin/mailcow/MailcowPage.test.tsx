@@ -332,6 +332,24 @@ describe("administration: mailcow, mailboxes", () => {
     // The token is not in the audit list.
     const token = link.split("#")[1] ?? "-";
     expect(JSON.stringify(fake.mailcowServer.changes)).not.toContain(token);
+
+    // Withdraw Link stops the open link at once and writes nothing to Mailcow
+    // (the page only reads the list again afterwards).
+    const writes = () => fake.mailcowServer.mailcowCalls.filter((c) => !c.startsWith("get"));
+    const before = writes().length;
+    fireEvent.click(await screen.findByRole("button", { name: "Withdraw Link" }));
+    expect(
+      await screen.findByText(/the password link for lee\.chen@example\.test no longer works/),
+    ).toBeVisible();
+    expect(writes()).toHaveLength(before);
+    expect(
+      fake.mailcowServer.changes.some(
+        (c) => c.action === "mailcow.mailbox.password_link_withdrawn",
+      ),
+    ).toBe(true);
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Withdraw Link" })).toBeNull();
+    });
   });
 
   it("Add Mailbox adds a WeMailIt person by default and refuses a quota of 0", async () => {

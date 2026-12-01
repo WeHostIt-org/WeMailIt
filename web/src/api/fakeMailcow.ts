@@ -430,13 +430,36 @@ export class FakeMailcow {
       if (body.password.length < 12)
         return invalid("password", "policy", "Use at least 12 characters.");
       const box = this.mailboxes.find((b) => b.address === link.mailbox);
+      // The public page never hears administrator or setup details.
       if (!box || !this.connection)
-        return err(409, "mailcow_not_set_up", "Mailcow control is not set up.");
+        return err(
+          503,
+          "mail_server_unavailable",
+          "The mail server cannot take a new password right now. Ask your administrator.",
+        );
+      if (box.state === "turned_off") {
+        link.used = true;
+        return err(404, "not_found", "This link does not work any more. Ask for a new one.");
+      }
       const trouble = this.contact(this.connection.key, `edit mailbox ${box.address}`, true);
-      if (trouble === "lost" || trouble === "refused" || trouble)
-        return trouble === "lost" || trouble === "refused"
-          ? err(502, "mailcow_outcome_unknown", "Mailcow did not answer.")
-          : trouble;
+      // Like the server: an unknown outcome spends the link; anything else
+      // leaves it usable and answers with wording for the mailbox owner only.
+      if (trouble === "lost") {
+        link.used = true;
+        return err(
+          502,
+          "mailcow_outcome_unknown",
+          "The mail server did not answer, so it is not known whether your new password was set. Try signing in with it. If that does not work, ask your administrator for a new link.",
+        );
+      }
+      if (trouble === "refused")
+        return err(422, "mailcow_refused", "The mail server did not accept this password.");
+      if (trouble)
+        return err(
+          503,
+          "mail_server_unavailable",
+          "The mail server cannot take a new password right now. Ask your administrator.",
+        );
       if (link.blocked && box.state === "sign_in_blocked") box.state = "allowed";
       link.used = true;
       this.record("anonymous", "mailcow.mailbox.password_set", {
@@ -476,6 +499,7 @@ export class FakeMailcow {
           });
           this.connection = null;
           this.confirmed.clear();
+          for (const l of this.links.values()) l.used = true;
         }
         return ok(this.status(caller));
       case "GET overview":
@@ -540,6 +564,9 @@ export class FakeMailcow {
         return this.change(caller, () => this.setProtocols(caller, box, body));
       if (method === "POST" && rest === "password-link")
         return this.change(caller, () => this.passwordLink(caller, box, body));
+      // Only takes power away and never contacts Mailcow: no change switch or Confirm It Is You.
+      if (method === "POST" && rest === "password-link/withdraw")
+        return this.withdrawLink(caller, box);
       if (method === "POST" && rest === "app-passwords")
         return this.change(caller, () => this.createAppPassword(caller, box, body));
       if (method === "POST" && parts[2] === "app-passwords" && parts[4] === "state")
@@ -988,12 +1015,47 @@ export class FakeMailcow {
         : state === "sign_in_blocked"
           ? "mailcow.mailbox.sign_in_blocked"
           : "mailcow.mailbox.turned_off";
-    if (box.state === state) return ok({ result: "already" });
+    // Like the server: Block Sign-In and Turn Off withdraw open links first,
+    // also when Mailcow already had that state.
+    const withdrawn =
+      state === "allowed"
+        ? 0
+        : this.withdrawLinks(
+            caller,
+            box.address,
+            state === "sign_in_blocked" ? "sign_in_blocked" : "turned_off",
+          );
+    if (box.state === state) return ok({ result: "already", linksWithdrawn: withdrawn });
     const sent = this.send(caller, action, box.address);
     if (sent) return sent;
     box.state = state;
     this.done(caller, action, box.address);
-    return ok({ result: "done" });
+    return ok({ result: "done", linksWithdrawn: withdrawn });
+  }
+
+  /** Marks the mailbox's open links withdrawn (kept, never deleted); audited when any. */
+  private withdrawLinks(caller: MailcowCaller, mailbox: string, why: string): number {
+    let n = 0;
+    for (const l of this.links.values())
+      if (l.mailbox === mailbox && !l.used && l.expiresAt > this.now) {
+        l.used = true;
+        n += 1;
+      }
+    if (n > 0)
+      this.record(caller.email, "mailcow.mailbox.password_link_withdrawn", {
+        target: mailbox,
+        result: "done",
+        count: n,
+        why,
+      });
+    return n;
+  }
+
+  private withdrawLink(caller: MailcowCaller, box: Box | undefined): Answer {
+    if (caller.recovery) return this.recoveryRefused();
+    if (!box) return this.noMailbox();
+    const n = this.withdrawLinks(caller, box.address, "withdrawn");
+    return ok({ result: n > 0 ? "done" : "already", linksWithdrawn: n });
   }
 
   private editMailbox(caller: MailcowCaller, box: Box | undefined, body: unknown): Answer {
@@ -1008,7 +1070,7 @@ export class FakeMailcow {
     if (typeof body.name === "string") box.name = body.name.trim();
     if (typeof body.quotaMib === "number") box.quotaBytes = body.quotaMib * MIB;
     this.done(caller, "mailcow.mailbox.changed", box.address);
-    return ok({ result: "done" });
+    return ok({ result: "done", linksWithdrawn: 0 });
   }
 
   private setProtocols(caller: MailcowCaller, box: Box | undefined, body: unknown): Answer {
@@ -1022,7 +1084,7 @@ export class FakeMailcow {
       if (typeof v === "boolean") box.protocols[k as keyof Protocols] = v;
     }
     this.done(caller, "mailcow.mailbox.protocols_changed", box.address);
-    return ok({ result: "done" });
+    return ok({ result: "done", linksWithdrawn: 0 });
   }
 
   private passwordLink(caller: MailcowCaller, box: Box | undefined, body: unknown): Answer {
@@ -1080,7 +1142,7 @@ export class FakeMailcow {
       active: true,
     });
     this.done(caller, "mailcow.alias.added", address);
-    return ok({ result: "done" });
+    return ok({ result: "done", linksWithdrawn: 0 });
   }
 
   private editAlias(caller: MailcowCaller, alias: MailcowAlias | undefined, body: unknown): Answer {
@@ -1093,7 +1155,7 @@ export class FakeMailcow {
     alias.goto = t.goto;
     alias.special = t.special;
     this.done(caller, "mailcow.alias.changed", alias.address);
-    return ok({ result: "done" });
+    return ok({ result: "done", linksWithdrawn: 0 });
   }
 
   private setAliasState(
@@ -1104,13 +1166,13 @@ export class FakeMailcow {
     if (!fieldsOnly(body, ["active"], ["active"]) || typeof body.active !== "boolean")
       return badBody();
     if (!alias) return err(404, "not_found", "Mailcow does not have that alias.");
-    if (alias.active === body.active) return ok({ result: "already" });
+    if (alias.active === body.active) return ok({ result: "already", linksWithdrawn: 0 });
     const action = body.active ? "mailcow.alias.turned_on" : "mailcow.alias.turned_off";
     const sent = this.send(caller, action, alias.address);
     if (sent) return sent;
     alias.active = body.active;
     this.done(caller, action, alias.address);
-    return ok({ result: "done" });
+    return ok({ result: "done", linksWithdrawn: 0 });
   }
 
   private createAppPassword(caller: MailcowCaller, box: Box | undefined, body: unknown): Answer {
@@ -1153,7 +1215,7 @@ export class FakeMailcow {
       return badBody();
     const p = box ? (this.appPasswords.get(box.address) ?? []).find((x) => x.id === id) : undefined;
     if (!box || !p) return err(404, "not_found", "Mailcow does not have that app password.");
-    if (p.active === body.active) return ok({ result: "already" });
+    if (p.active === body.active) return ok({ result: "already", linksWithdrawn: 0 });
     const action = body.active
       ? "mailcow.app_password.turned_on"
       : "mailcow.app_password.turned_off";
@@ -1161,7 +1223,7 @@ export class FakeMailcow {
     if (sent) return sent;
     p.active = body.active;
     this.done(caller, action, box.address, { name: p.name });
-    return ok({ result: "done" });
+    return ok({ result: "done", linksWithdrawn: 0 });
   }
 
   private release(caller: MailcowCaller, id: number): Answer {
@@ -1173,7 +1235,7 @@ export class FakeMailcow {
     // Mailcow delivers it, trains the spam filter and takes it out of the quarantine.
     this.quarantine.splice(i, 1);
     this.done(caller, "mailcow.quarantine.released", item.recipient, { subject: item.subject });
-    return ok({ result: "done" });
+    return ok({ result: "done", linksWithdrawn: 0 });
   }
 
   private retry(caller: MailcowCaller, body: unknown): Answer {
@@ -1184,6 +1246,6 @@ export class FakeMailcow {
     const sent = this.send(caller, "mailcow.queue.retried", id ?? "all");
     if (sent) return sent;
     this.done(caller, "mailcow.queue.retried", id ?? "all");
-    return ok({ result: "done" });
+    return ok({ result: "done", linksWithdrawn: 0 });
   }
 }

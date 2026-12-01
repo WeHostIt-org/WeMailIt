@@ -177,8 +177,13 @@ page, linked under **More In Mailcow**.
 - **Reset Password** makes a one-time link, valid for 24 hours, that you copy and pass on
   yourself (WeMailIt cannot send mail itself). By default it blocks sign-in until the
   new password is set. The person opens the link and chooses the password on a WeMailIt
-  page; WeMailIt never sees, shows or keeps it. **Add Mailbox** works the same way, and
-  by default also adds the person to WeMailIt (role User, no password).
+  page; WeMailIt passes it to Mailcow and never shows or keeps it. **Add Mailbox** works
+  the same way, and by default also adds the person to WeMailIt (role User, no password).
+  **Withdraw Link** stops an open link at once (for example when it went to the wrong
+  person); **Block Sign-In**, **Turn Off**, a new link, removing the connection or
+  changing Mailcow's address stop it too. A link never lifts a block you set after
+  making it.
+- A quota is at least 1 MiB (0 would mean "no limit" in Mailcow).
 - A new **app password** is shown once, to copy and pass on; WeMailIt does not keep it.
 - **Quarantine** shows sender, recipient, subject, score and reasons, never the message.
   **Release** delivers it, teaches Mailcow's spam filter that it is not spam, and

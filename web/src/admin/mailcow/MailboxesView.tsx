@@ -67,6 +67,14 @@ export function StateTag({ state }: { state: MailboxState }) {
   return t ? <span className={`tag ${t.kind}`}>{t.text}</span> : null;
 }
 
+/** Toast text added when a change also withdrew open password links. */
+function linksNote(n: number): string {
+  if (n <= 0) return "";
+  return n === 1
+    ? " Its open password link no longer works."
+    : ` Its ${String(n)} open password links no longer work.`;
+}
+
 type Dialog =
   | { kind: "add" }
   | { kind: "block" }
@@ -328,13 +336,14 @@ function MailboxDialogs({
             )
           }
           onCancel={onClose}
-          onDone={(already) => {
+          onDone={(done) => {
             onClose();
             onChanged();
             toast(
-              already
+              (done.result === "already"
                 ? `Sign-in was already blocked for ${box.address}. Nothing was sent.`
-                : `Done: sign-in blocked for ${box.address} in Mailcow. Mail still arrives. Mailcow applies it within about 5 minutes.`,
+                : `Done: sign-in blocked for ${box.address} in Mailcow. Mail still arrives. Mailcow applies it within about 5 minutes.`) +
+                linksNote(done.linksWithdrawn),
             );
           }}
         />
@@ -349,10 +358,15 @@ function MailboxDialogs({
             )
           }
           onCancel={onClose}
-          onDone={() => {
+          onDone={(done) => {
             onClose();
             onChanged();
-            toast(`Done: ${box.address} is turned off in Mailcow. Its messages are kept.`);
+            toast(
+              (done.result === "already"
+                ? `${box.address} was already turned off. Nothing was sent.`
+                : `Done: ${box.address} is turned off in Mailcow. Its messages are kept.`) +
+                linksNote(done.linksWithdrawn),
+            );
           }}
         />
       );
@@ -490,6 +504,34 @@ function MailboxDetail({
       whether: `access by protocol was changed for ${box.address}`,
       retry: () => {
         void saveAccess();
+      },
+    });
+  };
+
+  // Withdraw Link only takes power away and never contacts Mailcow, so it
+  // needs neither the change switch nor Confirm It Is You.
+  const withdrawLink = async () => {
+    setFailure(null);
+    setBusy(true);
+    const r = await client.withdrawPasswordLink(box.address);
+    setBusy(false);
+    if (r.kind === "confirmRequired") return;
+    if (r.kind === "ok") {
+      onChanged();
+      toast(
+        r.value.result === "already"
+          ? `No password link was open for ${box.address}.`
+          : `Done: the password link for ${box.address} no longer works. Recorded under Changes.`,
+      );
+      return;
+    }
+    noteFailure(r.failure);
+    setFailure({
+      f: r.failure,
+      what: `Withdrawing the password link for ${box.address}`,
+      whether: `the password link for ${box.address} was withdrawn`,
+      retry: () => {
+        void withdrawLink();
       },
     });
   };
@@ -712,6 +754,19 @@ function MailboxDetail({
               onDialog({ kind: "reset" });
             }}
           />
+          {box.resetLinkExpiresAt !== null && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={busy}
+              onClick={() => {
+                void withdrawLink();
+              }}
+            >
+              <Icon name="x" size="sm" />
+              Withdraw Link
+            </button>
+          )}
         </div>
       </div>
       <div className="mc-det-sec">

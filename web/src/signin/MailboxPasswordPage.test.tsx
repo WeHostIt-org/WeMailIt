@@ -92,8 +92,47 @@ describe("mailbox password page", () => {
     fake.mailcowServer.nextTroubles.push("lost");
     choose("correct horse battery");
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      /cannot tell whether the password was set/,
+      /it is not known whether your new password was set/,
     );
     expect(screen.queryByRole("heading", { name: "Password Set" })).toBeNull();
   });
+
+  it("a withdrawn link stops at once and never lifts the block", async () => {
+    const { fake, token } = withLink();
+    render(<MailboxPasswordPage client={fake.mailcow} token={token} />);
+    await screen.findByLabelText("New Password");
+    const r = fake.mailcowServer.adminRoute(
+      "POST",
+      `/admin/mailcow/mailboxes/${encodeURIComponent(LEE)}/password-link/withdraw`,
+      ADMIN,
+      undefined,
+    );
+    expect(r.body).toEqual({ result: "done", linksWithdrawn: 1 });
+    choose("correct horse battery");
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "This Link Does Not Work" }),
+    ).toBeVisible();
+    expect(lee(fake)?.state).toBe("sign_in_blocked");
+  });
+
+  it("shows only wording meant for the mailbox owner when the mail server is not ready", async () => {
+    const { fake, token } = withLink(false);
+    render(<MailboxPasswordPage client={fake.mailcow} token={token} />);
+    await screen.findByLabelText("New Password");
+    fake.mailcowServer.nextTroubles.push("unreachable");
+    choose("correct horse battery");
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "The mail server cannot take a new password right now. Ask your administrator.",
+    );
+    expect(alert).not.toHaveTextContent(/Mailcow|API key|Connection/);
+  });
 });
+
+const ADMIN = {
+  email: "admin@example.test",
+  administrator: true,
+  recovery: false,
+  proofOk: true,
+  sessionId: "test",
+};
