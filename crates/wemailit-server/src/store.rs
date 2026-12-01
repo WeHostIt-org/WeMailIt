@@ -438,6 +438,36 @@ fn objects_owned_by_others(conn: &Conn, schema: &str) -> Result<i64> {
     )?)
 }
 
+/// Whether the schema holds a table (or partitioned table) named `table`.
+fn holds_table(conn: &Conn, schema: &str, table: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname::text = ?1 AND c.relname::text = ?2 AND c.relkind IN ('r', 'p'))",
+        params![schema, table],
+        |r| r.get(0),
+    )?)
+}
+
+/// Refuses a schema that holds the engine's mail store, or a version table
+/// that is not the server's (security review A-L1): both stores keep a
+/// `schema_version`, and one schema for both would make each read the other's
+/// version. `server_settings` and `message_search` are each store's own
+/// tables.
+fn check_schema_is_the_servers(conn: &Conn, schema: &str, version: i32) -> Result<()> {
+    anyhow::ensure!(
+        !holds_table(conn, schema, "message_search")?,
+        "the database schema \"{schema}\" holds the mail store's data; the server's own \
+         data needs a schema of its own (default {DEFAULT_SCHEMA})"
+    );
+    anyhow::ensure!(
+        version == 0 || holds_table(conn, schema, "server_settings")?,
+        "the database schema \"{schema}\" has a schema_version table but not the server's \
+         tables; the server's own data needs a schema of its own (default {DEFAULT_SCHEMA})"
+    );
+    Ok(())
+}
+
 /// Creates the schema (only when it does not exist: `CREATE SCHEMA` needs the
 /// database's `CREATE` privilege even with `IF NOT EXISTS`, which a role given
 /// a schema of its own need not have) and its version table if needed, then
@@ -477,6 +507,7 @@ fn migrate(conn: &Conn, schema: &str) -> Result<()> {
              );"
         ))?;
         let version = schema_version(&tx)?;
+        check_schema_is_the_servers(&tx, schema, version)?;
         anyhow::ensure!(
             version <= known,
             "the server database has schema version {version}, newer than this server ({known}); upgrade WeMailIt"
@@ -4685,7 +4716,13 @@ pub fn audit(conn: &Conn, e: &NewAudit<'_>, now: i64) -> Result<()> {
             serde_json::to_string(&e.details)?
         ],
     )?;
-    prune_audit(conn, now)
+    prune_audit_by_age(conn, now)?;
+    prune_audit_by_count(conn, None)?;
+    // Only a new anonymous entry can take the anonymous ones past their cap.
+    if e.actor == ANONYMOUS_ACTOR {
+        prune_audit_by_count(conn, Some(ANONYMOUS_ACTOR))?;
+    }
+    Ok(())
 }
 
 /// Records an anonymous event, merging it into a recent entry with the same action
@@ -4777,6 +4814,13 @@ fn coalesce_audit(
 ///
 /// Database errors.
 pub fn prune_audit(conn: &Conn, now: i64) -> Result<()> {
+    prune_audit_by_age(conn, now)?;
+    prune_audit_by_count(conn, None)?;
+    prune_audit_by_count(conn, Some(ANONYMOUS_ACTOR))
+}
+
+/// [`prune_audit`] by age: one range lookup on `audit_log_at`.
+fn prune_audit_by_age(conn: &Conn, now: i64) -> Result<()> {
     // The limits are session settings made by `connect` (see `AUDIT_MAX_ROWS`);
     // unset (`NULL`) means no limit of that kind.
     conn.execute(
@@ -4784,24 +4828,66 @@ pub fn prune_audit(conn: &Conn, now: i64) -> Result<()> {
          WHERE at < ?1::bigint - NULLIF(current_setting('wemailit.audit_retention', true), '')::bigint",
         params![now],
     )?;
-    // By count, not by id arithmetic: identity values are never given back, so
-    // a rolled-back insert leaves a gap and `MAX(id) - max_rows` would keep
-    // fewer rows than configured.
-    conn.execute(
-        "DELETE FROM audit_log WHERE id <= (
-             SELECT id FROM audit_log ORDER BY id DESC
-             LIMIT 1 OFFSET COALESCE(
-                 NULLIF(current_setting('wemailit.audit_max_rows', true), '')::bigint,
-                 9223372036854775807))",
-        [],
+    Ok(())
+}
+
+/// [`prune_audit`] by count: all entries (cap `max_rows`), or those of one
+/// `actor` (cap `max_rows / 2`).
+///
+/// By count, not by id arithmetic: identity values are never given back, so a
+/// rolled-back insert leaves a gap and `MAX(id) - max_rows` would keep fewer
+/// rows than configured. Counting walks up to the cap's number of index
+/// entries (100,000 at the default), so it runs only when needed (code review,
+/// Part B):
+///
+/// - The entries hold distinct ids, so while `MAX(id) - MIN(id) + 1` (two
+///   index lookups) is within the cap, so is their number, and nothing more
+///   is done. For all entries this settles almost every write.
+/// - Otherwise the entry just past the cap is looked up (the walk); when there
+///   is one, the log is cut down to the cap less 1/64 of it, so the span check
+///   settles the next writes again until 1/64 of the cap has been added.
+///
+/// The log never holds more than the cap. Anonymous entries are pruned only
+/// after an anonymous write ([`audit`]); their ids are spread among the
+/// others', so their span check settles less, and an anonymous write may walk
+/// up to its cap (`max_rows / 2`) of the `audit_log_actor` index.
+fn prune_audit_by_count(conn: &Conn, actor: Option<&str>) -> Result<()> {
+    // Separate statements for the two cases, so each plan uses its index
+    // (`audit_log_actor (actor, id)` for one actor). The cap is unset (no
+    // limit) when the session setting is.
+    let (filter, and_filter, divisor) = match actor {
+        None => ("", "", 1),
+        Some(_) => ("WHERE actor = ?1", "AND actor = ?1", 2),
+    };
+    let cap = format!(
+        "(NULLIF(current_setting('wemailit.audit_max_rows', true), '')::bigint / {divisor})"
+    );
+    let args: Vec<&str> = actor.into_iter().collect();
+    let over: Option<bool> = conn.query_row(
+        &format!("SELECT MAX(id) - MIN(id) + 1 > {cap} FROM audit_log {filter}"),
+        args.as_slice(),
+        |r| r.get(0),
     )?;
+    if over != Some(true) {
+        return Ok(());
+    }
+    let past_cap: Option<i64> = conn
+        .query_row(
+            &format!("SELECT id FROM audit_log {filter} ORDER BY id DESC LIMIT 1 OFFSET {cap}"),
+            args.as_slice(),
+            |r| r.get(0),
+        )
+        .optional()?;
+    if past_cap.is_none() {
+        return Ok(());
+    }
     conn.execute(
-        "DELETE FROM audit_log WHERE actor = ?1 AND id <= (
-             SELECT id FROM audit_log WHERE actor = ?1 ORDER BY id DESC
-             LIMIT 1 OFFSET COALESCE(
-                 NULLIF(current_setting('wemailit.audit_max_rows', true), '')::bigint / 2,
-                 9223372036854775807))",
-        params![ANONYMOUS_ACTOR],
+        &format!(
+            "DELETE FROM audit_log WHERE id <= (
+                 SELECT id FROM audit_log {filter}
+                 ORDER BY id DESC LIMIT 1 OFFSET {cap} - {cap} / 64) {and_filter}"
+        ),
+        args.as_slice(),
     )?;
     Ok(())
 }

@@ -677,7 +677,26 @@ async fn recipients_of_many_lists_of_unknown_members_stop_at_the_work_bound() {
         env.dav
             .put_item(&path, &format!("l{l}.vcf"), card.as_bytes());
     }
-    sync_contacts_now(&env).await;
+    // A sync that runs out of time stores what it has and says it is not
+    // complete; the next one carries on. On a slow store that takes more
+    // than one sync, so sync until the book is complete.
+    let mut outcome = sync_contacts_now(&env).await;
+    for _ in 0..20 {
+        if matches!(
+            outcome,
+            crate::contacts::ContactsOutcome::Synced { complete: true, .. }
+        ) {
+            break;
+        }
+        outcome = sync_contacts_now(&env).await;
+    }
+    assert!(
+        matches!(
+            outcome,
+            crate::contacts::ContactsOutcome::Synced { complete: true, .. }
+        ),
+        "{outcome:?}"
+    );
     let ids: Vec<DavItemId> = env
         .handle
         .contacts(ContactQuery {

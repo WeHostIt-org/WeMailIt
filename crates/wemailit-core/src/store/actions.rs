@@ -10,8 +10,8 @@ use std::collections::BTreeSet;
 use wemailit_sql::{params, Conn, OptionalExt, Row};
 
 use super::{
-    assign_conversation, delete_empty_conversations, from_json, own_address, to_json, u32_col,
-    update_flags_tx, NewMessage, SqlResult, Store,
+    assign_conversation, delete_empty_conversations, from_json, keywords_json, own_address,
+    to_json, u32_col, update_flags_tx, NewMessage, SqlResult, Store,
 };
 use crate::error::{Error, Result};
 use crate::model::{
@@ -156,7 +156,7 @@ impl Store {
         target_uidvalidity: Option<u32>,
         moved: &[Moved],
     ) -> Result<Vec<Option<MessageId>>> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         let (account, role, stored_validity): (i64, Option<String>, Option<i64>) = tx.query_row(
             "SELECT account_id, role, uidvalidity FROM folders WHERE id = ?1",
             [target.0],
@@ -263,6 +263,9 @@ impl Store {
                      ON CONFLICT DO NOTHING",
                     params![old_id, id],
                 )?;
+                // The copy with its body text in the search index (SQLite:
+                // the triggers).
+                super::sql::refresh_search(&tx, &[id])?;
                 new_id = Some(MessageId(id));
             }
             tx.execute("DELETE FROM messages WHERE id = ?1", [old_id])?;
@@ -278,7 +281,7 @@ impl Store {
     /// the changes since the last mod-sequence: after an action whose outcome on
     /// the server is not known.
     pub fn mark_for_resync(&mut self, folders: &[FolderId]) -> Result<()> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         for folder in folders {
             tx.execute(
                 "UPDATE folders SET highestmodseq = NULL WHERE id = ?1",
@@ -323,7 +326,7 @@ fn insert_copy(
     m: &NewMessage,
 ) -> Result<i64> {
     // A row stored before U+0000 was refused may still hold one.
-    let storable = m.storable();
+    let storable = m.storable(tx);
     let m: &NewMessage = &storable;
     let conversation = assign_conversation(tx, account, scope, own, m)?;
     let id: i64 = tx.query_row(
@@ -343,7 +346,7 @@ fn insert_copy(
             m.flags.flagged,
             m.flags.deleted,
             m.flags.draft,
-            to_json(&m.flags.keywords)?,
+            keywords_json(&m.flags.keywords)?,
             m.date,
             m.internal_date,
             m.subject,

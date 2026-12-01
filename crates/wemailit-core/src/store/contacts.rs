@@ -11,7 +11,7 @@
 //! Completion and the sender check answer from the index only
 //! (`contact_index`, `contact_emails`): neither ever reads a stored card.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::ops::ControlFlow;
 
@@ -112,12 +112,28 @@ pub(crate) struct DeletedCopy {
     pub raw: Vec<u8>,
 }
 
+/// How many keys one statement looks up at most (one bound parameter each,
+/// far under SQLite's 32,766 and PostgreSQL's 65,535): lookups of many keys
+/// go a few statements at a time rather than one per key, since on
+/// PostgreSQL every statement is a round trip.
+const KEYS_PER_STATEMENT: usize = 500;
+
+/// `?, ?, …` (`n` placeholders) for an `IN` list.
+fn placeholders(n: usize) -> String {
+    let mut out = String::with_capacity(n * 3);
+    for i in 0..n {
+        out.push_str(if i == 0 { "?" } else { ", ?" });
+    }
+    out
+}
+
 /// `(t.account_id = ? AND t.host = ?) OR …` for `visible`, with `t` the
 /// table alias `alias` (`FALSE` when none), its values appended to
 /// `values`.
 pub(super) fn visible_clause(alias: &str, visible: &[Visible], values: &mut Vec<Value>) -> String {
     if visible.is_empty() {
-        return "0".to_owned();
+        // A condition on both back ends (PostgreSQL takes no bare integer).
+        return "(1 = 0)".to_owned();
     }
     let mut sql = String::from("(");
     for (i, v) in visible.iter().enumerate() {
@@ -135,7 +151,7 @@ pub(super) fn visible_clause(alias: &str, visible: &[Visible], values: &mut Vec<
 /// `a.id IN (?, …)` for the accounts of `visible`.
 fn account_clause(visible: &[Visible], column: &str, values: &mut Vec<Value>) -> String {
     if visible.is_empty() {
-        return "0".to_owned();
+        return "(1 = 0)".to_owned();
     }
     let mut sql = format!("{column} IN (");
     for (i, v) in visible.iter().enumerate() {
@@ -181,25 +197,324 @@ fn summary_row(r: &Row<'_>, sort: ContactSort) -> SqlResult<ContactSummary> {
     })
 }
 
-/// Writes `row`, the index of item `item` (of collection `collection`,
-/// account `account`, stored at `href_key`), inside the caller's
-/// transaction.
-pub(super) fn index_item(
-    tx: &Conn,
-    item: i64,
-    collection: i64,
-    account: i64,
-    href_key: &str,
-    row: &IndexRow,
-) -> Result<()> {
-    tx.prepare_cached(
-        "INSERT INTO contact_index (item_id, collection_id, account_id, is_group, name, \
-             name_last_first, first_email, company, sort_first, sort_last, letter_first, \
-             letter_last, name_key, name_text, search_text, email_count, uid_key, \
-             member_count, file_key, readable) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, \
-             ?18, ?19, ?20) \
-         ON CONFLICT (item_id) DO UPDATE SET \
+/// A list member's `uid_key`, `address`, `file_key` and `name` columns.
+fn member_columns(member: &CardMember) -> (Option<&str>, Option<&str>, Option<&str>, Option<&str>) {
+    match member {
+        CardMember::Card(k) => (Some(k.as_str()), None, None, None),
+        CardMember::Address(a) => (None, Some(a.as_str()), None, None),
+        CardMember::Reference {
+            file,
+            address,
+            name,
+        } => (
+            None,
+            address.as_deref(),
+            file.as_deref(),
+            Some(name.as_str()),
+        ),
+        CardMember::Unusable => (None, None, None, None),
+    }
+}
+
+/// A list member as far as its card tells, in list order; a plain address
+/// still to be matched to a person of the book (`Store::list_members`).
+enum Entry {
+    Member(ListMember),
+    Address(String),
+}
+
+/// A contact or list named as recipients: its book, whether it is a list,
+/// its name, first address and member count (`Store::recipients`).
+type RecipientCard = (DavCollectionId, bool, String, Option<String>, u32);
+
+/// One member row as JSON ([`insert_members`] on PostgreSQL).
+#[derive(serde::Serialize)]
+struct MemberJson<'a> {
+    i: i64,
+    p: i64,
+    u: Option<&'a str>,
+    a: Option<&'a str>,
+    f: Option<&'a str>,
+    n: Option<&'a str>,
+}
+
+/// SQLite: most member rows per statement (3,000 bound parameters at most,
+/// under SQLite's 32,766).
+const MEMBER_ROWS: usize = 500;
+
+/// PostgreSQL: most member rows per statement (a sync stores fifty lists of
+/// up to a thousand members at a time).
+const PG_MEMBER_ROWS: usize = 20_000;
+
+/// Inserts the member rows of each list of `lists` (list id, members; their
+/// old ones are gone).
+fn insert_members(tx: &Conn, lists: &[(i64, &[CardMember])]) -> Result<()> {
+    let members: Vec<(i64, usize, &CardMember)> = lists
+        .iter()
+        .flat_map(|(item, members)| {
+            members
+                .iter()
+                .enumerate()
+                .map(move |(position, member)| (*item, position, member))
+        })
+        .collect();
+    if members.is_empty() {
+        return Ok(());
+    }
+    if tx.dialect() == wemailit_sql::Dialect::Postgres {
+        // Many lists' members in one statement, as one JSON parameter: on
+        // PostgreSQL every statement is a round trip (and a statement of
+        // thousands of parameters is slow to bind).
+        for chunk in members.chunks(PG_MEMBER_ROWS) {
+            let rows: Vec<MemberJson<'_>> = chunk
+                .iter()
+                .map(|(item, position, member)| {
+                    let (u, a, f, n) = member_columns(member);
+                    MemberJson {
+                        i: *item,
+                        p: i64::try_from(*position).unwrap_or(i64::MAX),
+                        u,
+                        a,
+                        f,
+                        n,
+                    }
+                })
+                .collect();
+            let json = serde_json::to_string(&rows)
+                .map_err(|e| Error::Internal(format!("list members as JSON: {e}")))?;
+            tx.prepare_cached(super::sql::PG_INSERT_MEMBERS)?
+                .execute([json])?;
+        }
+        return Ok(());
+    }
+    let text = |rows: usize| {
+        let mut sql = String::from(
+            "INSERT INTO contact_members (item_id, position, uid_key, address, file_key, \
+             name) VALUES ",
+        );
+        for n in 0..rows {
+            sql.push_str(if n == 0 {
+                "(?, ?, ?, ?, ?, ?)"
+            } else {
+                ", (?, ?, ?, ?, ?, ?)"
+            });
+        }
+        sql
+    };
+    let text_of = |v: Option<&str>| v.map_or(Value::Null, |s| Value::Text(s.to_owned()));
+    let mut values: Vec<Value> = Vec::with_capacity(MEMBER_ROWS * 6);
+    for chunk in members.chunks(MEMBER_ROWS) {
+        values.clear();
+        for (item, position, member) in chunk {
+            let (uid, address, file, name) = member_columns(member);
+            values.push(Value::Integer(*item));
+            values.push(Value::Integer(i64::try_from(*position).unwrap_or(i64::MAX)));
+            values.extend([text_of(uid), text_of(address), text_of(file), text_of(name)]);
+        }
+        let sql = text(chunk.len());
+        let mut insert = if chunk.len() == MEMBER_ROWS {
+            tx.prepare_cached(&sql)?
+        } else {
+            tx.prepare(&sql)?
+        };
+        insert.execute(params_from_iter(values.iter()))?;
+    }
+    Ok(())
+}
+
+/// The index of one stored card ([`index_items`]): item `item` of
+/// collection `collection`, account `account`, stored at `href_key`.
+pub(super) struct CardIndex<'a> {
+    pub item: i64,
+    pub collection: i64,
+    pub account: i64,
+    pub href_key: &'a str,
+    pub row: &'a IndexRow,
+}
+
+/// Most cards one `contact_index` statement writes (20 bound parameters
+/// each: 2,000 at most).
+const INDEX_ROWS: usize = 100;
+
+/// Most addresses one `contact_emails` statement writes (8 bound
+/// parameters each).
+const EMAIL_ROWS: usize = 500;
+
+/// `(?, …), (?, …)`: `rows` groups of `columns` placeholders.
+fn value_groups(rows: usize, columns: usize) -> String {
+    let group = format!("({})", placeholders(columns));
+    let mut out = String::with_capacity(rows * (group.len() + 2));
+    for n in 0..rows {
+        if n > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&group);
+    }
+    out
+}
+
+/// Writes the index of each of `cards` inside the caller's transaction: the
+/// same rows as one card at a time (a card named twice: its last index), in
+/// a few statements for all of them (on PostgreSQL every statement is a
+/// round trip, and a sync stores fifty cards at a time).
+pub(super) fn index_items(tx: &Conn, cards: &[CardIndex<'_>]) -> Result<()> {
+    if cards.is_empty() {
+        return Ok(());
+    }
+    // The last index of each card, in the order first named.
+    let mut last: HashMap<i64, usize> = HashMap::with_capacity(cards.len());
+    let mut order: Vec<i64> = Vec::with_capacity(cards.len());
+    for (n, c) in cards.iter().enumerate() {
+        if last.insert(c.item, n).is_none() {
+            order.push(c.item);
+        }
+    }
+    let cards: Vec<&CardIndex<'_>> = order.iter().map(|item| &cards[last[item]]).collect();
+    write_index_rows(tx, &cards)?;
+    // Their old members and addresses go, then the new ones are written.
+    for chunk in order.chunks(KEYS_PER_STATEMENT) {
+        let in_ids = placeholders(chunk.len());
+        for table in ["contact_members", "contact_emails"] {
+            let sql = format!("DELETE FROM {table} WHERE item_id IN ({in_ids})");
+            let mut stmt = if chunk.len() == KEYS_PER_STATEMENT {
+                tx.prepare_cached(&sql)?
+            } else {
+                tx.prepare(&sql)?
+            };
+            stmt.execute(params_from_iter(chunk.iter()))?;
+        }
+    }
+    let lists: Vec<(i64, &[CardMember])> = cards
+        .iter()
+        .map(|c| (c.item, c.row.members.as_slice()))
+        .collect();
+    insert_members(tx, &lists)?;
+    insert_emails(tx, &cards)
+}
+
+/// What a `contact_index` row needs beyond the card's own fields.
+struct IndexExtra {
+    letter_first: String,
+    letter_last: String,
+    email_count: i64,
+    file_key: Option<String>,
+}
+
+/// Writes (adds or replaces) the `contact_index` rows of `cards` (each card
+/// once).
+fn write_index_rows(tx: &Conn, cards: &[&CardIndex<'_>]) -> Result<()> {
+    let extras: Vec<IndexExtra> = cards
+        .iter()
+        .map(|c| IndexExtra {
+            letter_first: letter_of(&c.row.sort_first),
+            letter_last: letter_of(&c.row.sort_last),
+            email_count: i64::try_from(c.row.email_count).unwrap_or(i64::MAX),
+            file_key: file_key(c.href_key),
+        })
+        .collect();
+    let pairs: Vec<(&CardIndex<'_>, &IndexExtra)> = cards.iter().copied().zip(&extras).collect();
+    for chunk in pairs.chunks(INDEX_ROWS) {
+        let sql = format!(
+            "INSERT INTO contact_index (item_id, collection_id, account_id, is_group, name, \
+                 name_last_first, first_email, company, sort_first, sort_last, letter_first, \
+                 letter_last, name_key, name_text, search_text, email_count, uid_key, \
+                 member_count, file_key, readable) \
+             VALUES {} {INDEX_UPSERT}",
+            value_groups(chunk.len(), 20)
+        );
+        let mut values: Vec<&dyn wemailit_sql::Param> = Vec::with_capacity(chunk.len() * 20);
+        for (c, x) in chunk {
+            let r = c.row;
+            values.extend([
+                &c.item as &dyn wemailit_sql::Param,
+                &c.collection,
+                &c.account,
+                &r.is_group,
+                &r.name,
+                &r.name_last_first,
+                &r.first_email,
+                &r.company,
+                &r.sort_first,
+                &r.sort_last,
+                &x.letter_first,
+                &x.letter_last,
+                &r.name_key,
+                &r.name_text,
+                &r.search_text,
+                &x.email_count,
+                &r.uid_key,
+                &r.member_count,
+                &x.file_key,
+                &r.readable,
+            ]);
+        }
+        let mut stmt = if chunk.len() == INDEX_ROWS {
+            tx.prepare_cached(&sql)?
+        } else {
+            tx.prepare(&sql)?
+        };
+        stmt.execute(params_from_iter(values))?;
+    }
+    Ok(())
+}
+
+/// One address row: its card, position, label kind and address.
+type EmailRow<'e> = (
+    &'e CardIndex<'e>,
+    i64,
+    &'static str,
+    &'e crate::contacts::IndexedEmail,
+);
+
+/// Inserts the `contact_emails` rows of `cards` (their old ones are gone):
+/// each card's addresses in its order; an address named twice in one card
+/// keeps its first place (`DO NOTHING`, row by row in order).
+fn insert_emails(tx: &Conn, cards: &[&CardIndex<'_>]) -> Result<()> {
+    let emails: Vec<EmailRow<'_>> = cards
+        .iter()
+        .flat_map(|c| {
+            c.row.emails.iter().enumerate().map(move |(p, e)| {
+                (
+                    *c,
+                    i64::try_from(p).unwrap_or(i64::MAX),
+                    e.label.kind.as_str(),
+                    e,
+                )
+            })
+        })
+        .collect();
+    for chunk in emails.chunks(EMAIL_ROWS) {
+        let sql = format!(
+            "INSERT INTO contact_emails (item_id, account_id, address_key, address, \
+                 position, label_kind, label_custom, search) \
+             VALUES {} ON CONFLICT (item_id, address_key) DO NOTHING",
+            value_groups(chunk.len(), 8)
+        );
+        let mut values: Vec<&dyn wemailit_sql::Param> = Vec::with_capacity(chunk.len() * 8);
+        for (c, position, kind, e) in chunk {
+            values.extend([
+                &c.item as &dyn wemailit_sql::Param,
+                &c.account,
+                &e.key,
+                &e.address,
+                position,
+                kind,
+                &e.label.custom,
+                &e.search,
+            ]);
+        }
+        let mut stmt = if chunk.len() == EMAIL_ROWS {
+            tx.prepare_cached(&sql)?
+        } else {
+            tx.prepare(&sql)?
+        };
+        stmt.execute(params_from_iter(values))?;
+    }
+    Ok(())
+}
+
+/// The `ON CONFLICT` part of writing a card's `contact_index` row.
+const INDEX_UPSERT: &str = "ON CONFLICT (item_id) DO UPDATE SET \
              collection_id = excluded.collection_id, account_id = excluded.account_id, \
              is_group = excluded.is_group, name = excluded.name, \
              name_last_first = excluded.name_last_first, first_email = excluded.first_email, \
@@ -209,85 +524,7 @@ pub(super) fn index_item(
              name_text = excluded.name_text, search_text = excluded.search_text, \
              email_count = excluded.email_count, uid_key = excluded.uid_key, \
              member_count = excluded.member_count, file_key = excluded.file_key, \
-             readable = excluded.readable",
-    )?
-    .execute(params![
-        item,
-        collection,
-        account,
-        row.is_group,
-        row.name,
-        row.name_last_first,
-        row.first_email,
-        row.company,
-        row.sort_first,
-        row.sort_last,
-        letter_of(&row.sort_first),
-        letter_of(&row.sort_last),
-        row.name_key,
-        row.name_text,
-        row.search_text,
-        i64::try_from(row.email_count).unwrap_or(i64::MAX),
-        row.uid_key,
-        row.member_count,
-        file_key(href_key),
-        row.readable,
-    ])?;
-    tx.prepare_cached("DELETE FROM contact_members WHERE item_id = ?1")?
-        .execute([item])?;
-    {
-        let mut insert = tx.prepare_cached(
-            "INSERT INTO contact_members (item_id, position, uid_key, address, file_key, name) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )?;
-        for (position, member) in row.members.iter().enumerate() {
-            let (uid, address, file, name) = match member {
-                CardMember::Card(k) => (Some(k.as_str()), None, None, None),
-                CardMember::Address(a) => (None, Some(a.as_str()), None, None),
-                CardMember::Reference {
-                    file,
-                    address,
-                    name,
-                } => (
-                    None,
-                    address.as_deref(),
-                    file.as_deref(),
-                    Some(name.as_str()),
-                ),
-                CardMember::Unusable => (None, None, None, None),
-            };
-            insert.execute(params![
-                item,
-                i64::try_from(position).unwrap_or(i64::MAX),
-                uid,
-                address,
-                file,
-                name
-            ])?;
-        }
-    }
-    tx.prepare_cached("DELETE FROM contact_emails WHERE item_id = ?1")?
-        .execute([item])?;
-    let mut insert = tx.prepare_cached(
-        "INSERT INTO contact_emails (item_id, account_id, address_key, address, \
-             position, label_kind, label_custom, search) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
-         ON CONFLICT (item_id, address_key) DO NOTHING",
-    )?;
-    for (position, email) in row.emails.iter().enumerate() {
-        insert.execute(params![
-            item,
-            account,
-            email.key,
-            email.address,
-            i64::try_from(position).unwrap_or(i64::MAX),
-            email.label.kind.as_str(),
-            email.label.custom,
-            email.search,
-        ])?;
-    }
-    Ok(())
-}
+             readable = excluded.readable";
 
 /// Drops copies of account `account` older than 30 days before `now`, then
 /// the oldest beyond [`crate::contacts::MAX_DELETED_PER_ACCOUNT`] and
@@ -304,9 +541,12 @@ fn purge_deleted(tx: &Conn, account: AccountId, now: i64, protect: i64) -> Resul
         params![account.0, now - DELETED_KEEP_SECS, protect],
     )?;
     tx.execute(
-        "DELETE FROM contact_deleted WHERE id IN ( \
-             SELECT id FROM contact_deleted WHERE account_id = ?1 \
-             ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC LIMIT -1 OFFSET ?2)",
+        &format!(
+            "DELETE FROM contact_deleted WHERE id IN ( \
+                 SELECT id FROM contact_deleted WHERE account_id = ?1 \
+                 ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC {} OFFSET ?2)",
+            super::sql::no_limit(tx)
+        ),
         params![account.0, MAX_DELETED_PER_ACCOUNT, protect],
     )?;
     // The newest first, until the bytes are used up: the rest go.
@@ -315,8 +555,8 @@ fn purge_deleted(tx: &Conn, account: AccountId, now: i64, protect: i64) -> Resul
              SELECT id FROM ( \
                  SELECT id, SUM(size) OVER ( \
                      ORDER BY id >= ?3 DESC, deleted_at DESC, id DESC) AS running \
-                 FROM contact_deleted WHERE account_id = ?1) \
-             WHERE running > ?2)",
+                 FROM contact_deleted WHERE account_id = ?1) totals \
+             WHERE running > CAST(?2 AS BIGINT))",
         params![account.0, MAX_DELETED_BYTES_PER_ACCOUNT, protect],
     )?;
     Ok(())
@@ -379,7 +619,12 @@ fn count_in(conn: &Conn, id: DavCollectionId) -> Result<u32> {
 
 /// `AND (instr(name, ?) > 0 OR …)` for each of `words` (each must start a
 /// word of one of `columns`), with its values appended to `values`.
-fn words_filter(columns: &[&str], words: &[String], values: &mut Vec<Value>) -> String {
+fn words_filter(
+    conn: &Conn,
+    columns: &[&str],
+    words: &[String],
+    values: &mut Vec<Value>,
+) -> String {
     let mut sql = String::new();
     for word in words {
         sql.push_str(" AND (");
@@ -387,7 +632,7 @@ fn words_filter(columns: &[&str], words: &[String], values: &mut Vec<Value>) -> 
             if i > 0 {
                 sql.push_str(" OR ");
             }
-            let _ = write!(sql, "instr({column}, ?) > 0");
+            sql.push_str(&super::sql::text_contains(conn, column, "?"));
             values.push(Value::Text(format!(" {word}")));
         }
         sql.push(')');
@@ -434,7 +679,7 @@ impl Store {
         let mut done = 0u64;
         loop {
             if started.elapsed() >= budget {
-                let tx = self.conn.write()?;
+                let tx = super::sql::write_tx(&self.conn)?;
                 tx.execute(
                     "UPDATE dav_collections \
                         SET sync_token = NULL, ctag = NULL, full_pending = 0, \
@@ -466,9 +711,20 @@ impl Store {
                 .iter()
                 .map(|b| crate::contacts::index_row_guarded(&b.raw))
                 .collect();
-            let tx = self.conn.write()?;
+            let tx = super::sql::write_tx(&self.conn)?;
+            let cards: Vec<CardIndex<'_>> = batch
+                .iter()
+                .zip(&rows)
+                .map(|(b, row)| CardIndex {
+                    item: b.id,
+                    collection: b.collection,
+                    account: b.account,
+                    href_key: &b.key,
+                    row,
+                })
+                .collect();
+            index_items(&tx, &cards)?;
             for (b, row) in batch.iter().zip(&rows) {
-                index_item(&tx, b.id, b.collection, b.account, &b.key, row)?;
                 let size =
                     b.raw.len() + row.stored_bytes() + file_key(&b.key).map_or(0, |k| k.len());
                 tx.prepare_cached("UPDATE dav_items SET size = ?2 WHERE id = ?1")?
@@ -619,6 +875,7 @@ impl Store {
             values.push(Value::Integer(book.0));
         }
         filter.push_str(&words_filter(
+            &self.conn,
             &["i.search_text"],
             &query_words(text),
             &mut values,
@@ -696,54 +953,93 @@ impl Store {
         Ok(Some(stored))
     }
 
-    /// The one card of book `book` whose `column` (`uid_key` or
-    /// `file_key`, a fixed column name) is `key`: `None` when there is none,
-    /// or more than one (a member named by two cards is found nowhere, so no
-    /// second card can take a member's place).
-    fn card_by(&self, book: DavCollectionId, column: &str, key: &str) -> Result<Option<Found>> {
-        let sql = format!(
-            "SELECT item_id, is_group, readable, name, first_email FROM contact_index \
-             WHERE collection_id = ?1 AND {column} = ?2 LIMIT 2"
-        );
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let found: Vec<Found> = stmt
-            .query_map(params![book.0, key], |r| {
-                Ok(Found {
-                    id: DavItemId(r.get(0)?),
-                    list: r.get(1)?,
-                    readable: r.get(2)?,
-                    name: r.get(3)?,
-                    email: r.get(4)?,
-                })
-            })?
-            .collect::<SqlResult<_>>()?;
-        Ok(match <[Found; 1]>::try_from(found) {
-            Ok([one]) => Some(one),
-            Err(_) => None,
-        })
-    }
-
-    /// The one person of book `book` with address `address` (case and
-    /// display forms ignored): `None` when none or more than one.
-    fn person_with_address(
+    /// For each of `keys`, the one card of book `book` whose `column`
+    /// (`uid_key` or `file_key`, a fixed column name) is that key; a key
+    /// with no card, or more than one, is not in the map (a member named by
+    /// two cards is found nowhere, so no second card can take a member's
+    /// place). A few statements for any number of keys
+    /// ([`KEYS_PER_STATEMENT`] each), not one per key: on PostgreSQL each
+    /// statement is a round trip.
+    fn cards_by(
         &self,
         book: DavCollectionId,
-        address: &str,
-    ) -> Result<Option<(DavItemId, String)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT p.item_id, p.name FROM contact_emails e \
-             JOIN contact_index p ON p.item_id = e.item_id \
-             WHERE e.address_key = ?1 AND p.collection_id = ?2 AND p.is_group = 0 LIMIT 2",
-        )?;
-        let found: Vec<(DavItemId, String)> = stmt
-            .query_map(params![address_key(address), book.0], |r| {
-                Ok((DavItemId(r.get(0)?), r.get(1)?))
-            })?
-            .collect::<SqlResult<_>>()?;
-        Ok(match <[(DavItemId, String); 1]>::try_from(found) {
-            Ok([one]) => Some(one),
-            Err(_) => None,
-        })
+        column: &'static str,
+        keys: &[&str],
+    ) -> Result<HashMap<String, Found>> {
+        let mut unique: Vec<&str> = keys.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        let mut out = HashMap::with_capacity(unique.len());
+        for chunk in unique.chunks(KEYS_PER_STATEMENT) {
+            let sql = format!(
+                "SELECT x.k, x.item_id, x.is_group, x.readable, x.name, x.first_email FROM ( \
+                     SELECT {column} AS k, item_id, is_group, readable, name, first_email, \
+                         COUNT(*) OVER (PARTITION BY {column}) AS n \
+                     FROM contact_index WHERE collection_id = ? AND {column} IN ({}) \
+                 ) x WHERE x.n = 1",
+                placeholders(chunk.len())
+            );
+            let mut values = Vec::with_capacity(chunk.len() + 1);
+            values.push(Value::Integer(book.0));
+            values.extend(chunk.iter().map(|k| Value::Text((*k).to_owned())));
+            let rows: Vec<(String, Found)> = self
+                .conn
+                .prepare(&sql)?
+                .query_map(params_from_iter(values.iter()), |r| {
+                    Ok((
+                        r.get(0)?,
+                        Found {
+                            id: DavItemId(r.get(1)?),
+                            list: r.get(2)?,
+                            readable: r.get(3)?,
+                            name: r.get(4)?,
+                            email: r.get(5)?,
+                        },
+                    ))
+                })?
+                .collect::<SqlResult<_>>()?;
+            out.extend(rows);
+        }
+        Ok(out)
+    }
+
+    /// For each of `addresses` (by [`address_key`]: case and display forms
+    /// ignored), the one person of book `book` with it; an address of no
+    /// person, or of more than one, is not in the map. As [`Self::cards_by`],
+    /// a few statements for any number.
+    fn people_with_addresses(
+        &self,
+        book: DavCollectionId,
+        addresses: &[String],
+    ) -> Result<HashMap<String, (DavItemId, String)>> {
+        let mut keys: Vec<String> = addresses.iter().map(|a| address_key(a)).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        let mut out = HashMap::with_capacity(keys.len());
+        for chunk in keys.chunks(KEYS_PER_STATEMENT) {
+            let sql = format!(
+                "SELECT x.k, x.item_id, x.name FROM ( \
+                     SELECT d.k, d.item_id, d.name, COUNT(*) OVER (PARTITION BY d.k) AS n \
+                     FROM (SELECT DISTINCT e.address_key AS k, p.item_id, p.name \
+                           FROM contact_emails e JOIN contact_index p ON p.item_id = e.item_id \
+                           WHERE p.collection_id = ? AND p.is_group = 0 \
+                               AND e.address_key IN ({})) d \
+                 ) x WHERE x.n = 1",
+                placeholders(chunk.len())
+            );
+            let mut values = Vec::with_capacity(chunk.len() + 1);
+            values.push(Value::Integer(book.0));
+            values.extend(chunk.iter().map(|k| Value::Text(k.clone())));
+            let rows: Vec<(String, (DavItemId, String))> = self
+                .conn
+                .prepare(&sql)?
+                .query_map(params_from_iter(values.iter()), |r| {
+                    Ok((r.get(0)?, (DavItemId(r.get(1)?), r.get(2)?)))
+                })?
+                .collect::<SqlResult<_>>()?;
+            out.extend(rows);
+        }
+        Ok(out)
     }
 
     /// The members of list `list` (already found the owner's, visible) of
@@ -782,50 +1078,74 @@ impl Store {
             .collect::<SqlResult<_>>()?
         };
         let read = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+        // The cards the members name, looked up together.
+        let uids: Vec<&str> = rows.iter().filter_map(|m| m.uid.as_deref()).collect();
+        let files: Vec<&str> = rows
+            .iter()
+            .filter(|m| m.uid.is_none())
+            .filter_map(|m| m.file.as_deref())
+            .collect();
+        let by_uid = self.cards_by(book, "uid_key", &uids)?;
+        let by_file = self.cards_by(book, "file_key", &files)?;
         let mut out = ContactList::default();
+        let mut entries: Vec<Entry> = Vec::with_capacity(rows.len());
         for m in rows {
             let card = match (&m.uid, &m.file) {
-                (Some(uid), _) => self.card_by(book, "uid_key", uid)?,
-                (None, Some(file)) => self.card_by(book, "file_key", file)?,
+                (Some(uid), _) => by_uid.get(uid.as_str()),
+                (None, Some(file)) => by_file.get(file.as_str()),
                 (None, None) => None,
             };
             match card {
                 Some(c) if c.list => out.nested = out.nested.saturating_add(1),
-                Some(c) if c.readable || m.uid.is_some() => out.members.push(ListMember {
-                    contact: Some(c.id),
-                    name: c.name,
-                    address: c.email,
-                }),
+                Some(c) if c.readable || m.uid.is_some() => {
+                    entries.push(Entry::Member(ListMember {
+                        contact: Some(c.id),
+                        name: c.name.clone(),
+                        address: c.email.clone(),
+                    }));
+                }
                 // A SOGo member whose card is gone or unreadable: what the
                 // list saved, as a plain address.
                 _ if m.saved_name.is_some() => match m.address {
-                    Some(address) => out.members.push(ListMember {
+                    Some(address) => entries.push(Entry::Member(ListMember {
                         contact: None,
                         name: m.saved_name.unwrap_or_default(),
                         address: Some(address),
-                    }),
+                    })),
                     None => out.not_found = out.not_found.saturating_add(1),
                 },
                 _ => match (&m.uid, m.address) {
-                    (None, Some(address)) => {
-                        let person = self.person_with_address(book, &address)?;
-                        out.members.push(match person {
-                            Some((id, name)) => ListMember {
-                                contact: Some(id),
-                                name,
-                                address: Some(address),
-                            },
-                            None => ListMember {
-                                contact: None,
-                                name: String::new(),
-                                address: Some(address),
-                            },
-                        });
-                    }
+                    (None, Some(address)) => entries.push(Entry::Address(address)),
                     _ => out.not_found = out.not_found.saturating_add(1),
                 },
             }
         }
+        let addresses: Vec<String> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Address(a) => Some(a.clone()),
+                Entry::Member(_) => None,
+            })
+            .collect();
+        let people = self.people_with_addresses(book, &addresses)?;
+        out.members = entries
+            .into_iter()
+            .map(|e| match e {
+                Entry::Member(member) => member,
+                Entry::Address(address) => match people.get(&address_key(&address)) {
+                    Some((id, name)) => ListMember {
+                        contact: Some(*id),
+                        name: name.clone(),
+                        address: Some(address),
+                    },
+                    None => ListMember {
+                        contact: None,
+                        name: String::new(),
+                        address: Some(address),
+                    },
+                },
+            })
+            .collect();
         // Members never stored (past the read cap); not those left unread
         // by `budget`.
         let stored: i64 = self
@@ -867,39 +1187,10 @@ impl Store {
         ids: &[DavItemId],
         max: usize,
     ) -> Result<std::result::Result<Recipients, DavItemId>> {
-        let mut values: Vec<Value> = vec![Value::Text(owner.as_str().to_owned())];
-        let clause = visible_clause("c", visible, &mut values);
-        let sql = format!(
-            "SELECT i.collection_id, i.is_group, i.name, i.first_email, i.member_count \
-             FROM contact_index i \
-             JOIN dav_collections c ON c.id = i.collection_id \
-             JOIN accounts a ON a.id = i.account_id \
-             WHERE i.item_id = ? AND a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 \
-                 AND {clause}"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        // Every id first: one not the owner's answers nothing.
-        let mut found = Vec::with_capacity(ids.len());
-        for id in ids {
-            let mut row_values = Vec::with_capacity(values.len() + 1);
-            row_values.push(Value::Integer(id.0));
-            row_values.extend(values.iter().cloned());
-            let row = stmt
-                .query_row(params_from_iter(row_values.iter()), |r| {
-                    Ok((
-                        DavCollectionId(r.get(0)?),
-                        r.get::<bool>(1)?,
-                        r.get::<String>(2)?,
-                        r.get::<Option<String>>(3)?,
-                        r.get::<u32>(4)?,
-                    ))
-                })
-                .optional()?;
-            match row {
-                Some(row) => found.push((*id, row)),
-                None => return Ok(Err(*id)),
-            }
-        }
+        let found = match self.recipient_cards(owner, visible, ids)? {
+            Ok(found) => found,
+            Err(id) => return Ok(Err(id)),
+        };
         let mut out = Recipients::default();
         let mut seen: HashSet<String> = HashSet::new();
         // Adds an address (once); false when `max` is reached (stop).
@@ -960,6 +1251,65 @@ impl Store {
             }
         }
         Ok(Ok(out))
+    }
+
+    /// The cards `ids` name, in order, if all are the owner's and visible;
+    /// else the first id that is not.
+    fn recipient_cards(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        ids: &[DavItemId],
+    ) -> Result<std::result::Result<Vec<(DavItemId, RecipientCard)>, DavItemId>> {
+        type Card = RecipientCard;
+        let mut values: Vec<Value> = vec![Value::Text(owner.as_str().to_owned())];
+        let clause = visible_clause("c", visible, &mut values);
+        // Every id first, a few statements for all of them (on PostgreSQL
+        // each is a round trip): one not the owner's answers nothing.
+        let mut unique: Vec<i64> = ids.iter().map(|id| id.0).collect();
+        unique.sort_unstable();
+        unique.dedup();
+        let mut cards: HashMap<i64, Card> = HashMap::with_capacity(unique.len());
+        for chunk in unique.chunks(KEYS_PER_STATEMENT) {
+            let sql = format!(
+                "SELECT i.item_id, i.collection_id, i.is_group, i.name, i.first_email, \
+                     i.member_count \
+                 FROM contact_index i \
+                 JOIN dav_collections c ON c.id = i.collection_id \
+                 JOIN accounts a ON a.id = i.account_id \
+                 WHERE i.item_id IN ({}) AND a.owner = ? AND c.kind = 'contacts' \
+                     AND c.shown = 1 AND {clause}",
+                placeholders(chunk.len())
+            );
+            let mut chunk_values: Vec<Value> = Vec::with_capacity(chunk.len() + values.len());
+            chunk_values.extend(chunk.iter().map(|id| Value::Integer(*id)));
+            chunk_values.extend(values.iter().cloned());
+            let rows: Vec<(i64, Card)> = self
+                .conn
+                .prepare(&sql)?
+                .query_map(params_from_iter(chunk_values.iter()), |r| {
+                    Ok((
+                        r.get(0)?,
+                        (
+                            DavCollectionId(r.get(1)?),
+                            r.get::<bool>(2)?,
+                            r.get::<String>(3)?,
+                            r.get::<Option<String>>(4)?,
+                            r.get::<u32>(5)?,
+                        ),
+                    ))
+                })?
+                .collect::<SqlResult<_>>()?;
+            cards.extend(rows);
+        }
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            match cards.get(&id.0) {
+                Some(card) => found.push((*id, card.clone())),
+                None => return Ok(Err(*id)),
+            }
+        }
+        Ok(Ok(found))
     }
 
     /// Contact `id` of `owner` in the `visible` accounts (lists included:
@@ -1037,7 +1387,7 @@ impl Store {
         host: &str,
         key: &str,
     ) -> Result<bool> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if !super::dav::collection_is_current(&tx, owner, account, book, host)? {
             return Ok(false);
         }
@@ -1063,7 +1413,7 @@ impl Store {
         first: Option<i64>,
     ) -> Result<KeptCopy> {
         use crate::contacts::{MAX_DELETED_BYTES_PER_ACCOUNT, MAX_DELETED_PER_ACCOUNT};
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         if !super::dav::collection_is_current(&tx, owner, c.account, c.book, &c.host)? {
             return Ok(KeptCopy::NotHere);
         }
@@ -1306,7 +1656,12 @@ impl Store {
         let recent_visible = visible_clause("r", visible, &mut values);
         values.push(Value::Text(owner.as_str().to_owned()));
         let book_visible = visible_clause("c", visible, &mut values);
-        let matching = words_filter(&["i.name_text", "e.search"], &words, &mut values);
+        let matching = words_filter(
+            &self.conn,
+            &["i.name_text", "e.search"],
+            &words,
+            &mut values,
+        );
         // Ranked before the cut: the latest message to each address (in
         // the visible accounts) first, so a short query on a large book
         // keeps the contacts written to lately.
@@ -1330,7 +1685,7 @@ impl Store {
              SELECT item_id, name, address, label_kind, label_custom, email_count, \
                  display_name, href, last \
              FROM m WHERE dup = 1 \
-             ORDER BY last IS NULL, last DESC, sort_first, item_id, position LIMIT {limit}"
+             ORDER BY last DESC NULLS LAST, sort_first, item_id, position LIMIT {limit}"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let contacts = stmt
@@ -1373,7 +1728,7 @@ impl Store {
     ) -> Result<Vec<CompletionList>> {
         let mut values: Vec<Value> = vec![Value::Text(owner.as_str().to_owned())];
         let clause = visible_clause("c", visible, &mut values);
-        let matching = words_filter(&["i.name_text"], words, &mut values);
+        let matching = words_filter(&self.conn, &["i.name_text"], words, &mut values);
         let sql = format!(
             "SELECT i.item_id, i.name, i.member_count, c.display_name, c.href \
              FROM contact_index i \
@@ -1421,7 +1776,8 @@ impl Store {
                  JOIN dav_collections c ON c.id = i.collection_id \
                  WHERE e.address_key = r.address_key AND c.kind = 'contacts' \
                      AND c.shown = 1 AND i.is_group = 0 AND {book_visible}) \
-             ORDER BY r.last_sent_at DESC, r.rowid DESC"
+             ORDER BY r.last_sent_at DESC, r.{row} DESC",
+            row = super::sql::row_order(&self.conn),
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let mut seen = HashSet::new();
@@ -1586,7 +1942,7 @@ impl Store {
         recipients: &[(String, Option<String>)],
         at: i64,
     ) -> Result<()> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         let Some(host) = super::dav::account_host(&tx, owner, id)? else {
             return Ok(());
         };
@@ -1610,10 +1966,14 @@ impl Store {
             }
         }
         let keep = i64::try_from(MAX_RECENT).unwrap_or(i64::MAX);
+        let row = super::sql::row_order(&tx);
         tx.execute(
-            "DELETE FROM recent_recipients WHERE rowid IN ( \
-                 SELECT rowid FROM recent_recipients WHERE account_id = ?1 \
-                 ORDER BY last_sent_at DESC, rowid DESC LIMIT -1 OFFSET ?2)",
+            &format!(
+                "DELETE FROM recent_recipients WHERE {row} IN ( \
+                     SELECT {row} FROM recent_recipients WHERE account_id = ?1 \
+                     ORDER BY last_sent_at DESC, {row} DESC {} OFFSET ?2)",
+                super::sql::no_limit(&tx)
+            ),
             params![id.0, keep],
         )?;
         tx.commit()?;
@@ -1658,8 +2018,8 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn spoil_cards(&mut self, id: AccountId) -> Result<()> {
         self.conn.execute(
-            "UPDATE dav_items SET raw = x'00' WHERE account_id = ?1",
-            [id.0],
+            "UPDATE dav_items SET raw = ?2 WHERE account_id = ?1",
+            params![id.0, &[0u8][..]],
         )?;
         Ok(())
     }

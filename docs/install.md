@@ -192,14 +192,18 @@ grant nothing more:
 
 ```sql
 CREATE ROLE wemailit LOGIN PASSWORD '...';
-CREATE DATABASE wemailit OWNER wemailit;
+CREATE DATABASE wemailit OWNER wemailit ENCODING 'UTF8' TEMPLATE template0;
 -- or, in an existing database, a schema the role owns:
 CREATE SCHEMA server AUTHORIZATION wemailit;
 ```
 
-The server refuses a schema, or tables in it, that belong to another role. Do not put a
-connection pooler in transaction mode between WeMailIt and PostgreSQL: the server relies
-on settings of its own session.
+The database must use the UTF8 encoding (the default of the official images and of most
+installations); the server refuses another one at connect and says so. The server refuses a
+schema, or tables in it, that belong to another role, and a schema that holds the mail
+store's data: the server's own data and the mail store each need a schema of their own. Do
+not put a connection pooler in transaction mode (PgBouncer `pool_mode = transaction`)
+between WeMailIt and PostgreSQL: the server relies on settings, prepared statements and
+locks of its own session. A direct connection or a session-mode pooler works.
 
 #### Mail Limits
 

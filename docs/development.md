@@ -3862,7 +3862,25 @@ may be the tail of a password with an unencoded `@`, `?` or `#`), and so are lib
 byte order mark at its start is dropped.
 
 In CI, job `rust:test` runs a `postgres:18-alpine` service with
-`WEMAILIT_REQUIRE_PG=1`, so a green job means the PostgreSQL tests ran.
+`WEMAILIT_REQUIRE_PG=1`, so a green job means the PostgreSQL tests ran: the
+adapter's, the server's, and the mail store's (Mail Store On PostgreSQL).
+`rust:linux-containment` has the same service, but runs only the server's
+`html_worker` tests (whose servers keep their data in PostgreSQL), not the
+store tests. `rust:test-engine-on-postgres` runs the engine's whole suite on
+PostgreSQL (The Whole Engine Suite On PostgreSQL, below) in scheduled
+pipelines, and by hand in any other. `rust:clippy` also checks
+`wemailit-core` alone, without the `postgres` feature, as the desktop app
+builds it.
+
+The adapter refuses a database whose encoding is not UTF8 when it connects
+("the database's encoding is LATIN1, not UTF8 ..."): the stores keep text
+that PostgreSQL would otherwise convert or refuse character by character
+(test `a_database_not_in_utf8_is_refused`, which creates a `LATIN1` database
+when the role may). Named prepared statements and session settings (the
+lock and statement timeouts, the audit limits, advisory locks held for a
+session) need each connection to be one server session for its whole life:
+a direct connection or a session-mode pooler. A transaction-mode pooler
+(PgBouncer `pool_mode = transaction`) is not supported.
 
 Without the URL, `cargo test` still runs everything that needs no server: the
 placeholder rewriter, conversions, error rendering, configuration parsing, TLS
@@ -3877,9 +3895,10 @@ the statement cache bound, a silent `COMMIT` of an aborted transaction), print
 ### Server Store On PostgreSQL
 
 The server keeps its own data (people, sessions, sign-in settings, stored secrets,
-the audit log) in PostgreSQL 18, in one schema (`server` by default); the mail
-engine still keeps `mail.db` in the data directory until its own move. The
-connection comes from these variables (`config.rs`):
+the audit log) in PostgreSQL 18, in one schema (`server` by default). The mail
+engine can keep its store in PostgreSQL too (Mail Store On PostgreSQL), but the
+server does not use that yet: it still keeps `mail.db` in the data directory
+until it is wired up. The connection comes from these variables (`config.rs`):
 
 | Variable | Meaning |
 |---|---|
@@ -3949,9 +3968,24 @@ How `store.rs` uses the database:
   the database. The trigger functions pin their `search_path` to the schema
   (`SET search_path FROM CURRENT`).
 - **Audit log limits** are settings of the connection
-  (`wemailit.audit_max_rows`, `wemailit.audit_retention`), set at connect. The row
-  limit is applied by count (identity values are never given back, so ids have
-  gaps).
+  (`wemailit.audit_max_rows`, `wemailit.audit_retention`), set at connect, and
+  applied after every new entry (`store::prune_audit`). The row limit is applied
+  by count (identity values are never given back, so ids have gaps), but the
+  count is only taken when needed: while `MAX(id) - MIN(id) + 1` (two index
+  lookups) is within the cap, so is the number of entries. Past it, the entry
+  just past the cap is looked up (a walk of up to `max_rows` index entries) and
+  the log is cut to the cap less 1/64 of it, so the next 1/64 of new entries
+  are settled by the span again. The log never holds more than the cap.
+  Anonymous entries (at most half the cap) are pruned only after an anonymous
+  entry; their ids are spread among the others', so such a write may walk up to
+  half the cap of the `audit_log_actor` index (test
+  `audit_pruning_by_count_runs_now_and_then`).
+- **Its own schema.** The server refuses a schema that holds the mail store's
+  tables (`message_search`), or a `schema_version` at a version above 0 without
+  its own `server_settings`; the mail store refuses the server's schema in the
+  same way. Both keep a `schema_version` table, so one schema for both would
+  make each read the other's version (`the_server_refuses_a_schema_that_is_not_its_own`,
+  `the_mail_store_refuses_a_schema_that_is_not_its_own`).
 - **An old `server.db`**: when the data directory still holds one (or the path
   cannot be checked) and the schema is empty, the server refuses to start (the
   import comes in a later step); once the schema is in use, the file is ignored
@@ -3979,6 +4013,202 @@ lock between two servers and its isolation, the people cap under concurrent
 sign-ins, audit pruning across id gaps, replacing a connection it cannot trust,
 and the bounded wait for the connection. The role test creates a login role
 named after its schema and drops it at the end.
+
+### Mail Store On PostgreSQL
+
+The mail engine's store (`crates/wemailit-core/src/store`) runs on SQLite (the
+desktop app, and the server for now) or on PostgreSQL 18 behind the cargo feature
+`postgres` of `wemailit-core` (which turns on `wemailit-sql/postgres`). The desktop
+app does not enable it, so its build has no PostgreSQL client (`cargo tree -p
+wemailit-desktop -i postgres` finds nothing).
+
+**Opening it.** `EngineOptions::new(StoreLocation::Postgres(config), secrets)`,
+where `config` is a `wemailit_core::PgConfig` (re-exported from `wemailit-sql`)
+with the schema set, normally `config.with_schema(wemailit_core::DEFAULT_MAIL_SCHEMA)`
+(`mail`). The server's other store keeps its own schema (`server`); the two never
+share one. Inside, `Store::open_postgres` opens the writer connection and
+`Store::open_postgres_reader` the read-only ones. Like every PostgreSQL
+connection of the adapter, these must not be opened or used on an async worker
+thread; the engine already runs its store calls on the blocking pool.
+
+**Schema and migrations** (`store/pg_schema.rs`, `store/pg.rs`). The schema has
+the end state of the SQLite migrations in one baseline migration: the same
+tables, columns, defaults, NOT NULL, keys, foreign keys with their ON DELETE,
+CHECKs, the same index names, and the DAV totals triggers (in PL/pgSQL, with
+`SET search_path FROM CURRENT`). A test (`postgres_schema_matches_the_sqlite_schema`)
+compares the table names, each table's column names with NOT NULL, the foreign
+keys with their ON DELETE, and that every SQLite index name exists on
+PostgreSQL. It does not compare column defaults, CHECKs, column types or which
+columns an index covers; those are kept equal by review. Deliberate
+differences:
+
+- Text columns are `COLLATE "C"`, so sorting and comparing is by bytes, as on
+  SQLite. Where SQLite sorts with `COLLATE NOCASE` (folder names), PostgreSQL
+  sorts by `lower(...)`, which for `"C"` text folds ASCII letters only, as
+  `NOCASE` does.
+- Flags are `SMALLINT` with `CHECK (x IN (0, 1))`; the adapter reads them as
+  `bool`. Ids are identity columns.
+- Four tables whose rows SQLite orders by `rowid` (`send_keys`,
+  `recent_recipients`, `calendar_reminders`, `draft_sent_copies`) have a `seq`
+  identity column for that.
+- The search index is a table `message_search (message_id, doc tsvector)` with a
+  GIN index, written by the store itself (below), not an FTS5 table and triggers.
+- The version is a `schema_version` table, not `PRAGMA user_version`.
+
+Opening follows the server store's rules: the schema name is checked before it
+goes into SQL and may not be `public` or `information_schema`; the schema is
+created only when it does not exist; an existing one is used only when the
+connecting role owns it and everything in it; each migration runs in one
+transaction under a lock for the schema; a schema newer than the engine is
+refused, and a reader (or a writer connecting again) refuses a schema at another
+version. **One engine per schema:** the writer holds a session advisory lock
+(`wemailit.mail.instance/<schema>`) while it is connected. A writer that opens
+waits up to `MAIL_INSTANCE_LOCK_WAIT` (3 s) for it, since the engine's own
+previous writer session may still be closing when it connects again (it holds
+the lock until PostgreSQL has ended it); after that it is refused with "in use
+by another connection: another WeMailIt server, or a connection of this one
+that is still closing" (`the_instance_lock_waits_a_moment_then_refuses`). A
+schema that holds the server's own store (`server_settings`), or a
+`schema_version` without the mail store's tables, is refused (see Server Store
+On PostgreSQL, **Its own schema**). The database must be in UTF8 (Testing With
+PostgreSQL), and the connection direct or through a session-mode pooler, never
+a transaction-mode one.
+
+**Writes and transactions.** Every write transaction of the store starts with
+`store::sql::write_tx`: on PostgreSQL READ COMMITTED (whatever the database's
+default says) plus the schema's write lock (`pg_advisory_xact_lock`, keyed on
+`current_schema()`), so write transactions on one schema run one at a time, as
+on SQLite. The lock wait is bounded by `MAIL_LOCK_TIMEOUT` (5 s; 60 s during
+migrations), and `idle_in_transaction_session_timeout` is
+`MAIL_IDLE_IN_TRANSACTION_TIMEOUT` (60 s). Single statements outside a
+transaction (a sync outcome, a body's last use) run on the engine's one writer
+connection, one call at a time.
+
+**Connections.** The engine has one writer connection and a few readers
+(`Readers`), as on SQLite. A PostgreSQL connection unused for 10 s is checked with
+`SELECT 1` before it is used again; one that is closed, that the adapter could
+not confirm ended a transaction (`is_broken`), or that a call left inside a
+transaction is dropped and made again at the next call, and so is the writer's
+session after a call panicked while holding it (on SQLite the open transaction
+is rolled back and the connection used again). After a failed open, of the
+writer or of a reader, calls fail at once for 2 s (`CONNECT_BACKOFF`) instead of
+each waiting for the connect timeout, with the error of the failed open in
+their message, so a lasting one (a refused schema, a wrong password) stays
+visible. Store calls take their turn for the writer as futures (a one-permit
+semaphore) and reads for a reader slot, so a slow database never parks
+blocking-pool threads behind the store. A call waits there behind the other
+calls of the same engine as patiently as on SQLite (where it waits for the
+writer's mutex), at most `STORE_TURN_WAIT` (5 minutes), then fails as busy
+("the mail store's database is busy"). It is that long because one call can
+hold the writer for minutes by design (opening the store: migrating, then
+indexing stored contacts and events again for up to two minutes each) and a
+sync batch can take tens of seconds on a busy database: a 15 s bound failed
+calls queued behind such a call although the database was working. Waiting
+for the database itself keeps its short bounds: the schema's write lock
+(`MAIL_LOCK_TIMEOUT`, 5 s, as SQLite's busy timeout), the connect timeout and
+back-off, and TCP keepalive. Once the store has been opened, a read goes
+straight to a reader connection without waiting for the writer. A SQLite
+store is never replaced.
+
+**SQL written once.** Most statements are the same text on both back ends. What
+differs is in `store/sql.rs` only: `rowid` or `seq`, `LIMIT -1` or `LIMIT ALL`,
+`COLLATE NOCASE` or `lower()`, `instr` or `strpos`/`position`, `json_each` or
+`jsonb_array_elements_text`, `json_type` or `->`. The portable forms used
+elsewhere: `SUM(CASE WHEN ... THEN 1 ELSE 0 END)` instead of summing a truth
+value, `NULLS LAST` written out (SQLite sorts NULL first ascending, PostgreSQL
+last), `IS NOT DISTINCT FROM` instead of `IS` with a value, a window
+(`ROW_NUMBER`) instead of bare columns beside an aggregate, `(1 = 0)` instead of
+a bare `0`, `CAST(? AS BIGINT)` where PostgreSQL could not tell a parameter's
+type, and an alias on every subquery in `FROM`. Every statement is a round trip
+on PostgreSQL, so bulk work goes in few statements: a list's members are
+written in one statement on PostgreSQL (one JSON parameter read with
+`json_to_recordset`; SQLite: 500 rows per statement), and the cards a list
+names, the people its plain addresses match and the contacts named as
+recipients are looked up 500 keys per statement. Text the store keeps in a
+B-tree index that comes from a message (the normalised subject, `Message-ID`,
+`In-Reply-To` and `References` ids) is cut to `PG_MAX_KEY_BYTES` (2,000 bytes)
+on PostgreSQL, which refuses an index entry over 2,704 bytes; SQLite keeps it
+whole (`messages_with_huge_ids_and_subjects_are_stored_and_threaded`).
+U+0000 is replaced in JSON the store writes and PostgreSQL reads as `jsonb`
+(`keywords_json`, calendar event `data` and `details`): JSON writes it as the
+escape `\u0000`, which `jsonb` refuses, failing every query that reads the row
+(`nul_text::clean_json`, test `nul_in_stored_json_never_reaches_a_jsonb_read`).
+
+**Search.** On PostgreSQL the words are split in Rust (`search::tokens`), the same
+way for stored text and for what a person types: each character lower-cased on
+its own, accents removed from Latin letters, and a cut at every character that is
+not a letter, digit, mark or private-use character (what SQLite's `unicode61`
+tokenizer with `remove_diacritics 2` does). Each message's document
+(`search::tsvector_text`) holds the tokens of the subject, the people and the
+preview plus cached body text at their positions, one free position between those
+three (so a phrase never runs from one into the next), and the account's lexeme
+`#<id>`. The store writes it in the same transaction as every write that changes
+those (new mail, a cached or evicted body, its text filled in later, a move);
+rows that go take their document with them by the foreign key. A search is a
+`tsquery` built from the tokens only, each token a quoted lexeme, bound as one
+parameter: a word is the phrase of its tokens (`<->`), the last token of the last
+word is a prefix (`:*`), the words and the searched accounts' lexemes are joined
+with `&`. Nothing a person types can become `tsquery` syntax, and the search's
+deadline and cancel work as on SQLite (`Conn::watch`). Results are ordered by date
+on both back ends (no ranking). Where it differs from SQLite's FTS5, each pinned
+by a test in `store/search_tests.rs`:
+
+| Difference | PostgreSQL | Test |
+|---|---|---|
+| Words over 2047 bytes | Not indexed; searching for one finds nothing (no error) | `postgres_does_not_index_words_over_2047_bytes` |
+| Positions past 16383 | All 16383: single words found, phrases there not | `postgres_phrases_past_position_16383_do_not_match` |
+| A word more than 256 times in a message | Only its first 256 places count for phrases | `postgres_keeps_the_first_256_places_of_a_word` |
+| Long subject or people | Each column cut to its first 128 KiB (`MAX_INDEXED_COLUMN_BYTES`) before it is split into words; later words not found (SQLite indexes all) | `a_message_with_huge_headers_is_stored_and_found`, unit test `each_column_is_cut_before_it_is_tokenized` |
+| A message's document over the limit | PostgreSQL refuses a `tsvector` over 1,048,575 bytes (measured on 18.7: each lexeme costs its bytes, plus, with positions, alignment to 2 bytes, 2 for the count and 2 per position; 104,857 distinct 5-byte words with one position fit, 104,858 fail at 1,048,580). The document is budgeted at 1,000,000 by that count; words or places past it are left out | unit test `tsvectors_stay_within_postgres_document_limit`, `a_message_with_huge_headers_is_stored_and_found` |
+| A document refused anyway | Each batch's documents are written in a savepoint; if one is refused (data, limit or syntax errors), each is written alone and a refused one is replaced by the account lexeme only: the message is stored and listed, its words not found until it is written again (a warning is logged) | `postgres_a_refused_search_document_never_fails_the_write` |
+| Combining marks (Devanagari, Thai, Arabic) | Marks stay inside a word, so a search for the part of a word after a mark (`न्दी` in `हिन्दी`, `าว` in `ข่าว`, `ح` in `مَرْحَبًا`) finds nothing; SQLite's `unicode61` cuts at marks and finds it. Whole words, prefixes and phrases match on both | `words_with_combining_marks_are_searched` |
+| Prefix, punctuation, CJK | Same results as SQLite: a word is the phrase of its tokens, the last token a prefix, a CJK run one token | `postgres_prefix_and_phrases_follow_the_tokens` |
+| Accents | Removed from Latin letters only; Greek and Cyrillic keep theirs, a final sigma stays `ς` | `postgres_accents_are_removed_from_latin_letters_only` |
+| Query syntax | `!`, `&`, `\|`, `<->`, `:*`, quotes and `#` are plain text | `postgres_query_syntax_is_never_tsquery_syntax` |
+| Accounts | Narrowed by `#<id>` lexemes, which no typed word gives | `postgres_index_narrows_to_the_searched_accounts` |
+| Attachment names | Not searched (on SQLite neither) | `attachment_names_are_not_searched` |
+
+**Tests.** The store's tests (`store/tests.rs`, `store/search_tests.rs`) make
+their store with `test_store()`. Each module's `on_postgres!(...)` list runs the
+listed tests a second time on PostgreSQL, each in a schema of its own
+(`wemailit_sql::testing::TestDb`; see the schema pool below), as separate tests named
+`...::postgres::<test>`: when `WEMAILIT_TEST_DATABASE_URL` is set, and failing
+instead of printing `SKIPPED` when `WEMAILIT_REQUIRE_PG=1`. Only the tests that
+open a SQLite file or migrate an old SQLite database are left out.
+#### The Whole Engine Suite On PostgreSQL
+
+`WEMAILIT_TEST_ENGINE_PG=1` also makes every engine that a test opens in memory
+use a PostgreSQL schema of its own instead (`test_support::test_engines_on_postgres`;
+the engine then also takes the PostgreSQL paths: the call gate, replacing the
+session after a panic, the open back-off). It is a whole run of the engine's
+tests on PostgreSQL, by hand or in the scheduled CI job
+`rust:test-engine-on-postgres`:
+
+```powershell
+.\scripts\pg-test.ps1 env | Invoke-Expression
+$env:WEMAILIT_REQUIRE_PG = '1'; $env:WEMAILIT_TEST_ENGINE_PG = '1'
+cargo test -p wemailit-core --features postgres --lib -j 4
+Remove-Item Env:WEMAILIT_TEST_ENGINE_PG
+```
+
+The feature must be named (`-p wemailit-core` alone builds without it; the
+variable is then ignored). Tests that open a SQLite file, or that look at
+SQLite-only behaviour, still use SQLite.
+
+Test stores reuse migrated schemas (`test_support::pool`): creating and
+migrating a schema (some 130 tables, indexes and their files) was about two
+thirds of the whole suite's time on PostgreSQL, up to 40 s per store on a busy
+machine, and starved the tests themselves. When a test store drops, its schema
+is emptied (other sessions on it ended; each table that was written, the
+schema version excepted, emptied: truncated when over 1 MiB, so no test
+inherits earlier tests' dead rows, else its rows deleted, which creates no
+files; planner statistics cleared; every sequence set back to its start; a new
+store id comes at the next open) and the
+process's next test
+store opens it; one that cannot be emptied is dropped. Free schemas are named
+`t…_mailpool`; each test process holds an advisory lock for its process id
+while it runs, and the first test store of a later run drops the free schemas
+of runs that ended (`pg-test.ps1 reset` drops every test schema).
 
 ### Mail Filters: Sieve And ManageSieve
 

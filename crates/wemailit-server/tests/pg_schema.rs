@@ -703,6 +703,87 @@ fn audit_pruning_keeps_the_configured_count_across_id_gaps() {
     );
 }
 
+/// Code review (Part B, Low): pruning by count walks the newest entries
+/// only when the ids' span says the cap may be passed, and then deletes
+/// down to the cap less 1/64 of it, so the walk is not repeated after every
+/// entry; the log never holds more than the cap, anonymous entries never
+/// more than half.
+#[test]
+fn audit_pruning_by_count_runs_now_and_then() {
+    let Some(t) = TestDb::or_skip("pgauditslack") else {
+        return;
+    };
+    let db = Db::open_with(
+        &t.config(),
+        store::AuditLimits {
+            max_rows: 1_000,
+            retention_days: 0,
+        },
+    )
+    .unwrap();
+    let entry = |actor: &'static str| store::NewAudit {
+        actor_user_id: None,
+        actor,
+        action: "test.entry",
+        client_ip: None,
+        details: serde_json::json!({}),
+    };
+    let c = t.connect().unwrap();
+    let mut counts = Vec::new();
+    for round in 0..3 {
+        db.call_sync(move |c| {
+            for n in 0..700 {
+                let actor = if (n + round) % 2 == 0 {
+                    "system"
+                } else {
+                    store::ANONYMOUS_ACTOR
+                };
+                store::audit(c, &entry(actor), 1)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let all = count(&c, "SELECT COUNT(*) FROM audit_log");
+        let anonymous = count(
+            &c,
+            "SELECT COUNT(*) FROM audit_log WHERE actor = 'anonymous'",
+        );
+        assert!(all <= 1_000, "{all}");
+        assert!(anonymous <= 500, "{anonymous}");
+        counts.push(all);
+    }
+    // Past the cap, the log holds between the cap less 1/64 and the cap.
+    let last = *counts.last().unwrap();
+    assert!(last >= 1_000 - 1_000 / 64 - 500 / 64 - 1, "{counts:?}");
+}
+
+/// Security review A-L1: the server refuses a schema holding the mail
+/// store, and a version table of something else.
+#[test]
+fn the_server_refuses_a_schema_that_is_not_its_own() {
+    let Some(t) = TestDb::or_skip("pgservernotmine") else {
+        return;
+    };
+    t.connect()
+        .unwrap()
+        .batch("CREATE TABLE message_search (id INT)")
+        .unwrap();
+    let err = format!("{:#}", Db::open(&t.config()).unwrap_err());
+    assert!(err.contains("holds the mail store's data"), "{err}");
+
+    let other = t.another("pgservernotmine2").unwrap();
+    other
+        .connect()
+        .unwrap()
+        .batch(
+            "CREATE TABLE schema_version (version INT PRIMARY KEY, applied_at BIGINT NOT NULL);
+             INSERT INTO schema_version VALUES (1, 0)",
+        )
+        .unwrap();
+    let err = format!("{:#}", Db::open(&other.config()).unwrap_err());
+    assert!(err.contains("not the server's tables"), "{err}");
+}
+
 /// Security review M1 (server side) and code review L7: the store replaces a
 /// connection that is broken (a rollback that could not be confirmed), left
 /// inside a transaction, or used by a call that panicked; and a new
