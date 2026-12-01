@@ -3896,8 +3896,14 @@ private container network only.
 
 `compose.yaml` runs the database as the `db` service (`postgres:18-alpine`, volume
 `wemailit-db` at `/var/lib/postgresql`, the PostgreSQL 18 image layout) on an
-internal network, with the password in the Compose secret `secrets/db_password`, and
-sets `WEMAILIT_DATABASE_URL=postgres://wemailit@db:5432/wemailit?sslmode=disable`.
+internal network. Its superuser is `postgres` (password in the Compose secret
+`secrets/pg_admin_password`); `scripts/postgres-init/10-wemailit.sh`, run by the image
+only on an empty volume, creates the ordinary role `wemailit` (password from
+`secrets/db_password`, the same file the server reads) owning the database
+`wemailit`, which is all the server needs: as the database owner it may create its
+schemas, and advisory locks and its session settings need no privilege. The server
+gets `WEMAILIT_DATABASE_URL=postgres://wemailit@db:5432/wemailit?sslmode=disable`.
+`scripts/smoke-image.sh` sets up the same and checks the role is not a superuser.
 Install, upgrade, backup and external-database steps are in
 [Install: Database](install.md#database).
 

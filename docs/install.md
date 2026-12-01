@@ -13,18 +13,46 @@ Requirements: Docker with Compose v2 (BuildKit is on by default).
 installation that still keeps its data in `server.db` and `mail.db`? Follow
 [Upgrading To PostgreSQL](#upgrading-to-postgresql) instead.
 
+First make two random passwords, each in a file of its own under `secrets/`, once:
+`db_password` (WeMailIt's database role) and `pg_admin_password` (PostgreSQL's
+superuser, needed by nobody day to day). Never print them or paste them anywhere;
+`secrets/` is ignored by Git and by the image build.
+
+On Linux (or macOS):
+
 ```sh
 git clone https://git.wehostit.org/wehostit_public/wemailit.git
 cd wemailit
-# The database password, made once, kept in this file only (see Database below).
 mkdir -p secrets && chmod 700 secrets
-openssl rand -hex 32 > secrets/db_password && chmod 644 secrets/db_password
+openssl rand -hex 32 > secrets/db_password
+openssl rand -hex 32 > secrets/pg_admin_password
+chmod 644 secrets/db_password secrets/pg_admin_password
 docker compose up -d --build
 ```
 
-Without `openssl`, `head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >
-secrets/db_password` makes the same kind of password. Never print the file or paste it
-anywhere; `secrets/` is ignored by Git and by the image build.
+Without `openssl`, `head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > file` makes
+the same kind of password.
+
+On Windows with Docker Desktop, in Windows PowerShell (5.1 or later), in the
+`wemailit` folder:
+
+```powershell
+New-Item -ItemType Directory -Force secrets | Out-Null
+foreach ($name in 'db_password', 'pg_admin_password') {
+  $bytes = New-Object byte[] 32
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  $hex = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+  [IO.File]::WriteAllText((Join-Path $PWD "secrets\$name"), $hex)
+}
+docker compose up -d --build
+```
+
+Do **not** make these files with `>` or `Out-File` in PowerShell: Windows PowerShell
+writes UTF-16 with a byte order mark, and PowerShell 7 ends the line with CR LF, which
+PostgreSQL would keep as part of its superuser's password and WeMailIt cannot read at
+all (UTF-16). `WriteAllText` writes plain UTF-8 without a line end. Files on a Windows
+drive are readable inside Docker Desktop's containers as they are; `chmod` is not
+needed there.
 
 Open <http://localhost:8080>. A new server shows the setup wizard (see
 [First Start](#first-start)). You can check that the server is healthy from the command
@@ -192,62 +220,105 @@ person's synced mail) moves into the same database, schema `mail`, with the same
 settings; until the version that does this, it stays in `mail.db` in the data volume.
 PostgreSQL is the only database engine of the server: there is no SQLite fallback.
 
-**With the shipped `compose.yaml`** there is nothing to set up beyond the password
-file (see [Web Client (Docker)](#web-client-docker)):
+**With the shipped `compose.yaml`** there is nothing to set up beyond the two password
+files (see [Web Client (Docker)](#web-client-docker)):
 
-- The `db` service runs `postgres:18-alpine` with a database and role both named
-  `wemailit`. Its data is in the named volume `wemailit-db`, mounted at
-  `/var/lib/postgresql` (PostgreSQL 18 images keep their data in
-  `/var/lib/postgresql/18/docker` and no longer use `/var/lib/postgresql/data`; a
+- The `db` service runs `postgres:18-alpine`. Its data is in the named volume
+  `wemailit-db`, mounted at `/var/lib/postgresql` (PostgreSQL 18 images keep their data
+  in `/var/lib/postgresql/18/docker` and no longer use `/var/lib/postgresql/data`; a
   volume mounted at the old path makes the 18 image refuse to start).
-- The password is read from `secrets/db_password` on the host, mounted into both
-  containers as the Compose secret `/run/secrets/wemailit_db_password`. It is never in
-  `compose.yaml` or in an environment variable. Compose mounts the file as it is (the
-  `uid`, `gid` and `mode` options of a secret are ignored for a file), so it must be
-  readable by PostgreSQL's user (UID 70) and WeMailIt's (UID 10001): mode `644` on the
-  file, and `chmod 700` on `secrets/` to keep other users of the host out.
+- **Two roles.** The cluster's superuser is `postgres`, with the password from
+  `secrets/pg_admin_password`; only the `db` container gets that file, and nothing
+  needs it day to day. WeMailIt connects as `wemailit`, an ordinary role (not a
+  superuser, cannot create roles or databases) with the password from
+  `secrets/db_password`. It owns the database `wemailit` and nothing else: that lets
+  it create its schemas there (`server`, and `mail` once the mail engine has moved)
+  and own everything in them, which is all the server needs.
+- **The init script.** `scripts/postgres-init/10-wemailit.sh`, mounted read-only into
+  the `db` container's `/docker-entrypoint-initdb.d`, creates the role `wemailit` and
+  the database `wemailit` (UTF-8, built-in `C.UTF-8` locale, no access for other roles).
+  The image runs it **only on the first start with an empty `wemailit-db` volume**,
+  while it creates the database cluster; on a volume that holds a database it is never
+  run, and changing it changes nothing. It reads the password from the secret file
+  itself and turns statement logging off first, so the password is neither printed nor
+  logged. If that first start fails (for example a missing password file), the new
+  volume is left half made: fix the cause, then remove that volume, which holds no data
+  yet, with `docker compose down` and `docker volume rm <project>_wemailit-db`, and
+  start again. Never do this to a volume that has been in use.
+- **The password files** are mounted as Compose secrets at
+  `/run/secrets/wemailit_db_password` (both containers) and
+  `/run/secrets/wemailit_pg_admin_password` (`db` only). They are never in
+  `compose.yaml` or in the containers' configuration (`docker inspect`). The
+  PostgreSQL image does put the superuser's password into the environment of its own
+  processes inside `db` while it starts. Compose mounts each file as it is (the `uid`,
+  `gid` and `mode` options of a secret are ignored for a file), so on Linux
+  `db_password` must be readable by WeMailIt's user (UID 10001) and PostgreSQL's (UID
+  70): mode `644` on the files, and `chmod 700` on `secrets/` to keep other users of
+  the host out. On a host with SELinux enforcing (Fedora, RHEL), also label them:
+  `chcon -t container_file_t secrets/*`.
 - PostgreSQL is reachable only on the internal network `wemailit-db`, which has no
-  route out of the host, and is not published on any host port. To reach it for
-  maintenance, use `docker compose exec db psql -U wemailit -d wemailit`.
+  route out of the host, and is not published on any host port. For maintenance,
+  `docker compose exec db psql -U postgres -d wemailit` (local connections inside the
+  container need no password).
 - `wemailit` starts only when `db` answers `pg_isready` over TCP (its health check).
   If the database is down later, requests that need it fail until it is back; the
-  server reconnects by itself.
+  server reconnects by itself. After a reboot Docker restarts both containers without
+  that ordering: the server may stop once with "connection refused" and is restarted
+  by `restart: unless-stopped` within about a minute.
 - The connection uses `sslmode=disable`: no TLS between the two containers. The
   password is never sent (PostgreSQL 18 checks it with SCRAM-SHA-256), but the data
   itself crosses the `wemailit-db` network unencrypted. That network exists only
   inside this host's Docker, and only these two containers are on it; reading it takes
   control of this host's Docker, which gives the volumes anyway. Do not attach other
-  containers to
-  `wemailit-db`. Because `db` is a single-label Compose service name, the server does
-  not warn about this; it does warn for `sslmode=disable` towards any other host.
-- PostgreSQL's own role `wemailit` is the database cluster's superuser (the image makes
-  `POSTGRES_USER` one). That is acceptable for a cluster that holds nothing else and is
-  reached only by WeMailIt; for a shared PostgreSQL, use
-  [An External PostgreSQL](#an-external-postgresql) with a role that is not a superuser.
-
-The database is created on the first start with an empty `wemailit-db` volume: UTF-8,
-with the built-in `C.UTF-8` locale. The password file is read only then.
+  containers to `wemailit-db`. Because `db` is a single-label Compose service name, the
+  server does not warn about this; it does warn for `sslmode=disable` towards any other
+  host.
+- `postgres:18-alpine` is used by its tag, so `docker compose pull` brings PostgreSQL
+  18's minor releases. To pin an exact image, use `postgres:18-alpine@sha256:<digest>`
+  (from `docker image inspect --format '{{index .RepoDigests 0}}' postgres:18-alpine`).
 
 ##### Changing The Database Password
 
 Changing `secrets/db_password` alone does not change the password: PostgreSQL keeps the
-one it was created with, and WeMailIt would then fail to connect. Change both, without
-printing the new password:
+one it was created with, and WeMailIt would then fail to connect. The steps below make
+a new password file, give it to PostgreSQL with
+`scripts/postgres-admin/set-wemailit-password.sql` (which reads the file itself inside
+the container and turns statement logging off, so the password appears in no log,
+process list or shell history), and only when that worked put the new file in place
+and restart WeMailIt. If the `psql` step fails, nothing changed.
+
+Linux:
 
 ```sh
-openssl rand -hex 32 > secrets/db_password.new && chmod 644 secrets/db_password.new
-printf "ALTER ROLE wemailit PASSWORD '%s';\n" "$(cat secrets/db_password.new)" \
-  | docker compose exec -T db psql -X -q -v ON_ERROR_STOP=1 -U wemailit -d wemailit \
-  && mv secrets/db_password.new secrets/db_password \
-  && docker compose up -d --force-recreate wemailit
+openssl rand -hex 32 > secrets/db_password.new
+docker compose cp secrets/db_password.new db:/tmp/wemailit-new-password
+docker compose cp scripts/postgres-admin/set-wemailit-password.sql db:/tmp/set-wemailit-password.sql
+docker compose exec -T db psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres \
+    -f /tmp/set-wemailit-password.sql \
+  && mv secrets/db_password.new secrets/db_password && chmod 644 secrets/db_password \
+  && docker compose up -d --force-recreate --no-deps wemailit
+docker compose exec -T db rm -f /tmp/wemailit-new-password /tmp/set-wemailit-password.sql
 ```
 
-`printf` is built into the shell, so the password goes to `psql` on its standard input
-and does not appear in the process list or the shell history (a hex password has no
-quote that could break the statement). If the `psql` line fails, the old password
-still applies and nothing else changed: delete `secrets/db_password.new` and try
-again. The `db` container keeps running throughout; it reads the file only when a new
-database is created.
+Windows PowerShell:
+
+```powershell
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+[IO.File]::WriteAllText((Join-Path $PWD 'secrets\db_password.new'), (-join ($bytes | ForEach-Object { $_.ToString('x2') })))
+docker compose cp secrets\db_password.new db:/tmp/wemailit-new-password
+docker compose cp scripts\postgres-admin\set-wemailit-password.sql db:/tmp/set-wemailit-password.sql
+docker compose exec -T db psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres -f /tmp/set-wemailit-password.sql
+if ($LASTEXITCODE -eq 0) {
+  Move-Item -Force secrets\db_password.new secrets\db_password
+  docker compose up -d --force-recreate --no-deps wemailit
+} else { 'Nothing changed.' }
+docker compose exec -T db rm -f /tmp/wemailit-new-password /tmp/set-wemailit-password.sql
+```
+
+The `db` container keeps running throughout (`--no-deps`); it reads the password files
+only when a new database is created. The superuser's password is changed the same way
+with `ALTER ROLE postgres` if you ever need it.
 
 ##### An External PostgreSQL
 
@@ -280,13 +351,21 @@ login role of its own that is **not** a superuser. The role must own its schemas
 let it create them at first start, which needs `CREATE` on the database:
 
 ```sql
--- As a superuser or a role with CREATEROLE and CREATEDB:
-CREATE ROLE wemailit LOGIN PASSWORD 'from-your-password-manager';
+-- In psql, as a superuser:
+CREATE ROLE wemailit LOGIN;
+\password wemailit
 CREATE DATABASE wemailit OWNER wemailit
   ENCODING 'UTF8' LOCALE_PROVIDER builtin BUILTIN_LOCALE 'C.UTF-8' TEMPLATE template0;
+REVOKE ALL ON DATABASE wemailit FROM PUBLIC;
 ```
 
-or create the schemas for it and grant nothing on the database beyond `CONNECT`:
+`\password` asks for the password and sends only its SCRAM hash, so it lands in neither
+the psql history nor the server log (a `PASSWORD '...'` in the statement would). Not a
+superuser but a role with `CREATEROLE` and `CREATEDB`? Since PostgreSQL 16 it can give
+a database to another role only if it may act as that role: run
+`GRANT wemailit TO CURRENT_USER;` before `CREATE DATABASE`.
+
+Or create the schemas for it and grant nothing on the database beyond `CONNECT`:
 
 ```sql
 -- In an existing database:
@@ -333,6 +412,9 @@ now.)
 
 **Backups** of an external database are yours to make: `pg_dump -Fc` of the whole
 database, together with the master key (see [Data And Backups](#data-and-backups)).
+
+The shipped Compose database follows the same rules: `scripts/postgres-init/10-wemailit.sh`
+makes the first form above (an ordinary role owning its database).
 
 #### Mail Limits
 
@@ -455,45 +537,87 @@ filesystem and has a built-in health check (`wemailit-server --healthcheck`); th
 volume is its only writable location.
 
 **Back up the database and the master key together.** The database alone cannot open
-the stored secrets; anyone with both can. Keep backups as private as the server.
+the stored secrets; anyone with both can. Keep backups as private as the server. The
+commands below put them in a `backup` folder of the checkout, which Git and the image
+build ignore.
 
-Back up the database while everything runs (one consistent snapshot of all schemas):
+Every command here is given for Linux (`sh`) and for Windows PowerShell. The dump is
+written inside the `db` container (`pg_dump -f`) and copied out with
+`docker compose cp`, because piping a binary dump through PowerShell (`>` or `<`)
+silently corrupts it. In Git Bash, run `export MSYS_NO_PATHCONV=1` first, or paths such
+as `/tmp/...` are rewritten into Windows paths.
+
+**Back up the database** while everything runs (one consistent snapshot of all
+schemas). The `pg_restore --list` step checks that the dump can be read; each backup
+gets its own name, so an earlier one is never overwritten.
+
+Linux:
 
 ```sh
 mkdir -p backup && chmod 700 backup
-docker compose exec -T db pg_dump -U wemailit -d wemailit -Fc \
-  > backup/wemailit-db-$(date +%F).dump
+stamp=$(date +%Y%m%d-%H%M%S)
+docker compose exec -T db pg_dump -U postgres -d wemailit -Fc -f /tmp/wemailit.dump \
+  && docker compose exec -T db pg_restore --list /tmp/wemailit.dump > /dev/null \
+  && docker compose cp db:/tmp/wemailit.dump "backup/wemailit-db-$stamp.dump" \
+  && echo "saved backup/wemailit-db-$stamp.dump" || echo "THE BACKUP FAILED"
+docker compose exec -T db rm -f /tmp/wemailit.dump
 ```
 
-`-T` matters: without it the terminal mangles the binary dump. Back up the data volume
-(the key, and `mail.db` until the mail engine has moved):
+Windows PowerShell:
 
-```sh
-docker run --rm -v wemailit_wemailit-data:/data:ro -v "$PWD/backup":/backup alpine \
-  tar czf /backup/wemailit-data-$(date +%F).tar.gz -C /data .
+```powershell
+New-Item -ItemType Directory -Force backup | Out-Null
+$stamp = Get-Date -Format yyyyMMdd-HHmmss
+docker compose exec -T db pg_dump -U postgres -d wemailit -Fc -f /tmp/wemailit.dump
+if ($LASTEXITCODE -eq 0) { docker compose exec -T db pg_restore --list /tmp/wemailit.dump | Out-Null }
+if ($LASTEXITCODE -eq 0) { docker compose cp db:/tmp/wemailit.dump "backup\wemailit-db-$stamp.dump" }
+if ($LASTEXITCODE -eq 0) { "saved backup\wemailit-db-$stamp.dump" } else { 'THE BACKUP FAILED' }
+docker compose exec -T db rm -f /tmp/wemailit.dump
 ```
 
-The volume's full name starts with the Compose project name (by default the
-directory's name, `wemailit`); `docker volume ls | grep wemailit-data` shows it. Copy
-`mail.db` this way only while the server is stopped (`docker compose stop wemailit`), or
-see [Data and Backups](sign-in.md#data-and-backups) for a snapshot while it runs.
+**Back up the data volume** (the key, and `mail.db` until the mail engine has moved).
+`--volumes-from` uses whatever volume the `wemailit` container has, whatever the
+Compose project is called. Stop the server for it while it still uses `mail.db` (the
+image has no `sqlite3` for a snapshot of a running database):
 
-**Restoring the database.** This replaces what is in the database with the backup:
-everything written since the backup is lost.
+Linux:
 
 ```sh
 docker compose stop wemailit
-docker compose exec -T db pg_restore -U wemailit -d wemailit --clean --if-exists \
-  --single-transaction --exit-on-error < backup/wemailit-db-2026-11-30.dump
+docker run --rm --volumes-from "$(docker compose ps -aq wemailit)":ro \
+  -v "$PWD/backup":/backup alpine sh -c \
+  'tar czf /backup/wemailit-data-$(date +%Y%m%d-%H%M%S).tar.gz -C /var/lib/wemailit . && ls -l /backup'
+docker compose start wemailit
+```
+
+Windows PowerShell:
+
+```powershell
+docker compose stop wemailit
+$c = docker compose ps -aq wemailit
+docker run --rm --volumes-from "${c}:ro" -v "${PWD}\backup:/backup" alpine sh -c 'tar czf /backup/wemailit-data-$(date +%Y%m%d-%H%M%S).tar.gz -C /var/lib/wemailit . && ls -l /backup'
+docker compose start wemailit
+```
+
+**Restoring the database.** This replaces what is in the database with the backup:
+everything written since the backup is lost. Use your backup's file name;
+`--single-transaction` means a restore that fails changes nothing. The same commands
+work in both shells (write `backup\...` in PowerShell):
+
+```sh
+docker compose stop wemailit
+docker compose cp backup/wemailit-db-20261130-120000.dump db:/tmp/restore.dump
+docker compose exec -T db pg_restore -U postgres -d wemailit --clean --if-exists --single-transaction --exit-on-error /tmp/restore.dump
+docker compose exec -T db rm -f /tmp/restore.dump
 docker compose start wemailit
 ```
 
 Restore the master key from the same time (or keep the one you have, if it has not
-changed). `--single-transaction` means a restore that fails changes nothing.
+changed).
 
 **PostgreSQL updates.** `postgres:18-alpine` follows PostgreSQL 18's minor releases
-(18.1, 18.2, ...), which need nothing but a pull and a restart: `docker compose pull db
-&& docker compose up -d db`. A new **major** version (19 and later) cannot open an 18
+(18.1, 18.2, ...), which need nothing but a pull and a restart: `docker compose pull db`,
+then `docker compose up -d db`. A new **major** version (19 and later) cannot open an 18
 data directory. Do not just change the image tag. Make a `pg_dump` backup as above, then
 either restore it into a new, empty database of the new version (a new volume, with the
 tag changed in `compose.yaml`), or run `pg_upgrade`. The 18 data stays in its own
@@ -513,8 +637,8 @@ down` (without `-v`) keeps them.
 #### Upgrading To PostgreSQL
 
 Earlier versions kept the server's data in `server.db` and the mail in `mail.db`, in
-the data volume. The first version with PostgreSQL brings them into the database by
-itself at its first start.
+the data volume. The version with the automatic import will bring them into the
+database by itself at its first start.
 
 > **Depends on the automatic import.** The import arrives in its own step. A version
 > without it **refuses to start** while the data volume holds `server.db` and the
@@ -525,45 +649,76 @@ itself at its first start.
 > `mail.db` stays where it is and keeps being used.
 
 Try it on a copy of your data first if you can (a second Compose project with a copy
-of the volume); the steps are the same.
+of the volume and **its own image name**, so it does not replace the image your server
+runs; the owner test checklist shows how). Each step gives the commands for Linux and
+for Windows PowerShell; in Git Bash run `export MSYS_NO_PATHCONV=1` first.
 
-1. **Note the image you run now**, for going back:
+1. **Keep what you run now**, for going back: tag the image the running container
+   really uses (not whatever `wemailit-web:local` points at now: a test build may have
+   moved it), and keep a copy of your `compose.yaml` with your own settings.
+
+   Linux:
 
    ```sh
-   docker image tag wemailit-web:local wemailit-web:before-postgres
+   docker image tag "$(docker inspect --format '{{.Image}}' "$(docker compose ps -q wemailit)")" wemailit-web:before-postgres
+   cp compose.yaml compose.yaml.before-postgres
+   docker image ls wemailit-web
    ```
 
-   (If you run a released image, note its tag instead.)
+   Windows PowerShell:
+
+   ```powershell
+   $id = docker inspect --format '{{.Image}}' (docker compose ps -q wemailit)
+   docker image tag $id wemailit-web:before-postgres
+   Copy-Item compose.yaml compose.yaml.before-postgres
+   docker image ls wemailit-web
+   ```
+
+   The list must show `before-postgres`. (Running a released image instead? Note its
+   tag.)
 
 2. **Stop WeMailIt and back up the data volume.** The import never changes or deletes
-   the old files, but a backup costs little:
+   the old files, but a backup costs little. `--volumes-from` copies the volume the
+   container really uses, whatever the project is called.
+
+   Linux:
 
    ```sh
    docker compose stop wemailit
    mkdir -p backup && chmod 700 backup
-   docker volume ls | grep wemailit-data      # the full volume name
-   docker run --rm -v wemailit_wemailit-data:/data:ro -v "$PWD/backup":/backup alpine \
-     tar czf /backup/wemailit-data-before-postgres.tar.gz -C /data .
-   ls -l backup/
+   docker run --rm --volumes-from "$(docker compose ps -aq wemailit)":ro \
+     -v "$PWD/backup":/backup alpine sh -c \
+     'tar czf /backup/wemailit-data-before-postgres.tar.gz -C /var/lib/wemailit . && tar tzvf /backup/wemailit-data-before-postgres.tar.gz'
    ```
 
-   The archive holds `secret.key` and every stored secret: keep it private.
+   Windows PowerShell:
 
-3. **Get the new version** (`git pull`, or the new release's tag).
-
-4. **Make the database password file** (once):
-
-   ```sh
-   mkdir -p secrets && chmod 700 secrets
-   openssl rand -hex 32 > secrets/db_password && chmod 644 secrets/db_password
+   ```powershell
+   docker compose stop wemailit
+   New-Item -ItemType Directory -Force backup | Out-Null
+   $c = docker compose ps -aq wemailit
+   docker run --rm --volumes-from "${c}:ro" -v "${PWD}\backup:/backup" alpine sh -c 'tar czf /backup/wemailit-data-before-postgres.tar.gz -C /var/lib/wemailit . && tar tzvf /backup/wemailit-data-before-postgres.tar.gz'
    ```
 
-   Keep your own changes to `compose.yaml` (ports, `WEMAILIT_PUBLIC_URL`,
-   `WEMAILIT_TRUSTED_PROXIES`, key settings): the new file only adds the `db` service,
-   the `wemailit-db` network and volume, the two `WEMAILIT_DATABASE_*` variables and the
-   secret. The data volume keeps its name and mount point.
+   The listing must show `server.db` and `secret.key` (and `mail.db`); **stop here if it
+   does not.** The archive holds `secret.key` and every stored secret: keep it private.
 
-5. **Start.**
+3. **Get the new version** (`git pull`, or the new release's tag). If you changed
+   `compose.yaml`, `git pull` refuses to overwrite it. Either move your changes into a
+   `compose.override.yaml` (Compose merges it, Git never touches it) and run
+   `git checkout -- compose.yaml` before pulling, or run
+   `git stash push -m before-postgres -- compose.yaml`, `git pull`, `git stash pop` and
+   resolve the differences. Your copy from step 1 keeps the old file either way.
+
+4. **Make the two password files** (once): as in
+   [Web Client (Docker)](#web-client-docker), with the Linux or the PowerShell commands
+   there (never `>` in PowerShell).
+
+   The new `compose.yaml` only adds the `db` service, the `wemailit-db` network and
+   volume, the init script mount, the two `WEMAILIT_DATABASE_*` variables and the
+   secrets. The data volume keeps its name and mount point.
+
+5. **Start** (the same in both shells):
 
    ```sh
    docker compose up -d --build
@@ -584,21 +739,25 @@ of the volume); the steps are the same.
 
    A large `mail.db` can take minutes. The health check gives it 5 minutes before
    failures count; if `docker compose ps` shows `unhealthy` while the log still shows
-   progress, wait.
+   progress, wait. If the import fails, the container is restarted
+   (`restart: unless-stopped`) and the import starts again from scratch: when the log
+   shows the same failure a second time, run `docker compose stop wemailit`, keep the
+   log, and go back (step 8) until it is fixed.
 
-6. **Check.**
+6. **Check** (the same in both shells; in Windows PowerShell write `curl.exe`):
 
    ```sh
    curl http://localhost:8080/api/v1/health
    docker compose exec wemailit ls -l /var/lib/wemailit
-   docker compose exec db psql -U wemailit -d wemailit -c '\dn'
+   docker compose exec db psql -U postgres -d wemailit -c '\dn'
    ```
 
    The health answer is `{"status":"ok",...}`; the data volume shows the
    `*.imported-<time>` files and `secret.key`; the schema list shows `server` (and
-   `mail`). Sign in with your existing administrator account (and two-step
-   verification), open Admin and check your people, and open some mail. No setup code
-   appears in the log: if one does, stop and see step 8.
+   `mail`) owned by `wemailit`, and `public` owned by `pg_database_owner`. Sign in with
+   your existing administrator account (and two-step verification), open Admin and
+   check your people, and open some mail. No setup code appears in the log: if one
+   does, stop and see step 8.
 
 7. **Back up the database** (see [Data And Backups](#data-and-backups)). Once you are
    satisfied, delete the renamed files yourself: they still hold password hashes and
@@ -606,35 +765,89 @@ of the volume); the steps are the same.
 
 8. **Going back.** If the new version does not work for you, go back to the previous
    image with the untouched old files. What was changed in WeMailIt since the upgrade
-   (new sessions, settings, drafts saved on the server) is not in them.
+   (new sessions, settings, drafts saved on the server) is not in them. The commands
+   rename each `X.imported-<time>` back to `X` and stop, without renaming anything,
+   if an `X` already exists; then they put your old `compose.yaml` (with your
+   settings) and the image from step 1 back, keeping the new `compose.yaml` as
+   `compose.yaml.postgres`.
+
+   Linux:
 
    ```sh
-   docker compose stop wemailit
-   docker run --rm -v wemailit_wemailit-data:/data alpine sh -c \
-     'cd /data && for f in *.imported-*; do mv -n "$f" "${f%.imported-*}"; done && ls -l'
+   docker compose stop wemailit db
+   docker run --rm --volumes-from "$(docker compose ps -aq wemailit)" alpine sh -c \
+     'cd /var/lib/wemailit && ls *.imported-* > /dev/null && for f in *.imported-*; do t=${f%.imported-*}; if [ -e $t ]; then echo exists: $t; exit 1; fi; done && for f in *.imported-*; do mv $f ${f%.imported-*}; done && ls -l'
+   cp compose.yaml compose.yaml.postgres
+   cp compose.yaml.before-postgres compose.yaml
    docker image tag wemailit-web:before-postgres wemailit-web:local
-   git checkout <the commit or tag you ran before> -- compose.yaml
    docker compose up -d --no-build wemailit
    ```
 
-   The `image tag` line puts the image from step 1 back under the name the old
-   `compose.yaml` uses, and `--no-build` keeps Compose from building the new source
-   again. The `db` container may keep
-   running; the old version does not use it (`docker compose stop db` stops it). If
-   the renamed files are missing, restore the archive from step 2 into the volume
-   instead.
+   Windows PowerShell:
 
-   **Before upgrading again**, the database must be empty, or the server ignores the
-   old files (the import runs only into an empty database, and only once). Back up
-   the database first, then, with `wemailit` stopped:
-
-   ```sh
-   docker compose exec -T db pg_dump -U wemailit -d wemailit -Fc > backup/before-retry.dump
-   docker compose exec db psql -U wemailit -d wemailit \
-     -c 'DROP SCHEMA IF EXISTS server CASCADE' -c 'DROP SCHEMA IF EXISTS mail CASCADE'
+   ```powershell
+   docker compose stop wemailit db
+   $c = docker compose ps -aq wemailit
+   docker run --rm --volumes-from $c alpine sh -c 'cd /var/lib/wemailit && ls *.imported-* > /dev/null && for f in *.imported-*; do t=${f%.imported-*}; if [ -e $t ]; then echo exists: $t; exit 1; fi; done && for f in *.imported-*; do mv $f ${f%.imported-*}; done && ls -l'
+   Copy-Item compose.yaml compose.yaml.postgres
+   Copy-Item -Force compose.yaml.before-postgres compose.yaml
+   docker image tag wemailit-web:before-postgres wemailit-web:local
+   docker compose up -d --no-build wemailit
    ```
 
-   **This deletes everything in the database**; your SQLite files are not touched.
+   Check that the listing shows `server.db` (and `mail.db`) again and no
+   `*.imported-*` file. The `image tag` line puts the image from step 1 back under the
+   name the old `compose.yaml` uses, and `--no-build` keeps Compose from building the
+   new source. The stopped `db` container and its volume stay as they are (Compose may
+   call the container an orphan; leave it). If the renamed files are missing, restore
+   the archive from step 2 into the volume instead.
+
+   **Before upgrading again**, the database must be empty, or the new version ignores
+   the old files (the import runs only into an empty database, and only once).
+
+   > **Warning: the commands below delete everything WeMailIt stored in PostgreSQL.**
+   > Run them only after going back with step 8, and never on a WeMailIt you are
+   > using with PostgreSQL. Your SQLite files are not touched. The dump made first is
+   > the only copy of what was written while the new version ran; nothing is deleted
+   > unless that dump was made, checked and copied out, and each run saves it under a
+   > new name.
+
+   Linux:
+
+   ```sh
+   cp compose.yaml.postgres compose.yaml
+   docker compose stop wemailit
+   docker compose up -d --wait db
+   stamp=$(date +%Y%m%d-%H%M%S)
+   docker compose exec -T db pg_dump -U postgres -d wemailit -Fc -f /tmp/before-retry.dump \
+     && docker compose exec -T db pg_restore --list /tmp/before-retry.dump > /dev/null \
+     && docker compose cp db:/tmp/before-retry.dump "backup/before-retry-$stamp.dump" \
+     && docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d wemailit \
+          -c 'DROP SCHEMA IF EXISTS server CASCADE' -c 'DROP SCHEMA IF EXISTS mail CASCADE'
+   ```
+
+   Windows PowerShell (the block stops at the first failure):
+
+   ```powershell
+   & {
+     Copy-Item -Force compose.yaml.postgres compose.yaml
+     docker compose stop wemailit
+     docker compose up -d --wait db
+     if ($LASTEXITCODE -ne 0) { throw 'The database did not start: nothing was deleted.' }
+     $stamp = Get-Date -Format yyyyMMdd-HHmmss
+     docker compose exec -T db pg_dump -U postgres -d wemailit -Fc -f /tmp/before-retry.dump
+     if ($LASTEXITCODE -ne 0) { throw 'The dump failed: nothing was deleted.' }
+     docker compose exec -T db pg_restore --list /tmp/before-retry.dump | Out-Null
+     if ($LASTEXITCODE -ne 0) { throw 'The dump cannot be read: nothing was deleted.' }
+     docker compose cp db:/tmp/before-retry.dump "backup\before-retry-$stamp.dump"
+     if ($LASTEXITCODE -ne 0) { throw 'The dump could not be copied out: nothing was deleted.' }
+     docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U postgres -d wemailit -c 'DROP SCHEMA IF EXISTS server CASCADE' -c 'DROP SCHEMA IF EXISTS mail CASCADE'
+   }
+   ```
+
+   Then start again from step 2: the tag `wemailit-web:before-postgres` and
+   `compose.yaml.before-postgres` from step 1 still hold the old image and file, and
+   `compose.yaml` is the new one again.
 
 #### Locked Out Of Two-Step Verification
 

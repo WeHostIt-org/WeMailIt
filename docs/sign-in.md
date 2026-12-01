@@ -1093,11 +1093,9 @@ as the server. If you configure the key through `WEMAILIT_SECRET_KEY[_FILE]`, ba
 that key separately. The commands (`pg_dump` of the database, a copy of the data
 volume) are in [Install: Data And Backups](install.md#data-and-backups).
 
-To copy `mail.db` while the server runs, take a consistent snapshot:
-
-```sh
-sqlite3 /var/lib/wemailit/mail.db ".backup '/backup/mail.db'"
-```
+Copy `mail.db` while the server is stopped: a copy of a running SQLite database can be
+inconsistent, and the container image has no `sqlite3` to take a snapshot. The Docker
+commands are in [Install: Data And Backups](install.md#data-and-backups).
 
 `mail.db` holds people's mail, so protect its backups like the mail server's. It can
 be left out of a backup: after a restore without it, people press Sync to fetch their
