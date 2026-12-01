@@ -299,6 +299,24 @@ describe("contract with api/openapi.json", () => {
       "/admin/single-sign-on/providers/{providerId}/people/{userId}/remove-link",
       "/admin/single-sign-on/providers/{providerId}/invitations",
       "/admin/single-sign-on/providers/{providerId}/invitations/{invitationId}/cancel",
+      "/admin/people",
+      "/admin/people/{userId}",
+      "/admin/people/{userId}/block",
+      "/admin/people/{userId}/unblock",
+      "/admin/people/{userId}/mailcow/block",
+      "/admin/people/{userId}/mailcow/allow",
+      "/admin/devices",
+      "/admin/devices/{deviceId}/lock",
+      "/admin/devices/{deviceId}/unlock",
+      "/admin/devices/{deviceId}/unlink",
+      "/account/devices",
+      "/device-links",
+      "/device-links/{requestId}",
+      "/device-links/{requestId}/poll",
+      "/device-links/{requestId}/approve",
+      "/device-links/{requestId}/deny",
+      "/device/check-in",
+      "/device/sign-in-requests",
     ])
       expect(spec.paths[path], path).toBeDefined();
   });
@@ -1563,6 +1581,81 @@ describe("contract with api/openapi.json", () => {
       one.kind === "ok" && one.page.providers[0]?.people.find((p) => p.id === jamie?.id),
     ).toMatchObject({ status: "relink_allowed", relinkAllowedBy: FAKE_ADMIN.email });
     expect(await admin.allowRelinkAll(pid)).toMatchObject({ kind: "ok", allowed: 2, leftOut: 1 });
+    expectContract(fake);
+  });
+
+  it("administration: people, block, Mailcow, devices and linking match", async () => {
+    const fake = new FakeServer({
+      start: "signedIn",
+      twoStep: { policy: "optional", enabledFor: [FAKE_ADMIN.email] },
+    });
+    const { people, account } = fake;
+    await fake.auth.getSession();
+    const page = await people.people();
+    expect(page.mailcow).toMatchObject({ state: "changes_allowed", canBlock: true });
+    const me = page.you;
+    const user = page.people.find((p) => p.email === FAKE_USER.email);
+    const uid = user?.id ?? "";
+    expect(await people.person(uid)).toMatchObject({ kind: "ok" });
+    expect(await people.person("no-such-person")).toEqual({ kind: "notFound" });
+    // Two-step verification is on for the administrator: Block needs a fresh proof.
+    expect(await people.block(uid, true, true)).toEqual({ kind: "confirmRequired" });
+    expect(await account.confirm({ code: fake.codeFor(FAKE_ADMIN.email) })).toMatchObject({
+      kind: "ok",
+    });
+    expect(await people.block(me, true, false)).toMatchObject({ kind: "refused" });
+    expect(await people.block(uid, false, false)).toMatchObject({ kind: "refused" });
+    fake.peopleState.mailcowFails = "not_answering";
+    expect(await people.block(uid, true, true)).toMatchObject({
+      kind: "ok",
+      outcome: { signedInBlocked: true, mailcow: "failed", mailcowFailure: "not_answering" },
+    });
+    fake.peopleState.mailcowFails = null;
+    expect(await people.mailcowBlock(uid)).toMatchObject({
+      kind: "ok",
+      outcome: { mailcow: "done" },
+    });
+    expect(await people.unblock(uid)).toMatchObject({ kind: "ok" });
+    expect(await people.unblock(uid)).toMatchObject({ kind: "refused" });
+    expect(await people.mailcowAllow(uid)).toMatchObject({
+      kind: "ok",
+      outcome: { mailcow: "done" },
+    });
+    expect(await people.addPerson(FAKE_MAILBOX.email, "Mia Box")).toMatchObject({ kind: "ok" });
+    expect(await people.addPerson(FAKE_MAILBOX.email, "Mia Box")).toMatchObject({
+      kind: "refused",
+    });
+    expect(await people.addPerson("nobody@example.test", "Nobody")).toMatchObject({
+      kind: "refused",
+    });
+
+    const devices = await people.devices();
+    const laptop = devices.devices.find((d) => d.name === "PERSON-LAPTOP");
+    const did = laptop?.id ?? "";
+    expect(await people.deviceAction(did, "lock")).toMatchObject({ kind: "ok" });
+    expect(await people.deviceAction(did, "lock")).toMatchObject({ kind: "refused" });
+    expect(await people.deviceAction(did, "unlock")).toMatchObject({ kind: "ok" });
+    expect(await people.deviceAction(did, "unlink")).toMatchObject({ kind: "ok" });
+    expect(await people.deviceAction("no-such-device", "lock")).toEqual({ kind: "notFound" });
+    expect(await people.ownDevices()).toHaveLength(1);
+
+    const rid = fake.peopleState.addLinkRequest();
+    expect(await people.linkRequest(rid)).toMatchObject({
+      kind: "ok",
+      request: { state: "waiting", code: "K7F-29Q" },
+    });
+    expect(await people.decideLink(rid, true)).toMatchObject({
+      kind: "ok",
+      request: { state: "approved" },
+    });
+    expect(await people.decideLink(rid, false)).toMatchObject({ kind: "refused" });
+    expect(await people.linkRequest("no-such-request")).toEqual({ kind: "notFound" });
+    // Nothing secret is ever answered by these routes.
+    const answers = fake.exchanges
+      .filter((e) => /^\/(admin\/people|admin\/devices|account\/devices|device-links)/.test(e.path))
+      .map((e) => e.response);
+    expect(answers.length).toBeGreaterThan(10);
+    expect(JSON.stringify(answers)).not.toMatch(/token|hash|password"\s*:\s*"/i);
     expectContract(fake);
   });
 
