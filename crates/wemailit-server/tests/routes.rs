@@ -155,6 +155,14 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/contacts/deleted"),
     ("POST", "/mail/contacts/deleted/restore"),
     ("POST", "/mail/contacts/export"),
+    // Contact lists changed (B1-B7): made, changed by a diff, undone for two minutes,
+    // copied into a writable book; the lists a person is in. Deleting a list goes
+    // through the contacts' delete (and Recently Deleted).
+    ("POST", "/mail/address-books/{bookId}/lists"),
+    ("PUT", "/mail/lists/{listId}"),
+    ("POST", "/mail/list-changes/{changeId}/undo"),
+    ("POST", "/mail/lists/{listId}/copy"),
+    ("GET", "/mail/contacts/{contactId}/lists"),
     // Calendars, round one (read-only calendars from the range index): the
     // only write is show/hide, kept by WeMailIt and never sent to the server.
     ("GET", "/mail/calendars"),
@@ -345,8 +353,8 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
     // Passive when asked (`X-Passive-Request: 1` on a GET, or on the one POST
     // lookup): exactly the mail reads the mail window makes again by itself
     // after a sync by itself, the Contacts window's reads while a contacts
-    // sync runs (Recently Deleted's count included; none of the routes that
-    // change contacts), the sender check of a list loaded again, and the
+    // sync runs (Recently Deleted's count and a person's lists included; none of
+    // the routes that change contacts or lists), the sender check of a list loaded again, and the
     // Calendar window's reads while a calendar sync runs or after one by
     // itself, and its round-two reads that change nothing (the editor's
     // starting values, Recently Deleted, Settings → Calendar; none of the
@@ -366,6 +374,7 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("GET", "/mail/contacts/{contactId}"),
         ("POST", "/mail/contacts/senders"),
         ("GET", "/mail/contacts/deleted"),
+        ("GET", "/mail/contacts/{contactId}/lists"),
         ("GET", "/mail/calendars"),
         ("GET", "/mail/accounts/{accountId}/calendars/sync"),
         ("GET", "/mail/calendars/events"),
