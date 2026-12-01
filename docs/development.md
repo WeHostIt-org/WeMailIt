@@ -4006,13 +4006,15 @@ in [desktop-link.md](desktop-link.md).
   - device token (`Access::Device`): `POST /device/check-in`,
     `POST /device/sign-in-requests`.
 - **Rules.** Every admin route checks the administrator role on the server.
-  Block, Unblock, Add Person and the Mailcow calls need Confirm It Is You
-  (`403 confirm_required`, asked only when the server asks). Every
+  Block, Unblock and the Mailcow calls need a fresh Confirm It Is You when the
+  administrator has two-step verification on (`403 confirm_required`; the page
+  asks only when the server does). Every
   read-decide-write runs in `store::write_tx`: the last administrator cannot be
   blocked, an administrator cannot block themselves (`409 conflict`), and a
   link request is collected once. Block ends the person's sessions, refuses
-  sign-in and Mailbox Login, deletes their saved mail passwords and locks their
-  devices at the next request. People are never deleted.
+  sign-in and Mailbox Login (it sets `users.disabled`, whose existing trigger
+  removes saved mail passwords, pending sign-ins and trusted browsers) and locks
+  their devices at the next request. People are never deleted.
 - **Mailcow** (`mailcow_control.rs`): the `MailcowControl` trait (read the
   mailboxes, block or allow sign-in with `active: 2`, which keeps mail
   delivered). The server's default is `NotSetUp`: every call says Mailcow
