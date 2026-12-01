@@ -458,18 +458,22 @@ impl PgConn {
         // for every cursor at this depth, but the columns a FETCH returns are
         // those of the cursor it was prepared against. A cached plan from an
         // earlier cursor would describe another statement's columns.
+        // Each result is bound to a local before `self.error` sees it: the
+        // client's `RefMut` lives to the end of the statement that borrowed
+        // it, and `error` must be able to borrow the client to tell whether
+        // the connection closed.
         let result = (|| {
-            let stmt = {
+            let prepared = {
                 let _running = self.start();
                 self.client().prepare(&fetch)
-            }
-            .map_err(|e| self.error(&e))?;
+            };
+            let stmt = prepared.map_err(|e| self.error(&e))?;
             loop {
-                let rows = {
+                let fetched = {
                     let _running = self.start();
                     self.client().query(&stmt, &[])
-                }
-                .map_err(|e| self.error(&e))?;
+                };
+                let rows = fetched.map_err(|e| self.error(&e))?;
                 for row in &rows {
                     if f(row)?.is_break() {
                         return Ok(());

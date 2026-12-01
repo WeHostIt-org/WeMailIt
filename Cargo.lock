@@ -5693,6 +5693,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "rcgen",
  "ring",
  "rustls",
@@ -5711,6 +5712,7 @@ dependencies = [
  "utoipa",
  "wemailit-core",
  "wemailit-sql",
+ "winapi-util",
  "zeroize",
 ]
 

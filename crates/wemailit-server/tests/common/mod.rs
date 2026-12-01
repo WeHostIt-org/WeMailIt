@@ -118,7 +118,7 @@ impl TempDir {
     /// [`Self::options`] with another data directory.
     pub fn options_at(&self, data_dir: &Path) -> ServerOptions {
         let mut options = ServerOptions::new(data_dir, self.database());
-        options.mail_schema = self.mail_schema().to_owned();
+        self.mail_schema().clone_into(&mut options.mail_schema);
         options
     }
 

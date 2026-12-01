@@ -494,6 +494,52 @@ fn reconnect_after_the_server_kills_the_connection() {
     assert_eq!(n, 1);
 }
 
+/// The server kills the connection while `query_until` walks a cursor (the
+/// callback runs between two FETCHes): the next FETCH fails as
+/// `ConnectionLost` and the connection says it is broken. (The error mapping of the cursor's prepare and FETCH
+/// must be able to see the closed client; it borrowed it before.)
+#[test]
+fn a_connection_killed_during_a_cursor_is_lost() {
+    let Some(db) = db("cursor_killed") else {
+        return;
+    };
+    off_runtime(|| {
+        let conn = db.connect().unwrap();
+        conn.batch("CREATE TABLE k (x BIGINT); INSERT INTO k SELECT generate_series(1, 2000);")
+            .unwrap();
+        let pid: i32 = conn
+            .query_row("SELECT pg_backend_pid()", (), |r| r.get(0))
+            .unwrap();
+        let admin = db.connect().unwrap();
+        let tx = conn.write().unwrap();
+        let mut seen = 0;
+        let err = tx
+            .query_until("SELECT x FROM k ORDER BY x", (), |_| {
+                seen += 1;
+                if seen == 1 {
+                    let killed: bool = admin
+                        .query_row(
+                            "SELECT pg_terminate_backend(?1, 30000)",
+                            params![pid],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    assert!(killed);
+                }
+                Ok(std::ops::ControlFlow::Continue(()))
+            })
+            .unwrap_err();
+        assert!(
+            seen < 2000,
+            "the rows after the first batch were not fetched"
+        );
+        assert_eq!(err.class(), ErrorClass::ConnectionLost, "{err}");
+        assert!(err.is_connection_lost(), "{err}");
+        drop(tx);
+        assert!(conn.is_broken());
+    });
+}
+
 /// Spike: TLS. Construction for require / verify-full is covered by the unit
 /// tests; here, asking for TLS from the local server (which has none) fails
 /// clearly instead of falling back to plain text.
