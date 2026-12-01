@@ -63,7 +63,7 @@ use crate::AppState;
 
 /// `403 confirm_required` unless this session confirmed it is you within the
 /// last few minutes.
-pub(super) fn require_proof(current: &CurrentSession, now: i64) -> ApiResult<()> {
+pub(crate) fn require_proof(current: &CurrentSession, now: i64) -> ApiResult<()> {
     if current.session.confirmed_until > now {
         Ok(())
     } else {

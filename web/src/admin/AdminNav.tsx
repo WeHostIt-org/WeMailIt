@@ -1,12 +1,12 @@
 /**
- * Administration side navigation (design/mockups/single-sign-on-people.html and
- * people-and-devices.html): People (People, Devices) and Sign-In. At phone width it
- * becomes a row of links above the page.
+ * Administration side navigation (design/mockups/single-sign-on-people.html,
+ * people-and-devices.html and mailcow-control.html): People (People, Devices), Sign-In and
+ * the Mail Server. At phone width it becomes a row of links above the page.
  */
 
 import { Icon, type IconName } from "../ui/Icon.tsx";
 
-export type AdminPage = "people" | "devices" | "two-step" | "single-sign-on";
+export type AdminPage = "people" | "devices" | "two-step" | "single-sign-on" | "mailcow";
 
 const GROUPS: { label: string; pages: { page: AdminPage; icon: IconName; label: string }[] }[] = [
   {
@@ -22,6 +22,10 @@ const GROUPS: { label: string; pages: { page: AdminPage; icon: IconName; label: 
       { page: "two-step", icon: "shield", label: "Two-Step Verification" },
       { page: "single-sign-on", icon: "key", label: "Single Sign-On" },
     ],
+  },
+  {
+    label: "Mail Server",
+    pages: [{ page: "mailcow", icon: "server", label: "Mailcow" }],
   },
 ];
 

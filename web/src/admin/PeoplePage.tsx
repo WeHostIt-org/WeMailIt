@@ -42,6 +42,7 @@ import {
   MAILCOW_TAG,
   mailcowFailureText,
   METHOD_TEXT,
+  sameMailbox,
   type TagText,
 } from "./peopleText.ts";
 import { capitalise, count, failureMessage } from "./ssoText.ts";
@@ -91,6 +92,12 @@ interface PeoplePageProps {
   toast: (message: string, tone?: ToastTone) => void;
   /** Injected in tests; Unix milliseconds. */
   now?: () => number;
+  /** Opens Administration · Mailcow (Set Up Mailcow / Open Mailcow). */
+  onOpenMailcow?: () => void;
+  /** A person to open once the list is read (Open In People on the Mailcow page), by address. */
+  openAddress?: string | null;
+  /** Called when `openAddress` was used (or nobody has it). */
+  onOpenedAddress?: () => void;
 }
 
 /** Block Person whose Mailcow part failed: the panel says so, with Try Again. */
@@ -116,10 +123,18 @@ function blockToast(outcome: BlockOutcome, fresh: PersonPanel): [string, ToastTo
       );
     switch (outcome.mailcow) {
       case "failed":
-        return [`${p.name} Is Partly Blocked. Blocking in Mailcow did not work.`, "alert"];
+        return [
+          `${p.name} Is Partly Blocked. Blocking in Mailcow did not work. ${mailcowFailureText(outcome.mailcowFailure)}`,
+          "alert",
+        ];
       case "unknown":
         return [
           `${p.name} Is Partly Blocked. Whether Mailcow blocked the mailbox is not known.`,
+          "alert",
+        ];
+      case "running":
+        return [
+          `${p.name} Is Blocked In WeMailIt. Mailcow has not answered yet; the result will appear shortly.`,
           "alert",
         ];
       case "done":
@@ -141,6 +156,11 @@ function blockToast(outcome: BlockOutcome, fresh: PersonPanel): [string, ToastTo
       ];
     case "unknown":
       return [`Whether Mailcow blocked sign-in to ${p.email} is not known.`, "alert"];
+    case "running":
+      return [
+        `Mailcow has not answered yet about ${p.email}; the result will appear shortly.`,
+        "alert",
+      ];
     case "not_asked":
       return [
         p.status === "blocked"
@@ -157,7 +177,13 @@ type DialogState =
   | { kind: "add"; mailbox: OrphanMailbox }
   | { kind: "lock" | "unlink"; device: DeviceView };
 
-export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
+export function PeoplePage({
+  toast,
+  now = Date.now,
+  onOpenMailcow,
+  openAddress = null,
+  onOpenedAddress,
+}: PeoplePageProps) {
   const { people: client, account } = useClients();
   const [data, setData] = useState<PeopleData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -287,6 +313,18 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
     }
   };
 
+  // Open In People (Administration · Mailcow): the person with that address, once read.
+  const openRef = useRef(open);
+  useEffect(() => {
+    openRef.current = open;
+  });
+  useEffect(() => {
+    if (!data || openAddress === null) return;
+    const p = data.people.find((x) => sameMailbox(x.email, openAddress));
+    onOpenedAddress?.();
+    if (p) void openRef.current(p.id);
+  }, [data, openAddress, onOpenedAddress]);
+
   const closePanel = () => {
     const id = selectedRef.current;
     setPanel(null);
@@ -382,7 +420,10 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
     setDialog(null);
     focusPanel.current = true;
     showPanel(fresh);
-    const notDone = outcome.mailcow === "failed" || outcome.mailcow === "unknown";
+    const notDone =
+      outcome.mailcow === "failed" ||
+      outcome.mailcow === "unknown" ||
+      outcome.mailcow === "running";
     setPartial(notDone ? { personId: p.id, outcome } : null);
     toast(...blockToast(outcome, fresh));
   };
@@ -425,6 +466,11 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
             else setPartial((prev) => (prev?.personId === who.id ? null : prev));
             say(
               `Mailcow did not answer in time, so whether sign-in is ${block ? "blocked" : "allowed"} there is not known. Check the mailbox in Mailcow and try again.`,
+            );
+          } else if (o.mailcow === "running") {
+            if (block) setPartial(merged);
+            say(
+              "Mailcow has not answered yet. The result will appear shortly: open this person again in a moment.",
             );
           } else {
             setPartial((prev) => (prev?.personId === who.id ? null : prev));
@@ -500,7 +546,7 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
       )}
       <div className={panel ? "people-layout with-panel" : "people-layout"}>
         <div className="page-sections admin-people">
-          <MailcowCard status={data.mailcow} nowMs={nowMs} />
+          <MailcowCard status={data.mailcow} nowMs={nowMs} onOpen={onOpenMailcow} />
           <section className="set-card" aria-labelledby="pp-h">
             <header className="set-head">
               <span className="set-icon on">
@@ -715,6 +761,13 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
                       : "None"}
                 </dd>
               </dl>
+              {detail.mailcowSignIn !== "unchanged" && (
+                <p className="help">
+                  Block and Allow In Mailcow here follow what WeMailIt last did to this mailbox. A
+                  change made on Administration · Mailcow or in Mailcow itself shows in the Mailcow
+                  line above, not in these buttons.
+                </p>
+              )}
             </div>
             <div className="panel-sec">
               <h3>Sessions And Devices</h3>
@@ -905,7 +958,15 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
   );
 }
 
-function MailcowCard({ status, nowMs }: { status: MailcowStatus; nowMs: number }) {
+function MailcowCard({
+  status,
+  nowMs,
+  onOpen,
+}: {
+  status: MailcowStatus;
+  nowMs: number;
+  onOpen?: (() => void) | undefined;
+}) {
   const tag = MAILCOW_TAG[status.state];
   const icon: IconName = status.state === "not_answering" ? "cloudOff" : "server";
   const iconTone =
@@ -922,7 +983,7 @@ function MailcowCard({ status, nowMs }: { status: MailcowStatus; nowMs: number }
       "WeMailIt reads the mailbox list from Mailcow. Block In Mailcow is not available: changes are not allowed.",
     changes_allowed:
       "WeMailIt reads the mailbox list from Mailcow and may block or allow sign-in to a mailbox when you choose it in Block Person.",
-    not_answering: `Mailcow did not answer the last check${checked ? `, ${checked}` : ""}. Block In Mailcow will try and report if it fails.`,
+    not_answering: `Mailcow did not answer the last check${checked ? `, ${checked}` : ""}. Block In Mailcow is not available until it answers; Block Person still blocks WeMailIt sign-in.`,
     key_refused: `Mailcow refused the API key WeMailIt has${checked ? `, ${checked}` : ""}. WeMailIt cannot read the mailbox list or block sign-in in Mailcow until a new key is entered.`,
   }[status.state];
   return (
@@ -937,15 +998,14 @@ function MailcowCard({ status, nowMs }: { status: MailcowStatus; nowMs: number }
           </h2>
           <p className="set-desc">{desc}</p>
         </div>
-        <span className="head-act">
-          <button type="button" className="btn btn-secondary" disabled aria-describedby="mc-later">
-            {status.state === "not_set_up" ? "Set Up Mailcow" : "Open Mailcow"}
-            <Icon name="chevronRight" size="sm" />
-          </button>
-          <span className="why" id="mc-later">
-            Administration · Mailcow is not available yet.
+        {onOpen ? (
+          <span className="head-act">
+            <button type="button" className="btn btn-secondary" onClick={onOpen}>
+              {status.state === "not_set_up" ? "Set Up Mailcow" : "Open Mailcow"}
+              <Icon name="chevronRight" size="sm" />
+            </button>
           </span>
-        </span>
+        ) : null}
       </header>
     </section>
   );
@@ -1270,7 +1330,12 @@ function PartlyDone({
             <b>Blocked In WeMailIt:</b> {wemailit.join(", ")}.
           </p>
         )}
-        {outcome.mailcow === "unknown" ? (
+        {outcome.mailcow === "running" ? (
+          <p>
+            <b>Not Answered Yet In Mailcow:</b> WeMailIt is still waiting for Mailcow. The result
+            will appear shortly: open this person again in a moment.
+          </p>
+        ) : outcome.mailcow === "unknown" ? (
           <p>
             <b>Not Known In Mailcow:</b> Mailcow did not answer in time, so it may or may not have
             blocked sign-in. Check the mailbox in Mailcow, or try again.

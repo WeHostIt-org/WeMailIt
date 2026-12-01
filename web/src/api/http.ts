@@ -24,6 +24,7 @@
  * like every request and kept only in component state; message bodies are plain text.
  */
 
+import { HttpMailcowClient } from "./mailcow.ts";
 import {
   ApiError,
   type AccountClient,
@@ -5430,6 +5431,9 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
     twoStep: new HttpTwoStepClient(transport),
     account: new HttpAccountClient(transport),
     admin: new HttpAdminClient(transport),
+    mailcow: new HttpMailcowClient((method, path, csrf, body) =>
+      transport.request(method, path, csrf, body),
+    ),
     people: new HttpPeopleClient(transport),
   };
 }
