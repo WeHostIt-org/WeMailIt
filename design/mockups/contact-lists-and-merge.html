@@ -453,7 +453,7 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
 .ccard { max-width: var(--card-max); margin: var(--space-0) auto; padding: var(--space-8); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
 .card-head { display: flex; align-items: center; gap: var(--space-7); }
 .card-id { min-width: 0; flex: 1; }
-.card-id h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.card-id h2 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
 .card-sub { margin-top: var(--space-2); color: var(--color-text-muted); }
 .card-book { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .card-acts { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); margin-top: var(--space-7); }
@@ -475,11 +475,11 @@ table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size
 .c-note .icon { margin-top: var(--space-1); }
 
 /* List editor (new) */
-.led-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.led-head h2 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
 .led-sec { display: grid; gap: var(--space-5); margin-top: var(--space-7); padding-top: var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
 .led-sec.first { border-top: var(--space-0); padding-top: var(--space-0); }
-.led-sec > h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); display: flex; align-items: baseline; gap: var(--space-4); }
-.led-sec > h2 .cnt { font-size: var(--font-size-xs); color: var(--color-text-muted); font-weight: var(--font-weight-regular); }
+.led-sec > h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); display: flex; align-items: baseline; gap: var(--space-4); }
+.led-sec > h3 .cnt { font-size: var(--font-size-xs); color: var(--color-text-muted); font-weight: var(--font-weight-regular); }
 .add-wrap { position: relative; }
 .picker { position: absolute; left: var(--space-0); right: var(--space-0); top: calc(100% + var(--space-2)); z-index: var(--z-menu); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
 .picker [role="listbox"] { max-height: var(--picker-max-h); overflow-y: auto; }
@@ -693,14 +693,14 @@ table.mg { width: 100%; border-collapse: collapse; margin-top: var(--space-6); f
         <div class="card-scroll">
           <!-- Read-only book: the list card, Edit List off with the reason -->
           <article class="ccard" data-for="ed" data-v="ro" aria-labelledby="ro-h">
-            <div class="card-head"><span class="avatar xl list-mark"><svg class="icon lg" aria-hidden="true"><use href="#i-users"/></svg></span><div class="card-id"><h1 id="ro-h">Board Members</h1><p class="card-sub">List · 7 Members</p><p class="card-book"><svg class="icon sm" aria-hidden="true"><use href="#i-book"/></svg>Shared Contacts · dana.reyes@example.com <span class="tag"><svg class="icon sm" aria-hidden="true"><use href="#i-lock"/></svg>Read Only</span></p></div></div>
+            <div class="card-head"><span class="avatar xl list-mark"><svg class="icon lg" aria-hidden="true"><use href="#i-users"/></svg></span><div class="card-id"><h2 id="ro-h">Board Members</h2><p class="card-sub">List · 7 Members</p><p class="card-book"><svg class="icon sm" aria-hidden="true"><use href="#i-book"/></svg>Shared Contacts · dana.reyes@example.com <span class="tag"><svg class="icon sm" aria-hidden="true"><use href="#i-lock"/></svg>Read Only</span></p></div></div>
             <div class="card-acts"><button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message To List</button><button type="button" class="btn btn-secondary show-focus" aria-disabled="true" aria-describedby="ro-tip"><svg class="icon sm" aria-hidden="true"><use href="#i-pen"/></svg>Edit List</button></div>
             <p class="c-note" id="ro-tip" role="note"><svg class="icon sm" aria-hidden="true"><use href="#i-lock"/></svg><span>This address book is shared with you read only, so its lists cannot be changed here. <b>Copy List To My Contacts</b> (in the "…" menu) makes a copy you can change; the members are copied as addresses.</span></p>
           </article>
 
           <!-- The list editor -->
           <form class="ccard is-new" data-for="ed" data-v="new edit add plain conflict failed" aria-labelledby="led-h" onsubmit="return false">
-            <div class="led-head"><h1 id="led-h"><span data-for="ed" data-v="new">New List</span><span data-for="ed" data-v="edit add plain conflict failed">Edit List</span></h1><p class="help" style="margin-top: var(--space-3)">In Personal Address Book · dana.reyes@example.com. Saved on your mail server, so SOGo and your phone see it too.</p></div>
+            <div class="led-head"><h2 id="led-h"><span data-for="ed" data-v="new">New List</span><span data-for="ed" data-v="edit add plain conflict failed">Edit List</span></h2><p class="help" style="margin-top: var(--space-3)">In Personal Address Book · dana.reyes@example.com. Saved on your mail server, so SOGo and your phone see it too.</p></div>
 
             <div class="callout bad" data-for="ed" data-v="failed" role="alert" style="margin-top: var(--space-6)"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><b>The List Was Not Saved</b><p>The contacts service did not answer. Nothing on the server was changed; your changes are still here.</p><div class="acts-row"><button type="button" class="btn btn-secondary sm">Try Again</button></div></div></div>
             <div class="callout warn" data-for="ed" data-v="conflict" role="alert" style="margin-top: var(--space-6)"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><b>This List Changed On The Server</b><p>Someone changed it after you opened it (perhaps you in SOGo). Nothing has been saved yet. On the server now: <b>Lee Park</b> was added, <b>Ben Castillo</b> was removed.</p><div class="acts-row"><button type="button" class="btn btn-secondary sm">Apply My Changes To The New Version</button><button type="button" class="btn btn-ghost sm">Discard My Changes</button></div></div></div>
@@ -709,7 +709,7 @@ table.mg { width: 100%; border-collapse: collapse; margin-top: var(--space-6); f
               <div class="field"><label for="ln">List Name</label><input class="input" id="ln" data-for="ed" data-v="edit add plain conflict failed" value="Harbor Migration Team"><input class="input" id="ln2" data-for="ed" data-v="new" aria-invalid="false" placeholder="For example: Book Club" aria-label="List Name"></div>
             </div>
             <div class="led-sec">
-              <h2>Members <span class="cnt" data-for="ed" data-v="edit add plain conflict failed">5 · 4 with an email address</span><span class="cnt" data-for="ed" data-v="new">None yet</span></h2>
+              <h3>Members <span class="cnt" data-for="ed" data-v="edit add plain conflict failed">5 · 4 with an email address</span><span class="cnt" data-for="ed" data-v="new">None yet</span></h3>
               <div class="add-wrap">
                 <div class="field"><label for="am" class="visually-hidden">Add A Member</label><input class="input" id="am" placeholder="Add a contact from this address book, or type an address" data-for="ed" data-v="new edit conflict failed"><input class="input" id="am2" value="lee" aria-expanded="true" aria-controls="pk1" data-for="ed" data-v="add" aria-label="Add A Member"><input class="input" id="am3" value="lee.park@partner.example.net" aria-expanded="true" aria-controls="pk2" data-for="ed" data-v="plain" aria-label="Add A Member"></div>
                 <div class="picker" id="pk1" data-for="ed" data-v="add">
@@ -823,7 +823,7 @@ table.mg { width: 100%; border-collapse: collapse; margin-top: var(--space-6); f
       <section class="cpane" aria-label="Contact">
         <div class="card-scroll">
           <article class="ccard" data-for="ad" data-v="one" aria-labelledby="mo-h">
-            <div class="card-head"><span class="avatar xl av-5">MO</span><div class="card-id"><h1 id="mo-h">Mira Okafor</h1><p class="card-sub">Venue Manager · Harbour Hall</p><p class="card-book"><svg class="icon sm" aria-hidden="true"><use href="#i-book"/></svg>Personal Address Book · dana.reyes@example.com</p></div></div>
+            <div class="card-head"><span class="avatar xl av-5">MO</span><div class="card-id"><h2 id="mo-h">Mira Okafor</h2><p class="card-sub">Venue Manager · Harbour Hall</p><p class="card-book"><svg class="icon sm" aria-hidden="true"><use href="#i-book"/></svg>Personal Address Book · dana.reyes@example.com</p></div></div>
             <div class="card-acts">
               <button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message</button>
               <button type="button" class="btn btn-secondary"><svg class="icon sm" aria-hidden="true"><use href="#i-pen"/></svg>Edit</button>
@@ -847,7 +847,7 @@ table.mg { width: 100%; border-collapse: collapse; margin-top: var(--space-6); f
           </article>
 
           <article class="ccard" data-for="ad" data-v="del deleted" aria-labelledby="hm-h">
-            <div class="card-head"><span class="avatar xl list-mark"><svg class="icon lg" aria-hidden="true"><use href="#i-users"/></svg></span><div class="card-id"><h1 id="hm-h">Harbor Migration Team</h1><p class="card-sub">List · 5 Members</p><p class="card-book"><svg class="icon sm" aria-hidden="true"><use href="#i-book"/></svg>Personal Address Book · dana.reyes@example.com</p></div></div>
+            <div class="card-head"><span class="avatar xl list-mark"><svg class="icon lg" aria-hidden="true"><use href="#i-users"/></svg></span><div class="card-id"><h2 id="hm-h">Harbor Migration Team</h2><p class="card-sub">List · 5 Members</p><p class="card-book"><svg class="icon sm" aria-hidden="true"><use href="#i-book"/></svg>Personal Address Book · dana.reyes@example.com</p></div></div>
             <div class="card-acts"><button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message To List</button><button type="button" class="btn btn-secondary is-new"><svg class="icon sm" aria-hidden="true"><use href="#i-pen"/></svg>Edit List</button></div>
           </article>
         </div>
