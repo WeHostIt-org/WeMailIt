@@ -10,9 +10,10 @@ publish.workspace = true
 
 [dependencies]
 # The same rusqlite the engine used directly (bundled SQLite,
-# prepared-statement cache, and `hooks` for the progress handler behind
-# `Conn::watch`).
-rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache", "hooks"] }
+# prepared-statement cache, `hooks` for the progress handler behind
+# `Conn::watch`, and `limits` for the server's import of an old SQLite file,
+# which lowers SQLite's limits on that untrusted file).
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "cache", "hooks", "limits"] }
 thiserror.workspace = true
 # The database password (feature `postgres`).
 zeroize = { version = "1", optional = true }

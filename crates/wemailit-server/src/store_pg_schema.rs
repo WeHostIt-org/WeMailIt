@@ -30,14 +30,20 @@
 //!   another `search_path` (an operator's `psql`, an import tool) that writes
 //!   these tables still makes the clean-up act on this schema's tables.
 //!
-//! The import of an old `server.db` (step 4) keeps the ids, so after loading
-//! the rows it must move every identity sequence past the largest id it
-//! loaded (`SELECT setval(pg_get_serial_sequence('users', 'id'), MAX(id))`
-//! and so on for each identity column, including the `seq` columns), or the
-//! next insert collides with an imported row.
+//! The import of an old `server.db` ([`crate::import::server`]) runs the
+//! baseline itself, loading the rows between the two parts, keeps the ids
+//! and then moves every identity sequence past the largest id it loaded
+//! (including the `seq` columns), so the next insert never collides with an
+//! imported row. It then runs the later migrations in the same transaction
+//! and adds the table `import_log` (made by the import only: a schema set up
+//! fresh has none), whose row marks the import as done.
 //!
 //! Rule from now on: a schema change is a new entry at the end of
-//! [`PG_MIGRATIONS`], never an edit of an applied one.
+//! [`PG_MIGRATIONS`], never an edit of an applied one. A migration must work
+//! on imported data as well as on data the server wrote itself, and must not
+//! assume `import_log` exists. [`crate::import::server::TABLES`] describes
+//! the tables as the baseline makes them (the import loads into those) and
+//! never changes with a later migration.
 
 /// Baseline part one: the tables.
 pub const BASELINE_TABLES: &str = r"
