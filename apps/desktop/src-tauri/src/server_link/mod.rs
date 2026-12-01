@@ -29,12 +29,15 @@
 //!   reaches the server.
 //! - **Sign In Again** ([`LinkHost::start_sign_in_again`]): for a
 //!   `sign_in_required` lock; collecting it replaces the token.
-//! - **What is believed at start** ([`LinkHost::open`]): `server-link.json`
-//!   only when its keyed check passes, and never above the guard in the
-//!   secret store ([`saved`]). A device token without a believed link means
-//!   linked and locked until a check-in succeeds; so does a secret store that
-//!   cannot be read. A token that is gone never lifts an administrator's or a
-//!   blocked person's lock.
+//! - **What is believed at start** ([`LinkHost::open`], `decide`):
+//!   `server-link.json` only when its keyed check passes and its epoch is the
+//!   seal entry's; while the seal entry holds a guard, the guard is the
+//!   anchor whatever the file says ([`saved::SealState`]). An unlink counts
+//!   only when the seal entry records it. A device token without a believed
+//!   link means linked and locked until a check-in succeeds; so does a secret
+//!   store that cannot be read. A token that is gone never lifts an
+//!   administrator's or a blocked person's lock, and Link Again is offered
+//!   only to a server something trusted vouches for.
 //!
 //! The app never acts as a server and never relays mail; there is no unlink
 //! here: only the server unlinks.
@@ -63,7 +66,7 @@ use crate::links::OutsideLimiter;
 use crate::secrets::{DeviceTokenStore, LinkSeal};
 use clock::Clock;
 use saved::{
-    Guard, LockReason, Owner, Saved, SavedLink, UnlinkedNotice, Verdict, CHECK_IN_BOUNDS,
+    LockReason, Owner, Saved, SavedLink, SealState, UnlinkedNotice, Verdict, CHECK_IN_BOUNDS,
     DEFAULT_CHECK_IN_SECONDS, DEFAULT_OFFLINE_LIMIT_SECONDS, DEFAULT_OFFLINE_WARNING_SECONDS,
     OFFLINE_LIMIT_BOUNDS,
 };
@@ -315,6 +318,13 @@ struct Live {
     /// Changes whenever a link or its token is written or removed: an answer
     /// to a request made before applies to nothing.
     link_gen: u64,
+    /// The server the link is known to belong to, from something the app
+    /// trusts (the seal entry, a believed file, the device token entry, a
+    /// link or check-in this run). Only a link to it is offered Link Again
+    /// when its token is gone.
+    proven_server: Option<String>,
+    /// The offline count when the file was last written.
+    saved_offline: u64,
 }
 
 /// The writer of `server-link.json` and the seal: one at a time, the newest
@@ -322,8 +332,10 @@ struct Live {
 #[derive(Debug)]
 struct Saving {
     key: Option<Secret>,
-    /// The guard as stored.
-    guard: Option<Guard>,
+    /// The seal state as stored.
+    state: SealState,
+    /// Write the seal even if nothing changed (a new key).
+    force_seal: bool,
     /// The last write failed: write again at the next tick.
     dirty: bool,
 }
@@ -354,6 +366,10 @@ struct Inner {
     wake: tokio::sync::Notify,
     generation: AtomicU64,
     pace: Mutex<OutsideLimiter>,
+    /// A link confirmation is open.
+    confirming: std::sync::atomic::AtomicBool,
+    /// No new confirmation before this monotonic time (after a decline).
+    declined_until: Mutex<Option<Duration>>,
 }
 
 /// The app's link to a WeMailIt server (see the module docs). Cheap to clone.
@@ -494,14 +510,30 @@ fn bounded(value: Option<u64>, default: u64, (min, max): (u64, u64)) -> u64 {
 
 /// The token is gone (from the secret store, or the server no longer knows
 /// it): an administrator's or a blocked person's lock stays (Link Again is
-/// not offered); otherwise the app may be linked again to the same server.
-fn token_gone(link: &mut SavedLink) {
+/// not offered); otherwise the app may be linked again to the same server,
+/// but only when that server is `proven` (see `Live::proven_server`): a link
+/// nothing trusted vouches for stays locked until checked, which without a
+/// token means until the app is set up again.
+fn token_gone(link: &mut SavedLink, proven: bool) {
     if link.verdict.held_by_server() {
         link.link_lost = true;
-    } else {
+    } else if proven {
         link.verdict = Verdict::Forgotten;
+    } else {
+        link.check_needed = true;
+        return;
     }
-    link.check_needed = false;
+    if proven {
+        link.check_needed = false;
+    }
+}
+
+/// Whether `live`'s link is for its proven server.
+fn proven(live: &Live) -> bool {
+    live.saved
+        .link
+        .as_ref()
+        .is_some_and(|l| live.proven_server.as_deref() == Some(l.server.as_str()))
 }
 
 /// The view of `live` at `now`.
@@ -588,13 +620,25 @@ fn view(live: &Live, now: i64) -> LinkStateView {
 struct Opening {
     saved: Saved,
     token_unknown: bool,
-    /// A token left over from an unlink: removed now.
+    /// A token left over from an unlink the seal entry records: removed now.
     leftover_token: bool,
+    /// See `Live::proven_server`.
+    proven_server: Option<String>,
 }
 
+/// What the app is at start, from the file, the seal entry (`None`: it
+/// could not be read) and the device token.
+///
+/// - The file is believed only when its check passes and its epoch is the
+///   seal entry's (an older sealed copy is not).
+/// - While the seal entry has a guard, the guard is the anchor: the link is
+///   the guard's server, merged with the guard, whatever server or unlink
+///   the file names.
+/// - An unlink counts (and a token for that server is a leftover) only when
+///   the seal entry records it.
 fn decide(
     loaded: saved::Loaded,
-    guard: Option<&Guard>,
+    seal: Option<&SealState>,
     token: Result<Option<crate::secrets::StoredDeviceToken>, ()>,
     now: i64,
 ) -> Opening {
@@ -602,31 +646,55 @@ fn decide(
         saved::Loaded::Read { saved, sealed } => (*saved, sealed),
         saved::Loaded::Missing | saved::Loaded::Unreadable => (Saved::default(), false),
     };
-    if !sealed {
-        // Not written by this app (or its key is gone): a link it names is
-        // locked until checked, and its unlink notice removes no token.
+    let believed = sealed && seal.is_some_and(|s| s.epoch == saved.epoch);
+    if !believed {
+        // Not written by this app, an older copy, or its key is gone: a link
+        // it names is locked until checked, and its unlink notice counts for
+        // nothing.
         if let Some(link) = saved.link.as_mut() {
             link.check_needed = true;
         }
         saved.unlinked = None;
     }
-    let unlinked_from =
-        |saved: &Saved, server: &str| saved.unlinked.as_ref().is_some_and(|u| u.server == server);
-    if let Some(guard) = guard {
-        // Not when the unlink was saved and the guard not yet cleared.
-        let unlinked = unlinked_from(&saved, &guard.server);
-        if let Some(link) = saved.link.as_mut() {
-            guard.merge_into(link);
-        } else if !unlinked {
-            let mut link = SavedLink::recovered(&guard.server, now);
-            guard.merge_into(&mut link);
-            saved.link = Some(link);
+    let mut proven_server = if believed {
+        saved.link.as_ref().map(|l| l.server.clone())
+    } else {
+        None
+    };
+    let mut unlinked_from = None;
+    if let Some(state) = seal {
+        saved.epoch = state.epoch;
+        if let Some(guard) = &state.link {
+            match saved.link.as_mut() {
+                Some(link) if link.server == guard.server => guard.merge_into(link),
+                _ => {
+                    let mut link = SavedLink::recovered(&guard.server, now);
+                    guard.merge_into(&mut link);
+                    saved.link = Some(link);
+                }
+            }
+            saved.unlinked = None;
+            proven_server = Some(guard.server.clone());
+        } else if let Some(server) = &state.unlinked {
+            // A file still naming that server is from before the unlink.
+            if saved.link.as_ref().is_some_and(|l| &l.server == server) && !believed {
+                saved.link = None;
+            }
+            if saved.link.is_none() && saved.unlinked.is_none() {
+                saved.unlinked = Some(UnlinkedNotice {
+                    server: server.clone(),
+                    at: now,
+                });
+            }
+            unlinked_from = Some(server.clone());
         }
     }
+    let anchored = seal.is_some_and(|s| s.link.is_some());
     let mut opening = Opening {
         saved,
         token_unknown: false,
         leftover_token: false,
+        proven_server,
     };
     let saved = &mut opening.saved;
     match token {
@@ -636,29 +704,34 @@ fn decide(
                 .as_ref()
                 .is_some_and(|l| l.server == stored.server);
             if same {
-                // Believed (or already locked until checked).
-            } else if saved.link.is_none() && unlinked_from(saved, &stored.server) {
+                // The token entry vouches for the server.
+                opening.proven_server = Some(stored.server.clone());
+            } else if anchored {
+                // The guard's link has no token of its own.
+                if let Some(link) = saved.link.as_mut() {
+                    token_gone(link, true);
+                }
+            } else if saved.link.is_none() && unlinked_from.as_deref() == Some(&stored.server) {
                 opening.leftover_token = true;
             } else {
                 tracing::warn!(
                     code = "link_recovered",
                     "a device token without its saved link: locked until the server is reached"
                 );
-                let mut link = SavedLink::recovered(&stored.server, now);
-                if let Some(guard) = guard {
-                    guard.merge_into(&mut link);
-                }
-                saved.link = Some(link);
+                saved.link = Some(SavedLink::recovered(&stored.server, now));
+                saved.unlinked = None;
+                opening.proven_server = Some(stored.server.clone());
             }
         }
         Ok(None) => {
             if let Some(link) = saved.link.as_mut() {
-                token_gone(link);
+                let proven = opening.proven_server.as_deref() == Some(link.server.as_str());
+                token_gone(link, proven);
             }
         }
         Err(()) => match saved.link.as_mut() {
             Some(link) => link.check_needed = true,
-            None => opening.token_unknown = !sealed,
+            None => opening.token_unknown = !believed,
         },
     }
     opening
@@ -670,7 +743,7 @@ impl LinkHost {
     /// mail (see the module docs for what is believed).
     pub fn open(config: LinkConfig) -> Self {
         let now_wall = config.clock.wall();
-        let (key, guard) = read_seal(config.tokens.as_deref());
+        let (key, seal) = read_seal(config.tokens.as_deref());
         let loaded = config
             .file
             .as_deref()
@@ -679,7 +752,7 @@ impl LinkHost {
             .tokens
             .as_ref()
             .map_or(Ok(None), |t| t.device_token().map_err(|_| ()));
-        let opening = decide(loaded, guard.as_ref(), token, now_wall);
+        let opening = decide(loaded, seal.as_ref(), token, now_wall);
         if opening.leftover_token {
             let deleted = config
                 .tokens
@@ -708,7 +781,8 @@ impl LinkHost {
                 unit: config.unit,
                 saving: Mutex::new(Saving {
                     key,
-                    guard,
+                    state: seal.unwrap_or_default(),
+                    force_seal: false,
                     // Written at once: sealed, bounded, recovered.
                     dirty: true,
                 }),
@@ -720,12 +794,16 @@ impl LinkHost {
                     token_unknown: opening.token_unknown,
                     pending: None,
                     link_gen: 0,
+                    proven_server: opening.proven_server,
+                    saved_offline: 0,
                 }),
                 checking: tokio::sync::Mutex::new(()),
                 results: tokio::sync::watch::Sender::new(None),
                 wake: tokio::sync::Notify::new(),
                 generation: AtomicU64::new(0),
                 pace,
+                confirming: std::sync::atomic::AtomicBool::new(false),
+                declined_until: Mutex::new(None),
             }),
         };
         // The time the app was closed (wall clock, forward only).
@@ -745,10 +823,13 @@ impl LinkHost {
             live.last_tick_mono += Duration::from_secs(mono_delta.as_secs());
             live.last_tick_wall = wall;
             let add = offline::tick_seconds(mono_delta, wall_delta);
+            let saved_offline = live.saved_offline;
             if let Some(link) = live.saved.link.as_mut() {
                 link.offline_seconds = link.offline_seconds.saturating_add(add);
                 link.checkpoint_wall = wall;
-                true
+                // Saved once a minute of count (a lock change is saved by
+                // `commit` itself), not at every look at the state.
+                link.offline_seconds >= saved_offline.saturating_add(60)
             } else {
                 false
             }
@@ -767,7 +848,11 @@ impl LinkHost {
             let worth = change(&mut live);
             let locked = view(&live, now).state == "locked";
             let changed = self.inner.mail.set_locked(locked).then_some(locked);
-            ((worth || saving.dirty).then(|| live.saved.clone()), changed)
+            let snapshot = (worth || saving.dirty || changed.is_some()).then(|| {
+                live.saved_offline = live.saved.link.as_ref().map_or(0, |l| l.offline_seconds);
+                live.saved.clone()
+            });
+            (snapshot, changed)
         };
         if let Some(snapshot) = snapshot {
             self.write(&mut saving, &snapshot);
@@ -778,8 +863,28 @@ impl LinkHost {
         }
     }
 
-    /// Writes the file, then the guard when it changed enough.
+    /// Writes the file and the seal entry (when it changed enough). On a link
+    /// or an unlink (a new epoch) the seal entry is written first, so an
+    /// unlink is proven by the seal entry itself and a crash in between
+    /// leaves a file the seal entry does not believe; otherwise the file
+    /// first (the guard, the stricter, is then at most one step behind).
     fn write(&self, saving: &mut Saving, snapshot: &Saved) {
+        let state = SealState::of(snapshot);
+        let warning = snapshot
+            .link
+            .as_ref()
+            .map_or(0, |l| l.offline_warning_seconds);
+        let seal_first = state.epoch != saving.state.epoch;
+        if seal_first {
+            self.write_seal(saving, state.clone(), warning);
+        }
+        self.write_file(saving, snapshot);
+        if !seal_first {
+            self.write_seal(saving, state, warning);
+        }
+    }
+
+    fn write_file(&self, saving: &mut Saving, snapshot: &Saved) {
         if let Some(path) = &self.inner.file {
             if let Err(err) = saved::store(path, snapshot, saving.key.as_ref()) {
                 saving.dirty = true;
@@ -794,33 +899,55 @@ impl LinkHost {
         } else {
             saving.dirty = false;
         }
-        let guard = snapshot.link.as_ref().map(Guard::of);
-        let warning = snapshot
-            .link
-            .as_ref()
-            .map_or(0, |l| l.offline_warning_seconds);
-        let worth = match &guard {
-            None => saving.guard.is_some(),
-            Some(g) => g.worth_writing(saving.guard.as_ref(), warning),
-        };
+    }
+
+    fn write_seal(&self, saving: &mut Saving, state: SealState, warning: u64) {
         let (Some(tokens), Some(key)) = (&self.inner.tokens, &saving.key) else {
             return;
         };
-        if worth {
-            let seal = LinkSeal {
-                key: key.clone(),
-                guard: guard.as_ref().and_then(|g| serde_json::to_string(g).ok()),
-            };
-            if tokens.set_link_seal(&seal).is_ok() {
-                saving.guard = guard;
-            } else {
-                saving.dirty = true;
-                tracing::warn!(
-                    code = "link_seal_not_saved",
-                    "the WeMailIt server seal could not be saved"
-                );
-            }
+        if !saving.force_seal && !state.worth_writing(&saving.state, warning) {
+            return;
         }
+        let seal = LinkSeal {
+            key: key.clone(),
+            guard: serde_json::to_string(&state).ok(),
+        };
+        if tokens.set_link_seal(&seal).is_ok() {
+            saving.state = state;
+            saving.force_seal = false;
+        } else {
+            saving.dirty = true;
+            tracing::warn!(
+                code = "link_seal_not_saved",
+                "the WeMailIt server seal could not be saved"
+            );
+        }
+    }
+
+    /// A seal entry that could not be read (or written) is replaced by a new
+    /// one, with a new key and the state just confirmed: called after the
+    /// server answered `active`.
+    fn repair_seal(&self) {
+        if self.inner.tokens.is_none() {
+            return;
+        }
+        {
+            let mut saving = lock(&self.inner.saving);
+            if saving.key.is_some() {
+                return;
+            }
+            let Some(key) = saved::new_key() else {
+                return;
+            };
+            saving.key = Some(key);
+            saving.force_seal = true;
+            saving.dirty = true;
+        }
+        tracing::info!(
+            code = "link_seal_renewed",
+            "the WeMailIt server seal was renewed"
+        );
+        self.commit(|_| true);
     }
 
     /// The state for the UI (without counting time first; see [`Self::tick`]).
@@ -917,6 +1044,7 @@ impl LinkHost {
                     live.token_unknown = false;
                     if live.saved.link.is_none() {
                         live.saved.link = Some(SavedLink::recovered(&server, now));
+                        live.proven_server = Some(server.clone());
                     }
                     true
                 });
@@ -929,8 +1057,9 @@ impl LinkHost {
                 self.commit(|live| {
                     if live.link_gen == generation {
                         live.unreachable = false;
+                        let proven = proven(live);
                         if let Some(link) = live.saved.link.as_mut() {
-                            token_gone(link);
+                            token_gone(link, proven);
                         }
                     }
                     true
@@ -957,7 +1086,11 @@ impl LinkHost {
                     });
                     return CheckIn::NotReached;
                 };
+                let active = answer.status == "active";
                 if self.apply_check_in(generation, answer).await {
+                    if active {
+                        self.repair_seal();
+                    }
                     CheckIn::Reached
                 } else {
                     CheckIn::Superseded
@@ -974,8 +1107,11 @@ impl LinkHost {
                 self.commit(|live| {
                     if live.link_gen == generation {
                         live.unreachable = false;
+                        // The token entry named this server, and its server
+                        // answered: it is proven.
                         if let Some(link) = live.saved.link.as_mut() {
-                            token_gone(link);
+                            live.proven_server = Some(link.server.clone());
+                            token_gone(link, true);
                         }
                     }
                     true
@@ -1006,10 +1142,11 @@ impl LinkHost {
         let now = self.inner.clock.wall();
         if answer.status == "unlinked" {
             // Back to standalone: the mail and the accounts stay; the server
-            // and the token are forgotten. The file (with the notice) and the
-            // guard are written first, the token removed last: a crash in
-            // between leaves a token the next start removes, never a link
-            // without its token.
+            // and the token are forgotten. A new epoch: the seal entry (which
+            // records the unlink) is written first, then the file with the
+            // notice, and the token removed last: a crash in between leaves a
+            // token the next start removes because the seal entry says so,
+            // never a link without its token.
             let mut applied = false;
             self.commit(|live| {
                 if live.link_gen != generation {
@@ -1023,6 +1160,8 @@ impl LinkHost {
                     server: link.server,
                     at: now,
                 });
+                live.saved.epoch += 1;
+                live.proven_server = None;
                 live.link_gen += 1;
                 live.unreachable = false;
                 flow::end_pending(&self.inner.results, live, WaitOutcome::Cancelled);
@@ -1078,6 +1217,7 @@ impl LinkHost {
             };
             applied = true;
             live.unreachable = false;
+            live.proven_server = Some(link.server.clone());
             link.verdict = verdict;
             link.check_needed = false;
             link.link_lost = false;
@@ -1140,20 +1280,29 @@ impl LinkHost {
     }
 }
 
-/// The seal's key and guard; a new key when there is none yet. A seal that
-/// cannot be read is left as it is (and nothing is believed sealed).
-fn read_seal(tokens: Option<&dyn DeviceTokenStore>) -> (Option<Secret>, Option<Guard>) {
+/// The seal's key and state; a new key when there is none yet. A seal that
+/// cannot be read is left as it is (nothing is believed sealed) until a
+/// check-in the server answers `active` renews it
+/// (`LinkHost::repair_seal`).
+fn read_seal(tokens: Option<&dyn DeviceTokenStore>) -> (Option<Secret>, Option<SealState>) {
     let Some(tokens) = tokens else {
         return (None, None);
     };
     match tokens.link_seal() {
-        Ok(Some(seal)) => {
-            let guard = seal
-                .guard
-                .as_deref()
-                .and_then(|g| serde_json::from_str::<Guard>(g).ok());
-            (Some(seal.key), guard)
-        }
+        Ok(Some(seal)) => match seal.guard.as_deref() {
+            None => (Some(seal.key), Some(SealState::default())),
+            Some(text) => {
+                if let Ok(state) = serde_json::from_str::<SealState>(text) {
+                    (Some(seal.key), Some(state))
+                } else {
+                    tracing::warn!(
+                        code = "link_seal_unreadable",
+                        "the WeMailIt server seal could not be read"
+                    );
+                    (None, None)
+                }
+            }
+        },
         Ok(None) => {
             let Some(key) = saved::new_key() else {
                 return (None, None);
@@ -1163,7 +1312,7 @@ fn read_seal(tokens: Option<&dyn DeviceTokenStore>) -> (Option<Secret>, Option<G
                 guard: None,
             };
             if tokens.set_link_seal(&seal).is_ok() {
-                (Some(key), None)
+                (Some(key), Some(SealState::default()))
             } else {
                 tracing::warn!(
                     code = "link_seal_not_saved",

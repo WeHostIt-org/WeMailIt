@@ -10,13 +10,23 @@
  *
  * A mail window that was open when the lock came stays mounted, hidden and inert behind the
  * lock screen (nothing in it can be seen, reached or read out), so a message being written
- * is not lost; it is shown again as it was when the app unlocks. When the app was locked
- * from the start, `onUnlocked` is called so the mail window is loaded.
+ * is not lost; it is shown again as it was when the app unlocks. What it put into
+ * `document.body` (sheets, dialogs, notes) is hidden and inert too (`useCoverOutside`), and
+ * reminders neither sound nor notify while locked. When the app was locked from the start,
+ * `onUnlocked` is called so the mail window is loaded.
  *
  * The countdown before an offline lock is in the status bar (`LinkStatusItem`).
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 
 import type { DesktopLinkClient, LinkState, PendingLink } from "../api/tauriLink.ts";
 import { StartChecking } from "../start/StartMessage.tsx";
@@ -101,6 +111,8 @@ export function DesktopLinkGate({
 
   const api: LinkStateApi = { client, state, update };
   const locked = state?.state === "locked";
+  const anchor = useRef<HTMLSpanElement>(null);
+  useCoverOutside(locked, anchor);
 
   let content: ReactNode;
   if (state === null && !failed) content = <StartChecking />;
@@ -113,11 +125,58 @@ export function DesktopLinkGate({
             {children}
           </div>
         )}
-        {locked && <LockScreen api={api} now={now} />}
+        {locked && (
+          <>
+            <span ref={anchor} hidden />
+            <LockScreen api={api} now={now} />
+          </>
+        )}
       </>
     );
 
   return <LinkStateContext value={api}>{content}</LinkStateContext>;
+}
+
+/**
+ * While locked, everything the mail window put directly into `document.body` (sheets,
+ * dialogs, notes: portals) is hidden and inert as well, including what opens meanwhile;
+ * only the page root that holds the lock screen (`anchor`) stays. Undone on unlock.
+ */
+function useCoverOutside(locked: boolean, anchor: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const at = anchor.current;
+    if (!locked || !at) return;
+    let top: HTMLElement = at;
+    while (top.parentElement && top.parentElement !== document.body) top = top.parentElement;
+    const covered = new Map<HTMLElement, { hidden: boolean; inert: boolean; display: string }>();
+    const cover = (node: Node) => {
+      if (!(node instanceof HTMLElement) || node === top || covered.has(node)) return;
+      if (node.tagName === "SCRIPT" || node.tagName === "STYLE" || node.tagName === "LINK") return;
+      covered.set(node, {
+        hidden: node.hidden,
+        inert: node.inert,
+        display: node.style.getPropertyValue("display"),
+      });
+      node.hidden = true;
+      node.inert = true;
+      // `hidden` alone loses to a class that sets `display`.
+      node.style.setProperty("display", "none", "important");
+    };
+    for (const child of Array.from(document.body.children)) cover(child);
+    const watch = new MutationObserver((records) => {
+      for (const r of records) for (const n of Array.from(r.addedNodes)) cover(n);
+    });
+    watch.observe(document.body, { childList: true });
+    return () => {
+      watch.disconnect();
+      for (const [node, was] of covered) {
+        node.hidden = was.hidden;
+        node.inert = was.inert;
+        if (was.display) node.style.setProperty("display", was.display);
+        else node.style.removeProperty("display");
+      }
+    };
+  }, [locked, anchor]);
 }
 
 /** Only this while locked: why, what stays, and the way out. */

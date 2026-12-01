@@ -87,7 +87,7 @@ rfd = { version = "0.15", default-features = false, features = ["common-controls
 rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "test-util"] }
 # The fake IMAP and SMTP servers for the mail command tests. A dev-dependency
 # only: the app itself never links the test support (`build_guard` refuses it).
 wemailit-core = { workspace = true, features = ["test-support"] }

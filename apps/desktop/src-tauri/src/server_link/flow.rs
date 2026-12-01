@@ -37,6 +37,13 @@ const EXPIRY_GRACE: Duration = Duration::from_secs(30);
 /// minutes in the contract).
 pub const MAX_REQUEST_LIFE: u64 = 15 * 60;
 
+/// After the person declines a server, no new confirmation for this long.
+pub const DECLINE_PAUSE: Duration = Duration::from_secs(5);
+
+/// The longest host name shown in the confirmation (a DNS name's limit), so
+/// the name is always readable there.
+const MAX_HOST: usize = 253;
+
 /// Which flow a request belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -150,6 +157,16 @@ pub fn link_declined() -> CommandError {
     CommandError::conflict("WeMailIt did not link this app. Nothing was sent to the server.")
 }
 
+/// Marks a confirmation open until dropped (also when the command is
+/// abandoned while the dialog is shown).
+struct Confirming<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Confirming<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// The label of the button that links, in [`NativeLinkConfirm`].
 pub const LINK_BUTTON: &str = "Link This App";
 
@@ -210,8 +227,26 @@ impl LinkHost {
     ///
     /// `422 validation_failed` on `serverAddress`.
     pub fn check_address(&self, typed: &str) -> Result<Url, CommandError> {
-        parse_server_address(typed, self.inner.http.plain_loopback_allowed())
-            .map_err(|p| CommandError::problem("serverAddress", "invalid", p.message()))
+        let url = parse_server_address(typed, self.inner.http.plain_loopback_allowed())
+            .map_err(|p| CommandError::problem("serverAddress", "invalid", p.message()))?;
+        if url.host_str().map_or(0, str::len) > MAX_HOST {
+            return Err(CommandError::problem(
+                "serverAddress",
+                "invalid",
+                "This server name is too long.",
+            ));
+        }
+        Ok(url)
+    }
+
+    /// `link_check_now`: paced like the other link commands, then a check-in.
+    ///
+    /// # Errors
+    ///
+    /// `429` when asked faster than a person clicks.
+    pub async fn check_now(&self) -> Result<super::CheckIn, CommandError> {
+        self.paced()?;
+        Ok(self.check_in().await)
     }
 
     /// `429` when requests come faster than a person clicks.
@@ -261,12 +296,33 @@ impl LinkHost {
             live.link_gen
         };
         self.paced()?;
+        let now = self.inner.clock.monotonic();
+        if let Some(until) = *lock(&self.inner.declined_until) {
+            if now < until {
+                let left = (until - now).as_secs().max(1);
+                return Err(CommandError::rate_limited(left));
+            }
+        }
+        // One confirmation at a time.
+        if self
+            .inner
+            .confirming
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(CommandError::conflict(
+                "WeMailIt is already asking you to confirm a server. Answer that window first.",
+            ));
+        }
+        let open = Confirming(&self.inner.confirming);
         let confirm = self.inner.confirm.clone();
         let shown = origin(&server);
         let yes = tokio::task::spawn_blocking(move || confirm.confirm(&shown))
             .await
             .unwrap_or(false);
+        drop(open);
         if !yes {
+            *lock(&self.inner.declined_until) = Some(self.inner.clock.monotonic() + DECLINE_PAUSE);
             return Err(link_declined());
         }
         let body = self.device_body(None);
@@ -622,7 +678,11 @@ impl LinkHost {
                 .pending
                 .as_ref()
                 .is_some_and(|p| p.generation == pending.generation && !p.finishing);
-            if !current || !Self::may_finish(&live, pending) {
+            // A late answer for a replaced request leaves the newer one alone.
+            if !current {
+                return Ok(WaitOutcome::Cancelled);
+            }
+            if !Self::may_finish(&live, pending) {
                 end_pending(&self.inner.results, &mut live, WaitOutcome::Cancelled);
                 return Ok(WaitOutcome::Cancelled);
             }
@@ -641,6 +701,20 @@ impl LinkHost {
             return Err(not_running());
         };
         let token = Secret::new(std::mem::take(&mut *token));
+        if pending.kind == FlowKind::Link {
+            // An earlier unlink by this server no longer applies: say so in
+            // the seal entry (a new epoch, written first) before the new
+            // token is stored, so a crash before the link is saved never
+            // makes the next start remove the new token as a leftover.
+            self.commit(|live| {
+                if live.saved.unlinked.take().is_some() {
+                    live.saved.epoch += 1;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
         let for_store = shown.clone();
         let store = tokens.clone();
         let stored = tokio::task::spawn_blocking(move || store.set_device_token(&for_store, token))
@@ -722,6 +796,9 @@ impl LinkHost {
                 link_lost: false,
             });
             live.saved.unlinked = None;
+            // A new epoch: every older sealed file is refused from now on.
+            live.saved.epoch += 1;
+            live.proven_server = Some(shown.clone());
             live.link_gen += 1;
             true
         });

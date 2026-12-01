@@ -559,11 +559,15 @@ export function App({
   }
 
   // A desktop app linked to a WeMailIt server shows only the lock screen while locked
-  // (the app's commands refuse mail meanwhile); unlocked, the start is asked again.
-  if (runtime === "desktop" && desktop?.link)
+  // (the app's commands refuse mail meanwhile); unlocked, the start is asked again. The
+  // toast is inside the gate too, so it is hidden with the mail while locked.
+  const linkClient = runtime === "desktop" ? desktop?.link : undefined;
+  const gated = Boolean(linkClient);
+  if (linkClient)
     screen = (
-      <DesktopLinkGate client={desktop.link} onUnlocked={recheck}>
+      <DesktopLinkGate client={linkClient} onUnlocked={recheck}>
         {screen}
+        {toast}
       </DesktopLinkGate>
     );
 
@@ -571,7 +575,7 @@ export function App({
     <BackContext value={back}>
       <ClientsContext value={clients}>
         {screen}
-        {toast}
+        {!gated && toast}
         <NotAvailableDescription />
         <InertTooltip />
       </ClientsContext>

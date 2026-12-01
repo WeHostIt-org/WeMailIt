@@ -12,6 +12,7 @@ import { useEffect, useEffectEvent, useId, useRef, useState } from "react";
 import type { CalendarSettingsWire, ReminderWire } from "../api/types.ts";
 import { isTauri } from "../engine.ts";
 import { Icon } from "../ui/Icon.tsx";
+import { useLinkState } from "../link/linkState.ts";
 import type { CalendarWriter } from "./calendarClient.ts";
 import { clean } from "./calendarModel.ts";
 import { knownZone } from "./eventEdit.ts";
@@ -100,6 +101,8 @@ export function Reminders({
   const [settings, setSettings] = useState<CalendarSettingsWire | null>(null);
   // What the polite live region says: each new reminder once, never as its time ticks.
   const [said, setSaid] = useState("");
+  // The desktop app's lock (only inside its link gate).
+  const locked = useLinkState()?.state?.state === "locked";
   const seen = useRef(new Set<string>());
   const stackRef = useRef<HTMLElement>(null);
   // Where F6 came from, to go back to with F6 again.
@@ -122,7 +125,7 @@ export function Reminders({
   }, [writer, settingsRev]);
 
   const poll = useEffectEvent(() => {
-    if (!online) return;
+    if (!online || locked) return;
     const at = nowOf();
     setNow(at);
     writer
@@ -172,6 +175,9 @@ export function Reminders({
   // notification, once each, as set. Event text comes from the mail server (an outside
   // organizer may have chosen it): outside the page it is one short line of plain text.
   const announce = useEffectEvent(() => {
+    // While the desktop app is locked nothing is said, sounded or notified; what is due
+    // then is announced once it unlocks.
+    if (locked) return;
     const fresh = due.filter((r) => !seen.current.has(r.key));
     for (const r of fresh) seen.current.add(r.key);
     if (fresh.length === 0) return;
@@ -200,7 +206,7 @@ export function Reminders({
   const dueKeys = due.map((r) => r.key).join(",");
   useEffect(() => {
     announce();
-  }, [dueKeys]);
+  }, [dueKeys, locked]);
 
   // F6 moves to the notices (and F6 there goes back), as the mockup asks; only while a
   // notice is shown. The notices never take the focus by themselves.

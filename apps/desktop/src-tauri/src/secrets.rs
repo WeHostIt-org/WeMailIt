@@ -512,6 +512,17 @@ impl MemoryDeviceTokenStore {
         *self.seal.lock().unwrap() = None;
     }
 
+    /// Damages the seal's state (it no longer reads).
+    ///
+    /// # Panics
+    ///
+    /// When a test panicked while holding the store.
+    pub fn damage_seal(&self) {
+        if let Some(seal) = self.seal.lock().unwrap().as_mut() {
+            seal.guard = Some("{not json".to_owned());
+        }
+    }
+
     /// The guard as stored.
     ///
     /// # Panics

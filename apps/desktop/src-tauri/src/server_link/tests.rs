@@ -41,6 +41,8 @@ struct Seen {
     path: String,
     authorization: Option<String>,
     body: Value,
+    /// When it was answered, on tokio's clock (paused in some tests).
+    at: tokio::time::Instant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +152,7 @@ impl Fake {
                             path: path.clone(),
                             authorization: authorization.clone(),
                             body: body.clone(),
+                            at: tokio::time::Instant::now(),
                         });
                         answer(&mut s, &path, authorization.as_deref(), &body)
                     };
@@ -383,11 +386,17 @@ impl Browser for FakeBrowser {
 struct FakeConfirm {
     no: AtomicBool,
     asked: Mutex<Vec<String>>,
+    /// How long the person takes to answer (milliseconds).
+    think_ms: std::sync::atomic::AtomicU64,
 }
 
 impl LinkConfirm for FakeConfirm {
     fn confirm(&self, server: &str) -> bool {
         self.asked.lock().unwrap().push(server.to_owned());
+        let think = self.think_ms.load(Ordering::SeqCst);
+        if think > 0 {
+            std::thread::sleep(Duration::from_millis(think));
+        }
         !self.no.load(Ordering::SeqCst)
     }
 }
@@ -468,6 +477,7 @@ impl App {
                 confirm: Arc::new(FakeConfirm {
                     no: AtomicBool::new(false),
                     asked: Mutex::new(Vec::new()),
+                    think_ms: std::sync::atomic::AtomicU64::new(0),
                 }),
                 events: Arc::new(FakeEvents::default()),
                 device: DeviceInfo::new("x", "x", "x"),
@@ -481,6 +491,7 @@ impl App {
             confirm: Arc::new(FakeConfirm {
                 no: AtomicBool::new(false),
                 asked: Mutex::new(Vec::new()),
+                think_ms: std::sync::atomic::AtomicU64::new(0),
             }),
             events: Arc::new(FakeEvents::default()),
             pace,
@@ -1555,14 +1566,161 @@ async fn an_unlink_is_kept_even_when_saves_race_or_the_token_cannot_be_removed()
     assert_eq!(app.state().await["state"], "standalone");
     assert!(app.stored_token().is_some(), "could not be removed");
 
-    // The next start removes the leftover token and stays standalone.
+    // The seal entry could not record the unlink, so the next start does not
+    // believe it from the file alone: locked until the server says so again.
     app.tokens.fail.store(false, Ordering::SeqCst);
     app.restart();
     let state = app.state().await;
+    assert_eq!(state["lock"]["reason"], "check_needed", "{state}");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    let state = app.state().await;
+    assert_eq!(state["state"], "standalone", "{state}");
+    assert!(app.stored_token().is_none());
+
+    // When the seal entry did record it, a token left by a crash is removed
+    // at the next start and the app stays standalone.
+    let mut crashed = App::new("unlink-crash");
+    crashed.link(&fake).await;
+    let token = crashed.tokens.device_token().unwrap().unwrap();
+    fake.set_verdict("unlinked");
+    assert_eq!(crashed.host.check_in().await, CheckIn::Reached);
+    // As if the app stopped before the token was removed.
+    crashed
+        .tokens
+        .set_device_token(&token.server, token.token)
+        .unwrap();
+    crashed.restart();
+    let state = crashed.state().await;
     assert_eq!(state["state"], "standalone", "{state}");
     assert_eq!(state["unlinked"]["server"], fake.url);
-    assert!(app.stored_token().is_none());
-    assert!(!app.mail.is_locked());
+    assert!(crashed.stored_token().is_none());
+    assert!(!crashed.mail.is_locked());
+}
+
+#[tokio::test]
+async fn a_token_deleted_and_the_server_edited_stays_locked() {
+    // Variant A: locked by the administrator of the server; the token entry
+    // removed and the file made to name another server.
+    let fake = Fake::start().await;
+    let mut app = App::new("variant-a");
+    app.link(&fake).await;
+    fake.set_verdict("locked:administrator");
+    app.host.check_in().await;
+    app.tokens.delete_device_token().unwrap();
+    edit_file(&app, |v| {
+        v["link"]["server"] = json!("https://other.example.com");
+        v["link"]["verdict"] = json!({"status": "active"});
+    });
+    app.restart();
+    let state = app.state().await;
+    assert_eq!(state["state"], "locked", "{state}");
+    assert_eq!(state["lock"]["reason"], "administrator");
+    assert_eq!(
+        state["server"], fake.url,
+        "the seal entry's server, not the file's"
+    );
+    assert_eq!(state["lock"]["linkLost"], true);
+    // No Link Again, to either server.
+    for server in ["https://other.example.com", fake.url.as_str()] {
+        let err = app
+            .call("link_start", json!({ "serverAddress": server }))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, 409, "{server}");
+    }
+    assert!(app.mail.is_locked());
+}
+
+#[tokio::test]
+async fn a_sealed_file_from_an_earlier_unlink_put_back_stays_locked() {
+    // Variant B: linked, unlinked once, linked again; a copy of the file from
+    // the unlinked time (sealed with the same key) is put back while the
+    // administrator's lock is on.
+    let fake = Fake::start().await;
+    let mut app = App::new("variant-b");
+    app.link(&fake).await;
+    fake.set_verdict("unlinked");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    let unlinked_copy = app.file();
+    assert!(unlinked_copy.contains("\"mac\""));
+    fake.set_verdict("active");
+    app.link(&fake).await;
+    fake.set_verdict("locked:administrator");
+    app.host.check_in().await;
+    assert!(app.mail.is_locked());
+
+    std::fs::write(app.dir.join(LINK_FILE), &unlinked_copy).unwrap();
+    app.restart();
+    let state = app.state().await;
+    assert_eq!(state["state"], "locked", "{state}");
+    assert_eq!(state["lock"]["reason"], "administrator");
+    assert!(app.stored_token().is_some(), "the token is not a leftover");
+    assert!(app.mail.is_locked());
+    // The server's answer still decides.
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    assert_eq!(app.state().await["lock"]["reason"], "administrator");
+}
+
+#[tokio::test]
+async fn equal_locks_take_the_seal_entrys_verdict() {
+    let fake = Fake::start().await;
+    let mut app = App::new("equal-rank");
+    app.link(&fake).await;
+    fake.set_verdict("locked:sign_in_required");
+    app.host.check_in().await;
+    // The file says the server forgot the app (as strict): the seal entry's
+    // Sign In Again wins, and no Link Again with any account is offered.
+    edit_file(&app, |v| {
+        v["link"]["verdict"] = json!({"status": "forgotten"})
+    });
+    fake.lock().check_in_status = Some(503);
+    app.restart();
+    let state = app.state().await;
+    assert_eq!(state["lock"]["reason"], "sign_in_required", "{state}");
+}
+
+#[tokio::test]
+async fn a_seal_entry_that_cannot_be_read_is_renewed_by_an_active_check_in() {
+    let fake = Fake::start().await;
+    let mut app = App::new("seal-renewed");
+    app.link(&fake).await;
+    app.tokens.damage_seal();
+    app.restart();
+    assert_eq!(app.state().await["lock"]["reason"], "check_needed");
+    assert!(
+        !app.file().contains("\"mac\""),
+        "nothing sealed without a key"
+    );
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    assert!(app.file().contains("\"mac\""), "sealed again");
+    assert!(app.tokens.guard().is_some());
+    // The next start believes the file again, even offline.
+    fake.lock().check_in_status = Some(503);
+    app.restart();
+    assert_eq!(app.state().await["state"], "linked");
+}
+
+#[tokio::test]
+async fn asking_for_the_state_does_not_write_the_file_each_time() {
+    let fake = Fake::start().await;
+    let app = App::new("few-writes");
+    app.link(&fake).await;
+    let path = app.dir.join(LINK_FILE);
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let text = app.file();
+    for _ in 0..20 {
+        app.state().await;
+    }
+    assert_eq!(app.file(), text, "nothing new to save");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        before
+    );
+    // A minute of count is saved.
+    fake.lock().check_in_status = Some(503);
+    app.clock.pass(61);
+    app.state().await;
+    assert_ne!(app.file(), text);
 }
 
 #[tokio::test]
@@ -1601,6 +1759,83 @@ async fn nothing_is_sent_until_the_person_confirms_the_server() {
     assert!(fake.seen("/device-links").is_empty());
     assert!(app.browser.opened.lock().unwrap().is_empty());
     assert_eq!(app.state().await["state"], "standalone");
+}
+
+#[tokio::test]
+async fn one_confirmation_at_a_time_and_a_pause_after_a_decline() {
+    let fake = Fake::start().await;
+    let app = App::new("one-dialog");
+    // The person takes a while to answer the first dialog.
+    app.confirm.think_ms.store(300, Ordering::SeqCst);
+    app.confirm.no.store(true, Ordering::SeqCst);
+    let first = {
+        let host = app.host.clone();
+        let url = fake.url.clone();
+        tokio::spawn(async move {
+            link::dispatch(&host, "link_start", json!({ "serverAddress": url })).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let err = app
+        .call(
+            "link_start",
+            json!({ "serverAddress": "https://elsewhere.example.com" }),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 409, "{}", err.message);
+    assert_eq!(
+        app.confirm.asked.lock().unwrap().len(),
+        1,
+        "no second dialog"
+    );
+    assert_eq!(first.await.unwrap().unwrap_err().status, 409, "declined");
+
+    // Right after a decline: a pause, no dialog.
+    app.confirm.think_ms.store(0, Ordering::SeqCst);
+    app.confirm.no.store(false, Ordering::SeqCst);
+    let err = app
+        .call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 429);
+    assert_eq!(app.confirm.asked.lock().unwrap().len(), 1);
+    app.clock.pass(6);
+    app.call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap();
+    assert_eq!(app.confirm.asked.lock().unwrap().len(), 2);
+
+    // A host name longer than a DNS name is refused before any dialog.
+    let long = format!("https://{}.example.com", vec!["a".repeat(60); 5].join("."));
+    let err = app
+        .call("link_check_address", json!({ "serverAddress": long }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 422);
+}
+
+#[tokio::test]
+async fn a_late_answer_for_a_replaced_request_leaves_the_new_one_alone() {
+    let fake = Fake::start().await;
+    let app = App::new("late-old");
+    app.call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap();
+    // The old request is approved just as a new one replaces it.
+    let old_poll = {
+        let host = app.host.clone();
+        tokio::spawn(async move { host.wait().await })
+    };
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    app.call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap();
+    assert_eq!(old_poll.await.unwrap().unwrap(), WaitOutcome::Cancelled);
+    fake.approve();
+    // The new request is still the one waited for, and it links.
+    assert_eq!(app.host.wait().await.unwrap(), WaitOutcome::Linked);
+    assert_eq!(app.state().await["state"], "linked");
 }
 
 #[tokio::test]
@@ -1806,28 +2041,67 @@ async fn the_window_is_told_and_background_sync_stops_while_locked() {
     app.mail.stop_background_sync().await;
 }
 
-#[tokio::test]
+/// The times of the loop's check-ins (those after the first `skip`), once
+/// there are at least `n`; waits on tokio's clock, 1 ms at a time.
+async fn check_ins(fake: &Fake, skip: usize, n: usize) -> Vec<tokio::time::Instant> {
+    for _ in 0..60_000 {
+        let at: Vec<_> = fake.seen("/check-in")[skip..]
+            .iter()
+            .map(|s| s.at)
+            .collect();
+        if at.len() >= n {
+            return at;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("fewer than {n} check-ins in a minute");
+}
+
+/// Paused time: the loop waits on tokio's clock, which runs only as fast as
+/// the work allows, so a busy machine cannot stretch or squeeze the waits.
+/// 5 ms is one second: the 300-second interval is 1.5 s, `Retry-After: 7`
+/// is 35 ms.
+#[tokio::test(start_paused = true)]
 async fn the_loop_checks_in_on_time_and_waits_for_retry_after() {
     let fake = Fake::start().await;
     let app = App::new("loop");
     app.link(&fake).await;
-    let before = fake.seen("/check-in").len();
-    // 5 ms is one second: every 300 "seconds" is 1.5 s.
+    let interval = app.host.check_in_interval();
+    assert_eq!(interval, Duration::from_millis(1500));
+    let retry = Duration::from_millis(35);
+    // A request takes no time on the paused clock; the slack covers the
+    // 1 ms steps of the waiting.
+    let slack = Duration::from_millis(20);
+    let gaps = |at: &[tokio::time::Instant]| -> Vec<Duration> {
+        at.windows(2).map(|w| w[1] - w[0]).collect()
+    };
+    let skip = fake.seen("/check-in").len();
     let task = tokio::spawn(app.host.clone().run());
-    let count = || fake.seen("/check-in").len() - before;
-    for _ in 0..1000 {
-        if count() >= 2 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
+
+    // Answered: at start, then every interval.
+    let at = check_ins(&fake, skip, 3).await;
+    for gap in gaps(&at[..3]) {
+        assert!(gap >= interval && gap <= interval + slack, "{gap:?}");
     }
-    assert!(count() >= 2, "checked in at start and after the interval");
-    assert!(count() <= 3, "not faster than the interval");
-    // Rate limited: `Retry-After: 7` ("seconds") between check-ins.
+
+    // Rate limited: `Retry-After` between check-ins, never the interval.
     fake.lock().check_in_status = Some(429);
-    let limited = count();
-    // Up to one interval (1.5 s) until the next check-in meets the limit.
-    tokio::time::sleep(Duration::from_millis(3000)).await;
-    assert!(count() >= limited + 5, "{} then {}", limited, count());
+    let limited_from = skip + check_ins(&fake, skip, 4).await.len();
+    let at = check_ins(&fake, limited_from, 5).await;
+    for gap in gaps(&at[..5]) {
+        assert!(gap >= retry && gap <= retry + slack, "{gap:?}");
+    }
+
+    // The limit is over: the next check-in is answered, and the loop goes
+    // back to the interval and keeps going.
+    fake.lock().check_in_status = None;
+    let answered_from = skip + check_ins(&fake, skip, 1).await.len();
+    let at = check_ins(&fake, answered_from, 4).await;
+    // The first came one `Retry-After` after the last limited one (it was
+    // already waiting); from it on, the interval.
+    for gap in gaps(&at[..4]) {
+        assert!(gap >= interval && gap <= interval + slack, "{gap:?}");
+    }
+    assert_eq!(app.state().await["state"], "linked");
     task.abort();
 }

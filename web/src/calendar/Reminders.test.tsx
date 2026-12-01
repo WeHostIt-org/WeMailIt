@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { mondayOf } from "../api/fakeCalendar.ts";
+import type { LinkState } from "../api/tauriLink.ts";
 import type { ReminderWire } from "../api/types.ts";
+import { fakeLink, LINKED, locked } from "../link/fakeLink.ts";
+import { LinkStateContext } from "../link/linkState.ts";
 import { CalendarSettingsPage } from "../settings/CalendarSettingsPage.tsx";
 import { calendarClient, type CalendarWriter } from "./calendarClient.ts";
 import { Reminders } from "./Reminders.tsx";
@@ -125,6 +128,43 @@ describe("reminder notices", () => {
     await new Promise((r) => setTimeout(r, 1200));
     expect(requestAttention).toHaveBeenCalledTimes(1);
   });
+
+  it("while the desktop app is locked nothing is asked, shown, flashed or sounded", async () => {
+    const { fake, writer, start } = await withReminder();
+    const now = start - 15 * 60;
+    fake.now = now;
+    const requestAttention = vi.fn(() => Promise.resolve());
+    const link = fakeLink(locked("administrator"));
+    const api = (state: LinkState) => ({ client: link.client, state, update: vi.fn() });
+    const view = (state: LinkState) => (
+      <LinkStateContext value={api(state)}>
+        <Reminders
+          writer={writer}
+          online
+          onOpen={vi.fn()}
+          hour12={false}
+          zone={ZONE}
+          now={() => now}
+          pollMs={1000}
+          requestAttention={requestAttention}
+        />
+      </LinkStateContext>
+    );
+    const { rerender } = render(view(locked("administrator")));
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(screen.queryByRole("article", { name: "Dentist" })).toBeNull();
+    expect(requestAttention).not.toHaveBeenCalled();
+    expect(fake.exchanges.some((e) => e.path.startsWith("/mail/calendars/reminders?"))).toBe(
+      false,
+    );
+    // Unlocked: the reminder comes, once.
+    rerender(view(LINKED));
+    expect(
+      await screen.findByRole("article", { name: "Dentist" }, { timeout: 3000 }),
+    ).toBeInTheDocument();
+    expect(requestAttention).toHaveBeenCalledTimes(1);
+  });
+
   it("shows nothing before it is due, and nothing for an event already over", async () => {
     const { fake, writer, start } = await withReminder();
     notices(fake, writer, start - 60 * 60);

@@ -16,8 +16,10 @@
 //! - `link_open_browser` `{}`: Open The Browser Again (paced, `429`).
 //! - `link_cancel` `{}`: stops waiting (nothing is linked).
 //! - `link_sign_in_again` `{}`: Sign In Again ([`PendingView`]).
-//! - `link_check_now` `{}`: Try Again / Check Again: checks in now, returns
-//!   [`LinkStateView`].
+//! - `link_check_now` `{}`: Try Again / Check Again: checks in now (paced
+//!   with the commands above, `429`), returns [`LinkStateView`].
+//! - `link_state` counts the offline time but saves it only once a minute of
+//!   count or when the lock changes, so asking often writes nothing.
 //!
 //! Same argument and error rules as the mail commands: one JSON object,
 //! unknown fields refused, the server's error shape.
@@ -146,7 +148,7 @@ async fn run(host: &LinkHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         "link_check_now" => {
             parse::<NoArgs>(args)?;
-            let _ = host.check_in().await;
+            host.check_now().await?;
             to_json(&host.state())
         }
         _ => Err(CommandError::not_found()),

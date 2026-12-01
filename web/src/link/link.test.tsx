@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createPortal } from "react-dom";
 import { describe, expect, it, vi } from "vitest";
 
 import { App } from "../App.tsx";
@@ -154,6 +155,65 @@ describe("DesktopLinkGate", () => {
     link.set(LINKED);
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
     expect(await screen.findByRole("textbox", { name: "Message" })).toHaveValue("Half a sentence");
+  });
+
+  it("while locked, everything in the page body but the lock screen is hidden and inert", async () => {
+    const link = fakeLink(LINKED);
+    // A sheet and a note the mail window put into the body (as Sheet and SenderCard do).
+    function Portals() {
+      return (
+        <>
+          {createPortal(
+            <div className="sheet-layer">
+              <div role="dialog" aria-label="Move To">
+                <button type="button">Archive</button>
+              </div>
+            </div>,
+            document.body,
+          )}
+          {createPortal(<div role="status">Saved to Contacts</div>, document.body)}
+        </>
+      );
+    }
+    render(
+      <DesktopLinkGate client={link.client} onUnlocked={vi.fn()} pollMs={60_000} now={now}>
+        <p>The mail window</p>
+        <Portals />
+      </DesktopLinkGate>,
+    );
+    expect(await screen.findByRole("dialog", { name: "Move To" })).toBeVisible();
+    link.set(locked("administrator"));
+    act(() => {
+      window.dispatchEvent(new Event(LINK_CHANGED_EVENT));
+    });
+    const heading = await screen.findByRole("heading", {
+      name: "This App Has Been Locked By Your Administrator",
+    });
+    // One opened while locked is covered as well.
+    const late = document.createElement("div");
+    late.textContent = "Opened while locked";
+    document.body.append(late);
+    await waitFor(() => {
+      expect(late).toHaveAttribute("inert");
+    });
+    let walked = 0;
+    for (const child of Array.from(document.body.children)) {
+      if (child.contains(heading)) continue;
+      walked += 1;
+      expect(child).toHaveAttribute("inert");
+      expect(child).not.toBeVisible();
+    }
+    expect(walked).toBeGreaterThanOrEqual(3);
+    // Nothing of the mail window can be reached.
+    expect(screen.queryByRole("dialog", { name: "Move To" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive" })).not.toBeInTheDocument();
+    expect(screen.getByText("The mail window")).not.toBeVisible();
+
+    link.set(LINKED);
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(await screen.findByRole("dialog", { name: "Move To" })).toBeVisible();
+    expect(late).not.toHaveAttribute("inert");
+    late.remove();
   });
 
   it("asks at once when the app says the lock changed", async () => {

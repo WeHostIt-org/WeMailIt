@@ -6,10 +6,12 @@
 //! - **Sealed.** The file carries a keyed check (`mac`, HMAC-SHA256) whose key
 //!   is in the secret store next to the token ([`crate::secrets::LinkSeal`]).
 //!   A file whose check fails is not believed: see `super::LinkHost::open`.
-//! - **Guarded.** The secret store also keeps a copy of the lock state
-//!   ([`Guard`]); at start the stricter of the file and the guard wins
-//!   ([`Guard::merge_into`]), so an older sealed copy of the file put back
-//!   cannot lower the offline count, raise the limit or lift a lock.
+//! - **Guarded.** The seal entry also keeps the lock state ([`SealState`]: a
+//!   [`Guard`] while linked, the server that unlinked the app, an epoch). At
+//!   start the guard is the anchor and the stricter of the file and the guard
+//!   wins ([`Guard::merge_into`]); a sealed file of an older epoch is not
+//!   believed. So an older sealed copy of the file put back cannot lower the
+//!   offline count, raise the limit or lift a lock.
 //! - **Bounded.** Every value read back is held to the same bounds as a value
 //!   from the server ([`SavedLink::bounded`]).
 //! - **Atomic.** The file is written to a temporary file of its own (a unique
@@ -65,6 +67,11 @@ pub struct Saved {
     /// the secret store for this server is a leftover to remove.
     #[serde(default)]
     pub unlinked: Option<UnlinkedNotice>,
+    /// Goes up on every link and unlink, here and in the seal entry
+    /// ([`SealState::epoch`]): a sealed file of an earlier epoch is an older
+    /// copy and is not believed.
+    #[serde(default)]
+    pub epoch: u64,
 }
 
 impl Default for Saved {
@@ -73,6 +80,7 @@ impl Default for Saved {
             v: SAVED_VERSION,
             link: None,
             unlinked: None,
+            epoch: 0,
         }
     }
 }
@@ -310,13 +318,14 @@ impl Guard {
     }
 
     /// The stricter of `link` (from the file) and the guard, for the same
-    /// server: the stricter verdict, the larger offline count, the smaller
-    /// limit. A guard for another server changes nothing here.
+    /// server: the stricter verdict (the guard's when both are as strict),
+    /// the larger offline count, the smaller limit. A guard for another
+    /// server changes nothing here (the caller replaces such a link).
     pub fn merge_into(&self, link: &mut SavedLink) {
         if link.server != self.server {
             return;
         }
-        if self.verdict.rank() > link.verdict.rank() {
+        if self.verdict.rank() >= link.verdict.rank() {
             link.verdict = self.verdict;
         }
         link.link_lost |= self.link_lost;
@@ -326,6 +335,56 @@ impl Guard {
                 .clamp(OFFLINE_LIMIT_BOUNDS.0, OFFLINE_LIMIT_BOUNDS.1),
         );
         link.offline_warning_seconds = link.offline_warning_seconds.min(link.offline_limit_seconds);
+    }
+}
+
+/// What the seal entry in the secret store says (beside its key): the
+/// anchor of the lock state.
+///
+/// - `link`: the guard of the link while linked. While it is there it wins
+///   over the file, whatever server or unlink the file names.
+/// - `unlinked`: the server that last unlinked the app, written to the seal
+///   entry before the file, so an unlink is proven by the seal entry itself.
+///   Only then is a device token for that server a leftover to remove.
+/// - `epoch`: see [`Saved::epoch`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealState {
+    /// The epoch of the newest file.
+    #[serde(default)]
+    pub epoch: u64,
+    /// The guard of the link.
+    #[serde(default)]
+    pub link: Option<Guard>,
+    /// The server that unlinked the app (while not linked).
+    #[serde(default)]
+    pub unlinked: Option<String>,
+}
+
+impl SealState {
+    /// The seal state of `saved`.
+    pub fn of(saved: &Saved) -> Self {
+        let link = saved.link.as_ref().map(Guard::of);
+        Self {
+            epoch: saved.epoch,
+            unlinked: if link.is_none() {
+                saved.unlinked.as_ref().map(|u| u.server.clone())
+            } else {
+                None
+            },
+            link,
+        }
+    }
+
+    /// Whether `self` (the state now) must be written over `stored`.
+    pub fn worth_writing(&self, stored: &Self, warning: u64) -> bool {
+        self.epoch != stored.epoch
+            || self.unlinked != stored.unlinked
+            || match (&self.link, &stored.link) {
+                (None, None) => false,
+                (Some(now), stored) => now.worth_writing(stored.as_ref(), warning),
+                (None, Some(_)) => true,
+            }
     }
 }
 
@@ -350,7 +409,8 @@ pub enum Loaded {
 struct OnDisk {
     #[serde(flatten)]
     saved: Saved,
-    #[serde(default)]
+    /// Left out when there is no key: an unsealed file names no check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     mac: Option<String>,
 }
 
