@@ -5513,20 +5513,39 @@ not built). Server and desktop offer the same operations.
   (SQLite migration 23, PostgreSQL step 2) for `LIST_UNDO_SECS` = 120 s, at most 50 per
   account, for its owner only; `undo_list_change` writes it back with `If-Match` of the
   version the change made, so it never writes over a later change (`changed`), and works
-  once. The web shows Undo for 10 s (`listEdit.LIST_UNDO_MS`); the server keeps it longer
-  so a slow click still works. New lists and copies have no undo id.
+  once. That version is the `ETag` the server answered the change's `PUT` with: no
+  `ETag`, or a list fetched again that is already another version (a change landed in
+  between), and no undo id is given. Rows past their time go whenever one is kept or
+  used, and a deleted list's rows go with it. The web shows Undo for 10 s
+  (`listEdit.LIST_UNDO_MS`, waiting while hovered or focused); the server keeps it longer
+  so a slow click still works. New lists and copies have no undo id. A future import of
+  an old `mail.db` into PostgreSQL must carry `contact_deleted.is_list`;
+  `contact_list_undo` rows may be dropped (they last two minutes).
+- **A SOGo server that refuses SOGo's list format** (`403`, `415` or `422` on the `PUT` of
+  the new `.vlf`, `DavSession::put_format`) gets the same list as a vCard 4 group
+  (`.vcf`) in the same book, in the same DAV session (`put_new_card`).
+- **No duplicate lines**: a member whose address is named by a line already (a
+  `mailto:` member, a SOGo `CARD;EMAIL=`) is skipped, and `contact_lists` finds a
+  person's SOGo plain-address member (with or without a saved name) by an address only
+  they have in the book. A member's `UID` is written exactly as its card has it
+  (escaped), and a SOGo file name with `/` or `%` once decoded names no member, so every
+  member written reads back with the key that removes it.
 - **Delete (B6)** goes through `delete_contacts`: lists are allowed now and their copy
   under Recently Deleted is marked `is_list` (migration 23); Restore writes it back with
   the same bytes, so the same members.
 - **Copy List To My Contacts (B4)**: `copy_list(list, book)` writes a new vCard 4 or SOGo
-  list (by the target book's format) whose members are the source members' addresses.
+  list (by the target book's format) whose members are the source members' addresses;
+  the web says how many were left out (no address, not found, nested, past 1,000).
+  Delete List is offered for any list of a writable book whose version is known, also
+  one WeMailIt does not change line by line.
 - **The lists of a person** (`contact_lists`): every list of the person's book, with the
   person's member key or null; for the card's Lists section and Add To List's ticks.
 - **Routes** (`api/contacts_lists.rs`, counted in `mail_contacts_write` first, then the
   path id, then the body; a foreign id is the same `404` before any body is read). Audit:
   `mail.list_created` (`count`, `members`, or `copied`), `mail.list_changed` (the counts
-  of the change, or `undone`), and deleting a list is `mail.contact_deleted`; account,
-  sign-in method and book only, never a name or an address.
+  of the change, or `undone`), and deleting lists is `mail.list_deleted` (`count`; a
+  request with people and lists records `mail.contact_deleted` for the people too);
+  account, sign-in method and book only, never a name or an address.
 
   | Route | Body / result |
   |---|---|

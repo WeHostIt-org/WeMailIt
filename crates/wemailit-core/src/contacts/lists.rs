@@ -34,8 +34,8 @@ use super::edit::{
     escape, fold, head_end, problem, refused_char, Applied, FieldProblem, NotEditable, PRODID,
 };
 use super::vcard::{
-    file_key, is_vlist, member_line_key, parse_line, read_card, uid_key, unescape, usable_address,
-    CardKind, CardVersion, ReadCard, MAX_MEMBERS,
+    file_key, is_vlist, member_line_address, member_line_key, parse_line, read_card, uid_key,
+    usable_address, CardKind, CardVersion, ReadCard, MAX_MEMBERS,
 };
 use crate::model::DavItemId;
 
@@ -79,10 +79,12 @@ impl ListFormat {
 /// Decision 1, the one place it is made: the format of a new list in the
 /// address book at `book_href`. A SOGo address book (its path has SOGo's
 /// `/SOGo/dav/`, as Mailcow's do) gets SOGo's own list format, so SOGo's web
-/// page and its phone sync show the list; any other gets a vCard 4 group.
+/// page shows the list (what phone apps show is not known); any other gets a
+/// vCard 4 group.
 ///
 /// Unsure: SOGo has not yet been seen to take a list written over CardDAV
-/// in its own format. If it does not, this is the one line to change.
+/// in its own format. A server that refuses it (`403`, `415`, `422`) gets a
+/// vCard 4 group in the same book instead (the engine's `put_new_list`).
 pub fn new_list_format(book_href: &str) -> ListFormat {
     if book_href.contains("/SOGo/dav/") {
         ListFormat::Sogo
@@ -462,8 +464,10 @@ pub fn list_editable(raw: &[u8]) -> Result<(), NotEditable> {
     Ok(())
 }
 
-/// The `UID` of the card in `raw` as written (unescaped, trimmed), if it is
-/// one a list can name.
+/// The `UID` of the card in `raw` exactly as written in its line (still
+/// escaped, trimmed), if it is one a list can name. A member line names it
+/// with that very text, so the list reads it back with the key the card
+/// has ([`uid_key`] unescapes once on both sides).
 pub fn card_uid(raw: &[u8]) -> Option<String> {
     let doc = ListDoc::parse(raw)?;
     doc.content().find_map(|i| {
@@ -471,7 +475,7 @@ pub fn card_uid(raw: &[u8]) -> Option<String> {
         if line.name != "UID" {
             return None;
         }
-        let value = unescape(line.value).trim().to_owned();
+        let value = line.value.trim().to_owned();
         uid_key(&value).map(|_| value)
     })
 }
@@ -481,6 +485,11 @@ pub fn card_uid(raw: &[u8]) -> Option<String> {
 pub fn file_name(href: &str) -> Option<String> {
     let last = href.trim().trim_end_matches('/').rsplit('/').next()?;
     let decoded = super::percent_decode(last).unwrap_or_else(|| last.to_owned());
+    // A name that would not read back as itself (a `/` the reader takes for
+    // a path, a `%` it would decode again) cannot name a member.
+    if decoded.contains(['/', '%']) {
+        return None;
+    }
     file_key(&decoded)?;
     if decoded.chars().any(|c| refused_char(c, false)) {
         return None;
@@ -515,14 +524,18 @@ pub fn apply_change(raw: &[u8], change: &ListChange, now: i64) -> Result<Applied
         Style::Member
     };
 
-    // The members there now: each line's key.
+    // The members there now: each line's key, and the addresses named.
     let mut members: Vec<(usize, String)> = Vec::new();
+    let mut addresses: Vec<(usize, String)> = Vec::new();
     for i in doc.content() {
-        let Some(text) = doc.lines.get(i).map(|l| l.text.as_str()) else {
+        let Some(line) = doc.lines.get(i).and_then(|l| parse_line(&l.text)) else {
             continue;
         };
-        if let Some(key) = parse_line(text).and_then(|l| member_line_key(&l, doc.vlist)) {
+        if let Some(key) = member_line_key(&line, doc.vlist) {
             members.push((i, key));
+        }
+        if let Some(address) = member_line_address(&line, doc.vlist) {
+            addresses.push((i, address));
         }
     }
     let existing: HashSet<&str> = members.iter().map(|(_, k)| k.as_str()).collect();
@@ -530,6 +543,19 @@ pub fn apply_change(raw: &[u8], change: &ListChange, now: i64) -> Result<Applied
     // What to add: each once, not those there already; adding back one
     // being removed keeps it where it is.
     let mut removing: HashSet<&str> = change.remove.iter().map(String::as_str).collect();
+    // The addresses that stay named (a contact whose address is a plain
+    // member already, or an address that a member line names, is in the
+    // list: never written twice).
+    let mut in_list_addresses: HashSet<String> = addresses
+        .iter()
+        .filter(|(i, _)| {
+            members
+                .iter()
+                .find(|(j, _)| j == i)
+                .is_none_or(|(_, k)| !removing.contains(k.as_str()))
+        })
+        .map(|(_, a)| a.clone())
+        .collect();
     let mut added: Vec<String> = Vec::new();
     let mut added_keys: HashSet<String> = HashSet::new();
     for m in &change.add {
@@ -545,6 +571,16 @@ pub fn apply_change(raw: &[u8], change: &ListChange, now: i64) -> Result<Applied
         }
         if existing.contains(key.as_str()) || added_keys.contains(&key) {
             continue;
+        }
+        let address = match m {
+            MemberLine::Card { email, .. } => email.as_deref(),
+            MemberLine::Address { address, .. } => Some(address.as_str()),
+        }
+        .map(|a| a.trim().to_lowercase());
+        if let Some(address) = address {
+            if !in_list_addresses.insert(address) {
+                continue;
+            }
         }
         let Some(line) = m.line(style) else {
             return Err(ListRefused::Invalid(vec![problem(

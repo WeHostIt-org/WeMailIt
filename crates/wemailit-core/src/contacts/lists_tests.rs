@@ -50,6 +50,102 @@ fn person(uid: &str, file: &str, email: &str, name: &str) -> MemberLine {
 }
 
 #[test]
+fn members_with_odd_uids_and_file_names_read_back_and_can_be_removed() {
+    // UIDs (as written in the card, escaped) and file names with the
+    // characters vCard escapes.
+    let odd = MemberLine::Card {
+        uid: Some(r"we\,ird\;uid\\x".into()),
+        file: Some("we,ird;name.vcf".into()),
+        email: Some("odd@example.org".into()),
+        name: "Odd".into(),
+    };
+    for raw in [APPLE, SOGO] {
+        let body = changed(
+            apply_change(
+                raw,
+                &ListChange {
+                    add: vec![odd.clone()],
+                    ..ListChange::default()
+                },
+                NOW,
+            )
+            .unwrap(),
+        );
+        let style = if is_vlist(raw) {
+            Style::Sogo
+        } else {
+            Style::Apple
+        };
+        let key = odd.key(style).unwrap();
+        assert!(keys(&body).contains(&key), "{key}: {}", text(&body));
+        let back = changed(
+            apply_change(
+                &body,
+                &ListChange {
+                    remove: vec![key.clone()],
+                    ..ListChange::default()
+                },
+                NOW,
+            )
+            .unwrap(),
+        );
+        assert!(!keys(&back).contains(&key), "{}", text(&back));
+        assert_eq!(keys(&back), keys(raw));
+    }
+    // A file name that would not read back as itself names no member.
+    assert_eq!(file_name("/book/a%2Fb.vcf"), None);
+    assert_eq!(file_name("/book/a%2525b.vcf"), None);
+    assert_eq!(
+        file_name("/book/we%2Cird.vcf").as_deref(),
+        Some("we,ird.vcf")
+    );
+}
+
+#[test]
+fn an_address_in_the_list_already_is_not_written_twice() {
+    // A plain address member, then the contact with that address: skipped.
+    let list = b"BEGIN:VCARD\r\nVERSION:4.0\r\nUID:l-1\r\nKIND:group\r\nFN:L\r\nMEMBER:mailto:ada@example.org\r\nEND:VCARD\r\n";
+    let applied = apply_change(
+        list,
+        &ListChange {
+            add: vec![person("ada-1", "ada.vcf", "Ada@Example.org", "Ada")],
+            ..ListChange::default()
+        },
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(applied, Applied::Unchanged);
+    // A SOGo member by file, then the same address typed: skipped.
+    let applied = apply_change(
+        SOGO,
+        &ListChange {
+            add: vec![MemberLine::Address {
+                address: "ada@example.org".into(),
+                name: String::new(),
+            }],
+            ..ListChange::default()
+        },
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(applied, Applied::Unchanged);
+    // Taken out in the same change: the address can come back as the contact.
+    let body = changed(
+        apply_change(
+            list,
+            &ListChange {
+                add: vec![person("ada-1", "ada.vcf", "ada@example.org", "Ada")],
+                remove: vec!["a:ada@example.org".into()],
+                ..ListChange::default()
+            },
+            NOW,
+        )
+        .unwrap(),
+    );
+    assert_eq!(keys(&body), ["c:ada-1"]);
+}
+
+#[test]
 fn the_format_is_decided_by_the_book() {
     assert_eq!(
         new_list_format("/SOGo/dav/ada@example.org/Contacts/personal/"),
@@ -299,7 +395,8 @@ fn only_lists_of_known_versions_are_changed() {
 #[test]
 fn a_contact_is_named_by_its_uid_and_its_file() {
     let card = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:Ada\\,1\r\nFN:Ada\r\nEND:VCARD\r\n";
-    assert_eq!(card_uid(card).as_deref(), Some("Ada,1"));
+    // As written (escaped): a member line names it with the same text.
+    assert_eq!(card_uid(card).as_deref(), Some("Ada\\,1"));
     let none = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEND:VCARD\r\n";
     assert_eq!(card_uid(none), None);
     assert_eq!(

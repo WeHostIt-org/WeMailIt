@@ -7,20 +7,49 @@ import { Sheet } from "../ui/Sheet.tsx";
 import type { ContactsClient } from "./contactsClient.ts";
 import { plural } from "./contactsModel.ts";
 
-/** A list of the people's address book, and whether they are all in it already. */
+/** A list of the people's address book, and whether the one person is in it already. */
 interface Row {
   list: ContactSummaryWire;
-  /** Every chosen person is a member already (known for one person only). */
-  member: boolean;
+  /** The one chosen person's member key in this list; null: not a member (or not known). */
+  memberKey: string | null;
+}
+
+/** A list the one person is taken out of (unticked), by their member key. */
+export interface ListRemoval {
+  list: ContactSummaryWire;
+  key: string;
 }
 
 type Load =
   { state: "loading" } | { state: "ready"; rows: Row[] } | { state: "failed"; message: string };
 
+/** The page size asked when reading every list of a book. */
+const PAGE = 500;
+/** At most this many pages are read (10,000 lists). */
+const MAX_PAGES = 20;
+
+/** Every list of book `bookId`, page by page. */
+async function allLists(client: ContactsClient, bookId: string): Promise<ContactSummaryWire[]> {
+  const out: ContactSummaryWire[] = [];
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const p = await client.queryContacts({
+      bookId,
+      show: "lists",
+      sort: "first_name",
+      offset: page * PAGE,
+      limit: PAGE,
+    });
+    out.push(...p.items.filter((c) => c.list));
+    if (p.items.length < PAGE || out.length >= p.total) break;
+  }
+  return out;
+}
+
 /**
  * Add To List… (B6), from the card's "…" menu and the multi-choose bar: the lists of the
- * people's own address book with ticks, New List With These…, and Add To N Lists. A sheet
- * on a phone. The parent makes the change; this only asks which lists.
+ * people's own address book with ticks, New List With These…, and the button that saves
+ * the ticks. For one person the lists they are in start ticked, and unticking one takes
+ * them out of it. A sheet on a phone. The parent makes the change; this only asks.
  */
 export function AddToListDialog({
   client,
@@ -30,7 +59,7 @@ export function AddToListDialog({
   error,
   blocked,
   onCancel,
-  onAdd,
+  onApply,
   onNewList,
 }: {
   client: ContactsClient;
@@ -42,12 +71,14 @@ export function AddToListDialog({
   /** "Needs A Connection", or null. */
   blocked: string | null;
   onCancel: () => void;
-  onAdd: (lists: ContactSummaryWire[]) => void;
+  /** Lists to add the people to, and lists to take the one person out of. */
+  onApply: (add: ContactSummaryWire[], remove: ListRemoval[]) => void;
   onNewList: () => void;
 }) {
   const id = useId();
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  const [ticked, setTicked] = useState<Set<string>>(() => new Set());
+  /** The ticks as changed by the person (list id → ticked); the rest are as loaded. */
+  const [changed, setChanged] = useState<Map<string, boolean>>(() => new Map());
   const one = people.length === 1 ? people[0] : undefined;
   const bookId = people[0]?.bookId ?? "";
 
@@ -56,10 +87,8 @@ export function AddToListDialog({
     const read: Promise<Row[]> = one
       ? client
           .contactLists(one.id)
-          .then((entries) => entries.map((e) => ({ list: e.list, member: e.memberKey !== null })))
-      : client
-          .queryContacts({ bookId, show: "lists", sort: "first_name", offset: 0, limit: 200 })
-          .then((p) => p.items.filter((c) => c.list).map((list) => ({ list, member: false })));
+          .then((entries) => entries.map((e) => ({ list: e.list, memberKey: e.memberKey })))
+      : allLists(client, bookId).then((lists) => lists.map((list) => ({ list, memberKey: null })));
     read.then(
       (rows) => {
         if (live) setLoad({ state: "ready", rows });
@@ -77,17 +106,33 @@ export function AddToListDialog({
     one !== undefined
       ? one.name || one.email || "This contact"
       : plural(people.length, "contact", "contacts");
-  const chosen =
-    load.state === "ready" ? load.rows.filter((r) => ticked.has(r.list.id)).map((r) => r.list) : [];
-  const addLabel = `Add To ${plural(chosen.length, "List", "Lists")}`;
+  const rows = load.state === "ready" ? load.rows : [];
+  const isTicked = (r: Row) => changed.get(r.list.id) ?? r.memberKey !== null;
+  const add = rows.filter((r) => r.memberKey === null && isTicked(r)).map((r) => r.list);
+  const remove: ListRemoval[] = rows.flatMap((r) =>
+    r.memberKey !== null && !isTicked(r) ? [{ list: r.list, key: r.memberKey }] : [],
+  );
+  const count = add.length + remove.length;
+  const label =
+    remove.length === 0
+      ? `Add To ${plural(add.length, "List", "Lists")}`
+      : add.length === 0
+        ? `Remove From ${plural(remove.length, "List", "Lists")}`
+        : `Change ${plural(count, "List", "Lists")}`;
   const titleId = `${id}-t`;
+  const whyOff =
+    blocked !== null
+      ? blocked === "Needs A Connection"
+        ? "Changing lists needs a connection to the mail server."
+        : blocked
+      : null;
 
   const body: ReactNode = (
     <>
       <p className="dlg-text">
-        Lists of the same address book. <b>{who}</b>{" "}
-        {people.length === 1 ? "is added as a member" : "are added as members"}; nothing else
-        changes.
+        Lists of the same address book. Ticking a list adds <b>{who}</b> as{" "}
+        {people.length === 1 ? "a member" : "members"}
+        {one !== undefined ? "; unticking one takes them out of it" : ""}. Nothing else changes.
       </p>
       {load.state === "loading" && (
         <p className="c-help" role="status">
@@ -99,28 +144,25 @@ export function AddToListDialog({
           {load.message}
         </p>
       )}
-      {load.state === "ready" && load.rows.length === 0 && (
+      {load.state === "ready" && rows.length === 0 && (
         <p className="c-help">This address book has no lists yet.</p>
       )}
-      {load.state === "ready" && load.rows.length > 0 && (
+      {load.state === "ready" && rows.length > 0 && (
         <fieldset className="c-tick-list">
           <legend className="visually-hidden">Lists</legend>
-          {load.rows.map((r) => {
+          {rows.map((r) => {
             const name = r.list.name || "No Name";
+            const on = isTicked(r);
+            const member = r.memberKey !== null;
             return (
               <label key={r.list.id} className="c-tick">
                 <input
                   type="checkbox"
-                  checked={r.member || ticked.has(r.list.id)}
-                  disabled={r.member || busy}
+                  checked={on}
+                  disabled={busy}
                   onChange={(e) => {
-                    const on = e.target.checked;
-                    setTicked((t) => {
-                      const next = new Set(t);
-                      if (on) next.add(r.list.id);
-                      else next.delete(r.list.id);
-                      return next;
-                    });
+                    const next = e.target.checked;
+                    setChanged((m) => new Map(m).set(r.list.id, next));
                   }}
                 />
                 <span className="avatar c-avatar c-list-avatar" aria-hidden="true">
@@ -129,8 +171,10 @@ export function AddToListDialog({
                 <span className="c-option-main">
                   <span className="c-member-name">{name}</span>
                   <span className="c-member-sub">
-                    {r.member
-                      ? "Already in this list"
+                    {member
+                      ? on
+                        ? "Already in this list"
+                        : "Taken out of this list when you save"
                       : plural(r.list.members, "Member", "Members")}
                   </span>
                 </span>
@@ -149,7 +193,7 @@ export function AddToListDialog({
         type="button"
         className="btn btn-ghost c-add-btn"
         disabled={busy || blocked !== null}
-        title={blocked ?? undefined}
+        aria-describedby={whyOff ? `${id}-why` : undefined}
         onClick={onNewList}
       >
         <Icon name="plus" size="sm" />
@@ -157,6 +201,11 @@ export function AddToListDialog({
           ? "New List With This Contact…"
           : `New List With These ${String(people.length)}…`}
       </button>
+      {whyOff && (
+        <p className="c-help" id={`${id}-why`}>
+          {whyOff}
+        </p>
+      )}
     </>
   );
 
@@ -168,14 +217,17 @@ export function AddToListDialog({
       <button
         type="button"
         className="btn btn-primary"
-        disabled={busy || chosen.length === 0 || blocked !== null}
-        title={blocked ?? undefined}
+        disabled={busy || count === 0 || blocked !== null}
+        aria-describedby={whyOff ? `${id}-why` : undefined}
         onClick={() => {
-          if (!busy && chosen.length > 0) onAdd(chosen);
+          if (!busy && count > 0) onApply(add, remove);
         }}
       >
-        <Icon name={busy ? "loader" : "plus"} size="sm" />
-        {addLabel}
+        <Icon
+          name={busy ? "loader" : remove.length > 0 && add.length === 0 ? "check" : "plus"}
+          size="sm"
+        />
+        {label}
       </button>
     </div>
   );

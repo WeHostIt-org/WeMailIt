@@ -18,8 +18,8 @@ use super::contacts_write::{blocking, refused, Put};
 use super::Scope;
 use crate::contacts::edit::{self, Applied, FieldProblem, NotEditable, MAX_CARD_BYTES};
 use crate::contacts::lists::{
-    self, check_address_member, check_name, ListChange, ListRefused, MemberLine, NewMember,
-    MAX_ADD_MEMBERS, MAX_REMOVE_MEMBERS,
+    self, check_address_member, check_name, ListChange, ListFormat, ListRefused, MemberLine,
+    NewMember, MAX_ADD_MEMBERS, MAX_REMOVE_MEMBERS,
 };
 use crate::contacts::{ContactWrite, ListMembership, ListSave};
 use crate::dav::client::Condition;
@@ -156,21 +156,43 @@ impl Scope {
         Ok(c)
     }
 
-    /// Writes new list `body` named `uid` (file ending `ext`) into `book`.
+    /// Writes a new list named `name` with members `lines` into `book`, in
+    /// the format [`lists::new_list_format`] picks. A SOGo book whose server
+    /// refuses SOGo's own list format (`403`, `415` or `422` for the `.vlf`)
+    /// gets a vCard 4 group in the same book instead.
     async fn put_new_list(
         &self,
         book: &StoredCollection,
-        uid: &str,
-        ext: &str,
-        body: Vec<u8>,
+        name: String,
+        lines: Vec<MemberLine>,
     ) -> Result<ListSave> {
-        if body.len() > MAX_CARD_BYTES {
+        let format = lists::new_list_format(&book.public.href);
+        let mut formats = vec![format];
+        if format == ListFormat::Sogo {
+            formats.push(ListFormat::VCard4);
+        }
+        let uid = edit::new_uid()?;
+        let now = unix_now();
+        let card_uid = uid.clone();
+        let bodies = blocking(move || {
+            formats
+                .into_iter()
+                .map(|f| lists::new_list(f, &card_uid, &name, &lines, now).map(|b| (f, b)))
+                .collect::<std::result::Result<Vec<_>, _>>()
+        })
+        .await?;
+        let bodies = match bodies {
+            Ok(bodies) => bodies,
+            Err(why) => return refusal(why),
+        };
+        if bodies.iter().any(|(_, b)| b.len() > MAX_CARD_BYTES) {
             return Ok(invalid(vec![edit::too_large()]));
         }
-        let href = list_href(&book.public.href, uid, ext);
-        let put = self
-            .put_card(book, &href, body.clone(), Condition::IfNoneMatchAny)
-            .await?;
+        let forms = bodies
+            .into_iter()
+            .map(|(f, body)| (list_href(&book.public.href, &uid, f.extension()), body))
+            .collect();
+        let (href, body, put) = self.put_new_card(book, forms).await?;
         if let Put::Changed(_) = put {
             // Something is at a new random address: never written over.
             return Err(Error::Busy(
@@ -202,17 +224,7 @@ impl Scope {
         if !problems.is_empty() {
             return Ok(invalid(problems));
         }
-        let format = lists::new_list_format(&stored.public.href);
-        let uid = edit::new_uid()?;
-        let now = unix_now();
-        let card_uid = uid.clone();
-        let body =
-            match blocking(move || lists::new_list(format, &card_uid, &name, &lines, now)).await? {
-                Ok(body) => body,
-                Err(why) => return refusal(why),
-            };
-        self.put_new_list(&stored, &uid, format.extension(), body)
-            .await
+        self.put_new_list(&stored, name, lines).await
     }
 
     /// [`OwnerHandle::update_list`](crate::OwnerHandle::update_list).
@@ -220,6 +232,8 @@ impl Scope {
     /// The change is applied to the version stored here and written only
     /// over it. With `revision`, that must be the stored version (else
     /// `Changed`, nothing written); a new name needs it.
+    // One pass on purpose: checks, the write and the Undo row read in order.
+    #[allow(clippy::too_many_lines)]
     pub(crate) async fn update_list(
         &self,
         id: DavItemId,
@@ -311,16 +325,27 @@ impl Scope {
         if let Put::Gone = put {
             self.forget_card(&c).await?;
         }
+        // Undo is kept only for the version this very write made, as the
+        // server named it in its answer: without that `ETag`, or when the
+        // list fetched again is already a newer version (someone else's
+        // change landed in between), no Undo is offered, so Undo can never
+        // write over someone else's change.
+        let made = match &put {
+            Put::Done { etag, .. } => etag.clone(),
+            _ => None,
+        };
         let write = self.saved(&book, &c.href, Some(c.id), put, body).await?;
-        let undo = match &write {
-            ContactWrite::Saved {
-                contact,
-                kept: true,
-                ..
-            } => match contact.revision.clone() {
-                Some(made) => self.keep_undo(&c, made, now).await,
-                None => None,
-            },
+        let undo = match (&write, made) {
+            (
+                ContactWrite::Saved {
+                    contact,
+                    kept: true,
+                    ..
+                },
+                Some(made),
+            ) if contact.revision.as_deref() == Some(made.as_str()) => {
+                self.keep_undo(&c, made, now).await
+            }
             _ => None,
         };
         Ok(ListSave { write, undo })
@@ -370,7 +395,7 @@ impl Scope {
             let (account, id) = (u.account, u.id);
             let _ = self
                 .db()
-                .call(move |s| s.remove_list_undo(account, id))
+                .call(move |s| s.remove_list_undo(account, id, now))
                 .await;
         };
         let book = match self.contacts_book(u.book).await {
@@ -448,18 +473,7 @@ impl Scope {
         if !problems.is_empty() {
             return Ok(invalid(problems));
         }
-        let format = lists::new_list_format(&target.public.href);
-        let uid = edit::new_uid()?;
-        let now = unix_now();
-        let card_uid = uid.clone();
-        let body = match blocking(move || lists::new_list(format, &card_uid, &name, &members, now))
-            .await?
-        {
-            Ok(body) => body,
-            Err(why) => return refusal(why),
-        };
-        self.put_new_list(&target, &uid, format.extension(), body)
-            .await
+        self.put_new_list(&target, name, members).await
     }
 
     /// [`OwnerHandle::contact_lists`](crate::OwnerHandle::contact_lists).

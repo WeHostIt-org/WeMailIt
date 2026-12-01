@@ -2,15 +2,26 @@
 // New List, Edit List with Add A Member, Save, Undo, the conflict and error notes, Delete
 // List, Add To List…, the card's Lists section, Copy List To My Contacts, and the phone.
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeAll, describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { ApiError, type ContactWire, type ListSaveWire } from "../api/types.ts";
+import { AddToListDialog } from "./AddToListDialog.tsx";
 import { contactsClient, type ContactsClient } from "./contactsClient.ts";
 import { ContactsView } from "./ContactsView.tsx";
-import { countLine, limitProblem, typedAddress } from "./listEdit.ts";
+import {
+  changedText,
+  copyLeftOutText,
+  countLine,
+  limitProblem,
+  LIST_UNDO_MS,
+  listChangesText,
+  splitName,
+  typedAddress,
+} from "./listEdit.ts";
 import { ListCard } from "./ListCard.tsx";
+import { ListEditor, type ListEditorSave } from "./ListEditor.tsx";
 
 async function signedIn() {
   const fake = new FakeServer({ start: "signedOut" });
@@ -100,6 +111,234 @@ describe("listEdit", () => {
       "2 Members · 1 with an email address",
     );
   });
+
+  it("splits a typed name, says what changed and what a copy left out", () => {
+    expect(splitName("Ada King Lovelace")).toEqual({ given: "Ada King", family: "Lovelace" });
+    expect(splitName("Ada")).toEqual({ given: "Ada", family: "" });
+    expect(splitName("  ")).toEqual({ given: "", family: "" });
+    const before = bigList(3, 0);
+    const after: ContactWire = {
+      ...before,
+      summary: { ...before.summary, name: "Crew", members: 5 },
+    };
+    expect(changedText(before, after)).toBe(
+      "On the server, its name is now “Crew”, and it now has 5 members (3 when you opened it).",
+    );
+    expect(changedText(before, before)).toBe("");
+    expect(changedText(before, null)).toBe("");
+    expect(
+      copyLeftOutText({
+        members: [
+          { contactId: null, name: "No Mail", address: null, key: null },
+          { contactId: null, name: "", address: "a@b.test", key: "a:a@b.test" },
+        ],
+        notFound: 1,
+        nested: 1,
+        more: 0,
+      }),
+    ).toBe(
+      "3 members were left out (no email address, not found in the address book, lists themselves).",
+    );
+    expect(copyLeftOutText(bigList(2, 0).list)).toBe("");
+    expect(listChangesText([{ name: "Team", added: 2, skipped: 0 }], [])).toBe(
+      "2 contacts added to Team.",
+    );
+    expect(
+      listChangesText(
+        [
+          { name: "Team", added: 1, skipped: 1 },
+          { name: "Club", added: 2, skipped: 0 },
+        ],
+        ["Board"],
+      ),
+    ).toBe("Added to 2 lists: 3 new members, 1 already in. Removed from Board.");
+    expect(listChangesText([{ name: "Team", added: 0, skipped: 2 }], [])).toBe(
+      "No one was added to Team. 2 were in it already.",
+    );
+  });
+});
+
+/** A list of `shown` members (with addresses) and `more` past them, in Personal. */
+function bigList(shown: number, more: number): ContactWire {
+  return {
+    summary: {
+      id: "l7",
+      bookId: "b1",
+      name: "Everyone",
+      listedName: "Everyone",
+      letter: "E",
+      email: null,
+      company: "",
+      list: true,
+      members: shown + more,
+      readOnly: false,
+    } as ContactWire["summary"],
+    bookName: "Personal",
+    editable: true,
+    revision: '"7"',
+    list: {
+      members: Array.from({ length: shown }, (_, i) => ({
+        contactId: null,
+        name: "",
+        address: `p${String(i)}@example.test`,
+        key: `a:p${String(i)}@example.test`,
+      })),
+      notFound: 0,
+      nested: 0,
+      more,
+    },
+  };
+}
+
+describe("ListEditor on its own", () => {
+  async function client() {
+    return (await signedIn()).client;
+  }
+  const base = {
+    choices: [],
+    bookId: "b1",
+    bookLine: "Personal",
+    phone: false,
+    busy: false,
+    trouble: null,
+    onDirty: () => undefined,
+    onCancel: () => undefined,
+    onApplyNewer: () => undefined,
+    onDiscardMine: () => undefined,
+  };
+
+  it("offers only a new name for a list past 1,000 members, and says so", async () => {
+    const saves: ListEditorSave[] = [];
+    render(
+      <ListEditor
+        {...base}
+        client={await client()}
+        list={bigList(1000, 200)}
+        online
+        onSave={(s) => {
+          saves.push(s);
+        }}
+      />,
+    );
+    const ed = screen.getByRole("region", { name: "List Editor" });
+    expect(ed).toHaveTextContent(
+      "This list has more than 1,000 members, more than WeMailIt changes one by one. You can rename it here; members cannot be added or removed in WeMailIt.",
+    );
+    expect(within(ed).queryByRole("button", { name: /^Remove / })).toBeNull();
+    expect(within(ed).queryByRole("combobox", { name: "Add A Member" })).toBeNull();
+    // No "remove members to save" problem: a rename saves.
+    expect(within(ed).queryByRole("alert")).toBeNull();
+    fireEvent.change(within(ed).getByRole("textbox", { name: "List Name" }), {
+      target: { value: "Everyone Here" },
+    });
+    fireEvent.click(within(ed).getByRole("button", { name: "Save List" }));
+    expect(saves).toEqual([
+      { bookId: "b1", name: "Everyone Here", nameChanged: true, add: [], remove: [] },
+    ]);
+  });
+
+  it("says in words why Save is off without a connection", async () => {
+    render(
+      <ListEditor
+        {...base}
+        client={await client()}
+        list={bigList(2, 0)}
+        online={false}
+        onSave={() => undefined}
+      />,
+    );
+    const ed = screen.getByRole("region", { name: "List Editor" });
+    const save = within(ed).getByRole("button", { name: "Save List" });
+    expect(save).toBeDisabled();
+    expect(document.getElementById(save.getAttribute("aria-describedby") ?? "")).toHaveTextContent(
+      "Saving needs a connection to the mail server. Your changes stay here.",
+    );
+  });
+
+  it("says what changed on the server in the conflict note", async () => {
+    const list = bigList(2, 0);
+    render(
+      <ListEditor
+        {...base}
+        client={await client()}
+        list={list}
+        online
+        trouble={{
+          kind: "changed",
+          newer: { ...list, summary: { ...list.summary, members: 4 } },
+        }}
+        onSave={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "On the server, it now has 4 members (2 when you opened it).",
+    );
+  });
+});
+
+describe("Add To List on its own", () => {
+  it("reads every list of the book, page by page", async () => {
+    const { client } = await signedIn();
+    const lists = Array.from({ length: 501 }, (_, i) => ({
+      ...bigList(0, 0).summary,
+      id: `x${String(i)}`,
+      name: `List ${String(i)}`,
+    }));
+    const asked: number[] = [];
+    const paged: ContactsClient = {
+      ...client,
+      queryContacts: (q) => {
+        const offset = q.offset ?? 0;
+        asked.push(offset);
+        const limit = q.limit ?? 50;
+        return Promise.resolve({
+          items: lists.slice(offset, offset + limit),
+          total: lists.length,
+          offset,
+          limit,
+        });
+      },
+    };
+    const people = [
+      { ...bigList(0, 0).summary, id: "p1", list: false, name: "One" },
+      { ...bigList(0, 0).summary, id: "p2", list: false, name: "Two" },
+    ];
+    render(
+      <AddToListDialog
+        client={paged}
+        people={people}
+        phone={false}
+        busy={false}
+        error={null}
+        blocked={null}
+        onCancel={() => undefined}
+        onApply={() => undefined}
+        onNewList={() => undefined}
+      />,
+    );
+    const dlg = await screen.findByRole("dialog", { name: "Add To List" });
+    expect(await within(dlg).findByRole("checkbox", { name: /List 500/ })).toBeTruthy();
+    expect(asked).toEqual([0, 500]);
+  });
+
+  it("says in words why its buttons are off without a connection", async () => {
+    const { client } = await signedIn();
+    render(
+      <AddToListDialog
+        client={client}
+        people={[{ ...bigList(0, 0).summary, id: "c1", list: false, name: "One" }]}
+        phone={false}
+        busy={false}
+        error={null}
+        blocked="Needs A Connection"
+        onCancel={() => undefined}
+        onApply={() => undefined}
+        onNewList={() => undefined}
+      />,
+    );
+    const dlg = await screen.findByRole("dialog", { name: "Add To List" });
+    expect(dlg).toHaveTextContent("Changing lists needs a connection to the mail server.");
+  });
 });
 
 describe("Contact lists: changing them", () => {
@@ -186,10 +425,12 @@ describe("Contact lists: changing them", () => {
   it("greys people already in the list and lists, and adds a typed address as a new contact", async () => {
     const { client } = await signedIn();
     const made: string[] = [];
+    const names: string[] = [];
     const watched: ContactsClient = {
       ...client,
       createContact: (bookId, fields) => {
         made.push(fields.emails[0]?.value ?? "");
+        names.push(`${fields.given}|${fields.family}`);
         return client.createContact(bookId, fields);
       },
     };
@@ -217,6 +458,23 @@ describe("Contact lists: changing them", () => {
       expect(memberNames()).toContain("Zed Example");
     });
     expect(made).toEqual(["zed@new.example.test"]);
+    // The typed name is split into given and family name.
+    expect(names).toEqual(["Zed|Example"]);
+    // Saved already, and said so where it can be seen: the row and a note.
+    const zed = within(within(ed).getByRole("list", { name: "Members" }))
+      .getAllByRole("listitem")
+      .find((li) => li.querySelector(".c-member-name")?.textContent === "Zed Example");
+    expect(zed).toHaveTextContent("Saved As A Contact · Not In The List Yet");
+    expect(
+      within(ed).getByText(
+        "Zed Example was saved as a new contact in Personal, and stays there even if you do not save the list.",
+      ),
+    ).toBeTruthy();
+
+    // An address only with a typed name: the choice says some lists keep only the address.
+    await lookFor("Pat Doe <pat@new.example.test>");
+    const only = await within(results()).findByRole("option", { name: /As An Address Only/ });
+    expect(only).toHaveTextContent("some lists keep only the address, not the name");
 
     // Escape closes the results, then empties the box.
     await lookFor("Dan");
@@ -225,11 +483,27 @@ describe("Contact lists: changing them", () => {
     expect(box).toHaveValue("Dan");
     fireEvent.keyDown(box, { key: "Escape" });
     expect(box).toHaveValue("");
+
+    // Cancel: the question says the new contact stays in the address book.
+    fireEvent.click(within(ed).getByRole("button", { name: "Cancel" }));
+    const ask = screen.getByRole("alertdialog", { name: "Discard Your Changes?" });
+    expect(ask).toHaveTextContent(
+      "Zed Example was already saved as a new contact and stays in the address book.",
+    );
   });
 
   it("removes a member, moves the focus on, renames, saves with Undo, and Undo puts it back", async () => {
     const { client } = await signedIn();
     const ed = await openDesignTeamEditor(client);
+    // The member whose card is gone is not shown, and the editor says it is kept.
+    expect(
+      within(ed)
+        .getAllByRole("note")
+        .map((n) => n.textContent)
+        .join(" "),
+    ).toMatch(
+      /1 member was not found in this address book\. They are not shown here and stay in the list when you save\./,
+    );
     const remove = within(ed).getByRole("button", { name: "Remove Mira Okafor" });
     fireEvent.click(remove);
     expect(memberNames()).toEqual(["Daniel Berg", "studio@okafor.example.test"]);
@@ -245,6 +519,47 @@ describe("Contact lists: changing them", () => {
     fireEvent.click(within(note).getByRole("button", { name: "Undo" }));
     expect(await screen.findByText("Undone.")).toBeTruthy();
     expect(await screen.findByRole("article", { name: "Design Team" })).toBeTruthy();
+  });
+
+  it("keeps the Undo note while the pointer is on it, then lets it go", async () => {
+    const { client } = await signedIn();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const ed = await openDesignTeamEditor(client);
+      fireEvent.click(within(ed).getByRole("button", { name: "Remove Daniel Berg" }));
+      fireEvent.click(within(ed).getByRole("button", { name: "Save List" }));
+      const said = await screen.findAllByText("List “Design Team” saved.");
+      const note = said.map((s) => s.closest(".toast")).find((t) => t !== null);
+      if (!(note instanceof HTMLElement)) throw new Error("no note");
+      fireEvent.mouseEnter(note);
+      act(() => {
+        vi.advanceTimersByTime(LIST_UNDO_MS + 1000);
+      });
+      expect(within(note).getByRole("button", { name: "Undo" })).toBeTruthy();
+      fireEvent.mouseLeave(note);
+      act(() => {
+        vi.advanceTimersByTime(LIST_UNDO_MS + 1000);
+      });
+      expect(document.querySelector(".toast")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses Undo plainly when the list changed after the save", async () => {
+    const { client } = await signedIn();
+    const ed = await openDesignTeamEditor(client);
+    fireEvent.click(within(ed).getByRole("button", { name: "Remove Daniel Berg" }));
+    fireEvent.click(within(ed).getByRole("button", { name: "Save List" }));
+    const said = await screen.findAllByText("List “Design Team” saved.");
+    const note = said.map((s) => s.closest(".toast")).find((t) => t !== null);
+    if (!(note instanceof HTMLElement)) throw new Error("no note");
+    // Someone else changes the list before Undo is pressed.
+    await client.updateList("l1", { add: [{ address: "late@example.test" }] });
+    fireEvent.click(within(note).getByRole("button", { name: "Undo" }));
+    expect(
+      (await screen.findAllByText("This list changed since; Undo is no longer possible.")).length,
+    ).toBeGreaterThan(0);
   });
 
   it("asks before throwing away changes, and Cancel without changes just closes", async () => {
@@ -342,7 +657,8 @@ describe("Contact lists: changing them", () => {
     const dlg = await screen.findByRole("dialog", { name: "Add To List" });
     const team = await within(dlg).findByRole("checkbox", { name: /Design Team/ });
     expect(team).toBeChecked();
-    expect(team).toBeDisabled();
+    expect(team).not.toBeDisabled();
+    expect(team.closest("label")).toHaveTextContent("Already in this list");
     const add = within(dlg).getByRole("button", { name: "Add To 0 Lists" });
     expect(add).toBeDisabled();
     fireEvent.click(within(dlg).getByRole("checkbox", { name: /Book Club/ }));
@@ -362,6 +678,65 @@ describe("Contact lists: changing them", () => {
         "In Design Team.",
       );
     });
+    // The focus goes on to the next list's Remove, not lost with the one that went.
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("button", { name: "Remove Daniel Berg From Design Team" }),
+      ).toHaveFocus();
+    });
+  });
+
+  it("takes one person out of a list by unticking it in Add To List, with Undo", async () => {
+    const { client } = await signedIn();
+    show(client);
+    fireEvent.click(await screen.findByText("Daniel Berg"));
+    const card = await screen.findByRole("article", { name: "Daniel Berg" });
+    await within(card).findByRole("region", { name: "Lists" });
+    fireEvent.click(within(card).getByRole("button", { name: "More Contact Actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Add To List…" }));
+    const dlg = await screen.findByRole("dialog", { name: "Add To List" });
+    const team = await within(dlg).findByRole("checkbox", { name: /Design Team/ });
+    fireEvent.click(team);
+    expect(team).not.toBeChecked();
+    expect(team.closest("label")).toHaveTextContent("Taken out of this list when you save");
+    // Ticking a new one too: both in one go.
+    fireEvent.click(within(dlg).getByRole("checkbox", { name: /Book Club/ }));
+    fireEvent.click(within(dlg).getByRole("button", { name: "Change 2 Lists" }));
+    const said = await screen.findAllByText(
+      "1 contact added to Book Club. Removed from Design Team.",
+    );
+    const note = said.map((s) => s.closest(".toast")).find((t) => t !== null);
+    if (!(note instanceof HTMLElement)) throw new Error("no note");
+    await waitFor(() => {
+      expect(within(card).getByRole("region", { name: "Lists" })).toHaveTextContent(
+        "In Book Club.",
+      );
+    });
+    // Undo covers both changes.
+    fireEvent.click(within(note).getByRole("button", { name: "Undo" }));
+    expect(await screen.findByText("Undone.")).toBeTruthy();
+    await waitFor(() => {
+      expect(within(card).getByRole("region", { name: "Lists" })).toHaveTextContent(
+        "In Design Team.",
+      );
+    });
+  });
+
+  it("counts people already in a list as skipped, not added", async () => {
+    const { client } = await signedIn();
+    show(client);
+    await screen.findByText("Zoë Müller");
+    // Mira is in Book Club already; Daniel is not.
+    fireEvent.click(rowOf("Daniel Berg"));
+    fireEvent.click(rowOf("Mira Okafor"), { ctrlKey: true });
+    const bar = screen.getByRole("region", { name: "Chosen Contacts" });
+    fireEvent.click(within(bar).getByRole("button", { name: "Add To List…" }));
+    const dlg = await screen.findByRole("dialog", { name: "Add To List" });
+    fireEvent.click(await within(dlg).findByRole("checkbox", { name: /Book Club/ }));
+    fireEvent.click(within(dlg).getByRole("button", { name: "Add To 1 List" }));
+    expect(
+      (await screen.findAllByText("1 contact added to Book Club. 1 was in it already.")).length,
+    ).toBeGreaterThan(0);
   });
 
   it("adds several chosen people to a list from the choose bar, with Undo", async () => {
@@ -375,8 +750,9 @@ describe("Contact lists: changing them", () => {
     const dlg = await screen.findByRole("dialog", { name: "Add To List" });
     fireEvent.click(await within(dlg).findByRole("checkbox", { name: /Book Club/ }));
     fireEvent.click(within(dlg).getByRole("button", { name: "Add To 1 List" }));
-    // (Said to screen readers too, so the text is there twice.)
-    const said = await screen.findAllByText("2 contacts added to Book Club.");
+    // (Said to screen readers too, so the text is there twice.) Example Accounting is in
+    // Book Club already, so only Daniel is added.
+    const said = await screen.findAllByText("1 contact added to Book Club. 1 was in it already.");
     const note = said.map((s) => s.closest(".toast")).find((t) => t !== null);
     if (!(note instanceof HTMLElement)) throw new Error("no note");
     fireEvent.click(within(note).getByRole("button", { name: "Undo" }));
@@ -473,5 +849,34 @@ describe("ListCard of a read-only book", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy List To My Contacts" }));
     expect(copied).toEqual(["l9"]);
     expect(screen.queryByRole("menuitem", { name: "Delete List…" })).toBeNull();
+  });
+
+  it("still offers Delete List for a list of your own WeMailIt does not change", () => {
+    const deleted: string[] = [];
+    const big = bigList(2, 0);
+    render(
+      <ListCard
+        contact={{ ...big, editable: false, notEditable: "too_large" }}
+        phone={false}
+        canMail
+        mailBusy={false}
+        onMailList={() => undefined}
+        onOpenMember={() => undefined}
+        onCopy={() => undefined}
+        actions={{
+          sharedBook: false,
+          blocked: null,
+          onEdit: () => undefined,
+          onDelete: () => {
+            deleted.push("l7");
+          },
+          onCopyToMine: null,
+          copyBusy: false,
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "More List Actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Delete List…" }));
+    expect(deleted).toEqual(["l7"]);
   });
 });

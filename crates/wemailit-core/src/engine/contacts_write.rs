@@ -239,6 +239,66 @@ impl Scope {
         .await
     }
 
+    /// `PUT`s a new card where nothing is (`If-None-Match: *`), trying the
+    /// `(href, body)` forms in order: every form but the last may be refused
+    /// by the server as a format it does not take (`403`, `415`, `422`),
+    /// and the next one is tried. The form written and its outcome.
+    pub(super) async fn put_new_card(
+        &self,
+        book: &StoredCollection,
+        forms: Vec<(String, Vec<u8>)>,
+    ) -> Result<(String, Vec<u8>, Put)> {
+        let book_href = book.public.href.clone();
+        let last = forms.len().saturating_sub(1);
+        self.in_session(
+            book.public.account,
+            &book.host,
+            async |session: &mut DavSession| {
+                let mut refused_status = None;
+                for (i, (href, body)) in forms.into_iter().enumerate() {
+                    let url = session.endpoint().url(&href)?;
+                    let content_type = crate::contacts::lists::content_type(&body);
+                    let outcome = if i == last {
+                        session
+                            .put(url, body.clone(), content_type, Condition::IfNoneMatchAny)
+                            .await?
+                    } else {
+                        match session
+                            .put_format(url, body.clone(), content_type, Condition::IfNoneMatchAny)
+                            .await?
+                        {
+                            Ok(outcome) => outcome,
+                            Err(status) => {
+                                refused_status = Some(status);
+                                continue;
+                            }
+                        }
+                    };
+                    if let Some(status) = refused_status {
+                        tracing::info!(
+                            status,
+                            content_type,
+                            "the contacts server did not take the first format; written in another"
+                        );
+                    }
+                    let put = match outcome {
+                        WriteOutcome::Done { etag } => Put::Done {
+                            fetched: fetch_one(session, &book_href, &href).await,
+                            etag,
+                        },
+                        WriteOutcome::Changed => {
+                            Put::Changed(fetch_one(session, &book_href, &href).await)
+                        }
+                        WriteOutcome::Gone => Put::Gone,
+                    };
+                    return Ok((href, body, put));
+                }
+                Err(Error::Busy("Saving did not work; try again".into()))
+            },
+        )
+        .await
+    }
+
     /// Stores `item` (fetched from `book`) with its index; returns its id
     /// here, `None` when the storage caps left it out or the book is gone.
     async fn store_card(
@@ -716,6 +776,15 @@ impl Scope {
                         error = %e,
                         "a deleted contact is still stored here"
                     );
+                }
+                if c.list {
+                    // A deleted list's changes can no longer be undone (Restore
+                    // puts it back as it was when deleted).
+                    let (account, href) = (c.account, c.href.clone());
+                    let _ = self
+                        .db()
+                        .call(move |s| s.forget_list_undo(account, &href, at))
+                        .await;
                 }
                 Ok(DeleteOutcome::Deleted { copy })
             }

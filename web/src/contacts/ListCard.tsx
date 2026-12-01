@@ -75,6 +75,15 @@ export function ListCard({
   const tipId = useId();
   const mailTipId = useId();
   const editable = !!actions && !actions.sharedBook && contact.editable === true;
+  // Delete needs a writable book and the version on the server only: a list WeMailIt does
+  // not change line by line (too large, an old format) can still go to Recently Deleted.
+  const deletable =
+    editable ||
+    (!!actions &&
+      !actions.sharedBook &&
+      !!contact.revision &&
+      contact.notEditable !== "not_kept" &&
+      contact.notEditable !== "read_only_book");
   const readOnlyWhy = !actions
     ? "Read Only In This Version"
     : actions.sharedBook
@@ -96,7 +105,7 @@ export function ListCard({
               },
             ]
           : []),
-        ...(editable
+        ...(deletable
           ? [
               {
                 icon: "trash" as const,

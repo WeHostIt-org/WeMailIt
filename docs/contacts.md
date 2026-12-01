@@ -185,7 +185,8 @@ the same address book and carry the name and address the list kept.
 - **New List** (next to New Contact; on a phone in the list's "…" menu) opens an empty
   list in the card pane: a **List Name**, where to save it when you have more than one
   address book of your own, and its members. **Save List** (or Ctrl+S) saves it on your
-  mail server, so it shows in SOGo and on phones that sync that address book too.
+  mail server, where SOGo and other apps that sync that address book can read it (not
+  every phone app shows lists).
 - **Edit List** on a list's card (or Enter on the list's row) opens the same editor.
   Members have a **Remove** button named after them; after a Remove the focus moves to
   the next member. Nothing is changed until **Save List**; **Cancel** asks first when
@@ -195,28 +196,44 @@ the same address book and carry the name and address the list kept.
   lists (a list cannot be put inside a list), are shown greyed with why. A whole email
   address nobody in the book has offers **Add … As A New Contact** first (Enter): the
   contact is saved in the list's address book at once, then added; and **Add As An
-  Address Only** second, which adds the plain address. `Name <address>` gives the name
-  too.
+  Address Only** second, which adds the plain address. `Name <address>` gives the new
+  contact its name (the last word as the family name). For **Add As An Address Only**
+  only SOGo's own lists keep the typed name; a vCard group keeps the address alone, and
+  the choice says that some lists keep only the address. A contact made this way stays
+  in the address book even when the list is not saved: its row says **Saved As A
+  Contact · Not In The List Yet**, a note under the box says so, and **Discard Your
+  Changes?** names it.
 - **Members come from the list's own address book**, or are plain addresses. A list
   holds at most **1,000 members**, and one save adds at most **500**; the editor says
   how many to remove when a change goes past either. A list with more than 1,000
-  members can be renamed; its members past 1,000 stay as they are.
+  members can only be renamed in WeMailIt: the editor says so and offers no Add or
+  Remove. Members WeMailIt does not show (past 1,000, lists inside the list, members not
+  found in the book) are named in a note and stay as they are.
 - **What is kept.** A change rewrites only the lines it changes: everything else on the
   list's card stays byte for byte, and the list keeps its format. A new list is saved in
-  SOGo's own list format in a SOGo address book, and as a vCard 4 group anywhere else.
-  WeMailIt never writes over a newer version: when the list changed on the server after
+  SOGo's own list format in a SOGo address book, and as a vCard 4 group anywhere else
+  (also in a SOGo address book whose server does not take SOGo's list format: the list
+  is then saved as a vCard 4 group in the same book). Adding someone whose address is in
+  the list already writes no second line. WeMailIt never writes over a newer version: when the list changed on the server after
   you opened it, **This List Changed On The Server** says so, nothing is saved, and
   **Apply My Changes To The New Version** puts your additions, removals and name on the
   newer list (or **Discard My Changes**). When saving fails, **The List Was Not Saved**
   says why and your changes stay in the editor.
 - **Undo.** After Save List, Add To List or Remove, the note at the bottom offers
-  **Undo** for 10 seconds. Undo puts the list back as it was, but only when nobody has
-  changed it since; otherwise the note says it was not undone.
+  **Undo** for 10 seconds (the time waits while the pointer or the focus is on the
+  note). Undo puts the list back as it was, but only when nobody has changed it since;
+  otherwise the note says "This list changed since; Undo is no longer possible." When the
+  server does not name the version a save made, or the list changed again right after
+  the save, no Undo is offered.
 - **Add To List…** in a person's "…" menu, or on the bar when several people are
-  chosen, shows the lists of their address book with ticks (lists they are already in
-  are ticked and greyed). **Add To 1 List** adds them; **New List With These…** starts
-  a new list with them. People of different address books, people in an address book
-  shared with you, or more than 500 at once cannot be added (the button says why).
+  chosen, shows the lists of their address book with ticks. For one person the lists
+  they are in start ticked, and unticking one takes them out of it; for several people
+  nothing starts ticked (WeMailIt does not know who is in which list). The button says
+  what it does (**Add To 1 List**, **Remove From 1 List**, **Change 2 Lists**), with
+  Undo, and the note counts who was added, who was in the list already, and where they
+  were removed. **New List With These…** starts a new list with them. People of
+  different address books, people in an address book shared with you, or more than 500
+  at once cannot be added (the reason is shown).
 - **The Lists section** of a person's card names the lists of their address book they
   are in ("In Book Club and Design Team"); each opens with a click, and **Remove** takes
   the person out of that list (with Undo).
@@ -227,7 +244,10 @@ the same address book and carry the name and address the list kept.
 - **Lists in an address book shared with you read only** cannot be changed: Edit List
   is off, with the reason read out with it. **Copy List To My Contacts** (in the list's
   "…" menu) makes a list you can change in your Personal Address Book; the members are
-  copied as plain addresses.
+  copied as plain addresses; the note says how many were left out (members without an
+  address, not found, lists, or past 1,000).
+- **Deleting a list WeMailIt cannot change** (too many lines, an old format) is still
+  offered in its "…" menu when the address book is yours.
 - Making and changing lists needs a connection to your mail server.
 
 ### Syncing

@@ -398,6 +398,202 @@ async fn a_list_changed_elsewhere_is_never_written_over() {
 }
 
 #[tokio::test]
+async fn undo_never_writes_over_a_change_made_after_it() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let family = find(&env, "family").await;
+    let newer: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:family-1\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nFN:Family Elsewhere\r\nEND:VCARD\r\n";
+
+    // A change lands on the server between the PUT and the Undo (no sync in
+    // between, so only the server can tell): Undo writes nothing.
+    let (list, undo) = saved(
+        env.handle
+            .update_list(
+                family,
+                None,
+                None,
+                vec![address("one@example.org", "")],
+                Vec::new(),
+            )
+            .await
+            .unwrap(),
+    );
+    let made = list.revision.unwrap();
+    env.dav.put_item(&b.personal_path, "family.vcf", newer);
+    env.dav.clear_log();
+    let save = env.handle.undo_list_change(undo.unwrap()).await.unwrap();
+    assert!(
+        matches!(save.write, ContactWrite::Changed { .. }),
+        "{save:?}"
+    );
+    let puts = writes(&env);
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert_eq!(puts[0].if_match.as_deref(), Some(made.as_str()));
+    assert_eq!(
+        on_server(&env, &b.personal_path, "family.vcf").unwrap(),
+        newer
+    );
+
+    // A change lands between the PUT and the list fetched again: the
+    // version fetched is not the one this change made, so no Undo at all.
+    env.dav.with(|s| s.after_put = Some(newer.to_vec()));
+    let save = env
+        .handle
+        .update_list(
+            family,
+            None,
+            None,
+            vec![address("two@example.org", "")],
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(save.write, ContactWrite::Saved { .. }), "{save:?}");
+    assert_eq!(save.undo, None, "no Undo over someone else's change");
+
+    // A server that names no version for the write: no Undo either.
+    env.dav.with(|s| s.put_etag = false);
+    let (_, undo) = saved(
+        env.handle
+            .update_list(
+                family,
+                None,
+                None,
+                vec![address("three@example.org", "")],
+                Vec::new(),
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(undo, None);
+}
+
+#[tokio::test]
+async fn a_server_that_refuses_sogo_lists_gets_a_vcard_group() {
+    for status in [403, 415, 422] {
+        let env = env(DavState::default()).await;
+        let b = books(&env).await;
+        let mira = find(&env, "mira").await;
+        env.dav
+            .with(|s| s.refuse_type = Some(("text/x-vlist".into(), status)));
+        env.dav.clear_log();
+        let (list, _) = saved(
+            env.handle
+                .create_list(b.personal, "Crew".into(), vec![NewMember::Contact(mira)])
+                .await
+                .unwrap(),
+        );
+        let puts = writes(&env);
+        assert_eq!(puts.len(), 2, "{status}: {puts:?}");
+        assert_eq!(
+            puts[0].content_type.as_deref(),
+            Some("text/x-vlist; charset=utf-8")
+        );
+        assert_eq!(
+            puts[1].content_type.as_deref(),
+            Some("text/vcard; charset=utf-8")
+        );
+        assert_eq!(puts[1].if_none_match.as_deref(), Some("*"));
+        let name = puts[1]
+            .path
+            .strip_prefix(&b.personal_path)
+            .unwrap()
+            .to_owned();
+        assert!(
+            std::path::Path::new(&name)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("vcf")),
+            "{name}"
+        );
+        let body = text(&on_server(&env, &b.personal_path, &name).unwrap());
+        assert!(body.contains("KIND:group\r\n"), "{body}");
+        assert!(body.contains("MEMBER:urn:uuid:mira-1\r\n"), "{body}");
+        // Only one list is on the server, and it reads back as the list.
+        let lists = env.dav.with(|s| {
+            s.collections
+                .iter()
+                .find(|c| c.path == b.personal_path)
+                .unwrap()
+                .items
+                .keys()
+                .filter(|k| k.to_ascii_lowercase().ends_with(".vlf"))
+                .count()
+        });
+        assert_eq!(lists, 0);
+        assert_eq!(list.summary.name, "Crew");
+        assert_eq!(members(&env, list.summary.id).await.len(), 1);
+    }
+    // A server that takes them (the usual path) gets one PUT of the .vlf.
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    env.dav.clear_log();
+    saved(
+        env.handle
+            .create_list(b.personal, "Crew".into(), Vec::new())
+            .await
+            .unwrap(),
+    );
+    let puts = writes(&env);
+    assert_eq!(puts.len(), 1, "{puts:?}");
+    assert_eq!(
+        puts[0].content_type.as_deref(),
+        Some("text/x-vlist; charset=utf-8")
+    );
+}
+
+#[tokio::test]
+async fn a_sogo_address_member_is_found_as_the_person_and_never_written_twice() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let ben = find(&env, "ben").await;
+    // Ben's address typed with a name: a SOGo line with an address, a name
+    // and no file.
+    let (crew, _) = saved(
+        env.handle
+            .create_list(
+                b.personal,
+                "Crew".into(),
+                vec![address("ben@castillo.example", "Benny")],
+            )
+            .await
+            .unwrap(),
+    );
+    let lists = env.handle.contact_lists(ben).await.unwrap();
+    let entry = lists.iter().find(|m| m.list.id == crew.summary.id).unwrap();
+    assert_eq!(entry.key.as_deref(), Some("r:ben@castillo.example"));
+    // Adding Ben the contact writes no second line for the same address.
+    env.dav.clear_log();
+    let save = env
+        .handle
+        .update_list(
+            crew.summary.id,
+            None,
+            None,
+            vec![NewMember::Contact(ben)],
+            Vec::new(),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(save.write, ContactWrite::Saved { .. }), "{save:?}");
+    assert!(writes(&env).is_empty(), "nothing to write");
+    assert_eq!(members(&env, crew.summary.id).await.len(), 1);
+    // The key from the card's Lists section removes the member.
+    saved(
+        env.handle
+            .update_list(
+                crew.summary.id,
+                None,
+                None,
+                Vec::new(),
+                vec![entry.key.clone().unwrap()],
+            )
+            .await
+            .unwrap(),
+    );
+    assert_eq!(members(&env, crew.summary.id).await, []);
+}
+
+#[tokio::test]
 async fn only_lists_of_writable_books_are_changed() {
     let env = env(DavState::default()).await;
     let _b = books(&env).await;

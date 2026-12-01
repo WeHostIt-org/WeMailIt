@@ -470,17 +470,42 @@ export function ContactCard({
 function ListsSection({ lists, name }: { lists: CardLists; name: string }) {
   const id = useId();
   const mine = (lists.entries ?? []).filter((e) => e.memberKey !== null);
-  if (lists.entries !== null && mine.length === 0 && !lists.error) return null;
+  const root = useRef<HTMLElement | null>(null);
+  /** After Remove: the list taken out and its place, so the focus goes to the next one. */
+  const removing = useRef<{ listId: string; at: number } | null>(null);
+  const [removedAny, setRemovedAny] = useState(false);
+  const mineIds = mine.map((e) => e.list.id).join("\n");
+  useEffect(() => {
+    const r = removing.current;
+    if (!r || mineIds.split("\n").includes(r.listId)) return;
+    removing.current = null;
+    const buttons = Array.from(
+      root.current?.querySelectorAll<HTMLElement>("[data-list-remove]") ?? [],
+    );
+    const next = buttons[Math.min(r.at, buttons.length - 1)];
+    if (next) next.focus();
+    else root.current?.querySelector<HTMLElement>("h3")?.focus();
+  }, [mineIds]);
+  if (lists.entries !== null && mine.length === 0 && !lists.error && !removedAny) return null;
+  const whyOff =
+    lists.onRemove && lists.blocked !== null
+      ? lists.blocked === "Needs A Connection"
+        ? "Removing from a list needs a connection to the mail server."
+        : lists.blocked
+      : null;
   const names = mine.map((e) => e.list.name || "No Name");
   const sentence =
     names.length <= 1
       ? `In ${names[0] ?? ""}.`
       : `In ${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}.`;
   return (
-    <section className="c-sec" aria-labelledby={id}>
-      <h3 className="c-sec-head" id={id}>
+    <section className="c-sec" aria-labelledby={id} ref={root}>
+      <h3 className="c-sec-head" id={id} tabIndex={-1}>
         Lists
       </h3>
+      {lists.entries !== null && mine.length === 0 && !lists.error && (
+        <p className="c-help">Not in any list of this address book now.</p>
+      )}
       {lists.entries === null && !lists.error && (
         <p className="c-help" role="status">
           Loading The Lists…
@@ -495,7 +520,7 @@ function ListsSection({ lists, name }: { lists: CardLists; name: string }) {
         <>
           <p className="c-lists-line">{sentence}</p>
           <ul className="c-members" aria-label={`Lists ${name} Is In`}>
-            {mine.map((e) => {
+            {mine.map((e, at) => {
               const listName = e.list.name || "No Name";
               return (
                 <li key={e.list.id} className="c-member">
@@ -518,10 +543,13 @@ function ListsSection({ lists, name }: { lists: CardLists; name: string }) {
                     <button
                       type="button"
                       className="btn btn-ghost c-member-remove"
+                      data-list-remove=""
                       disabled={lists.busy || lists.blocked !== null}
-                      title={lists.blocked ?? undefined}
+                      aria-describedby={whyOff ? `${id}-why` : undefined}
                       aria-label={`Remove ${name} From ${listName}`}
                       onClick={() => {
+                        removing.current = { listId: e.list.id, at };
+                        setRemovedAny(true);
                         lists.onRemove?.(e);
                       }}
                     >
@@ -534,6 +562,11 @@ function ListsSection({ lists, name }: { lists: CardLists; name: string }) {
               );
             })}
           </ul>
+          {whyOff && (
+            <p className="c-help" id={`${id}-why`}>
+              {whyOff}
+            </p>
+          )}
         </>
       )}
     </section>

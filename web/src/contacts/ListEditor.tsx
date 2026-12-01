@@ -12,10 +12,14 @@ import { blankFields } from "./contactEdit.ts";
 import type { BookChoice } from "./ContactEditor.tsx";
 import type { ContactsClient } from "./contactsClient.ts";
 import {
+  changedText,
   countLine,
   limitProblem,
+  LIST_MAX_MEMBERS,
   membersAfter,
+  renameOnly,
   shownMembers,
+  splitName,
   typedAddress,
   type AddedMember,
 } from "./listEdit.ts";
@@ -34,8 +38,11 @@ export interface ListEditorSave {
 /** Why the last save did not go through. */
 export type ListEditorTrouble =
   | { kind: "error"; message: string; problems?: string[] }
-  /** Changed on the server first (B-mockup "This List Changed On The Server"). */
-  | { kind: "changed" };
+  /**
+   * Changed on the server first (B-mockup "This List Changed On The Server"); `newer` is the
+   * version there now, when it could be read.
+   */
+  | { kind: "changed"; newer?: ContactWire | null };
 
 interface ListEditorProps {
   client: ContactsClient;
@@ -53,6 +60,8 @@ interface ListEditorProps {
   busy: boolean;
   trouble: ListEditorTrouble | null;
   onDirty: (dirty: boolean) => void;
+  /** The people saved as new contacts by Add As A New Contact (they stay if not saved). */
+  onMadeContacts?: (names: string[]) => void;
   onSave: (save: ListEditorSave) => void;
   onCancel: () => void;
   onDelete?: (() => void) | undefined;
@@ -104,6 +113,7 @@ export function ListEditor({
   busy,
   trouble,
   onDirty,
+  onMadeContacts,
   onSave,
   onCancel,
   onDelete,
@@ -130,6 +140,7 @@ export function ListEditor({
   const [adding, setAdding] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   const [said, setSaid] = useState("");
+  const [madeNote, setMadeNote] = useState<string | null>(null);
   const [focusAsk, setFocusAsk] = useState<{ sel: string; n: number } | null>({
     sel: isNew ? `#${CSS.escape(f("name"))}` : `#${CSS.escape(f("add"))}`,
     n: 0,
@@ -143,13 +154,24 @@ export function ListEditor({
   const off = !online;
   const members = shownMembers(list, removed);
   const more = list?.list?.more ?? 0;
+  const notFound = list?.list?.notFound ?? 0;
+  const nested = list?.list?.nested ?? 0;
+  // Past 1,000 members a list can be renamed only (the server refuses member changes).
+  const nameOnly = renameOnly(list);
   const total = membersAfter(list, removed, added.length);
-  const limit = limitProblem(total, added.length);
+  const limit = nameOnly ? null : limitProblem(total, added.length);
   const nameProblem = tried && name.trim() === "" ? "Give the list a name." : null;
   const dirty = name !== startName || removed.size > 0 || added.length > 0;
   useEffect(() => {
     onDirty(dirty);
   }, [dirty, onDirty]);
+  const madeKey = added
+    .filter((a) => a.savedContact)
+    .map((a) => a.name || a.address || "")
+    .join("\n");
+  useEffect(() => {
+    onMadeContacts?.(madeKey === "" ? [] : madeKey.split("\n"));
+  }, [madeKey, onMadeContacts]);
 
   useLayoutEffect(() => {
     if (!focusAsk) return;
@@ -273,7 +295,7 @@ export function ListEditor({
     try {
       const r = await client.createContact(bookId, {
         ...blankFields(),
-        given: o.name,
+        ...splitName(o.name),
         emails: [{ label: { kind: "other" }, value: o.address }],
       });
       if (r.outcome !== "saved") {
@@ -288,6 +310,7 @@ export function ListEditor({
           name: o.name,
           address: o.address,
           contactId: null,
+          savedContact: true,
         });
       } else {
         pushAdded({
@@ -295,10 +318,14 @@ export function ListEditor({
           name: r.contact.summary.name || o.address,
           address: o.address,
           contactId: cid,
+          savedContact: true,
         });
       }
-      setSaid(
-        `${o.name || o.address} saved as a new contact and added. Save the list to keep it in the list.`,
+      const who = o.name || o.address;
+      const book = bookName?.name ?? (list?.bookName || "the address book");
+      setSaid(`${who} saved as a new contact in ${book}. Save the list to put them in the list.`);
+      setMadeNote(
+        `${who} was saved as a new contact in ${book}, and stays there even if you do not save the list.`,
       );
     } catch (e) {
       setAddError(e instanceof Error ? e.message : String(e));
@@ -377,8 +404,8 @@ export function ListEditor({
       : ""
     : bookLine;
   const help = isNew
-    ? "Saved as a list in the address book you choose, on its mail server, so it also shows in SOGo and on phones that sync that book. Members come from that book, or are typed addresses."
-    : `Saved to ${where || "its address book"} on the mail server, so the change also shows in SOGo and on phones that sync this book.`;
+    ? "Saved as a list in the address book you choose, on its mail server, where SOGo and other apps that sync that book can read it (not every phone app shows lists). Members come from that book, or are typed addresses."
+    : `Saved to ${where || "its address book"} on the mail server, where SOGo and other apps that sync this book can read the change (not every phone app shows lists).`;
   const title = isNew ? "New List" : "Edit List";
   const saveWhy = off
     ? "Needs A Connection"
@@ -386,15 +413,27 @@ export function ListEditor({
       ? "No Address Book To Save In"
       : (limit ?? undefined);
   const saveDisabled = busy || off || bookId === null || limit !== null;
+  /** Why Save is off, as visible text (the limit has its own message by the members). */
+  const saveOffText = off
+    ? "Saving needs a connection to the mail server. Your changes stay here."
+    : bookId === null
+      ? "There is no address book of yours to save the list in."
+      : null;
+  const saveOffNote = saveOffText && (
+    <p className="c-help" id={f("save-why")}>
+      {saveOffText}
+    </p>
+  );
   const lockBook = added.some((a) => a.contactId !== null);
   const flatBooks = choices.flatMap((c) => c.books.map((b) => ({ b, email: c.email })));
 
   const memberRow = (
-    m: { name: string; address: string | null; contactId: string | null },
+    m: { name: string; address: string | null; contactId: string | null; savedContact?: boolean },
     key: string | null,
     kind: "old" | "new",
   ) => {
     const label = m.name || m.address || "No Name";
+    const removable = kind === "new" || !nameOnly;
     return (
       <li key={`${kind}-${key ?? label}`} className="c-member">
         <span className="avatar c-avatar c-member-pic" aria-hidden="true">
@@ -406,14 +445,18 @@ export function ListEditor({
             {[
               m.name && m.address ? m.address : "",
               m.address === null ? "No email address: left out when sending" : "",
-              m.contactId === null && m.address !== null ? "Address Only" : "",
-              kind === "new" ? "Not Saved Yet" : "",
+              m.contactId === null && m.address !== null && !m.savedContact ? "Address Only" : "",
+              kind === "new"
+                ? m.savedContact
+                  ? "Saved As A Contact · Not In The List Yet"
+                  : "Not Saved Yet"
+                : "",
             ]
               .filter(Boolean)
               .join(" · ") || " "}
           </span>
         </span>
-        {key !== null ? (
+        {removable && key !== null ? (
           <button
             type="button"
             className="btn btn-ghost c-member-remove"
@@ -425,10 +468,8 @@ export function ListEditor({
           >
             Remove
           </button>
-        ) : (
-          <span className="c-member-sub" title="WeMailIt cannot name this member to the server">
-            Kept
-          </span>
+        ) : nameOnly ? null : (
+          <span className="c-member-sub">Kept: WeMailIt cannot name it to the server</span>
         )}
       </li>
     );
@@ -493,8 +534,9 @@ export function ListEditor({
           <div>
             <b>This List Changed On The Server</b>
             <p>
-              Someone changed this list in SOGo or on a phone after you started. Nothing was saved.
-              Your changes name members one by one, so they can be put on the new version.
+              Someone changed this list in SOGo or another app after you started. Nothing was saved.{" "}
+              {changedText(list, trouble.newer)} Your changes name members one by one, so they can
+              be put on the new version.
             </p>
             <div className="c-ed-sum-acts">
               <button
@@ -584,7 +626,17 @@ export function ListEditor({
         <p className="help" id={f("count")}>
           {countLine([...members, ...added], more)}
         </p>
-        <div className="c-add-member">
+        {nameOnly && (
+          <p className="c-note" role="note">
+            <Icon name="info" size="sm" />
+            <span>
+              This list has more than {LIST_MAX_MEMBERS.toLocaleString("en-US")} members, more than
+              WeMailIt changes one by one. You can rename it here; members cannot be added or
+              removed in WeMailIt. Change them in SOGo.
+            </span>
+          </p>
+        )}
+        <div className="c-add-member" hidden={nameOnly}>
           <label htmlFor={f("add")}>Add A Member</label>
           <span className="c-search">
             <Icon name={adding ? "loader" : "search"} size="sm" />
@@ -664,7 +716,9 @@ export function ListEditor({
                               ? (o.why ?? (o.c.list ? "" : (o.c.email ?? "No email address")))
                               : o.kind === "new"
                                 ? `${o.address} · saved in ${bookName?.name ?? (list?.bookName || "this address book")} too`
-                                : `${o.address} · not saved as a contact`}
+                                : o.name
+                                  ? `${o.address} · not saved as a contact; some lists keep only the address, not the name`
+                                  : `${o.address} · not saved as a contact`}
                           </span>
                         </span>
                         {o.kind === "new" && i === firstExtra && (
@@ -689,6 +743,12 @@ export function ListEditor({
               {addError}
             </p>
           )}
+          {madeNote && (
+            <p className="c-note" role="note">
+              <Icon name="info" size="sm" />
+              <span>{madeNote}</span>
+            </p>
+          )}
         </div>
 
         {members.length + added.length === 0 ? (
@@ -705,6 +765,26 @@ export function ListEditor({
             <span>
               This list has {String(more)} more members than WeMailIt shows. They stay in the list
               when you save.
+            </span>
+          </p>
+        )}
+        {notFound + nested > 0 && (
+          <p className="c-note" role="note">
+            <Icon name="info" size="sm" />
+            <span>
+              {[
+                notFound > 0
+                  ? `${notFound === 1 ? "1 member was" : `${String(notFound)} members were`} not found in this address book`
+                  : "",
+                nested > 0
+                  ? nested === 1
+                    ? "1 member is a list"
+                    : `${String(nested)} members are lists`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(", and ")}
+              . They are not shown here and stay in the list when you save.
             </span>
           </p>
         )}
@@ -738,12 +818,14 @@ export function ListEditor({
             className="btn btn-primary"
             title={saveWhy ?? "Save List (Ctrl+S)"}
             disabled={saveDisabled}
+            aria-describedby={saveOffText ? f("save-why") : undefined}
           >
             <Icon name={busy ? "loader" : "check"} size="sm" />
             {busy ? "Saving…" : "Save List"}
           </button>
         </div>
       )}
+      {saveOffNote}
       {phone && !isNew && onDelete && (
         <div className="c-ed-phone-delete">
           <button
@@ -784,6 +866,7 @@ export function ListEditor({
             className="btn btn-primary"
             disabled={saveDisabled}
             title={saveWhy}
+            aria-describedby={saveOffText ? f("save-why") : undefined}
             onClick={save}
           >
             {busy ? "Saving…" : "Save"}

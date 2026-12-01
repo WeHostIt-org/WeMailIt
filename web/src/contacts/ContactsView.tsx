@@ -64,9 +64,16 @@ import {
 import { ContactEditor, type BookChoice } from "./ContactEditor.tsx";
 import type { ContactPrefill, ContactsClient, ContactsDraft } from "./contactsClient.ts";
 import { defaultBook, plural, syncedAt, syncProblem, triedText } from "./contactsModel.ts";
-import { AddToListDialog } from "./AddToListDialog.tsx";
+import { AddToListDialog, type ListRemoval } from "./AddToListDialog.tsx";
 import { ListCard } from "./ListCard.tsx";
-import { addedToText, LIST_MAX_ADD, LIST_UNDO_MS, listProblemText } from "./listEdit.ts";
+import {
+  copyLeftOutText,
+  LIST_MAX_ADD,
+  LIST_UNDO_MS,
+  listChangesText,
+  listProblemText,
+  type ListAddResult,
+} from "./listEdit.ts";
 import { ListEditor, type ListEditorSave, type ListEditorTrouble } from "./ListEditor.tsx";
 import { MoreMenu } from "./MoreMenu.tsx";
 import "./contacts.css";
@@ -379,6 +386,8 @@ export function ContactsView({
   // Lists (B1–B7): why the list editor's last save did not go through, what it sent, the
   // newer version a conflict found, Add To List's error, and the shown person's lists.
   const [listTrouble, setListTrouble] = useState<ListEditorTrouble | null>(null);
+  /** People the list editor saved as new contacts (named by Discard Your Changes?). */
+  const [madeContacts, setMadeContacts] = useState<string[]>([]);
   const listLast = useRef<ListEditorSave | null>(null);
   const listNewer = useRef<ContactWire | null>(null);
   const [addError, setAddError] = useState<string | null>(null);
@@ -1017,8 +1026,10 @@ export function ContactsView({
   );
   const newBlocked = blocked ?? (choices.length === 0 ? "No Address Book To Save In" : null);
 
+  const [toastHeld, setToastHeld] = useState({ pointer: false, focus: false });
   const say = (text: string, undo: string[] | null = null, listUndo: string[] | null = null) => {
     toastN.current += 1;
+    setToastHeld({ pointer: false, focus: false });
     setToast({
       text,
       undo,
@@ -1148,7 +1159,7 @@ export function ContactsView({
         showSaved(r.contact, text, r.kept, r.undoId ? [r.undoId] : null);
       } else if (r.outcome === "changed") {
         listNewer.current = r.contact;
-        setListTrouble({ kind: "changed" });
+        setListTrouble({ kind: "changed", newer: r.contact });
       } else {
         setListTrouble({
           kind: "error",
@@ -1222,7 +1233,9 @@ export function ContactsView({
       if (undone > 0) parts.push(undone === ids.length ? "Undone." : `${String(undone)} undone.`);
       if (changed > 0)
         parts.push(
-          `${plural(changed, "list", "lists")} changed on the server since, so ${changed === 1 ? "it was" : "they were"} not undone.`,
+          changed === 1
+            ? "This list changed since; Undo is no longer possible."
+            : `${plural(changed, "list", "lists")} changed since; Undo is no longer possible for them.`,
         );
       if (gone > 0)
         parts.push(
@@ -1241,46 +1254,73 @@ export function ContactsView({
     }
   };
 
-  /** Add To List…: the people are added to each ticked list (one change per list). */
-  const addToLists = async (people: ContactSummaryWire[], lists: ContactSummaryWire[]) => {
-    if (blocked || busy || lists.length === 0) return;
+  /**
+   * Add To List…: the people are added to each ticked list, and the one person taken out of
+   * each list unticked (one change per list, each with Undo).
+   */
+  const addToLists = async (
+    people: ContactSummaryWire[],
+    lists: ContactSummaryWire[],
+    removals: ListRemoval[] = [],
+  ) => {
+    if (blocked || busy || lists.length + removals.length === 0) return;
     setBusy(true);
     setAddError(null);
     const undo: string[] = [];
-    const done: string[] = [];
+    const results: ListAddResult[] = [];
+    const removedFrom: string[] = [];
     const failed: string[] = [];
     let firstError: string | null = null;
+    const failedOn = (name: string, r: { outcome: string }) => {
+      failed.push(name);
+      firstError ??=
+        r.outcome === "changed"
+          ? "The list changed on the server meanwhile. Try again."
+          : "The list is no longer on the mail server.";
+    };
     try {
       for (const l of lists) {
+        const name = l.name || "a list";
         try {
           const r = await client.updateList(l.id, {
             add: people.map((p) => ({ contactId: p.id })),
           });
           if (r.outcome === "saved") {
-            done.push(l.name || "a list");
+            // The server skips people who are in the list already: the count tells how many.
+            const added = Math.min(
+              people.length,
+              Math.max(0, r.contact.summary.members - l.members),
+            );
+            results.push({ name, added, skipped: people.length - added });
             if (r.undoId) undo.push(r.undoId);
-          } else {
-            failed.push(l.name || "a list");
-            firstError ??=
-              r.outcome === "changed"
-                ? "The list changed on the server meanwhile. Try again."
-                : "The list is no longer on the mail server.";
-          }
+          } else failedOn(name, r);
         } catch (e) {
-          failed.push(l.name || "a list");
+          failed.push(name);
+          firstError ??= errorOf(e).message;
+        }
+      }
+      for (const { list: l, key } of removals) {
+        const name = l.name || "a list";
+        try {
+          const r = await client.updateList(l.id, { remove: [key] });
+          if (r.outcome === "saved") {
+            removedFrom.push(name);
+            if (r.undoId) undo.push(r.undoId);
+          } else failedOn(name, r);
+        } catch (e) {
+          failed.push(name);
           firstError ??= errorOf(e).message;
         }
       }
       if (!alive.current) return;
-      if (done.length === 0) {
-        setAddError(firstError ?? "Nothing was added. Try again.");
+      if (results.length + removedFrom.length === 0) {
+        setAddError(firstError ?? "Nothing was changed. Try again.");
         return;
       }
       setDialog(null);
+      const done = listChangesText(results, removedFrom);
       const text =
-        failed.length > 0
-          ? `${addedToText(people.length, done)} Not added to ${failed.join(", ")}: ${firstError ?? ""}`
-          : addedToText(people.length, done);
+        failed.length > 0 ? `${done} Not changed: ${failed.join(", ")}: ${firstError ?? ""}` : done;
       say(text, null, undo);
       setLive(text);
       void loadBooks(true).then(() => {
@@ -1663,13 +1703,15 @@ export function ContactsView({
     try {
       const r = await client.copyList(c.summary.id, to.id);
       if (!alive.current) return;
-      if (r.outcome === "saved")
+      if (r.outcome === "saved") {
+        // Only members with an address are copied (as plain addresses); say who was not.
+        const leftOut = copyLeftOutText(c.list);
         showSaved(
           r.contact,
-          `Copied to ${r.contact.bookName || to.name}, where you can change it. The members were copied as addresses.`,
+          `Copied to ${r.contact.bookName || to.name}, where you can change it. The members were copied as addresses.${leftOut ? ` ${leftOut}` : ""}`,
           r.kept,
         );
-      else if (r.outcome === "changed")
+      } else if (r.outcome === "changed")
         say("The list changed on the server meanwhile, so it was not copied. Try again.");
       else say("The list could not be copied: it is no longer on the mail server.");
     } catch (e) {
@@ -1742,9 +1784,12 @@ export function ContactsView({
     }
   };
 
-  // A note without Undo goes by itself; one with a list change's Undo after 10 seconds.
+  // A note without Undo goes by itself; one with a list change's Undo after 10 seconds,
+  // counted again from the start once the pointer and the focus have left it.
+  const held = toastHeld.pointer || toastHeld.focus;
   useEffect(() => {
     if (!toast || toast.undo) return;
+    if (toast.listUndo && held) return;
     const n = toast.n;
     const t = window.setTimeout(
       () => {
@@ -1755,7 +1800,7 @@ export function ContactsView({
     return () => {
       window.clearTimeout(t);
     };
-  }, [toast]);
+  }, [toast, held]);
 
   // The shell asks before Settings, signing out or an account page close this window
   // with a draft in it.
@@ -2258,6 +2303,7 @@ export function ContactsView({
         busy={saving}
         trouble={listTrouble}
         onDirty={setDirty}
+        onMadeContacts={setMadeContacts}
         onSave={(save) => {
           void saveList(save);
         }}
@@ -2575,6 +2621,7 @@ export function ContactsView({
                 : ""
           }
           fallback={editing?.kind === "list" ? "the new list" : "the new contact"}
+          madeContacts={editing?.kind === "list" ? madeContacts : []}
           onKeep={() => {
             setDialog(null);
           }}
@@ -2626,8 +2673,8 @@ export function ContactsView({
           onCancel={() => {
             if (!busy) setDialog(null);
           }}
-          onAdd={(lists) => {
-            void addToLists(dialog.people, lists);
+          onApply={(lists, removals) => {
+            void addToLists(dialog.people, lists, removals);
           }}
           onNewList={() => {
             openNewList(dialog.people);
@@ -2635,15 +2682,41 @@ export function ContactsView({
         />
       )}
       {toast && (
-        <div className="toast c-toast" role="status" key={toast.n}>
+        <div
+          className="toast c-toast"
+          role="status"
+          key={toast.n}
+          // A note with Undo waits while the pointer or the focus is on it.
+          onMouseEnter={() => {
+            setToastHeld((h) => ({ ...h, pointer: true }));
+          }}
+          onMouseLeave={() => {
+            setToastHeld((h) => ({ ...h, pointer: false }));
+          }}
+          onFocus={() => {
+            setToastHeld((h) => ({ ...h, focus: true }));
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget))
+              setToastHeld((h) => ({ ...h, focus: false }));
+          }}
+        >
           <span>{toast.text}</span>
           {toast.listUndo && (
             <button
               type="button"
               className="link-btn"
-              disabled={busy || blocked !== null}
+              disabled={blocked !== null}
               onClick={() => {
                 const ids = toast.listUndo ?? [];
+                if (busy) {
+                  // Never dropped silently: the note stays, saying why.
+                  setToast({
+                    ...toast,
+                    text: "Another change is still being saved. Press Undo again in a moment.",
+                  });
+                  return;
+                }
                 setToast(null);
                 void undoListChanges(ids);
               }}
@@ -2651,6 +2724,7 @@ export function ContactsView({
               Undo
             </button>
           )}
+          {(toast.listUndo || toast.undo) && blocked !== null && <span>Undo: {blocked}</span>}
           {toast.undo && (
             <button
               type="button"

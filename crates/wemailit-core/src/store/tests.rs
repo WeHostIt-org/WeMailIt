@@ -2028,6 +2028,7 @@ fn a_draft_copy_sent_twice_keeps_both_sent_messages() {
 /// until it is two minutes old; at most 50 an account; dropped when used
 /// and with its account.
 #[test]
+#[allow(clippy::too_many_lines)] // one story: keep, find, expire, purge, forget
 fn list_undo_is_kept_briefly_for_its_owner_only() {
     use crate::contacts::lists::{LIST_UNDO_SECS, MAX_LIST_UNDO_PER_ACCOUNT};
     use crate::model::{DavCollectionId, DavItemId};
@@ -2118,14 +2119,34 @@ fn list_undo_is_kept_briefly_for_its_owner_only() {
         .unwrap()
         .is_none());
     // Used: gone.
-    store.remove_list_undo(account, newest).unwrap();
+    store.remove_list_undo(account, newest, 1_000).unwrap();
     assert!(store
         .list_undo(&l(), &visible, newest, 1_000)
         .unwrap()
         .is_none());
+    assert_eq!(count(&store), MAX_LIST_UNDO_PER_ACCOUNT - 1);
     // Rows past two minutes go when the next is kept.
     store
         .keep_list_undo(&l(), &list, "\"4\"", 1_000 + LIST_UNDO_SECS + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(count(&store), 1);
+    // ... and when any is used, or its list deleted.
+    let later = 1_000 + 3 * LIST_UNDO_SECS;
+    let fresh = store
+        .keep_list_undo(&l(), &list, "\"5\"", later)
+        .unwrap()
+        .unwrap();
+    store.remove_list_undo(account, fresh, later).unwrap();
+    assert_eq!(count(&store), 0, "the old row went with the used one");
+    store
+        .keep_list_undo(&l(), &list, "\"6\"", later)
+        .unwrap()
+        .unwrap();
+    store.forget_list_undo(account, &list.href, later).unwrap();
+    assert_eq!(count(&store), 0, "the deleted list's rows went");
+    store
+        .keep_list_undo(&l(), &list, "\"7\"", later)
         .unwrap()
         .unwrap();
     assert_eq!(count(&store), 1);

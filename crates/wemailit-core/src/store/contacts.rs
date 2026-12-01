@@ -1688,11 +1688,27 @@ impl Store {
             .optional()?)
     }
 
-    /// Drops Undo `id` of account `account` (used, or no longer possible).
-    pub(crate) fn remove_list_undo(&mut self, account: AccountId, id: i64) -> Result<()> {
+    /// Drops Undo `id` of account `account` (used, or no longer possible),
+    /// and every row past its time at `now`.
+    pub(crate) fn remove_list_undo(&mut self, account: AccountId, id: i64, now: i64) -> Result<()> {
         self.conn.execute(
-            "DELETE FROM contact_list_undo WHERE id = ?1 AND account_id = ?2",
-            params![id, account.0],
+            "DELETE FROM contact_list_undo WHERE (id = ?1 AND account_id = ?2) OR made_at < ?3",
+            params![id, account.0, now - LIST_UNDO_SECS],
+        )?;
+        Ok(())
+    }
+
+    /// Drops every Undo of the list at `href` of account `account` (the
+    /// list was deleted), and every row past its time at `now`.
+    pub(crate) fn forget_list_undo(
+        &mut self,
+        account: AccountId,
+        href: &str,
+        now: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM contact_list_undo WHERE (account_id = ?1 AND href = ?2) OR made_at < ?3",
+            params![account.0, href, now - LIST_UNDO_SECS],
         )?;
         Ok(())
     }
@@ -1760,7 +1776,7 @@ impl Store {
                  FROM contact_members m JOIN contact_index l ON l.item_id = m.item_id \
                  WHERE l.collection_id = ?1 AND l.is_group = 1 \
                      AND (m.uid_key = ?2 OR (m.uid_key IS NULL AND m.file_key = ?3) \
-                          OR (m.uid_key IS NULL AND m.name IS NULL AND m.address IS NOT NULL)) \
+                          OR (m.uid_key IS NULL AND m.file_key IS NULL AND m.address IS NOT NULL)) \
                  ORDER BY m.item_id, m.position LIMIT ?4",
             )?;
             stmt.query_map(params![book.0, uid, file, MAX_MEMBERSHIP_ROWS], |r| {
@@ -1790,14 +1806,16 @@ impl Store {
                 .collect()
         };
         for (list, m) in rows {
-            let named = match (&m.uid, &m.file, &m.saved_name) {
-                (Some(u), _, _) => uid.as_deref() == Some(u.as_str()),
-                (None, Some(f), _) => file.as_deref() == Some(f.as_str()),
-                (None, None, None) => m
+            // A plain address member, a vCard `mailto:` or a SOGo line with
+            // an address and no file (with or without a saved name), is the
+            // contact's when the address is its alone in the book.
+            let named = match (&m.uid, &m.file) {
+                (Some(u), _) => uid.as_deref() == Some(u.as_str()),
+                (None, Some(f)) => file.as_deref() == Some(f.as_str()),
+                (None, None) => m
                     .address
                     .as_deref()
                     .is_some_and(|a| mine.contains(&address_key(a))),
-                _ => false,
             };
             if !named {
                 continue;

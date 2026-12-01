@@ -171,6 +171,29 @@ pub(crate) fn member_line_key(line: &Line<'_>, vlist: bool) -> Option<String> {
     Some(m.same_key(line.value))
 }
 
+/// The email address a member line names, if any: a `mailto:` member, or a
+/// SOGo `CARD` line's `EMAIL` (lower case, for comparing).
+pub(crate) fn member_line_address(line: &Line<'_>, vlist: bool) -> Option<String> {
+    let m = if vlist {
+        if line.name != "CARD" {
+            return None;
+        }
+        reference(line)
+    } else {
+        if !matches!(line.name.as_str(), "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER") {
+            return None;
+        }
+        member(line.value)
+    };
+    match m {
+        CardMember::Address(a)
+        | CardMember::Reference {
+            address: Some(a), ..
+        } => Some(a.trim().to_lowercase()),
+        _ => None,
+    }
+}
+
 /// Keeps a list's members: each once (also past the cap, so the count holds
 /// no duplicates), at most [`MAX_MEMBERS`], the rest only counted.
 #[derive(Default)]

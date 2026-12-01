@@ -122,6 +122,8 @@ struct Ids {
     deleted: i64,
     /// A copy under Recently Deleted events.
     deleted_event: i64,
+    /// A list change kept for Undo.
+    list_undo: i64,
 }
 
 /// Fields of a valid new contact.
@@ -466,7 +468,7 @@ async fn attempt(
             .await
             .map(drop)],
         Operation::UndoListChange => {
-            vec![handle.undo_list_change(ids.deleted).await.map(drop)]
+            vec![handle.undo_list_change(ids.list_undo).await.map(drop)]
         }
         Operation::CopyList => vec![handle
             .copy_list(ids.contact, ids.address_book)
@@ -1096,6 +1098,39 @@ async fn seed_deleted(
         .unwrap()
 }
 
+/// A list change of `owner` kept for Undo (a real row: another owner asking
+/// for it must be refused for being someone else's, not for being missing).
+async fn seed_list_undo(
+    engine: &Engine,
+    owner: &OwnerId,
+    account: AccountId,
+    contact: crate::model::DavItemId,
+) -> i64 {
+    let owner = owner.clone();
+    engine
+        .db_for_tests()
+        .call(move |s| {
+            let visible = [crate::store::Visible {
+                account,
+                host: "127.0.0.1".to_owned(),
+            }];
+            let writable = s.writable_contact(&owner, &visible, contact)?.unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let now = i64::try_from(now).unwrap();
+            let id = s
+                .keep_list_undo(&owner, &writable, "\"made-1\"", now)?
+                .unwrap();
+            // Its owner can read it back.
+            assert!(s.list_undo(&owner, &visible, id, now)?.is_some());
+            Ok(id)
+        })
+        .await
+        .unwrap()
+}
+
 fn read() -> FlagChange {
     FlagChange {
         seen: Some(true),
@@ -1191,9 +1226,11 @@ async fn cross_owner_access_is_refused_for_every_operation() {
     let (calendar, event) = seed_calendar_event(&engine, &alice_id(), alice.account.id).await;
     let deleted = seed_deleted(&engine, &alice_id(), alice.account.id, address_book).await;
     let deleted_event = seed_deleted_event(&engine, &alice_id(), alice.account.id, event).await;
+    let list_undo = seed_list_undo(&engine, &alice_id(), alice.account.id, contact).await;
     let foreign = Ids {
         deleted,
         deleted_event,
+        list_undo,
         account: alice.account.id,
         folder: inbox.id,
         conversation,
@@ -1216,6 +1253,7 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         event: crate::model::CalendarEventId(9_000),
         deleted: 9_000,
         deleted_event: 9_000,
+        list_undo: 9_000,
     };
 
     let snapshot = |u: &User| {
@@ -1448,9 +1486,11 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
     let (calendar, event) = seed_calendar_event(&engine, &alice_id(), other.account.id).await;
     let deleted = seed_deleted(&engine, &alice_id(), other.account.id, address_book).await;
     let deleted_event = seed_deleted_event(&engine, &alice_id(), other.account.id, event).await;
+    let list_undo = seed_list_undo(&engine, &alice_id(), other.account.id, contact).await;
     let hidden = Ids {
         deleted,
         deleted_event,
+        list_undo,
         account: other.account.id,
         folder: inbox.id,
         conversation: page.items[0].id,
@@ -1473,6 +1513,7 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         event: crate::model::CalendarEventId(9_000),
         deleted: 9_000,
         deleted_event: 9_000,
+        list_undo: 9_000,
     };
 
     let restricted = engine

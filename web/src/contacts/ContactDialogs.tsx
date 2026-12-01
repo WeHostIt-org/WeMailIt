@@ -15,6 +15,7 @@ import "./contacts.css";
 export function DiscardDialog({
   name,
   fallback = "the new contact",
+  madeContacts = [],
   onKeep,
   onDiscard,
 }: {
@@ -22,6 +23,8 @@ export function DiscardDialog({
   name: string;
   /** What to say when there is no name ("the new contact", "the new event"). */
   fallback?: string;
+  /** People already saved as new contacts by the list editor: they stay either way. */
+  madeContacts?: string[];
   onKeep: () => void;
   onDiscard: () => void;
 }) {
@@ -34,6 +37,13 @@ export function DiscardDialog({
       <p className="dlg-text">
         Your changes to <b>{name || fallback}</b> are not saved yet.
       </p>
+      {madeContacts.length > 0 && (
+        <p className="dlg-text">
+          {madeContacts.length === 1
+            ? `${madeContacts[0] ?? "The new contact"} was already saved as a new contact and stays in the address book.`
+            : `${madeContacts.join(", ")} were already saved as new contacts and stay in the address book.`}
+        </p>
+      )}
       <div className="acts">
         <button type="button" className="btn btn-secondary" data-autofocus onClick={onKeep}>
           Keep Editing
@@ -94,7 +104,7 @@ export function DeleteDialog({
           ) : (
             " on the mail server"
           )}
-          , so it disappears in SOGo and on phones that sync this book too.
+          , so it is gone in SOGo and in other apps that sync this book too.
         </p>
         <ul className="dlg-list">
           <li className="keep">
