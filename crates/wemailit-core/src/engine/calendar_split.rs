@@ -301,6 +301,7 @@ impl Scope {
     }
 
     /// The original ended before the day (`If-Match` the version read).
+    #[allow(clippy::too_many_lines)] // every answer of the server, read by its meaning
     async fn shorten(
         &self,
         s: &Splitting<'_>,

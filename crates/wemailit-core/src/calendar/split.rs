@@ -317,7 +317,10 @@ fn new_series(
         .filter(|c| doc.comps.get(*c).is_some_and(|x| x.parent == Some(0)))
         .collect();
     for c in top {
-        let name = doc.comps.get(c).map(|x| x.name.clone()).unwrap_or_default();
+        let name = doc
+            .comps
+            .get(c)
+            .map_or_else(String::new, |x| x.name.clone());
         let keep = name == "VTIMEZONE" || (name == "VEVENT" && uid_of(&doc, c) == s.uid);
         if !keep {
             doc.remove_comp(c);

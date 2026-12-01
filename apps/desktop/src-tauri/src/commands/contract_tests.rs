@@ -2141,6 +2141,7 @@ fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
     all
 }
 
+#[allow(clippy::too_many_lines)] // one entry per calendar write command
 fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
     vec![
         (
