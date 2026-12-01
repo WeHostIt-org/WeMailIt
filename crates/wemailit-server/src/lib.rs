@@ -251,6 +251,9 @@ impl AppState {
         create_data_dir(&options.data_dir)?;
         let mail_database = check_mail_store_before_start(&options)?;
         let now = options.clock.now();
+        // A link or an unreadable path at `mail.db` stops the start here,
+        // before the `server.db` import below commits and renames its file.
+        import::mail::check_paths(&options.data_dir)?;
         // Before anything else touches the schema: an old `server.db` next
         // to an empty schema is imported, or the server refuses to start
         // (never a fresh setup next to data that is not imported). A schema

@@ -227,13 +227,9 @@ fn migrate(conn: &Conn, schema: &str) -> Result<()> {
             .ok()
             .and_then(|v| PG_MIGRATIONS.get(v))
             .ok_or_else(|| store_error("no such migration"))?;
-        for part in *parts {
-            tx.batch(part)?;
-        }
-        tx.execute(
-            "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
-            params![version + 1, now()],
-        )?;
+        // The same step as the import of an old mail.db runs
+        // (`import_desc::apply_later_migrations`).
+        wemailit_sql::apply_migration(&tx, parts, version + 1, now())?;
         tx.commit()?;
         tracing::info!(
             version = version + 1,

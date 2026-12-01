@@ -710,7 +710,11 @@ fn assert_untouched(dir: &TempDir, original: &[u8]) {
     assert_eq!(relations(dir), 0, "nothing is left in PostgreSQL");
     assert_eq!(file_bytes(&db_path(dir.path())), original);
     assert!(!renamed_path(dir.path()).exists());
-    assert!(!dir.path().join(SCRATCH_DIR).exists());
+    assert_eq!(
+        names_starting(dir.path(), SCRATCH_DIR),
+        0,
+        "no scratch copy"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -736,7 +740,7 @@ fn every_row_arrives_as_the_postgresql_store_writes_it() {
     assert_eq!(record.legacy_version, i64::try_from(latest()).unwrap());
     assert_eq!(file_bytes(&renamed_path(dir.path())), original);
     assert!(!db_path(dir.path()).exists());
-    assert!(!dir.path().join(SCRATCH_DIR).exists());
+    assert_eq!(names_starting(dir.path(), SCRATCH_DIR), 0);
     assert_tables(&expected, &dir);
 
     // What the store's own rules made of the edge values.
@@ -1072,6 +1076,59 @@ fn a_hot_rollback_journal_is_rolled_back_on_the_copy() {
     assert_no_values(None);
 }
 
+/// A `mail.db-journal` whose trailer names another file (a super-journal,
+/// which SQLite deletes when it plays the journal back: see `tests/import.rs`,
+/// `sqlite_deletes_the_file_a_hot_journal_names`) is refused before SQLite
+/// opens the copy: the named file, the old files and the schema stay as they
+/// were.
+#[test]
+fn a_journal_naming_another_file_is_refused() {
+    let dir = TempDir::new();
+    let staging = dir.path().join("staging");
+    std::fs::create_dir(&staging).unwrap();
+    let staged = db_path(&staging);
+    let conn = legacy_at(&staged, latest());
+    fill_latest(&conn);
+    conn.execute_batch(
+        "PRAGMA journal_mode = DELETE;
+         PRAGMA cache_size = 10;
+         BEGIN;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+         INSERT INTO contact_deleted (account_id, host, collection_id, book_name, href, name,
+                                      raw, size, deleted_at)
+         SELECT 7, 'h', 31, 'b', 'half-done', printf('%.300c', 'y'), x'00', 1, i FROM n;",
+    )
+    .unwrap();
+    for suffix in ["", "-journal"] {
+        std::fs::copy(
+            staging.join(format!("{MAIL_DB_FILE_NAME}{suffix}")),
+            dir.path().join(format!("{MAIL_DB_FILE_NAME}{suffix}")),
+        )
+        .unwrap();
+    }
+    conn.execute_batch("ROLLBACK;").unwrap();
+    drop(conn);
+    std::fs::remove_dir_all(&staging).unwrap();
+    let elsewhere =
+        std::env::temp_dir().join(format!("wemailit-mail-marker-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let marker = elsewhere.join("mail-mj0123459AB");
+    std::fs::write(&marker, b"a key").unwrap();
+    let journal_path = dir.path().join(format!("{MAIL_DB_FILE_NAME}-journal"));
+    common::name_super_journal(&journal_path, &marker);
+    let main = file_bytes(&db_path(dir.path()));
+    let journal = file_bytes(&journal_path);
+
+    let e = format!("{:#}", run(&dir, None).unwrap_err());
+    assert!(e.contains("super-journal"), "{e}");
+    assert!(marker.exists(), "the named file is still there");
+    assert_untouched(&dir, &main);
+    assert_eq!(file_bytes(&journal_path), journal);
+    assert_lock_free(&dir);
+    assert_no_values(Some(&e));
+    std::fs::remove_dir_all(&elsewhere).unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // Failures and crashes
 // ---------------------------------------------------------------------------
@@ -1107,13 +1164,20 @@ fn a_failure_at_any_point_before_the_commit_changes_nothing() {
         assert_lock_free(&dir);
         assert_no_values(Some(&e));
     }
-    // A copy left behind by a crash during the copy is removed first.
-    std::fs::create_dir_all(dir.path().join(SCRATCH_DIR)).unwrap();
-    std::fs::write(
-        dir.path().join(SCRATCH_DIR).join(MAIL_DB_FILE_NAME),
-        b"junk",
-    )
-    .unwrap();
+    // Copies left behind by a crash during the copy (under the old fixed
+    // name and under a run's own name) are removed first; another schema's
+    // scratch directory is left alone.
+    let run_dir = dir.path().join(format!(
+        "{SCRATCH_DIR}-{}-0123456789abcdef",
+        dir.mail_schema()
+    ));
+    let other = dir
+        .path()
+        .join(format!("{SCRATCH_DIR}-other_schema-0123456789abcdef"));
+    for leftover in [dir.path().join(SCRATCH_DIR), run_dir.clone(), other.clone()] {
+        std::fs::create_dir_all(&leftover).unwrap();
+        std::fs::write(leftover.join(MAIL_DB_FILE_NAME), b"junk").unwrap();
+    }
 
     let options = ImportOptions {
         search_batch: 1,
@@ -1126,7 +1190,13 @@ fn a_failure_at_any_point_before_the_commit_changes_nothing() {
     ));
     assert_tables(&expected, &dir);
     assert_eq!(mail_number(&dir, "SELECT count(*) FROM message_search"), 2);
-    assert!(!dir.path().join(SCRATCH_DIR).exists());
+    assert!(!dir.path().join(SCRATCH_DIR).exists() && !run_dir.exists());
+    assert!(
+        other.join(MAIL_DB_FILE_NAME).exists(),
+        "another schema's copy"
+    );
+    std::fs::remove_dir_all(&other).unwrap();
+    assert_eq!(names_starting(dir.path(), SCRATCH_DIR), 0);
     assert!(log_text().contains("still importing the old mail store"));
     assert_no_values(None);
 }
@@ -1381,6 +1451,34 @@ async fn a_failed_mail_import_keeps_the_server_import() {
     assert!(state.is_ok(), "{:#}", state.err().unwrap());
 }
 
+/// Something other than a file at `mail.db` (here a directory, as a link
+/// would be) stops the start before the `server.db` import: that file keeps
+/// its name and the server's schema stays empty.
+#[tokio::test]
+async fn a_mail_db_that_is_not_a_file_stops_the_start_before_the_server_import() {
+    logs();
+    let dir = TempDir::new();
+    server_db(dir.path());
+    std::fs::create_dir(db_path(dir.path())).unwrap();
+    let e = format!(
+        "{:#}",
+        AppState::open(dir.options(), keys(&dir)).unwrap_err()
+    );
+    assert!(e.contains("not a regular file"), "{e}");
+    assert!(dir.path().join("server.db").exists());
+    assert_eq!(names_starting(dir.path(), "server.db.imported-"), 0);
+    let tables: i64 = dir.sql(|c| {
+        c.query_row(
+            "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(tables, 0, "the server's schema is still empty");
+    assert_no_values(Some(&e));
+}
+
 // ---------------------------------------------------------------------------
 // Hostile files
 // ---------------------------------------------------------------------------
@@ -1526,6 +1624,107 @@ fn virtual_tables_other_than_the_engines_are_refused() {
             .unwrap();
         },
         &["table message_search", "differs"],
+    );
+}
+
+/// The connection holding the import lock loses it while the file is checked
+/// (here: released on purpose after the copy): the import stops before its
+/// transaction, with a plain message, and nothing is changed.
+#[test]
+fn a_lost_import_lock_stops_before_the_load() {
+    let dir = TempDir::new();
+    latest_fixture(dir.path());
+    let original = file_bytes(&db_path(dir.path()));
+    let e = format!(
+        "{:#}",
+        run(&dir, Some(Fault::LoseLockAfterCopy)).unwrap_err()
+    );
+    for want in ["holds the import lock", "was lost", "nothing was imported"] {
+        assert!(e.contains(want), "{want:?} not in: {e}");
+    }
+    assert_untouched(&dir, &original);
+    assert_lock_free(&dir);
+    assert_no_values(Some(&e));
+}
+
+/// An id the PostgreSQL sequences could not go past (above 2^62), in a row
+/// or as SQLite's high-water mark: refused with a plain message.
+#[test]
+fn an_id_near_the_end_of_the_range_is_refused() {
+    let big = i64::MAX;
+    refused_in_time(
+        latest(),
+        |c| {
+            let changed = c
+                .execute(
+                    "UPDATE accounts SET id = ?1 WHERE id = (SELECT max(id) FROM accounts)",
+                    [big],
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+        },
+        &["table accounts", "2^62"],
+    );
+    refused_in_time(
+        latest(),
+        |c| {
+            let changed = c
+                .execute(
+                    "UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'accounts'",
+                    [big],
+                )
+                .unwrap();
+            assert_eq!(changed, 1);
+        },
+        &["table accounts", "high-water mark"],
+    );
+}
+
+/// The search index's own tables (FTS5's shadow tables) filled with garbage:
+/// the import never reads through the index, so it still succeeds and the
+/// search documents are written anew from the messages. One of those tables
+/// with other SQL is refused before anything runs.
+#[test]
+fn a_broken_search_index_is_never_read() {
+    let dir = TempDir::new();
+    {
+        let conn = legacy_at(&db_path(dir.path()), latest());
+        fill_latest(&conn);
+        conn.execute_batch(
+            "UPDATE message_search_data SET block = x'ffffffffffffffffffffffff';
+             INSERT OR REPLACE INTO message_search_config (k, v) VALUES ('version', 99);
+             DELETE FROM message_search_docsize;
+             DELETE FROM message_search_idx;",
+        )
+        .unwrap();
+        // SQLite itself now fails to read the index.
+        assert!(conn
+            .query_row(
+                "SELECT count(*) FROM message_search WHERE message_search MATCH 'x'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .is_err());
+    }
+    let Outcome::Imported { .. } = run(&dir, None).unwrap() else {
+        panic!("not imported");
+    };
+    assert_eq!(mail_number(&dir, "SELECT count(*) FROM message_search"), 2);
+    assert_no_values(None);
+
+    refused_in_time(
+        latest(),
+        |c| {
+            c.execute_batch(
+                "PRAGMA writable_schema = ON;
+                 UPDATE sqlite_master
+                    SET sql = replace(sql, 'block BLOB', 'block BLOB DEFAULT (zeroblob(1))')
+                  WHERE name = 'message_search_data';
+                 PRAGMA writable_schema = OFF;",
+            )
+            .unwrap();
+        },
+        &["table message_search_data", "differs"],
     );
 }
 

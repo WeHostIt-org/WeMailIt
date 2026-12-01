@@ -172,6 +172,9 @@ pub struct Column {
     pub from_rowid: bool,
     /// How a text value is changed on the way ([`Fix::Keep`] for others).
     pub fix: Fix,
+    /// The most bytes one text or blob value may have; `None`: the import's
+    /// [`Limits::value_bytes`].
+    pub max_bytes: Option<usize>,
 }
 
 impl Column {
@@ -181,7 +184,15 @@ impl Column {
             kind,
             from_rowid: false,
             fix: Fix::Keep,
+            max_bytes: None,
         }
+    }
+
+    /// This column with its own size limit (see [`Column::max_bytes`]).
+    #[must_use]
+    pub const fn with_max_bytes(mut self, max: usize) -> Self {
+        self.max_bytes = Some(max);
+        self
     }
 
     /// An integer column.
@@ -211,6 +222,7 @@ impl Column {
             kind: Kind::Text,
             from_rowid: false,
             fix,
+            max_bytes: None,
         }
     }
 
@@ -226,6 +238,7 @@ impl Column {
             kind: Kind::Int,
             from_rowid: true,
             fix: Fix::Keep,
+            max_bytes: None,
         }
     }
 }
@@ -331,49 +344,98 @@ fn scratch_names(file_name: &str) -> impl Iterator<Item = String> + '_ {
     )
 }
 
-/// Removes every copy of `file_name` an import may have left in
-/// `<data dir>/import-tmp` (the copy and its `-journal`, `-wal` and `-shm`,
-/// whoever made them), then the directory when it is empty. Only the scratch
-/// directory is touched: never the old file or its renamed copy. Run at
-/// every start, so a copy left by a crash or a failed removal does not stay.
-///
-/// # Errors
-///
-/// When something is at `import-tmp` that is not a directory, or a copy
-/// cannot be removed: the message names each path and what it holds.
-pub fn sweep_scratch(data_dir: &Path, file_name: &str) -> Result<()> {
-    sweep_scratch_in(data_dir, SCRATCH_DIR, file_name)
+/// Where one import keeps its scratch copies: a directory in the data
+/// directory named `<prefix>-<run>`, new for every run (`<run>`: 16 random
+/// hex digits), so two servers never use the same one, not even when they
+/// import into different schemas from one data directory. `prefix` names the
+/// import and its schema (`import-tmp-server-<schema>`,
+/// `import-tmp-mail-<schema>`); `legacy` is the one fixed name earlier
+/// versions used (`import-tmp`, `import-tmp-mail`), still swept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScratchName {
+    /// The fixed name of earlier versions.
+    pub legacy: &'static str,
+    /// `<base>-<schema>`: every run's directory is `<prefix>-<run>`.
+    pub prefix: String,
 }
 
-/// [`sweep_scratch`] for the scratch directory `scratch_dir` (a name in the
-/// data directory, defined in code).
+impl ScratchName {
+    /// The scratch directories of the import `base` (`import-tmp-server`,
+    /// `import-tmp-mail`) into `schema` (a checked schema name).
+    pub fn new(legacy: &'static str, base: &str, schema: &str) -> Self {
+        Self {
+            legacy,
+            prefix: format!("{base}-{schema}"),
+        }
+    }
+
+    /// Whether `name` (an entry of the data directory) is one of these.
+    fn matches(&self, name: &str) -> bool {
+        name == self.legacy
+            || name
+                .strip_prefix(self.prefix.as_str())
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|run| run.len() == 16 && run.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+}
+
+/// Removes every copy of `file_name` an import into this schema may have
+/// left in its scratch directories (`name`: the copy and its `-journal`,
+/// `-wal` and `-shm`, whoever made them), then each directory when it is
+/// empty. Only these directories are touched: never the old file, its
+/// renamed copy, or another schema's import. Run at every start, so a copy
+/// left by a crash or a failed removal does not stay. Call it while holding
+/// the schema's import lock, or when there is no old file (then nobody
+/// imports into this schema from this data directory).
 ///
 /// # Errors
 ///
-/// As [`sweep_scratch`].
-pub fn sweep_scratch_in(data_dir: &Path, scratch_dir: &str, file_name: &str) -> Result<()> {
-    let dir = data_dir.join(scratch_dir);
-    match std::fs::symlink_metadata(&dir) {
-        Ok(m) if m.is_dir() => {}
-        Ok(_) => bail!(
-            "{} is not a directory (a link or a file); WeMailIt keeps the import's scratch copies \
-             there. Move it away",
-            dir.display()
-        ),
+/// When something at such a name is not a directory, or a copy cannot be
+/// removed: the message names each path and what it holds.
+pub fn sweep_scratch_in(data_dir: &Path, name: &ScratchName, file_name: &str) -> Result<()> {
+    let entries = match std::fs::read_dir(data_dir) {
+        Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => bail!("cannot check {}: {}", dir.display(), e.kind()),
-    }
+        Err(e) => bail!("cannot read {}: {}", data_dir.display(), e.kind()),
+    };
     let mut failed = Vec::new();
-    for name in scratch_names(file_name) {
-        let path = dir.join(name);
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => failed.push(format!("{} ({})", path.display(), e.kind())),
+    for entry in entries {
+        let entry = entry.with_context(|| format!("cannot read {}", data_dir.display()))?;
+        let entry_name = entry.file_name();
+        let Some(entry_name) = entry_name.to_str() else {
+            continue;
+        };
+        if !name.matches(entry_name) {
+            continue;
+        }
+        let dir = data_dir.join(entry_name);
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => bail!(
+                "{} is not a directory (a link or a file); WeMailIt keeps the import's scratch \
+                 copies there. Move it away",
+                dir.display()
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => bail!("cannot check {}: {}", dir.display(), e.kind()),
+        }
+        for copy in scratch_names(file_name) {
+            let path = dir.join(copy);
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => failed.push(format!("{} ({})", path.display(), e.kind())),
+            }
+        }
+        // Only when empty: anything else in it is not ours to remove.
+        if std::fs::remove_dir(&dir).is_err() && failed.is_empty() {
+            tracing::warn!(
+                dir = %dir.display(),
+                "a scratch directory of an import holds files that are not the import's; \
+                 WeMailIt leaves them. Move them away"
+            );
         }
     }
-    // Only when empty: anything else in it is not ours to remove.
-    let _ = std::fs::remove_dir(&dir);
     anyhow::ensure!(
         failed.is_empty(),
         "cannot remove {}: a copy of an old WeMailIt database ({file_name}) made by an import, \
@@ -403,40 +465,22 @@ fn held_by(file_name: &str) -> &'static str {
 #[derive(Debug)]
 pub struct Scratch {
     dir: PathBuf,
-    dir_name: &'static str,
     file_name: String,
 }
 
 impl Scratch {
-    /// Removes what a crashed import left in `<data dir>/import-tmp`, then
-    /// makes that directory new, so nobody else made it or can write in it.
+    /// Removes what a crashed import into the same schema left (see
+    /// [`sweep_scratch_in`]), then makes a directory of this run's own
+    /// (`<prefix>-<run>`), new, so nobody else made it or can write in it.
     ///
     /// # Errors
     ///
-    /// When a left-over copy cannot be removed, or the directory holds other
-    /// files, or it cannot be made (someone made it again meanwhile).
-    pub fn create(data_dir: &Path, file_name: &str) -> Result<Self> {
-        Self::create_in(data_dir, SCRATCH_DIR, file_name)
-    }
-
-    /// [`Scratch::create`] in the scratch directory `scratch_dir` (a name in
-    /// the data directory, defined in code).
-    ///
-    /// # Errors
-    ///
-    /// As [`Scratch::create`].
-    pub fn create_in(data_dir: &Path, scratch_dir: &'static str, file_name: &str) -> Result<Self> {
-        let dir = data_dir.join(scratch_dir);
-        sweep_scratch_in(data_dir, scratch_dir, file_name)?;
-        match std::fs::symlink_metadata(&dir) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Ok(_) => bail!(
-                "{} holds files that are not the import's; move them away so the import can use \
-                 that directory",
-                dir.display()
-            ),
-            Err(e) => bail!("cannot check {}: {}", dir.display(), e.kind()),
-        }
+    /// When a left-over copy cannot be removed, or the directory cannot be
+    /// made (someone made one of that name meanwhile).
+    pub fn create_in(data_dir: &Path, name: &ScratchName, file_name: &str) -> Result<Self> {
+        sweep_scratch_in(data_dir, name, file_name)?;
+        let run = hex(&crate::crypto::random_bytes::<8>()?);
+        let dir = data_dir.join(format!("{}-{run}", name.prefix));
         let builder = std::fs::DirBuilder::new();
         // Only the owner may look inside (the mode is Unix only).
         #[cfg(unix)]
@@ -452,7 +496,6 @@ impl Scratch {
             .with_context(|| format!("cannot create {}", dir.display()))?;
         Ok(Self {
             dir,
-            dir_name: scratch_dir,
             file_name: file_name.to_owned(),
         })
     }
@@ -462,15 +505,33 @@ impl Scratch {
         &self.dir
     }
 
-    /// Removes every copy (and the directory, when empty). Close every SQLite
-    /// connection to them first.
+    /// Removes every copy in this run's directory, then the directory (when
+    /// empty). Close every SQLite connection to them first.
     ///
     /// # Errors
     ///
     /// When a copy cannot be removed.
     pub fn clean(&mut self) -> Result<()> {
-        let data_dir = self.dir.parent().unwrap_or(Path::new("."));
-        sweep_scratch_in(data_dir, self.dir_name, &self.file_name)
+        let mut failed = Vec::new();
+        for copy in scratch_names(&self.file_name) {
+            let path = self.dir.join(copy);
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => failed.push(format!("{} ({})", path.display(), e.kind())),
+            }
+        }
+        let _ = std::fs::remove_dir(&self.dir);
+        anyhow::ensure!(
+            failed.is_empty(),
+            "cannot remove {}: a copy of an old WeMailIt database ({}) made by an import, \
+             holding everything the old file holds ({}). Delete it by hand (WeMailIt tries \
+             again at every start)",
+            failed.join(", "),
+            self.file_name,
+            held_by(&self.file_name)
+        );
+        Ok(())
     }
 
     /// A new owner-only file in the directory.
@@ -735,6 +796,15 @@ pub fn copy_file_set(
             "server database"
         }
     );
+    let needed = space_needed(total);
+    let free = free_bytes(data_dir);
+    tracing::info!(
+        bytes = total,
+        needed,
+        free = free.map_or_else(|| "unknown".to_owned(), |f| f.to_string()),
+        "copying the old file into the data directory"
+    );
+    check_free_space(data_dir, needed, free)?;
 
     let (copy, mut out) = scratch.create_file(file_name)?;
     let (bytes, sha256) = copy_one(&main, before_main.2, before_main.0, &mut out)?;
@@ -744,6 +814,12 @@ pub fn copy_file_set(
             let (_, mut out) = scratch.create_file(name)?;
             copy_one(path, *id, *len, &mut out)?;
         }
+    }
+
+    // Before SQLite ever opens the copy (and so plays a hot journal back).
+    let journal = scratch.dir().join(format!("{file_name}-journal"));
+    if before_sides[0].is_some() {
+        refuse_super_journal(&journal, &data_dir.join(format!("{file_name}-journal")))?;
     }
 
     let after_main = stamp(&main)?;
@@ -762,6 +838,139 @@ pub fn copy_file_set(
         bytes,
         sha256,
     })
+}
+
+/// Checks that this session (`conn`) still holds the session advisory lock
+/// `key` (the import lock, taken before the copy): a cheap query, run after
+/// each long step and right before the import's transaction. The session
+/// sits idle while SQLite works on the copy; if the connection was lost, the
+/// lock went with it and another server may be importing meanwhile.
+///
+/// # Errors
+///
+/// The lock is not held, or the connection is gone: a plain message saying
+/// nothing was imported.
+pub fn check_lock_held(conn: &Conn, key: i64, what: &str) -> Result<()> {
+    let bits = key.cast_unsigned();
+    // pg_locks shows a bigint key as two oids: the high and the low 32 bits.
+    let (high, low) = (
+        (bits >> 32).cast_signed(),
+        (bits & 0xffff_ffff).cast_signed(),
+    );
+    let held: Option<bool> = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks
+                             WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted
+                               AND objsubid = 1 AND classid::bigint = ?1 AND objid::bigint = ?2)",
+            params![high, low],
+            |r| r.get(0),
+        )
+        .ok();
+    anyhow::ensure!(
+        held == Some(true),
+        "the connection to PostgreSQL that holds the import lock of {what} was lost (or the lock \
+         was released) while the file was being copied and checked; nothing was imported and \
+         nothing was changed. Another WeMailIt server may be importing it now. Start again; if \
+         this repeats, check what closes idle database connections between this server and \
+         PostgreSQL (a firewall, a pooler, a timeout set on the database role)"
+    );
+    Ok(())
+}
+
+/// Bytes the data directory must have free before an import copies an old
+/// file set of `total` bytes: the copy itself, as much again for what SQLite
+/// writes next to it while the old migrations run (a version 1 file has
+/// every table rebuilt), and 64 MiB to spare.
+pub fn space_needed(total: u64) -> u64 {
+    total.saturating_mul(2).saturating_add(64 * 1024 * 1024)
+}
+
+/// Free bytes on the file system of `dir` for this process, where the
+/// platform tells it without unsafe code (Unix: `statvfs`); `None` elsewhere
+/// (Windows), where the import then goes ahead and a full disk fails it
+/// cleanly.
+fn free_bytes(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let s = rustix::fs::statvfs(dir).ok()?;
+        Some(s.f_bavail.saturating_mul(s.f_frsize))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+/// Refuses an import that needs `needed` bytes in `dir` when only `free`
+/// are there (`None`: not known, nothing refused).
+///
+/// # Errors
+///
+/// As described: the message names both sizes.
+pub fn check_free_space(dir: &Path, needed: u64, free: Option<u64>) -> Result<()> {
+    if let Some(free) = free {
+        anyhow::ensure!(
+            free >= needed,
+            "the data directory {} has {} free, but importing the old file needs about {} there \
+             (a copy of it and room for SQLite's work on that copy). Free \
+             some space (or move the data directory to a larger disk) and start again; the \
+             database's disk needs room for the imported data too",
+            dir.display(),
+            human_bytes(free),
+            human_bytes(needed)
+        );
+    }
+    Ok(())
+}
+
+/// A size for messages: whole MiB (or GiB above 10 GiB).
+fn human_bytes(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    if bytes >= 10 * 1024 * MIB {
+        format!("{} GiB", bytes / (1024 * MIB))
+    } else {
+        format!("{} MiB", bytes.div_ceil(MIB))
+    }
+}
+
+/// SQLite's journal magic: the first 8 bytes of a rollback journal, and its
+/// last 8 when the journal names a super-journal.
+const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
+/// Refuses a rollback journal (`copy`, the copy of `original`) that ends with
+/// the name of a "super-journal": the trailer SQLite writes for a transaction
+/// over several attached databases (the name, its 4-byte length, a 4-byte
+/// checksum, then the magic). Playing such a journal back, SQLite opens the
+/// named file, an absolute path anywhere, and deletes it. The bundled SQLite
+/// (3.54) does so only when the name has a super-journal's shape and the
+/// file lists this database's journal (`tests/import.rs`,
+/// `sqlite_deletes_the_file_a_hot_journal_names`), so it cannot be made to
+/// delete an arbitrary file; the journal is refused anyway, as other SQLite
+/// versions checked less. WeMailIt never attached a database, so its
+/// journals never end this way.
+fn refuse_super_journal(copy: &Path, original: &Path) -> Result<()> {
+    use std::io::{Seek as _, SeekFrom};
+    let mut f = std::fs::File::open(copy).context("cannot read the import's copy")?;
+    let len = f.metadata().context("cannot read the import's copy")?.len();
+    if len < 16 {
+        return Ok(());
+    }
+    let mut tail = [0u8; 16];
+    f.seek(SeekFrom::Start(len - 16))
+        .and_then(|_| f.read_exact(&mut tail))
+        .context("cannot read the import's copy")?;
+    let name_len = u32::from_be_bytes([tail[0], tail[1], tail[2], tail[3]]);
+    anyhow::ensure!(
+        tail[8..] != JOURNAL_MAGIC || name_len == 0,
+        "{} (a rollback journal of the old database) names another file that SQLite would delete \
+         when it plays the journal back (a super-journal). WeMailIt never wrote such a journal: \
+         the file set was changed or made by another program. Nothing was read from it. Move \
+         the database and its -journal file out of the data directory and start again, or \
+         restore them from a backup",
+        original.display()
+    );
+    Ok(())
 }
 
 /// The wall-clock budget of SQLite's work on a copy: SQLite's progress
@@ -805,7 +1014,7 @@ const PROGRESS_STEPS: i32 = 10_000;
 ///   with side effects cannot run from it), triggers and views off (nothing
 ///   the old migrations do needs a trigger to fire; `CREATE TRIGGER` and
 ///   `DROP TRIGGER` still work);
-/// - SQLite's limits low: values (twice `limits.value_bytes`), statements,
+/// - SQLite's limits low: values (`limits.value_bytes` and 32 MiB), statements,
 ///   expressions, compound selects, `LIKE` patterns, trigger depth, no
 ///   attached databases;
 /// - temporary data in memory only (never a temporary file outside the
@@ -839,9 +1048,10 @@ pub fn open_copy(path: &Path, limits: &Limits) -> Result<(Connection, Budget)> {
         let set = conn.set_db_config(setting, on).map_err(sqlite)?;
         anyhow::ensure!(set == on, "SQLite refused a safety setting ({setting:?})");
     }
-    let value = i32::try_from(limits.value_bytes.saturating_mul(2))
-        .unwrap_or(i32::MAX)
-        .max(1024 * 1024);
+    // The largest value allowed (every column's limit is at most this), and
+    // room for the rest of its row: a row is one SQLite value too.
+    let value =
+        i32::try_from(limits.value_bytes.saturating_add(32 * 1024 * 1024)).unwrap_or(i32::MAX);
     for (limit, max) in [
         (Limit::SQLITE_LIMIT_LENGTH, value),
         (Limit::SQLITE_LIMIT_SQL_LENGTH, 1024 * 1024),
@@ -1068,6 +1278,15 @@ pub fn check_structure_with(
                     .iter()
                     .any(|r| r.kind == "table" && r.name == entry.name);
                 if ours {
+                    // The search index's own tables (FTS5's shadow tables):
+                    // exactly as SQLite made them for the engine, as the
+                    // virtual table itself.
+                    anyhow::ensure!(
+                        !special(&entry.name) || reference.contains(entry),
+                        "the old database holds {} that differs from what an old WeMailIt made; \
+                         the file is crafted or damaged",
+                        shown(entry)
+                    );
                     continue;
                 }
                 anyhow::ensure!(
@@ -1227,15 +1446,17 @@ pub fn check_source(src: &Connection, tables: &[Table]) -> Result<usize> {
 }
 
 /// Checks that no text or blob value of the described tables is larger than
-/// `max` bytes, before any row is read (`octet_length` reads a value's size
-/// from the record header, not the value). The error names the table, the
-/// column and the row's `rowid`.
+/// its column's limit ([`Column::max_bytes`], else `max` bytes), before any
+/// row is read (`octet_length` reads a value's size from the record header,
+/// not the value). The error names the table, the column and the row's
+/// `rowid`.
 ///
 /// # Errors
 ///
 /// A value that is too large, or SQLite errors.
 pub fn check_value_sizes(src: &Connection, tables: &[Table], max: usize) -> Result<()> {
-    let max = i64::try_from(max).unwrap_or(i64::MAX);
+    let limit_of =
+        |c: &Column| i64::try_from(c.max_bytes.unwrap_or(max).min(max)).unwrap_or(i64::MAX);
     for table in tables {
         let sized: Vec<&Column> = table
             .sqlite_columns()
@@ -1254,12 +1475,14 @@ pub fn check_value_sizes(src: &Connection, tables: &[Table], max: usize) -> Resu
             ident(table.name)?,
             lengths
                 .iter()
-                .map(|l| format!("{l} > ?1"))
+                .enumerate()
+                .map(|(i, l)| format!("{l} > ?{}", i + 1))
                 .collect::<Vec<_>>()
                 .join(" OR ")
         );
+        let limits: Vec<i64> = sized.iter().map(|c| limit_of(c)).collect();
         let found: Option<(i64, Vec<Option<i64>>)> = src
-            .query_row(&sql, [max], |r| {
+            .query_row(&sql, rusqlite::params_from_iter(&limits), |r| {
                 let lengths = (1..=sized.len())
                     .map(|i| r.get::<_, Option<i64>>(i))
                     .collect::<rusqlite::Result<_>>()?;
@@ -1273,17 +1496,94 @@ pub fn check_value_sizes(src: &Connection, tables: &[Table], max: usize) -> Resu
             .map_err(sqlite)
             .with_context(|| format!("cannot check the sizes in table {}", table.name))?;
         if let Some((rowid, lengths)) = found {
-            let (column, len) = sized
+            let (column, len, limit) = sized
                 .iter()
                 .zip(&lengths)
-                .find(|(_, l)| l.is_some_and(|l| l > max))
-                .map_or((sized[0].name, 0), |(c, l)| (c.name, l.unwrap_or(0)));
+                .zip(&limits)
+                .find(|((_, l), limit)| l.is_some_and(|l| l > **limit))
+                .map_or((sized[0].name, 0, limits[0]), |((c, l), limit)| {
+                    (c.name, l.unwrap_or(0), *limit)
+                });
             bail!(
                 "table {}, row {rowid} (SQLite rowid), column {column}: holds {len} bytes, more \
-                 than the {max} bytes one value of an old WeMailIt database can have; the file is \
-                 damaged or crafted",
+                 than the {limit} bytes a value of that column of an old WeMailIt database can \
+                 have; the file is damaged or crafted",
                 table.name
             );
+        }
+    }
+    Ok(())
+}
+
+/// The largest id an old file may hold in an identity column (or as the
+/// `rowid` of a `seq` column, or as SQLite's `AUTOINCREMENT` high-water
+/// mark): 2^62. Beyond it the PostgreSQL sequence would be at or near its
+/// end after the import, and no new row could be stored. A real store never
+/// gets there (one id per message, contact or event).
+pub const MAX_IMPORTED_ID: i64 = 1 << 62;
+
+/// Refuses an old file with an id above [`MAX_IMPORTED_ID`] in an identity
+/// column, a `rowid` that fills a `seq` column, or SQLite's high-water mark
+/// of an `AUTOINCREMENT` table. Names the table and the row, never a value.
+///
+/// # Errors
+///
+/// As described, or SQLite errors.
+pub fn check_id_range(src: &Connection, tables: &[Table]) -> Result<()> {
+    let refuse = |table: &str, what: &str, rowid: Option<i64>| {
+        anyhow!(
+            "table {table}{}: {what} is above {MAX_IMPORTED_ID} (2^62); after the import no new \
+             row could be stored in that table. An old WeMailIt never handed out such ids: the \
+             file is damaged or crafted",
+            rowid.map_or_else(String::new, |r| format!(", row {r} (SQLite rowid)"))
+        )
+    };
+    for table in tables {
+        let ids: Vec<&Column> = table
+            .columns
+            .iter()
+            .filter(|c| c.from_rowid || table.identity.contains(&c.name))
+            .collect();
+        for column in ids {
+            let source = if column.from_rowid {
+                "rowid".to_owned()
+            } else {
+                ident(column.name)?
+            };
+            let found: Option<i64> = src
+                .query_row(
+                    &format!(
+                        "SELECT max(rowid) FROM (SELECT rowid FROM {} WHERE {source} > ?1 \
+                         AND typeof({source}) = 'integer' LIMIT 1)",
+                        ident(table.name)?
+                    ),
+                    [MAX_IMPORTED_ID],
+                    |r| r.get(0),
+                )
+                .map_err(sqlite)?;
+            if let Some(rowid) = found {
+                return Err(refuse(
+                    table.name,
+                    &format!("the id in column {}", column.name),
+                    Some(rowid),
+                ));
+            }
+        }
+        if table.autoincrement && has_sqlite_sequence(src)? {
+            let high: Option<i64> = src
+                .query_row(
+                    "SELECT max(seq) FROM sqlite_sequence WHERE name = ?1 AND typeof(seq) = 'integer'",
+                    [table.name],
+                    |r| r.get(0),
+                )
+                .map_err(sqlite)?;
+            if high.is_some_and(|h| h > MAX_IMPORTED_ID) {
+                return Err(refuse(
+                    table.name,
+                    "SQLite's AUTOINCREMENT high-water mark",
+                    None,
+                ));
+            }
         }
     }
     Ok(())
@@ -1322,6 +1622,11 @@ pub struct TableCopy {
 /// encoding on both sides. Reading in any order means no side sorts a table
 /// (a large table sorted in memory, or on a temporary file), and it does not
 /// matter where a [`Fix`] changes a key's order.
+///
+/// A self-check, not a defence: a sum of hashes is not collision-resistant
+/// against rows chosen for it. It compares what the import wrote with what
+/// PostgreSQL gives back (a lost row, a value changed on the way), and
+/// nobody gains from making the two agree on different rows.
 struct RowDigest {
     sum: [u64; 4],
     row: ring::digest::Context,
@@ -1724,6 +2029,18 @@ pub fn copy_table_with(
     Ok(copy)
 }
 
+/// Whether the file has SQLite's `sqlite_sequence` table (made with the
+/// first `AUTOINCREMENT` table).
+fn has_sqlite_sequence(src: &Connection) -> Result<bool> {
+    src.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master
+                         WHERE type = 'table' AND name = 'sqlite_sequence')",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(sqlite)
+}
+
 /// Moves each identity sequence of `table` past the largest value loaded
 /// (and, for an `AUTOINCREMENT` table, past SQLite's high-water mark in
 /// `sqlite_sequence`), so new rows never reuse an id. An empty table's
@@ -1734,15 +2051,7 @@ pub fn copy_table_with(
 /// SQLite or PostgreSQL errors.
 pub fn reset_sequences(src: &Connection, tx: &Conn, table: &Table) -> Result<()> {
     let high_water: Option<i64> = if table.autoincrement {
-        let has_sequence: bool = src
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master
-                                 WHERE type = 'table' AND name = 'sqlite_sequence')",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(sqlite)?;
-        if has_sequence {
+        if has_sqlite_sequence(src)? {
             src.query_row(
                 "SELECT max(seq) FROM sqlite_sequence WHERE name = ?1 AND typeof(seq) = 'integer'",
                 [table.name],
@@ -2025,9 +2334,43 @@ pub fn check_record_names(record: &ImportRecord, file_name: &str) -> Result<()> 
 /// Renames `from` to `to` only when nothing is at `to`: a hard link under the
 /// new name (which fails when the name is taken, whatever appeared there
 /// meanwhile), then the old name removed. Never replaces a file.
+///
+/// Where the file system has no hard links (FAT, exFAT, some network
+/// shares: the link fails with anything but "already exists" or "not
+/// found"), a plain rename after checking that nothing, not even a dangling
+/// link, is at `to`. The rename itself would replace a file, so between the
+/// check and the rename there is a short window in which a file someone
+/// else puts at that exact name (`<file>.imported-<stamp>`, in the server's
+/// own data directory) is replaced; nothing WeMailIt makes uses that name.
 fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(from, to)?;
-    std::fs::remove_file(from)
+    rename_no_replace_with(from, to, &|a, b| std::fs::hard_link(a, b))
+}
+
+/// [`rename_no_replace`] with the hard link made by `link` (tests: a file
+/// system without hard links).
+fn rename_no_replace_with(
+    from: &Path,
+    to: &Path,
+    link: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    match link(from, to) {
+        Ok(()) => std::fs::remove_file(from),
+        Err(e) if matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) => Err(e),
+        Err(link_error) => {
+            match std::fs::symlink_metadata(to) {
+                Ok(_) => return Err(ErrorKind::AlreadyExists.into()),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            tracing::info!(
+                file = %from.display(),
+                "the file system has no hard links ({}); renaming the old file in place",
+                link_error.kind()
+            );
+            std::fs::rename(from, to)
+        }
+    }
 }
 
 /// After the import committed: renames `<dir>/<source>` to
@@ -2137,6 +2480,60 @@ fn owner_only(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without hard links (the link fails as "unsupported"), the rename
+    /// falls back to a plain rename when the new name is free, and never
+    /// replaces a file that is already there.
+    #[test]
+    fn renaming_without_hard_links_never_replaces() {
+        let dir = std::env::temp_dir().join(format!(
+            "wemailit-rename-test-{}-{}",
+            std::process::id(),
+            hex(&crate::crypto::random_bytes::<4>().unwrap())
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let no_links = |_: &Path, _: &Path| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        };
+        let (from, to) = (dir.join("a.db"), dir.join("a.db.imported-x"));
+        std::fs::write(&from, b"old").unwrap();
+        rename_no_replace_with(&from, &to, &no_links).unwrap();
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+
+        std::fs::write(&from, b"newer").unwrap();
+        let e = rename_no_replace_with(&from, &to, &no_links).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&from).unwrap(), b"newer");
+        assert_eq!(std::fs::read(&to).unwrap(), b"old", "never replaced");
+
+        // With hard links: the same, never replacing.
+        let e = rename_no_replace(&from, &to).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Too little free space is refused with the amount needed; enough, or
+    /// not known (Windows), goes ahead.
+    #[test]
+    fn free_space_is_checked_before_the_copy() {
+        const MIB: u64 = 1024 * 1024;
+        let needed = space_needed(100 * MIB);
+        assert_eq!(needed, 264 * MIB);
+        let dir = Path::new("data");
+        let e = format!(
+            "{:#}",
+            check_free_space(dir, needed, Some(needed - 1)).unwrap_err()
+        );
+        assert!(e.contains("needs about 264 MiB"), "{e}");
+        assert!(e.contains("has 264 MiB free"), "{e}");
+        assert!(e.contains("database's disk"), "{e}");
+        check_free_space(dir, needed, Some(needed)).unwrap();
+        check_free_space(dir, needed, None).unwrap();
+        assert_eq!(human_bytes(20 * 1024 * MIB), "20 GiB");
+        assert_eq!(space_needed(u64::MAX), u64::MAX);
+    }
 
     #[test]
     fn stamps_are_utc_calendar_times() {

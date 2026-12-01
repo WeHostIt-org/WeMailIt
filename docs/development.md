@@ -4276,9 +4276,10 @@ of runs that ended (`pg-test.ps1 reset` drops every test schema).
 ### Importing An Old server.db
 
 `AppState::open` calls `import::server::import_at_start` before the store is
-opened. With no `server.db` (and no side file) in the data directory it removes any
-copy left in `import-tmp` and returns at once, without connecting. Otherwise, on a
-plain thread:
+opened (after `import::mail::check_paths`, so a link or an unreadable path at
+`mail.db` stops the start before this import commits). With no `server.db` (and no
+side file) in the data directory it removes any copy left in its scratch directories
+and returns at once, without connecting. Otherwise, on a plain thread:
 
 1. **One importer per schema.** It connects (a database not in `UTF8` is refused,
    `store::check_encoding`, also by `Db::open`) and takes a session advisory lock
@@ -4288,12 +4289,18 @@ plain thread:
    and logs `another WeMailIt server is importing ...; waiting` every 30 s: a second
    server starting at once waits as long as the import takes, then finds it done. A
    session lock needs a direct connection (or a pooler in session mode); install.md
-   says so.
-2. **Clear left-overs.** Under the lock, `import::sweep_scratch` removes the four
-   names a copy can have in `import-tmp` (`server.db`, `-journal`, `-wal`, `-shm`,
-   whoever made them) and the directory when empty. It runs on every start path (also
-   without a file, after an import and when the schema is in use); a copy that cannot
-   be removed is a warning at every start. Only `import-tmp` is touched.
+   says so. The session sets `idle_session_timeout = 0` (it sits idle while SQLite
+   works), and `import::check_lock_held` asks `pg_locks` whether it still holds the
+   lock after the copy, after the SQLite checks, after the old migrations and right
+   before the transaction: a lost connection stops the import there with a plain
+   message, before anything is written.
+2. **Clear left-overs.** Under the lock, `import::sweep_scratch_in` removes the four
+   names a copy can have (`server.db`, `-journal`, `-wal`, `-shm`, whoever made them)
+   in each of this schema's scratch directories (`import::ScratchName`: the old fixed
+   `import-tmp`, and `import-tmp-server-<schema>-<16 hex>`), and each directory when
+   empty. It runs on every start path (also without a file, after an import and when
+   the schema is in use); a copy that cannot be removed is a warning at every start.
+   Nothing else is touched, another schema's directories included.
 3. **Decide.** The schema holds server data (version table, version above 0) and an
    `import_log` row for `server.db`: the import is done; only the rename is finished
    or checked, and a `server.db` that is not the imported file (by SHA-256: the
@@ -4302,9 +4309,15 @@ plain thread:
    or empty the schema to import it again); the server never picks one. Server data
    without an `import_log` row: the file is ignored with a warning, as before. No
    server data and the file is there: import.
-4. **Copy, never touch.** `Scratch::create` sweeps `import-tmp`, refuses it when it
-   still holds other files, and makes it new (`DirBuilder::create` fails on anything
-   at the name, a link included; mode 0700 on Unix). The file and its `-journal` and
+4. **Copy, never touch.** `Scratch::create_in` sweeps, then makes a directory with a
+   name of its own for this run (`<prefix>-<16 random hex>`; `DirBuilder::create`
+   fails on anything at the name, a link included; mode 0700 on Unix), so a scratch
+   directory holding someone else's files is left alone with a warning and never used
+   (a copy that cannot be removed still stops the import, naming its path).
+   `import::check_free_space`
+   refuses the copy when the data directory has less than twice the files plus 64 MiB
+   free (`statvfs` on Unix; on Windows the free space is not read without unsafe code,
+   so nothing is checked there). The file and its `-journal` and
    `-wal` are copied byte for byte into it, hashing the main file (SHA-256). Each is
    opened without following links (`O_NOFOLLOW | O_NONBLOCK` on Unix,
    `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and checked on the handle: a regular
@@ -4314,7 +4327,14 @@ plain thread:
    read, so a growing file is refused instead of filling the disk. The main file and
    its side files together may hold at most `Limits::file_bytes` (1 GiB). SQLite never
    opens the original: opening it, even read-only, could roll back a hot journal,
-   replay a WAL or create a `-shm`.
+   replay a WAL or create a `-shm`. For the same reason an old server that is still
+   running and idle cannot be detected (SQLite's locks are only seen by opening the
+   file); install.md says so in bold. A copied `-journal` whose trailer names a
+   super-journal is refused before SQLite opens the copy
+   (`import::refuse_super_journal`): playing it back, SQLite deletes the named file.
+   SQLite 3.54 does so only for a super-journal-shaped name whose file lists this
+   journal (`tests/import.rs`, `sqlite_deletes_the_file_a_hot_journal_names`), but
+   WeMailIt never attached a database, so such a journal is never honest.
 5. **Open the copy safely** (`import::open_copy`), before anything in it runs:
    `SQLITE_DBCONFIG_DEFENSIVE` on, `trusted_schema` off, triggers and views off
    (`SQLITE_DBCONFIG_ENABLE_TRIGGER`/`_VIEW`; `CREATE`/`DROP TRIGGER` in the old
@@ -4341,9 +4361,12 @@ plain thread:
 7. **Check the source** (`import::check_source`): every table of the fixed list
    `import::server::TABLES` is a real table (`type = 'table'`, root page above 0)
    with exactly the described columns, and `pragma_foreign_key_check` finds nothing;
-   `import::check_value_sizes`: no text or blob above `Limits::value_bytes` (16 MiB;
-   `octet_length` reads the size from the record header without loading the value),
-   naming table, column and `rowid`.
+   `import::check_value_sizes`: no text or blob above its column's limit
+   (`Column::max_bytes`, at most `Limits::value_bytes`, 16 MiB; `octet_length` reads
+   the size from the record header without loading the value), naming table, column
+   and `rowid`; `import::check_id_range`: no id, `rowid` that fills a `seq` column or
+   `sqlite_sequence` high-water mark above `MAX_IMPORTED_ID` (2^62), so every
+   sequence can still hand out ids after the import.
 8. **One transaction** under the migrations' lock: `prepare_schema` (create or check
    ownership, version table), the version re-checked under the lock (above 0 means a
    program that does not take the import lock set the schema up meanwhile: the import
@@ -4355,7 +4378,7 @@ plain thread:
    schema version rows, and the `import_log` row; then the commit. A commit that fails
    because the connection was lost is reported as "may or may not have been saved;
    start again" (the next start finds the `import_log` row or imports anew), any other
-   failure as "nothing was changed". The copy in `import-tmp` is removed afterwards.
+   failure as "nothing was changed". The run's scratch copy is removed afterwards.
 9. **Rename after the commit** (`import::finish_renames`): `server.db` becomes
    `server.db.imported-<UTC time, YYYYMMDDTHHMMSSZ>` in the same directory, then its
    `-journal`, `-wal` and `-shm` follow with the same suffixes, so SQLite still pairs
@@ -4367,9 +4390,12 @@ plain thread:
    the removal of the old name; when the new name already holds the same bytes (a
    crash between the two), only the old name is removed. A taken new name is a
    warning, nothing is deleted. On Unix the renamed files are made owner-only. A failed
-   rename is a warning: the server starts and tries again at the next start. A file
-   system without hard links cannot finish the rename; the warning then repeats and the
-   file keeps its old name (the next start finds it with the record and leaves it).
+   rename is a warning: the server starts and tries again at the next start. On a file
+   system without hard links (the link fails with anything but "exists" or "not
+   found"), `rename_no_replace` checks that nothing, not even a dangling link, is at
+   the new name and renames in place (a short window remains in which a file someone
+   else puts at that exact name would be replaced). Once the file has its new name,
+   later starts only look at the old name and never hash the file again.
 
 **Setting up a schema waits for an import.** `store::migrate` (from `Db::open`) takes
 the same import lock while it sets up a schema that is not in use yet, and releases it
@@ -4420,10 +4446,10 @@ present means "imported, never again"; its `renamed_to` is the name to finish.
 
 | A crash or failure... | Leaves | Next start |
 |---|---|---|
-| before the transaction (copy, SQLite checks) | schema empty, file untouched, maybe a copy in `import-tmp` | removes the old copy, imports |
+| before the transaction (copy, SQLite checks) | schema empty, file untouched, maybe a scratch copy | removes the old copy, imports |
 | inside the transaction (any table, sequences, verification) | rollback: schema empty, file untouched | imports from scratch |
 | the connection lost during the commit | either of the rows above or below | imports, or finds the record and renames |
-| after the commit, before the copy's removal | schema complete, a copy in `import-tmp` | removes the copy (on every path) |
+| after the commit, before the copy's removal | schema complete, a scratch copy | removes the copy (on every path) |
 | after the commit, before the rename | schema complete with `import_log`, file at its old name | renames (if the SHA-256 matches); never imports again |
 | between the hard link and the removal of the old name | both names, same file | removes the old name |
 | between the main file's rename and its side files' | schema complete, `server.db` renamed, side files at the old names | renames the side files |
@@ -4440,9 +4466,19 @@ The mail store import (`import::mail`, see
 
 Not built: a dry-run command (the plan has none); a `COPY`-based load (the server's
 tables are small; for `mail.db` binary `COPY` through the adapter may be worth it).
-Left as they are for now: the import applies later PostgreSQL migrations with its own
-loop rather than through `store::migrate` (only the baseline exists yet), and
-`import_log` is made outside the migration list.
+The later PostgreSQL migrations run through `wemailit_sql::apply_migration` (one
+migration and its version row), the same step `store::migrate` and the engine's
+`migrate` use; both imports call `wemailit_sql::apply_after_baseline` inside their
+transaction (tested by `the_later_migrations_run_after_the_baseline` in
+`wemailit_core::store::import_desc`). `import_log` stays outside the migration list
+on purpose: it is made by the import only, a fresh schema never has one, its shape is
+frozen, and emptying the schema forgets it with the data.
+
+Windows: the scratch directory and the renamed files keep the data directory's
+permissions (owner-only is set on Unix only); install.md tells administrators to keep
+that directory readable by administrators only. The test fault points
+(`Fault`, `ImportOptions::fault`) are `#[doc(hidden)]` fields set only by tests;
+`ImportOptions::default()`, which the server uses, never sets one.
 
 Tests (`tests/import.rs`, PostgreSQL required): the table list against both schemas
 (SQLite types against `Kind`, primary keys against `key`, `AUTOINCREMENT`, the
@@ -4478,8 +4514,10 @@ is open (and after the `server.db` import) and before `Engine::open`. It follows
 never touch, the copy opened safely, the structure and source checked, one
 transaction, the rename after the commit, the reminder), with these differences.
 
-**Where things are.** The scratch directory is `import-tmp-mail` (a copy one import
-left never blocks the other). The session advisory lock is
+**Where things are.** The scratch directory is `import-tmp-mail-<schema>-<16 hex>`,
+new for each run (the old fixed `import-tmp-mail` is still swept; a copy one import
+left never blocks the other, and two mail schemas on one data directory never remove
+each other's copy). The session advisory lock is
 `wemailit.mail.import/<schema>`; inside it, the transaction takes the engine's own
 migration lock (`wemailit.mail.migrate/<schema>`, `mail_import::migrate_lock_key`),
 so an engine setting the same schema up waits for the import to end, and an engine
@@ -4568,7 +4606,7 @@ reading of plain tables after the checks is bounded by the file's size instead).
 
 | Stops at | Leaves | Next start |
 |---|---|---|
-| before the transaction (copy, checks, the copy's migrations) | mail schema empty, `mail.db` untouched, maybe a copy in `import-tmp-mail` | removes the copy, imports |
+| before the transaction (copy, checks, the copy's migrations) | mail schema empty, `mail.db` untouched, maybe a scratch copy | removes the copy, imports |
 | inside the transaction (any table, the search documents, indexes, verification, just before the commit) | rollback: mail schema empty, file untouched | imports from scratch |
 | the connection lost during the commit | either row above or below | imports, or finds the record and renames |
 | after the commit, before the copy's removal | mail complete, a copy | removes the copy |

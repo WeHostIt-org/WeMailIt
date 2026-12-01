@@ -457,15 +457,25 @@ Every row is read back and compared before anything is kept. It takes seconds.
 
 **Before you upgrade, stop the old server** and back up the data volume. The import
 copies `server.db` (with its `-journal` and `-wal` files) and refuses a file that
-changes while it is being read, but it cannot tell an old server that is running and
-idle.
+changes while it is being read, but **it cannot tell an old server that is still
+running and idle: such a server keeps writing to the old file after the import, and
+those changes never reach PostgreSQL.** (Asking SQLite whether another program holds
+the file would mean opening the original for writing, which the import never does.)
 
-The import reads only a copy, in `import-tmp` inside the data directory (made new by
-each import; owner-only on Linux, on Windows it has the data directory's permissions).
-The copy is removed when the import ends, and again at every start if a crash left it;
+The import reads only a copy, in a directory of its own inside the data directory
+(`import-tmp-server-<schema>-<random>`, made new by each run; owner-only on Linux; on
+Windows it has the data directory's permissions, so make sure only administrators can
+read the data directory). Before copying, it checks that the data directory has room
+for twice the old files plus 64 MiB (the copy and SQLite's work on it) and otherwise
+refuses with the amount needed; on Windows the free space is not checked first, and a
+full disk fails the import cleanly. The copy is removed when the import ends, and again
+at every start if a crash left it (also one an earlier version left in `import-tmp`);
 if it cannot be removed, every start warns until you delete it. Other servers starting
 on the same schema meanwhile wait (the log says `another WeMailIt server is importing`
-every 30 seconds) and then start on the imported data.
+every 30 seconds) and then start on the imported data. If the connection that holds
+this wait's lock is lost while the file is copied and checked (a firewall or a pooler
+closing idle connections), the import stops before it writes anything, says so, and the
+next start tries again.
 
 `server.db` and its side files must be plain files. A link, a directory or a file with
 a second name (a hard link) at that name stops the start, even after an import: move it
@@ -480,7 +490,9 @@ away, or put the file itself there.
 (the time is the import's, in UTC; `-journal`, `-wal` or `-shm` files next to it are
 renamed the same way, for example `server.db.imported-20261130T120000Z-journal`). A
 file is never replaced: if the new name is taken by another file, both are left as they
-are and the log says so. The start-up log names the renamed file at every start, and
+are and the log says so. Where the file system has no hard links (FAT, exFAT, some
+network shares), the file is renamed in place after checking that the new name is free.
+The start-up log names the renamed file at every start, and
 from 30 days after the import on warns that it is still there: it holds password
 hashes, sealed mailbox passwords and authenticator secrets. Once the new version has run
 well, delete it (with its side files) yourself, or move it where only administrators
@@ -561,9 +573,12 @@ again, and the ids stay, so links and open pages keep working.
 The import copies the file once, reads the copy and writes everything into PostgreSQL:
 seconds for a small store, minutes for gigabytes. At least every 30 seconds the log says
 what it is doing (`still importing the old mail store`, with the step, the table and the
-rows so far; never a value), so a long start never looks hung. The copy needs as much
-free space in the data directory as `mail.db` and its `-wal` file, for as long as the
-import runs, and PostgreSQL needs about as much again.
+rows so far; never a value), so a long start never looks hung. **Room on two disks:**
+the data directory needs about twice the size of `mail.db` and its `-wal` file plus
+64 MiB for as long as the import runs (the copy, and SQLite's work on it; checked before
+the copy on Linux, refused with the amount needed), and **the disk of the PostgreSQL
+database needs about as much again** for the imported mail and its search index. The
+import holds one batch of rows (a few MiB, or one large message) in memory at a time.
 
 **What changes on the way**, exactly as the PostgreSQL store itself writes new data:
 
@@ -577,8 +592,11 @@ import runs, and PostgreSQL needs about as much again.
   items.
 
 Everything said above for `server.db` holds for `mail.db` too: stop the old server
-first; the import reads only a copy, here in `import-tmp-mail` inside the data
-directory; `mail.db` and its side files must be plain files; other servers starting on
+first (**an old server still running and idle cannot be detected**); the import reads
+only a copy, here in `import-tmp-mail-<schema>-<random>` inside the data directory;
+`mail.db` and its side files must be plain files (checked before the `server.db`
+import, so a link there stops the start before anything is imported); other servers
+starting on
 the same schema wait; afterwards the old file is renamed to
 `mail.db.imported-<UTC time>` with its side files and never deleted, and the start-up
 log names it at every start and warns from 30 days after the import on. It holds cached
@@ -587,11 +605,14 @@ files), or move it where only administrators can read it.
 
 The limits are generous, for stores of any real size, and bounded, so a damaged or
 crafted file cannot keep the server busy for ever: a file of up to 256 GiB, one value
-of up to 256 MiB (the largest message the mail engine caches), and SQLite's checks and
+of up to 256 MiB for a cached message (16 MiB for a message's search text or a calendar
+event, 4 MiB for a subject or an address list, 1 MiB for any other text), ids up to
+2^62, and SQLite's checks and
 the old file's own upgrade steps may take 10 minutes plus 1 minute per GiB of the file,
 at most 6 hours. A file beyond them, or one that is not what an old WeMailIt made
-(views, triggers or virtual tables other than its own search index), is refused as
-damaged or crafted.
+(views, triggers or virtual tables other than its own search index, the index's tables
+not exactly as SQLite made them, or a `-journal` file naming another file for SQLite to
+delete), is refused as damaged or crafted. The search index itself is never read.
 
 **If the import fails**, nothing is changed in the mail store: the schema `mail` stays
 empty and `mail.db` keeps its name and contents. The import of `server.db`, if it ran
@@ -599,7 +620,9 @@ in the same start, is kept. The server refuses to start with a message saying wh
 table, column and row number, never a value): it does not start without its mail,
 because it would show empty mailboxes and lose what only the file holds (saved drafts
 that were not sent, Recently Deleted, dismissed reminders). Fix the cause and start
-again, or go back to the previous version until then.
+again. To go back to the previous version until then, first give an old `server.db`
+that this start imported its name back (see **Going back** above): the previous version
+needs both files.
 
 **Going back** after a successful import: stop WeMailIt, then rename `mail.db` and each
 side file that is there back, together (as for `server.db` above; going back to a
@@ -959,8 +982,9 @@ for Windows PowerShell; in Git Bash run `export MSYS_NO_PATHCONV=1` first.
    A large `mail.db` can take minutes; the log says what it does at least every 30
    seconds. The health check gives it 5 minutes before failures count; if
    `docker compose ps` shows `unhealthy` while the log still shows progress, wait. The
-   copy needs as much free space in the data volume as `mail.db`, and the database
-   volume about as much again. If the import fails, the container is restarted
+   data volume needs free space of about twice the size of `mail.db` plus 64 MiB (the
+   import refuses with the amount needed otherwise), and **the database volume needs
+   about as much again** for the imported mail. If the import fails, the container is restarted
    (`restart: unless-stopped`) and the import starts again from scratch: when the log
    shows the same failure a second time, run `docker compose stop wemailit`, keep the
    log, and go back (step 8) until it is fixed.

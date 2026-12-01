@@ -49,19 +49,28 @@ use wemailit_core::mail_import;
 use wemailit_sql::{params, rusqlite, Conn, PgConfig};
 
 use super::{
-    check_record_names, check_source, check_structure_with, check_value_sizes, copy_file_set,
-    copy_table_with, ensure_import_log, finish_renames, import_record, imported_name, open_copy,
-    quick_check_tables, record_import, regular_file_at, reset_sequences, schema_of, sqlite,
-    sweep_scratch_in, utc_stamp, verify_table, Column, Fix, Heartbeat, ImportRecord, Limits,
-    RenameOutcome, SchemaEntry, Scratch, Table, SIDE_SUFFIXES,
+    check_id_range, check_lock_held, check_record_names, check_source, check_structure_with,
+    check_value_sizes, copy_file_set, copy_table_with, ensure_import_log, finish_renames,
+    import_record, imported_name, open_copy, quick_check_tables, record_import, regular_file_at,
+    reset_sequences, schema_of, sqlite, sweep_scratch_in, utc_stamp, verify_table, Column, Fix,
+    Heartbeat, ImportRecord, Limits, RenameOutcome, SchemaEntry, Scratch, ScratchName, Table,
+    SIDE_SUFFIXES,
 };
 use crate::mail::MAIL_DB_FILE_NAME;
 use crate::store;
 
-/// The scratch directory of this import, in the data directory (not the
-/// server import's `import-tmp`: a copy one of them left behind never stands
-/// in the other's way).
+/// The fixed scratch directory of earlier versions of this import, still
+/// swept. Each run now has its own, see [`scratch_name`].
 pub const SCRATCH_DIR: &str = "import-tmp-mail";
+
+/// The scratch directories of the import into the mail schema `schema`:
+/// `import-tmp-mail-<schema>-<run>`, new for each run (and [`SCRATCH_DIR`]).
+/// Never the server import's: a copy one of them left behind never stands in
+/// the other's way, and imports into different schemas never touch each
+/// other's copies.
+pub fn scratch_name(schema: &str) -> ScratchName {
+    ScratchName::new(SCRATCH_DIR, SCRATCH_DIR, schema)
+}
 
 /// Days after an import from which the start-up log warns that the renamed
 /// old file is still there.
@@ -76,7 +85,18 @@ pub fn tables() -> &'static [Table] {
             .iter()
             .map(|t| Table {
                 name: t.name,
-                columns: Vec::leak(t.columns.iter().map(column).collect()),
+                columns: Vec::leak(
+                    t.columns
+                        .iter()
+                        .map(|c| {
+                            let col = column(c);
+                            match mail_import::value_limit(t.name, c) {
+                                0 => col,
+                                max => col.with_max_bytes(max),
+                            }
+                        })
+                        .collect(),
+                ),
                 key: t.key,
                 identity: t.identity,
                 autoincrement: t.autoincrement,
@@ -114,6 +134,9 @@ pub enum Fault {
     FailBeforeCommit,
     /// Return right after the commit, before any rename.
     StopAfterCommit,
+    /// Release the import lock right after the copy (as a lost connection
+    /// would): the import must stop before its transaction.
+    LoseLockAfterCopy,
 }
 
 /// Options of [`import_at_start`].
@@ -217,6 +240,23 @@ impl std::fmt::Display for Committed {
     }
 }
 
+/// Checks `mail.db` and its side files the way [`import_at_start`] does
+/// (each a regular file or nothing; a link, a directory or a path that
+/// cannot be checked is refused), without touching them: called before the
+/// `server.db` import, so a start that would stop at `mail.db` stops before
+/// that import commits.
+///
+/// # Errors
+///
+/// What [`import_at_start`] would refuse at these paths.
+pub fn check_paths(data_dir: &Path) -> Result<()> {
+    regular_file_at(&data_dir.join(MAIL_DB_FILE_NAME))?;
+    for suffix in SIDE_SUFFIXES {
+        regular_file_at(&data_dir.join(format!("{MAIL_DB_FILE_NAME}{suffix}")))?;
+    }
+    Ok(())
+}
+
 /// The import at start (see the module documentation). `mail_database` is
 /// the mail store's connection (its schema named); `now` (Unix seconds)
 /// stamps the record and the new file name. Connects on a plain thread of
@@ -248,7 +288,7 @@ pub fn import_at_start(
         sides |= regular_file_at(&data_dir.join(format!("{MAIL_DB_FILE_NAME}{suffix}")))?;
     }
     if !present && !sides {
-        sweep(data_dir);
+        sweep(data_dir, &schema);
         return Ok(Outcome::NoOldFile);
     }
     let outcome = store::off_runtime(|| {
@@ -258,8 +298,12 @@ pub fn import_at_start(
             .with_idle_in_transaction_timeout(Some(store::IDLE_IN_TRANSACTION_TIMEOUT));
         let conn = Conn::connect(&config).context("cannot connect to the mail store's database")?;
         store::check_encoding(&conn)?;
+        // This session holds the import lock while it sits idle (the copy,
+        // SQLite's checks): a timeout for idle sessions set on the role or
+        // the database must not end it.
+        conn.batch("SET idle_session_timeout = 0")?;
         wait_for_import_lock(&conn, &schema, options.lock_wait_log)?;
-        sweep(data_dir);
+        sweep(data_dir, &schema);
         let in_use = store::has_version_table(&conn, &schema)? && store::schema_version(&conn)? > 0;
         if in_use {
             return match import_record(&conn, MAIL_DB_FILE_NAME)? {
@@ -292,9 +336,9 @@ pub fn import_at_start(
                      Nothing was changed in the mail store: the old file is untouched and the \
                      schema is still empty (the server's own data stays as it is). The server \
                      does not start without its mail store (it would show no mailboxes and lose \
-                     what only that file holds); fix the cause below and start again, or keep \
-                     running the previous version (see docs/install.md, Upgrading To \
-                     PostgreSQL)",
+                     what only that file holds); fix the cause below and start again. To go \
+                     back to the previous version instead, an old server.db this start imported \
+                     must first get its name back (see docs/install.md, Upgrading To PostgreSQL)",
                     path.display()
                 ))
             }
@@ -340,8 +384,8 @@ fn wait_for_import_lock(conn: &Conn, schema: &str, log_every: Duration) -> Resul
 
 /// Removes left-over scratch copies; a failure is a warning at every start
 /// until the copy is gone.
-fn sweep(data_dir: &Path) {
-    if let Err(e) = sweep_scratch_in(data_dir, SCRATCH_DIR, MAIL_DB_FILE_NAME) {
+fn sweep(data_dir: &Path, schema: &str) {
+    if let Err(e) = sweep_scratch_in(data_dir, &scratch_name(schema), MAIL_DB_FILE_NAME) {
         tracing::warn!("{e:#}");
     }
 }
@@ -511,8 +555,16 @@ fn import(
     );
     heartbeat.step("copying the file");
     let mut limits = options.limits;
-    let mut scratch = Scratch::create_in(data_dir, SCRATCH_DIR, MAIL_DB_FILE_NAME)?;
+    let mut scratch = Scratch::create_in(data_dir, &scratch_name(schema), MAIL_DB_FILE_NAME)?;
     let copied = copy_file_set(data_dir, MAIL_DB_FILE_NAME, &mut scratch, &limits)?;
+    if options.fault == Some(Fault::LoseLockAfterCopy) {
+        conn.query_row("SELECT pg_advisory_unlock_all()", (), |_| Ok(()))?;
+    }
+    // The import lock is a session lock on `conn`, which sits idle while
+    // SQLite works: checked after each long step, and before the load.
+    let key = import_lock_key(schema);
+    let alive = || check_lock_held(conn, key, "the old mail store");
+    alive()?;
     limits.sqlite_time = options.sqlite_time(copied.bytes);
     tracing::info!(
         bytes = copied.bytes,
@@ -539,15 +591,20 @@ fn import(
             .copied()
             .collect();
         quick_check_tables(&src, &present)?;
+        alive()?;
         heartbeat.step("bringing the copy to the last SQLite version");
         migrate_copy(&mut src, version)
             .context("cannot bring the old mail store to the last SQLite version")?;
         recount_totals(&src)?;
+        alive()?;
         heartbeat.step("checking the tables");
         check_source(&src, tables)?;
         check_value_sizes(&src, tables, limits.value_bytes)?;
+        check_id_range(&src, tables)?;
         // Only plain tables are read from here on, bounded by the file size.
         budget.disarm();
+        // Last look before the transaction: still this session's lock.
+        alive()?;
         if unknown > 0 {
             tracing::warn!(
                 unknown,
@@ -573,18 +630,14 @@ fn import(
         drop(src);
         let known = mail_import::known_version()?;
         heartbeat.step("finishing the schema");
-        for (i, parts) in mail_import::later_migrations().iter().enumerate() {
-            for part in *parts {
-                tx.batch(part)
-                    .with_context(|| format!("mail store migration {} failed", i + 2))?;
-            }
-        }
-        for v in 1..=known {
-            tx.execute(
-                "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
-                params![v, now],
-            )?;
-        }
+        // The engine's own migration step, one version after the other.
+        let reached = mail_import::apply_later_migrations(&tx, now).map_err(|(version, e)| {
+            anyhow::Error::new(e).context(format!("mail store migration {version} failed"))
+        })?;
+        anyhow::ensure!(
+            reached == known,
+            "the mail store's migrations end at {reached}, not {known}"
+        );
         let record = ImportRecord {
             source: MAIL_DB_FILE_NAME.to_owned(),
             source_bytes: copied.bytes,
@@ -685,6 +738,11 @@ fn load(
     Ok(counts)
 }
 
+/// The most bytes of subjects, address lists, previews and body texts one
+/// round of [`write_search`] takes (the store then reads them a few messages
+/// at a time).
+const SEARCH_ROUND_BYTES: i64 = 32 * 1024 * 1024;
+
 /// Writes the search document of every message, in rounds of
 /// `options.search_batch`, as the store writes them. Returns how many.
 fn write_search(
@@ -697,11 +755,31 @@ fn write_search(
     let mut after = i64::MIN;
     let mut done = 0u64;
     loop {
-        let ids: Vec<i64> = tx.query_map(
-            "SELECT id FROM messages WHERE id > ?1 ORDER BY id LIMIT ?2",
+        // Each message with the size of what its document is made from: a
+        // round ends at `search_batch` messages or SEARCH_ROUND_BYTES,
+        // whichever comes first (at least one message), so a few huge rows
+        // never sit in memory together.
+        let sized: Vec<(i64, i64)> = tx.query_map(
+            "SELECT m.id,
+                    (COALESCE(octet_length(m.subject), 0)::bigint
+                     + COALESCE(octet_length(m.from_json), 0)
+                     + COALESCE(octet_length(m.to_json), 0) + COALESCE(octet_length(m.cc_json), 0)
+                     + COALESCE(octet_length(m.snippet), 0)
+                     + COALESCE((SELECT octet_length(b.search_text) FROM message_bodies b
+                                  WHERE b.message_id = m.id), 0))::bigint
+               FROM messages m WHERE m.id > ?1 ORDER BY m.id LIMIT ?2",
             params![after, batch],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let mut ids = Vec::with_capacity(sized.len());
+        let mut bytes = 0i64;
+        for (id, size) in sized {
+            if !ids.is_empty() && bytes.saturating_add(size) > SEARCH_ROUND_BYTES {
+                break;
+            }
+            bytes = bytes.saturating_add(size);
+            ids.push(id);
+        }
         let Some(&last) = ids.last() else {
             break;
         };

@@ -17,7 +17,7 @@
 //!   [`import_sqlite_migrations`]: the same without the SQLite search index
 //!   (`message_search`, its view and triggers), which the import never
 //!   reads: the search documents are written anew ([`rebuild_search`]);
-//! - [`baseline_tables`], [`baseline_indexes`], [`later_migrations`],
+//! - [`baseline_tables`], [`baseline_indexes`], [`apply_later_migrations`],
 //!   [`known_version`], [`migrate_lock_key`] and [`prepare_schema`]: the
 //!   PostgreSQL schema, set up the way the engine sets it up;
 //! - [`rebuild_search`]: the search documents of messages, exactly as the
@@ -499,6 +499,38 @@ pub const MAX_KEY_BYTES: usize = sql::PG_MAX_KEY_BYTES;
 /// response limit (256 MiB).
 pub const MAX_VALUE_BYTES: usize = crate::imap::conn::MAX_RESPONSE;
 
+/// The most bytes a text holding a message's body text or an event may have
+/// (`message_bodies.search_text`, `calendar_events.data` and `details`): the
+/// IMAP reader's line limit. The engine keeps far less (64 KiB of body text).
+pub const MAX_LARGE_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
+/// The most bytes a text from a message's header may have (its subject and
+/// address lists, a send report): enough for a message to thousands of
+/// people.
+pub const MAX_HEADER_TEXT_BYTES: usize = 4 * 1024 * 1024;
+
+/// The most bytes any other text may have: ids, keys, names, addresses,
+/// paths, settings, lists of message ids.
+pub const MAX_SMALL_TEXT_BYTES: usize = 1024 * 1024;
+
+/// The most bytes one value of `column` in `table` may have in an old file:
+/// [`MAX_VALUE_BYTES`] only for the columns that hold raw messages, bodies,
+/// cards and events (`Blob`), less for text by what it holds. A larger value
+/// refuses the file: the engine never wrote one, and a crafted one would
+/// make the import hold it (and what is made from it) in memory.
+pub fn value_limit(table: &str, column: &Column) -> usize {
+    match (table, column.name, column.kind) {
+        (_, _, Blob) => MAX_VALUE_BYTES,
+        (_, _, Int | Flag | Rowid) => 0,
+        ("message_bodies", "search_text", _) | ("calendar_events", "data" | "details", _) => {
+            MAX_LARGE_TEXT_BYTES
+        }
+        ("messages", "subject" | "from_json" | "to_json" | "cc_json", _)
+        | ("send_keys", "report_json" | "sent_copy_json", _) => MAX_HEADER_TEXT_BYTES,
+        _ => MAX_SMALL_TEXT_BYTES,
+    }
+}
+
 /// The engine's SQLite migrations, as it ran them (`PRAGMA user_version` is
 /// their count): entry `i` takes a file from version `i` to `i + 1`. Run
 /// with foreign keys off; each must leave `pragma_foreign_key_check` empty.
@@ -536,10 +568,29 @@ pub fn baseline_indexes() -> &'static str {
     pg_schema::BASELINE_INDEXES
 }
 
-/// The PostgreSQL migrations after the baseline (entry `i` takes the schema
-/// from version `i + 1` to `i + 2`), each run as one batch per part.
-pub fn later_migrations() -> &'static [&'static [&'static str]] {
-    pg_schema::PG_MIGRATIONS.get(1..).unwrap_or(&[])
+/// After the import created the baseline itself (and loaded the rows) in
+/// `tx`: records the baseline as version 1 and applies every later
+/// PostgreSQL migration with the step the engine's own migration uses
+/// (`wemailit_sql::apply_migration`). Returns the version reached.
+///
+/// # Errors
+///
+/// The version whose migration failed, and the error.
+pub fn apply_later_migrations(
+    tx: &Conn,
+    applied_at: i64,
+) -> std::result::Result<i64, (i64, wemailit_sql::Error)> {
+    apply_later_migrations_of(tx, pg_schema::PG_MIGRATIONS, applied_at)
+}
+
+/// [`apply_later_migrations`] for a given list (tests: the store has no
+/// later migration yet, so a made-up one shows the loop runs).
+fn apply_later_migrations_of(
+    tx: &Conn,
+    migrations: &[&[&str]],
+    applied_at: i64,
+) -> std::result::Result<i64, (i64, wemailit_sql::Error)> {
+    wemailit_sql::apply_after_baseline(tx, migrations, applied_at)
 }
 
 /// The PostgreSQL schema version this engine makes.
@@ -616,19 +667,116 @@ pub fn index_key(key: &str) -> &str {
 /// is longer than [`MAX_KEY_BYTES`], each id cut ([`index_key`]) and the
 /// list written again as the store serialises it. Text that is not a list
 /// of strings is only cleaned.
+///
+/// Memory stays within a small multiple of the text: the list is read twice
+/// without keeping its ids (once to see whether one is too long, once to
+/// write the cut list), never into a list of strings.
 pub fn index_key_list(json: &str) -> Cow<'_, str> {
     let cleaned = clean_json(json);
-    let Ok(ids) = serde_json::from_str::<Vec<String>>(&cleaned) else {
-        return cleaned;
-    };
-    if ids.iter().all(|id| id.len() <= MAX_KEY_BYTES) {
+    // No id can be longer than the whole list.
+    if cleaned.len() <= MAX_KEY_BYTES {
         return cleaned;
     }
-    let cut: Vec<&str> = ids.iter().map(|id| index_key(id)).collect();
-    match serde_json::to_string(&cut) {
-        Ok(json) => Cow::Owned(json),
-        Err(_) => cleaned,
+    match cut_key_list(&cleaned) {
+        Some(cut) => Cow::Owned(cut),
+        None => cleaned,
     }
+}
+
+/// `json` with each id cut to [`MAX_KEY_BYTES`], written as `serde_json`
+/// writes a list of strings; `None` when it is not a JSON list of strings
+/// or no id is too long.
+fn cut_key_list(json: &str) -> Option<String> {
+    use serde::de::{DeserializeSeed, Deserializer as _, SeqAccess, Visitor};
+    use std::fmt;
+
+    /// Pass 1: whether some id is too long (`Ok(true)`).
+    struct Scan;
+    impl<'de> Visitor<'de> for Scan {
+        type Value = bool;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a list of message ids")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            let mut long = false;
+            while let Some(len) = seq.next_element_seed(Len)? {
+                long |= len > MAX_KEY_BYTES;
+            }
+            Ok(long)
+        }
+    }
+    /// One id's length, without keeping it.
+    struct Len;
+    impl<'de> DeserializeSeed<'de> for Len {
+        type Value = usize;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<usize, D::Error> {
+            d.deserialize_str(self)
+        }
+    }
+    impl Visitor<'_> for Len {
+        type Value = usize;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a message id")
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<usize, E> {
+            Ok(v.len())
+        }
+    }
+    /// Pass 2: the cut list, written into the string.
+    struct Write<'a>(&'a mut String);
+    impl<'de> Visitor<'de> for Write<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a list of message ids")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            self.0.push('[');
+            let mut first = true;
+            loop {
+                let mark = self.0.len();
+                if !first {
+                    self.0.push(',');
+                }
+                if seq.next_element_seed(Put(&mut *self.0))?.is_none() {
+                    self.0.truncate(mark);
+                    break;
+                }
+                first = false;
+            }
+            self.0.push(']');
+            Ok(())
+        }
+    }
+    /// One id, cut and written as a JSON string.
+    struct Put<'a>(&'a mut String);
+    impl<'de> DeserializeSeed<'de> for Put<'_> {
+        type Value = ();
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<(), D::Error> {
+            d.deserialize_str(self)
+        }
+    }
+    impl Visitor<'_> for Put<'_> {
+        type Value = ();
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a message id")
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<(), E> {
+            let quoted = serde_json::to_string(index_key(v)).map_err(E::custom)?;
+            self.0.push_str(&quoted);
+            Ok(())
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(json);
+    let long = de.deserialize_seq(Scan).ok()?;
+    de.end().ok()?;
+    if !long {
+        return None;
+    }
+    let mut out = String::with_capacity(json.len());
+    let mut de = serde_json::Deserializer::from_str(json);
+    de.deserialize_seq(Write(&mut out)).ok()?;
+    Some(out)
 }
 
 #[cfg(test)]
@@ -664,6 +812,119 @@ mod tests {
         for sql in &migrations[from..to] {
             conn.execute_batch(sql).unwrap();
         }
+    }
+
+    /// Lists of message ids are cut exactly as the store writes them (each
+    /// id cut, the list written as `serde_json` writes a list of strings),
+    /// read without keeping the ids; anything else is only cleaned.
+    #[test]
+    fn key_lists_are_cut_as_the_store_writes_them() {
+        let long = "i".repeat(3000);
+        let accented = "\u{e9}".repeat(1500);
+        let lists: Vec<Vec<String>> = vec![
+            vec![],
+            vec!["<a@x>".to_owned()],
+            vec!["<b\"q\\>".to_owned(); 900],
+            vec![long.clone(), "<b\"q\\\u{1}>".to_owned(), accented.clone()],
+            vec![format!("{long}x"), long.clone()],
+        ];
+        for ids in lists {
+            let json = serde_json::to_string(&ids).unwrap();
+            let want = if ids.iter().any(|i| i.len() > MAX_KEY_BYTES) {
+                serde_json::to_string(&ids.iter().map(|i| index_key(i)).collect::<Vec<_>>())
+                    .unwrap()
+            } else {
+                json.clone()
+            };
+            assert_eq!(index_key_list(&json), want, "{} ids", ids.len());
+        }
+        for kept in [
+            format!("[1,\"{long}\"]"),
+            format!("[\"{long}\"] x"),
+            format!("{{\"a\":\"{long}\"}}"),
+            format!("[\"{long}\""),
+        ] {
+            assert_eq!(index_key_list(&kept), kept);
+        }
+        // Spaces and escapes in the input do not matter: the output is the
+        // store's own writing.
+        let spaced = format!("[ \"\\u0041{long}\" , \"b\" ]");
+        assert_eq!(
+            index_key_list(&spaced),
+            serde_json::to_string(&[index_key(&format!("A{long}")), "b"]).unwrap()
+        );
+    }
+
+    /// No migration the import runs on an old file (from 3 on: migration 2
+    /// runs only on a version 1 file, which has no search index) names the
+    /// search index or rewrites a table's SQL (`RENAME`, `DROP COLUMN` make
+    /// SQLite parse every trigger and view again, which could reach the FTS5
+    /// module): a later migration cannot add one unseen.
+    #[test]
+    fn the_import_migrations_never_touch_the_search_index() {
+        for (i, sql) in import_sqlite_migrations().iter().enumerate().skip(2) {
+            let upper = sql.to_ascii_uppercase();
+            assert!(
+                !sql.contains("message_search"),
+                "migration {} names the search index",
+                i + 1
+            );
+            assert!(!upper.contains("RENAME"), "migration {} renames", i + 1);
+            assert!(
+                !upper.contains("DROP COLUMN"),
+                "migration {} drops a column",
+                i + 1
+            );
+        }
+    }
+
+    /// The import's later-migration loop (the engine's own migration step,
+    /// `wemailit_sql::apply_migration`): with a made-up list, the baseline
+    /// is recorded as version 1 and each later migration runs and is recorded
+    /// in order; a failing one names its version.
+    #[test]
+    fn the_later_migrations_run_after_the_baseline() {
+        let Some(db) = TestDb::or_skip("importmig") else {
+            return;
+        };
+        let conn = db.connect().unwrap();
+        conn.batch(
+            "CREATE TABLE schema_version (version BIGINT PRIMARY KEY, applied_at BIGINT NOT NULL);
+             CREATE TABLE base (x BIGINT);",
+        )
+        .unwrap();
+        let list: &[&[&str]] = &[
+            &["CREATE TABLE base (x BIGINT)"],
+            &["CREATE TABLE later (y BIGINT)"],
+            &[
+                "ALTER TABLE later ADD COLUMN z BIGINT",
+                "INSERT INTO later (y, z) VALUES (1, 2)",
+            ],
+        ];
+        assert_eq!(apply_later_migrations_of(&conn, list, 7).ok(), Some(3));
+        let versions: Vec<(i64, i64)> = conn
+            .query_map(
+                "SELECT version, applied_at FROM schema_version ORDER BY version",
+                (),
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(versions, vec![(1, 7), (2, 7), (3, 7)]);
+        let z: i64 = conn
+            .query_row("SELECT z FROM later", (), |r| r.get(0))
+            .unwrap();
+        assert_eq!(z, 2);
+
+        let broken: &[&[&str]] = &[&[], &["CREATE TABLE later (y BIGINT)"]];
+        let other = db.another("importmig2").unwrap();
+        let conn = other.connect().unwrap();
+        conn.batch(
+            "CREATE TABLE schema_version (version BIGINT PRIMARY KEY, applied_at BIGINT NOT NULL);
+             CREATE TABLE later (y BIGINT);",
+        )
+        .unwrap();
+        let (version, _) = apply_later_migrations_of(&conn, broken, 7).unwrap_err();
+        assert_eq!(version, 2);
     }
 
     /// The import's migrations without the search index make the same

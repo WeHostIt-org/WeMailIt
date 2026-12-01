@@ -628,14 +628,15 @@ fn migrate_locked(conn: &Conn, schema: &str) -> Result<()> {
         }
         let next = version + 1;
         let parts = PG_MIGRATIONS[usize::try_from(version)?];
-        for part in parts {
-            tx.batch(part)
-                .with_context(|| format!("server database migration {next} failed"))?;
-        }
-        tx.execute(
-            "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
-            params![next, crate::clock::Clock::system().now()],
-        )?;
+        // The same step as the import of an old server.db runs
+        // (`wemailit_sql::apply_after_baseline`).
+        wemailit_sql::apply_migration(
+            &tx,
+            parts,
+            i64::from(next),
+            crate::clock::Clock::system().now(),
+        )
+        .with_context(|| format!("server database migration {next} failed"))?;
         tx.commit()?;
     }
 }

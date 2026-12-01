@@ -191,6 +191,62 @@ impl Drop for TempDir {
     }
 }
 
+/// SQLite's journal magic (the first and, after a super-journal name, the
+/// last 8 bytes of a rollback journal).
+pub const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
+/// Appends to the rollback journal at `journal` the trailer SQLite writes
+/// for a transaction over several databases: the name of a "super-journal"
+/// (`target`, an absolute path), its length, its checksum and the magic.
+/// SQLite, playing such a hot journal back, opens the named file, reads it
+/// as a list of journal names and deletes it when none points back.
+pub fn name_super_journal(journal: &Path, target: &Path) {
+    use std::io::Write as _;
+    let name = target.to_str().unwrap().as_bytes().to_vec();
+    // SQLite's checksum: the sum of the name's bytes as (signed) chars.
+    let sum = name.iter().fold(0u32, |s, b| {
+        s.wrapping_add(i32::from(b.cast_signed()).cast_unsigned())
+    });
+    let mut trailer = Vec::new();
+    // The placeholder page number SQLite writes before the name.
+    trailer.extend_from_slice(&((0x4000_0000u32 / 4096) + 1).to_be_bytes());
+    trailer.extend_from_slice(&name);
+    trailer.extend_from_slice(&u32::try_from(name.len()).unwrap().to_be_bytes());
+    trailer.extend_from_slice(&sum.to_be_bytes());
+    trailer.extend_from_slice(&JOURNAL_MAGIC);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(journal)
+        .unwrap();
+    f.write_all(&trailer).unwrap();
+}
+
+/// Makes `db` (a SQLite file holding the table `t`) and its `-journal` as a
+/// crash in the middle of a large transaction leaves them in `to` (under
+/// `name`): the main file holds part of the change, the journal is hot.
+pub fn hot_pair(staging: &Path, to: &Path, name: &str) {
+    let staged = staging.join(name);
+    let conn = wemailit_sql::rusqlite::Connection::open(&staged).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = DELETE;
+         CREATE TABLE t (x TEXT);
+         INSERT INTO t VALUES ('committed');
+         PRAGMA cache_size = 10;
+         BEGIN;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+         INSERT INTO t SELECT printf('%.300c', 'y') FROM n;",
+    )
+    .unwrap();
+    for suffix in ["", "-journal"] {
+        std::fs::copy(
+            staging.join(format!("{name}{suffix}")),
+            to.join(format!("{name}{suffix}")),
+        )
+        .unwrap();
+    }
+    conn.execute_batch("ROLLBACK;").unwrap();
+}
+
 pub fn fixture_web_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/web")
 }
