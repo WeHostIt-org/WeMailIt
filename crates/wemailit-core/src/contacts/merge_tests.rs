@@ -87,7 +87,7 @@ fn lists_and_shared_values_group_nobody() {
     let people: Vec<Candidate> = (0..60)
         .map(|i| person(i, &[&format!("FN:Person {i}"), "TEL:+1 415 555 0100"]))
         .collect();
-    assert!(find_groups(&people, &HashSet::new()).is_empty());
+    assert_eq!(find_groups(&people, &HashSet::new()).len(), 0);
 }
 
 #[test]

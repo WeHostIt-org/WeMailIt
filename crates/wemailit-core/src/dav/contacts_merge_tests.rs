@@ -287,7 +287,7 @@ async fn a_merge_saves_the_kept_contact_then_the_lists_then_deletes_and_undoes()
         on_server(&env, &b.personal, "benjamin.vcf").unwrap(),
         BENJAMIN
     );
-    assert!(env.handle.deleted_contacts().await.unwrap().is_empty());
+    assert_eq!(env.handle.deleted_contacts().await.unwrap().len(), 0);
     find(&env, "Ben@Castillo.example").await;
     // Undone once only.
     assert!(env.handle.undo_merge(merge).await.is_err());
@@ -325,7 +325,7 @@ async fn a_contact_changed_on_the_server_merges_nothing() {
         env.handle.merge_contacts(stale).await.unwrap(),
         MergeResult::Changed(_)
     ));
-    assert!(writes(&env).is_empty());
+    assert_eq!(writes(&env).len(), 0);
 }
 
 #[tokio::test]
@@ -399,7 +399,7 @@ async fn read_only_contacts_are_not_merged_but_their_details_can_be_copied() {
     let req = request(&env, ben, &[office]).await;
     env.dav.clear_log();
     assert!(env.handle.merge_contacts(req.clone()).await.is_err());
-    assert!(writes(&env).is_empty());
+    assert_eq!(writes(&env).len(), 0);
 
     // Copy Details Into Ben: Ben only is written; Office stays.
     let copied = run(env

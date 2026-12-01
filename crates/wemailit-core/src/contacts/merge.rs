@@ -583,6 +583,7 @@ pub struct MergeRun {
 
 /// What a merge ended with.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)] // one per request
 pub enum MergeResult {
     /// Copies kept and the steps tried (all done, or stopped at one).
     Run(MergeRun),

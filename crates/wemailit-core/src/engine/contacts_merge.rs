@@ -162,10 +162,7 @@ impl Scope {
         Ok(Duplicates {
             groups,
             hidden: hidden_count,
-            compared: u32::try_from(
-                total.min(u32::try_from(MAX_DUPLICATE_CONTACTS).unwrap_or(u32::MAX)),
-            )
-            .unwrap_or(u32::MAX),
+            compared: total.min(u32::try_from(MAX_DUPLICATE_CONTACTS).unwrap_or(u32::MAX)),
             not_compared: total
                 .saturating_sub(u32::try_from(MAX_DUPLICATE_CONTACTS).unwrap_or(u32::MAX)),
             books,
@@ -262,8 +259,7 @@ impl Scope {
                 personal,
                 changed
                     .as_ref()
-                    .map(|(_, digits)| digits.clone())
-                    .unwrap_or_default(),
+                    .map_or_else(String::new, |(_, digits)| digits.clone()),
                 i,
             ));
             sides.push(MergeSide {
@@ -500,7 +496,7 @@ impl Scope {
 
         // (1) Copies first: all or none (the kept contact's first).
         let owner = self.owner.clone();
-        let owned: Vec<(WritableContact, MergeRole, Option<Vec<u8>>)> = {
+        let to_copy: Vec<(WritableContact, MergeRole, Option<Vec<u8>>)> = {
             let mut v = vec![(kept.clone(), MergeRole::Kept, kept_body.clone())];
             for (list, body) in &list_copies {
                 v.push((list.clone(), MergeRole::List, Some(body.clone())));
@@ -515,7 +511,7 @@ impl Scope {
         let kept_copies = self
             .db()
             .call(move |s| {
-                let copies: Vec<MergeCopy<'_>> = owned
+                let copies: Vec<MergeCopy<'_>> = to_copy
                     .iter()
                     .map(|(contact, role, body)| MergeCopy {
                         contact,
@@ -785,12 +781,8 @@ impl Scope {
             })
             .await;
         match answer {
-            Ok((WriteOutcome::Done { .. }, _)) => {
-                self.forget_at(row).await;
-                Wrote::Done(None)
-            }
-            // Gone already: the copy is kept, so the step is done.
-            Ok((WriteOutcome::Gone, _)) => {
+            // Gone already counts as done: the copy is kept.
+            Ok((WriteOutcome::Done { .. } | WriteOutcome::Gone, _)) => {
                 self.forget_at(row).await;
                 Wrote::Done(None)
             }
