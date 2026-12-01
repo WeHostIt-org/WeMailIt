@@ -31,6 +31,9 @@
 //! | `two_step_settings` | One row: ask after Mailbox Login / single sign-on, trusted browsers allowed |
 //! | `audit_log` | Security-relevant events; never contains secrets; capped by [`AuditLimits`] |
 //! | `mail_sync_choices` | Per person: how often their mail syncs by itself (Settings → Mail: `every5`, `every15`, `every30`, `manual`); no row is the default, `every5` |
+//! | `person_states` | Per person: last active, WeMailIt sign-in blocked (when, by whom), what WeMailIt last did to their mailbox sign-in in Mailcow (see [`people`]) |
+//! | `devices` | Linked desktop apps: SHA-256 of the device token, name, platform, version, mail account count, check-ins, lock and unlink (never deleted) |
+//! | `device_link_requests` | A desktop app's request to be linked or signed in again: SHA-256 of its poll token, approval by a signed-in person, 10-minute expiry |
 //!
 //! Times are integer Unix seconds (`BIGINT`), hashes and ciphertexts `BYTEA`, flags
 //! `BOOLEAN`. Secrets in this schema are hashes, HMACs or AES-256-GCM ciphertexts;
@@ -61,6 +64,8 @@ use crate::settings::{
     NewPeoplePolicy, SsoProviderType,
 };
 use crate::store_pg_schema::PG_MIGRATIONS;
+
+pub mod people;
 
 /// The schema the server uses when none is configured.
 pub const DEFAULT_SCHEMA: &str = "server";
@@ -817,6 +822,7 @@ pub fn purge_expired(conn: &Conn, now: i64) -> Result<()> {
         params![now],
     )?;
     delete_expired_relink_allowances(conn, now)?;
+    people::delete_expired_link_requests(conn, now)?;
     // After the pending sign-ins: a provisional person whose sign-in is gone goes
     // too, which releases their claim; then expired, unclaimed invitations.
     delete_orphan_provisional_people(conn, now)?;
@@ -1203,6 +1209,7 @@ pub fn insert_session(conn: &Conn, s: &NewSession<'_>, now: i64) -> Result<()> {
              ORDER BY created_at DESC, seq DESC LIMIT ?2)",
         params![s.user_id, MAX_SESSIONS_PER_USER],
     )?;
+    people::touch_last_active(conn, s.user_id, now)?;
     Ok(())
 }
 
@@ -1277,6 +1284,7 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
             "UPDATE sessions SET last_seen_at = ?2 WHERE token_hash = ?1",
             params![hash, now],
         )?;
+        people::touch_last_active(conn, u.0, now)?;
         last_seen_at = now;
     }
     Ok(Some(Session {

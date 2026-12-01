@@ -174,6 +174,17 @@ import {
   type SignInMethods,
   type SsoTestRequest,
 } from "./types.ts";
+import type {
+  BlockOutcome,
+  DevicesPage,
+  LinkRequest,
+  LinkRequestResult,
+  OwnDevice,
+  PeopleClient,
+  PeoplePage,
+  PeopleResult,
+  PersonPanel,
+} from "./peopleTypes.ts";
 
 export const API_BASE = "/api/v1";
 
@@ -1339,6 +1350,194 @@ class HttpAdminClient implements AdminClient {
     if (reply.status === 200) return { kind: "ok", page: parseSingleSignOn(reply.body) };
     if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
       return { kind: "confirmRequired" };
+    if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, what);
+  }
+}
+
+// ---------------------------------------------------------------- people and devices
+
+function peoplePage(body: unknown): PeoplePage {
+  if (!isObject(body) || !Array.isArray(body.people) || !isObject(body.mailcow))
+    throw new ApiError("Unexpected people list from the server", 200);
+  return body as unknown as PeoplePage;
+}
+
+function personPanel(body: unknown): PersonPanel {
+  if (!isObject(body) || !isObject(body.detail) || !isObject(body.mailcow))
+    throw new ApiError("Unexpected person from the server", 200);
+  return { mailcow: body.mailcow, detail: body.detail } as unknown as PersonPanel;
+}
+
+function devicesPage(body: unknown): DevicesPage {
+  if (!isObject(body) || !Array.isArray(body.devices))
+    throw new ApiError("Unexpected device list from the server", 200);
+  return body as unknown as DevicesPage;
+}
+
+function linkRequestBody(body: unknown): LinkRequest {
+  if (!isObject(body) || typeof body.requestId !== "string")
+    throw new ApiError("Unexpected link request from the server", 200);
+  return body as unknown as LinkRequest;
+}
+
+/** The message of the `code` field error of a 422, else the general message. */
+function codeFieldMessage(body: unknown): string {
+  if (isObject(body) && Array.isArray(body.fields)) {
+    const f: unknown = body.fields.find((x: unknown) => isObject(x) && x.field === "code");
+    if (isObject(f) && typeof f.message === "string") return f.message;
+  }
+  return errorMessage(body);
+}
+
+/** The answers every people action shares: proof, refusal (409), gone (404). */
+function peopleFailure(reply: Reply, what: string): PeopleResult<never> {
+  if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+    return { kind: "confirmRequired" };
+  if (reply.status === 409 || reply.status === 422)
+    return { kind: "refused", message: errorMessage(reply.body) };
+  if (reply.status === 404) return { kind: "notFound" };
+  throw accountFailure(reply, what);
+}
+
+class HttpPeopleClient implements PeopleClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  async people(): Promise<PeoplePage> {
+    const reply = await this.http.request("GET", "/admin/people", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading people");
+    return peoplePage(reply.body);
+  }
+
+  async person(id: string): Promise<PeopleResult<{ panel: PersonPanel }>> {
+    const reply = await this.http.request("GET", `/admin/people/${encodeURIComponent(id)}`, "none");
+    if (reply.status === 200) return { kind: "ok", panel: personPanel(reply.body) };
+    return peopleFailure(reply, "Loading the person");
+  }
+
+  async addPerson(email: string, name: string): Promise<PeopleResult<{ panel: PersonPanel }>> {
+    const reply = await this.http.request("POST", "/admin/people", "session", { email, name });
+    if (reply.status === 201) return { kind: "ok", panel: personPanel(reply.body) };
+    return peopleFailure(reply, "Adding the person");
+  }
+
+  async block(
+    id: string,
+    blockSignIn: boolean,
+    blockMailcow: boolean,
+  ): Promise<PeopleResult<{ outcome: BlockOutcome; panel: PersonPanel }>> {
+    return this.outcome(`/admin/people/${encodeURIComponent(id)}/block`, "Blocking", {
+      blockSignIn,
+      blockMailcow,
+    });
+  }
+
+  async unblock(id: string): Promise<PeopleResult<{ panel: PersonPanel }>> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/people/${encodeURIComponent(id)}/unblock`,
+      "session",
+    );
+    if (reply.status === 200) return { kind: "ok", panel: personPanel(reply.body) };
+    return peopleFailure(reply, "Unblocking");
+  }
+
+  async mailcowBlock(
+    id: string,
+  ): Promise<PeopleResult<{ outcome: BlockOutcome; panel: PersonPanel }>> {
+    return this.outcome(
+      `/admin/people/${encodeURIComponent(id)}/mailcow/block`,
+      "Blocking in Mailcow",
+      undefined,
+    );
+  }
+
+  async mailcowAllow(
+    id: string,
+  ): Promise<PeopleResult<{ outcome: BlockOutcome; panel: PersonPanel }>> {
+    return this.outcome(
+      `/admin/people/${encodeURIComponent(id)}/mailcow/allow`,
+      "Allowing sign-in in Mailcow",
+      undefined,
+    );
+  }
+
+  private async outcome(
+    path: string,
+    what: string,
+    body: unknown,
+  ): Promise<PeopleResult<{ outcome: BlockOutcome; panel: PersonPanel }>> {
+    const reply = await this.http.request("POST", path, "session", body);
+    if (reply.status === 200) {
+      if (!isObject(reply.body) || !isObject(reply.body.outcome))
+        throw new ApiError("Unexpected answer from the server", 200);
+      return {
+        kind: "ok",
+        outcome: reply.body.outcome as unknown as BlockOutcome,
+        panel: personPanel(reply.body),
+      };
+    }
+    return peopleFailure(reply, what);
+  }
+
+  async devices(): Promise<DevicesPage> {
+    const reply = await this.http.request("GET", "/admin/devices", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading devices");
+    return devicesPage(reply.body);
+  }
+
+  async deviceAction(
+    id: string,
+    action: "lock" | "unlock" | "unlink",
+  ): Promise<PeopleResult<{ page: DevicesPage }>> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/devices/${encodeURIComponent(id)}/${action}`,
+      "session",
+    );
+    if (reply.status === 200) return { kind: "ok", page: devicesPage(reply.body) };
+    return peopleFailure(reply, "Changing the device");
+  }
+
+  async ownDevices(): Promise<OwnDevice[]> {
+    const reply = await this.http.request("GET", "/account/devices", "none");
+    if (reply.status !== 200 || !isObject(reply.body) || !Array.isArray(reply.body.devices))
+      throw accountFailure(reply, "Loading your devices");
+    return reply.body.devices as OwnDevice[];
+  }
+
+  async linkRequest(id: string): Promise<LinkRequestResult> {
+    const reply = await this.http.request("GET", `/device-links/${encodeURIComponent(id)}`, "none");
+    return this.linkResult(reply, "Loading the request");
+  }
+
+  async approveLink(id: string, code: string): Promise<LinkRequestResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/device-links/${encodeURIComponent(id)}/approve`,
+      "session",
+      { code },
+    );
+    return this.linkResult(reply, "Linking the app");
+  }
+
+  async denyLink(id: string): Promise<LinkRequestResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/device-links/${encodeURIComponent(id)}/deny`,
+      "session",
+    );
+    return this.linkResult(reply, "Cancelling");
+  }
+
+  private linkResult(reply: Reply, what: string): LinkRequestResult {
+    if (reply.status === 200) return { kind: "ok", request: linkRequestBody(reply.body) };
+    if (reply.status === 422) return { kind: "wrongCode", message: codeFieldMessage(reply.body) };
     if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
     if (reply.status === 404) return { kind: "notFound" };
     throw accountFailure(reply, what);
@@ -4782,5 +4981,6 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
     twoStep: new HttpTwoStepClient(transport),
     account: new HttpAccountClient(transport),
     admin: new HttpAdminClient(transport),
+    people: new HttpPeopleClient(transport),
   };
 }

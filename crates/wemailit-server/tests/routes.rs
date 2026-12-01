@@ -21,6 +21,11 @@ const PUBLIC: &[(&str, &str)] = &[
     ("GET", "/auth/methods"),
     ("POST", "/auth/login"),
     ("POST", "/auth/recovery"),
+    // A desktop app asks to be linked and polls for the answer: limited per
+    // address; nothing is linked until a signed-in person approves in the
+    // browser, and the poll needs the secret poll token.
+    ("POST", "/device-links"),
+    ("POST", "/device-links/{requestId}/poll"),
 ];
 
 /// The reviewed single sign-on routes, below `/auth/oidc`. Both are public:
@@ -82,6 +87,15 @@ async fn public_routes_are_exactly_the_allow_list() {
         if r.path.starts_with("/account/") {
             assert_eq!(r.access, Access::SignedIn, "{} {}", r.method, r.path);
         }
+        // The device class (a linked desktop app's token) is used for exactly
+        // the `/device/` routes.
+        assert_eq!(
+            r.path.starts_with("/device/"),
+            r.access == Access::Device,
+            "{} {}",
+            r.method,
+            r.path
+        );
         assert_eq!(
             r.path.starts_with("/mail/"),
             r.access == Access::Mail,
@@ -495,6 +509,30 @@ async fn a_forged_session_cookie_is_rejected_everywhere() {
             r.path
         );
     }
+}
+
+/// The reviewed routes of a linked desktop app: its check-in and signing in
+/// again. Adding one means adding it here, in review; `tests/devices.rs`
+/// covers them.
+const DEVICE: &[(&str, &str)] = &[
+    ("POST", "/device/check-in"),
+    ("POST", "/device/sign-in-requests"),
+];
+
+#[tokio::test]
+async fn device_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let found: BTreeSet<(String, String)> = table
+        .iter()
+        .filter(|r| r.access == Access::Device)
+        .map(|r| (r.method.to_string(), r.path.to_owned()))
+        .collect();
+    let expected: BTreeSet<(String, String)> = DEVICE
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+        .collect();
+    assert_eq!(found, expected);
 }
 
 /// Signed-in people who are not administrators get 403 on every administrator route.

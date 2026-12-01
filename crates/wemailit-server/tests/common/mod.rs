@@ -3,6 +3,7 @@
 
 #![allow(dead_code, clippy::missing_panics_doc)]
 
+pub mod mailcow_fake;
 pub mod mailfake;
 
 use std::collections::HashMap;
@@ -170,6 +171,7 @@ pub struct Builder {
     trusted_proxies: Option<&'static str>,
     mail: Option<wemailit_server::mail::MailOptions>,
     sso_max_people: Option<u32>,
+    mailcow: Option<Arc<dyn wemailit_server::mailcow_control::MailcowControl>>,
 }
 
 impl Builder {
@@ -196,6 +198,12 @@ impl Builder {
 
     pub fn trusted_proxies(mut self, list: &'static str) -> Self {
         self.trusted_proxies = Some(list);
+        self
+    }
+
+    /// What WeMailIt can do in Mailcow (see `FakeMailcow`).
+    pub fn mailcow(mut self, m: Arc<dyn wemailit_server::mailcow_control::MailcowControl>) -> Self {
+        self.mailcow = Some(m);
         self
     }
 
@@ -252,6 +260,9 @@ impl Builder {
         }
         if let Some(m) = self.mail {
             options.mail = m;
+        }
+        if let Some(m) = self.mailcow {
+            options.mailcow = m;
         }
         if !self.sink_to_log {
             let c = codes.clone();
@@ -319,6 +330,7 @@ impl TestServer {
             trusted_proxies: None,
             mail: None,
             sso_max_people: None,
+            mailcow: None,
         }
     }
 
