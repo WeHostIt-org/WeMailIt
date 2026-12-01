@@ -269,6 +269,7 @@ pub fn run() -> ExitCode {
             commands::mail_calendar_event_update,
             commands::mail_calendar_event_delete,
             commands::mail_calendar_event_transfer,
+            commands::mail_calendar_event_split,
             commands::mail_calendar_transfers,
             commands::mail_calendar_transfer_resolve,
             commands::mail_calendar_deleted,

@@ -1142,6 +1142,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/calendars/events/{eventId}/transfer",
             calendar_write::transfer_event,
         )
+        .mail(
+            Method::POST,
+            "/mail/calendars/events/{eventId}/split",
+            calendar_write::split_series,
+        )
         .mail_read("/mail/calendars/transfers", calendar_write::open_transfers)
         .mail(
             Method::POST,
@@ -1711,6 +1716,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         calendar_write::update_event,
         calendar_write::delete_event,
         calendar_write::transfer_event,
+        calendar_write::split_series,
         calendar_write::open_transfers,
         calendar_write::resolve_transfer,
         calendar_write::deleted_events,

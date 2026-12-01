@@ -1,7 +1,7 @@
 //! Calendars, round two: `mail_calendar_event_editor`,
 //! `mail_calendar_event_create`, `mail_calendar_event_update`,
 //! `mail_calendar_event_delete`, `mail_calendar_event_transfer`,
-//! `mail_calendar_deleted`,
+//! `mail_calendar_event_split`, `mail_calendar_deleted`,
 //! `mail_calendar_restore`, `mail_calendar_settings`,
 //! `mail_calendar_set_settings`, `mail_calendar_reminders` and
 //! `mail_calendar_reminder_state`, the server's
@@ -10,6 +10,7 @@
 //! `PUT /mail/calendars/events/{eventId}`,
 //! `POST /mail/calendars/events/{eventId}/delete`,
 //! `POST /mail/calendars/events/{eventId}/transfer`,
+//! `POST /mail/calendars/events/{eventId}/split`,
 //! `GET /mail/calendars/deleted`, `POST /mail/calendars/deleted/restore`,
 //! `GET` and `PUT /mail/calendar-settings`, `GET /mail/calendars/reminders`
 //! and `POST /mail/calendars/reminders/state`
@@ -37,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wemailit_core::calendar::edit::{EditScope, EventFields, Repeat, RepeatFrequency, RepeatRule};
 use wemailit_core::calendar::transfer::{
-    EventTransfer, OpenTransfer, TransferChoice, TransferMode, TransferResolved,
+    EventTransfer, OpenTransfer, SeriesSplit, TransferChoice, TransferMode, TransferResolved,
 };
 use wemailit_core::calendar::write::{
     AllDayReminder, CalendarSettings, DeletedEvent, EventDelete, EventEditor, EventRestoreOutcome,
@@ -59,6 +60,7 @@ pub const CALENDAR_WRITE_COMMANDS: &[&str] = &[
     "mail_calendar_event_update",
     "mail_calendar_event_delete",
     "mail_calendar_event_transfer",
+    "mail_calendar_event_split",
     "mail_calendar_transfers",
     "mail_calendar_transfer_resolve",
     "mail_calendar_deleted",
@@ -500,6 +502,31 @@ pub struct OpenTransferView {
     pub can_remove: bool,
     pub deleted_id: Option<String>,
     pub started_at: i64,
+    pub split_at: Option<i64>,
+}
+
+/// The server's `SplitSeriesRequest`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[allow(missing_docs)] // the server's fields, described there
+pub struct SplitSeriesRequest {
+    pub occurrence: i64,
+    pub revision: String,
+    pub base: EventFieldsView,
+    pub fields: EventFieldsView,
+}
+
+/// The server's `SeriesSplitView`.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(missing_docs)] // the server's fields, described there
+pub struct SeriesSplitView {
+    /// `split`, `half_done`, `changed`, `gone` or `copy_not_kept`.
+    pub outcome: String,
+    pub event_id: Option<String>,
+    pub transfer: Option<OpenTransferView>,
+    pub current: Option<EventEditorView>,
 }
 
 /// The server's `OpenTransfersView`.
@@ -853,6 +880,7 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
         "mail_calendar_event_update" => to_json(update(host, args).await),
         "mail_calendar_event_delete" => to_json(delete(host, args).await),
         "mail_calendar_event_transfer" => to_json(transfer(host, args).await),
+        "mail_calendar_event_split" => to_json(split(host, args).await),
         "mail_calendar_transfers" => to_json(transfers(host, args).await),
         "mail_calendar_transfer_resolve" => to_json(resolve_transfer(host, args).await),
         "mail_calendar_deleted" => to_json(deleted(host, args).await),
@@ -1067,7 +1095,57 @@ fn open_view(t: OpenTransfer) -> OpenTransferView {
         can_remove: t.can_remove,
         deleted_id: t.copy.map(|c| c.to_string()),
         started_at: t.started_at,
+        split_at: t.split_at,
     }
+}
+
+async fn split(host: &MailHost, args: Value) -> Result<SeriesSplitView, CommandError> {
+    host.hit_calendar_write()?;
+    let mail = host.mail()?;
+    let event = checked_event(&mail, &args).await?;
+    let args: EventRequestArgs<SplitSeriesRequest> = parse(args)?;
+    let request = args.request;
+    revision_ok(&request.revision)?;
+    let base = fields_of(request.base)?;
+    let fields = fields_of(request.fields)?;
+    let (budget, gate) = super::calendar_meeting::send_gate(host);
+    let answer = mail
+        .split_calendar_series(
+            event,
+            request.occurrence,
+            request.revision,
+            base,
+            fields,
+            gate,
+        )
+        .await
+        .map_err(|e| budget.error(&e))?;
+    Ok(match answer {
+        SeriesSplit::Split { event } => SeriesSplitView {
+            outcome: "split".into(),
+            event_id: event.map(|e| e.0.to_string()),
+            ..SeriesSplitView::default()
+        },
+        SeriesSplit::Half(t) => SeriesSplitView {
+            outcome: "half_done".into(),
+            transfer: Some(open_view(*t)),
+            ..SeriesSplitView::default()
+        },
+        SeriesSplit::Changed(current) => SeriesSplitView {
+            outcome: "changed".into(),
+            current: current.map(|e| editor_view(*e)),
+            ..SeriesSplitView::default()
+        },
+        SeriesSplit::Gone => SeriesSplitView {
+            outcome: "gone".into(),
+            ..SeriesSplitView::default()
+        },
+        SeriesSplit::CopyNotKept => SeriesSplitView {
+            outcome: "copy_not_kept".into(),
+            ..SeriesSplitView::default()
+        },
+        SeriesSplit::Invalid(problems) => return Err(invalid(problems)),
+    })
 }
 
 async fn transfers(host: &MailHost, args: Value) -> Result<OpenTransfersView, CommandError> {
@@ -1103,7 +1181,7 @@ async fn resolve_transfer(
         .await
         .map_err(|e| write_error(&e))?;
     Ok(match answer {
-        TransferResolved::Moved { .. } => TransferResolvedView {
+        TransferResolved::Moved { .. } | TransferResolved::Split { .. } => TransferResolvedView {
             outcome: "moved".into(),
             transfer: None,
         },

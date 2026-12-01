@@ -595,6 +595,17 @@ async fn attempt(
                 .await
                 .map(drop),
         ],
+        Operation::SplitCalendarSeries => vec![handle
+            .split_calendar_series(
+                ids.event,
+                0,
+                "\"any\"".to_owned(),
+                event_fields(),
+                event_fields(),
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
+            .await
+            .map(drop)],
         Operation::DeleteCalendarEvent => vec![
             handle
                 .delete_calendar_event(

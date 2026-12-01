@@ -84,6 +84,7 @@ fn main() {
             "mail_calendar_event_update",
             "mail_calendar_event_delete",
             "mail_calendar_event_transfer",
+            "mail_calendar_event_split",
             "mail_calendar_transfers",
             "mail_calendar_transfer_resolve",
             "mail_calendar_deleted",

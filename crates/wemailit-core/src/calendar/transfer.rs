@@ -223,6 +223,47 @@ pub struct OpenTransfer {
     /// The copy of the original kept under Recently Deleted, if any.
     pub copy: Option<i64>,
     pub started_at: i64,
+    /// A split series ("This One And All After It", [`SeriesSplit`]): the
+    /// occurrence it was split at (frame seconds). Then the "original" is
+    /// the series as it was, "removing" it means ending it before that
+    /// day, and the "copy" is the new series in the same calendar.
+    pub split_at: Option<i64>,
+}
+
+/// How "This One And All After It" ended (a series split in two,
+/// [`super::edit::split_series`]).
+#[allow(missing_docs)] // the fields are described on each variant
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SeriesSplit {
+    /// Done: the new series written and checked, the original ended before
+    /// the day. `event` is the new series here (`None` until the next sync
+    /// when it could not be stored here). The first occurrence of a series
+    /// is the whole series: it is changed as All Events In The Series and
+    /// answered so.
+    Split { event: Option<CalendarEventId> },
+    /// Not finished, or not known whether it was: the recorded split, with
+    /// where both series are as far as known.
+    Half(Box<OpenTransfer>),
+    /// Changed elsewhere since it was read: nothing was done; the series as
+    /// it is there now, if read.
+    Changed(Option<Box<EventEditor>>),
+    /// The series is no longer on the server.
+    Gone,
+    /// The fields asked for have problems: nothing was done.
+    Invalid(Vec<crate::contacts::edit::FieldProblem>),
+    /// No copy could be kept under Recently Deleted, so nothing was done.
+    CopyNotKept,
+}
+
+/// The occurrence a recorded transfer's `way` splits at (`split:<frame
+/// seconds>`), when it is a split.
+pub fn split_of(way: &str) -> Option<i64> {
+    way.strip_prefix("split:")?.parse().ok()
+}
+
+/// The `way` recorded for a split at `occurrence`.
+pub fn split_way(occurrence: i64) -> String {
+    format!("split:{occurrence}")
 }
 
 /// What the person chose for an [`OpenTransfer`].
@@ -257,6 +298,14 @@ pub enum TransferResolved {
         /// The original's account.
         account: crate::model::AccountId,
         /// The original's calendar.
+        calendar: crate::model::DavCollectionId,
+    },
+    /// The split is finished (the original series ended before the day, or
+    /// found so): its account and calendar.
+    Split {
+        /// The series' account.
+        account: crate::model::AccountId,
+        /// The series' calendar.
         calendar: crate::model::DavCollectionId,
     },
     /// Forgotten as it is (Keep Both, or nothing moved).

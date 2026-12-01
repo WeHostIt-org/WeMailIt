@@ -3373,6 +3373,10 @@ pub(crate) fn summary_of(raw: &[u8]) -> (String, i64, bool, Option<String>) {
     (title, m.instant_or_local(), all_day, day)
 }
 
+#[path = "split.rs"]
+mod split;
+pub use split::{series_start, split_fields, split_series, still_holds, Split};
+
 #[cfg(test)]
 #[path = "edit_tests.rs"]
 mod tests;

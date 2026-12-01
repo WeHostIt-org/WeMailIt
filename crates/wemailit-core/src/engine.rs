@@ -7234,6 +7234,24 @@ owner_operations! {
     /// [`ErrorCode::NotFound`] for an unknown or foreign move; DAV errors.
     ResolveCalendarTransfer => fn resolve_calendar_transfer(id: i64, choice: crate::calendar::transfer::TransferChoice) -> crate::calendar::transfer::TransferResolved;
 
+    /// "This One And All After It": splits the series `event` at its
+    /// `occurrence` (frame seconds) into the series before it and a new
+    /// series from it on, written with `fields` (from `base`, what the series
+    /// reads as now, against `revision`). The new series is written and
+    /// checked before the original is ended; the split is recorded first
+    /// and a copy of the series kept under Recently Deleted, so one that
+    /// ends half done is shown with its choices
+    /// ([`OwnerHandle::open_calendar_transfers`]). The first occurrence is
+    /// the whole series (as [`OwnerHandle::update_calendar_event`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign event;
+    /// [`ErrorCode::Refused`] for a meeting, a read-only calendar, a series
+    /// WeMailIt does not split or a day that is not one of the series';
+    /// DAV errors.
+    SplitCalendarSeries => fn split_calendar_series(event: CalendarEventId, occurrence: i64, revision: String, base: crate::calendar::edit::EventFields, fields: crate::calendar::edit::EventFields, gate: crate::calendar::meeting::SendGate) -> crate::calendar::transfer::SeriesSplit;
+
     /// Deletes `event` (`series`: the whole event, kept under Recently
     /// Deleted first) or one occurrence of its series (an `EXDATE`).
     ///
