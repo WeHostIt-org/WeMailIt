@@ -2,9 +2,14 @@
 
 This is the contract between the WeMailIt desktop app and a WeMailIt server for
 linked desktop apps (design/mockups/people-and-devices.html, decisions 13 to 19).
-The server side is built (`crates/wemailit-server/src/api/devices.rs`,
-`store/people.rs`); the desktop screens come later. The exact shapes are in
+Both sides are built: the server in `crates/wemailit-server/src/api/devices.rs`
+and `store/people.rs`, the desktop app in `apps/desktop/src-tauri/src/server_link/`
+(see [The Desktop App's Side](#the-desktop-apps-side)). The exact shapes are in
 `api/openapi.json` under the `devices` tag.
+
+All API paths below are relative to the API prefix `/api/v1` (so the app sends
+`POST <server>/api/v1/device-links`). `linkPath` is the exception: it is a page of
+the web client at the server's root (`<server>/link-device?request=…`).
 
 ## What Linking Means
 
@@ -92,7 +97,9 @@ Answers `status`:
 - `linked`: `deviceToken` (given once), `deviceId` and `person` (`name`,
   `email`) are included.
 
-Every answer carries `checkInSeconds` and `offlineLimitSeconds`. A wrong poll
+Every answer carries `checkInSeconds` and `offlineLimitSeconds` (not
+`offlineWarningSeconds`: the app uses 3 days until its first check-in, which
+follows the link at once). A wrong poll
 token reads like an unknown request (`404 not_found`). The first poll after
 approval creates the device and hands out the token; the request is then used up
 and a replay is told `expired`. Polling is limited per client address.
@@ -176,13 +183,53 @@ and one that was not told `sign_in_required` or `person_blocked` (it does not
 need to sign in again). If the device is unlinked before the app collects the
 token, the poll says `denied` and nothing changes.
 
-## What Remains For The Desktop App
+## The Desktop App's Side
 
-- The Link To A Server screen: ask, open the browser, show the code for the
-  person to type in the browser ("Type this code in your browser"), poll, and
-  keep the token in the operating system's secret store.
-- The check-in timer, the offline countdown (from `offlineWarningSeconds`) and
-  the self-lock at `offlineLimitSeconds`.
-- The lock screen (with the reason and `administratorContact`), Sign In Again,
-  and going back to standalone use on `unlinked`, keeping the mail and accounts.
-- The read-only Linked Devices view in the app's settings.
+What the app does, in `apps/desktop/src-tauri/src/server_link/` (user guide:
+[Linking The Desktop App To A WeMailIt Server](desktop-server-link.md)):
+
+- **Address.** Settings → WeMailIt Server takes a server address and shows it
+  back exactly as it will be used: `https://host[:port]`, nothing else (no user
+  name or password, no path, query or fragment, no other scheme). `http` is
+  allowed only to `localhost`, `127.0.0.1` and `::1`, and only in debug builds
+  (for tests and development). Connections use the engine's connect policy
+  (`ConnectPolicy::desktop()`: every resolved address is vetted, then the app
+  connects to a vetted one) and the engine's TLS settings with certificate
+  checks always on (`wemailit_core::link_http`). Redirects are not followed and
+  answers are capped at 64 KB.
+- **Details sent.** `platform` is the operating system family only (`Windows`),
+  not a version; `deviceName` is the computer's name, `appVersion` the app's.
+  `mailAccounts` is a count.
+- **Linking and Sign In Again.** The app opens `<server><linkPath>` (only when
+  it is on the same server) in the system browser and shows the code; it polls
+  every `pollSeconds` until `linked`, `denied` or `expired` (or the request's
+  10 minutes pass). Sign In Again is offered on the `sign_in_required` lock
+  screen only (a `person_blocked` person cannot sign in until unblocked).
+- **The token** is kept in the operating system's secret store (Windows
+  Credential Manager, as the mail passwords), with the server address. It is
+  never written to a file or a log, and never handed to the web page; neither
+  is the poll token. `server-link.json` in the data folder holds the rest
+  (server, person, dates, last verdict, offline count).
+- **Check-ins** at start and every `checkInSeconds` (bounded to 1 minute to
+  1 hour). `200` applies `status`; `401` locks at once ("Your WeMailIt Server No
+  Longer Knows This App") and allows linking again to the same server only;
+  `429` waits `Retry-After` (1 second to 1 hour) and counts as not reached;
+  anything else is not reached.
+- **Lock.** While locked, every mail, contacts, calendar, attachment and
+  account command answers `403 forbidden` in the app itself (and the HTML mail
+  frame and background sync stop); the page shows only the lock screen. Only
+  the link commands answer. Nothing is deleted.
+- **Offline count.** Counted while the app runs from a monotonic clock, or the
+  wall clock when it moved further (a computer that slept); a wall clock set
+  back adds nothing. The count is saved every minute; time while the app is
+  closed is counted from the saved wall-clock checkpoint, forward only. The
+  countdown starts `offlineWarningSeconds` before `offlineLimitSeconds`; at the
+  limit the app locks itself until a check-in reaches the server.
+- **Unlinked.** The app deletes the token, forgets the server and goes back to
+  standalone use, keeping its mail and mail accounts, and says so once in
+  Settings → WeMailIt Server.
+- **A token without its file** (the file was removed) is treated as linked and
+  locked until a check-in answers; a file without its token is treated like a
+  `401`.
+
+There is no unlink control in the app: only the server unlinks.

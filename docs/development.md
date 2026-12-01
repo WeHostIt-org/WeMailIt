@@ -1870,6 +1870,8 @@ Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinG
 | `commands/send.rs` | Checking a send's arguments and building the draft (as the server). |
 | `commands/sent_copies.rs` | The in-memory Sent-copy outcomes. |
 | `commands/window.rs` | `CloseGuard`: holding the window's close while a contact has unsaved changes. |
+| `commands/link.rs` | The WeMailIt server link commands (see **Desktop Server Link**). |
+| `server_link/` | The link to a WeMailIt server: check-ins, the lock, the offline count (see **Desktop Server Link**). |
 | `commands/contract_tests.rs` | The commands against `api/openapi.json`. |
 
 ### Desktop Data And Passwords
@@ -2413,6 +2415,62 @@ seconds, or null) and `state` (`{status, at}` or null).
   sync; an account showing Password Needed after a restart left alone until a Sync
   works. `to_record` has a unit test (Cannot Connect only from a pressed Sync).
 - **Not available yet.** Changing the name an account sends as.
+
+### Desktop Server Link
+
+Linking the app to a WeMailIt server ([the contract](desktop-link.md), [the user
+guide](desktop-server-link.md)). Standalone stays the default; once linked only the
+server unlinks (no unlink command exists).
+
+| Module | What it does |
+|---|---|
+| `crates/wemailit-core/src/link_http.rs` | `parse_server_address` (an origin only: `https://host[:port]`; no credentials, path, query, fragment or other scheme; `http` to `localhost`/`127.0.0.1`/`::1` only when the caller allows it) and `LinkHttp::post_json`: one JSON `POST` with the engine's connect policy (`ConnectPolicy::desktop()`, every resolved address vetted with `check_connect`) and TLS cache (certificate checks always on), no redirects, 64 KB answers, a 10 s connect and 30 s request limit. The bearer header is marked sensitive. No new dependency. |
+| `server_link/mod.rs` | `LinkHost`: link, poll, check in, Sign In Again, the state for the page, the offline count, and `MailHost::set_locked`. `run` checks in at start and every `checkInSeconds`, and ticks every minute. |
+| `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token), written to a temporary file and renamed. |
+| `server_link/clock.rs` | `Clock`: a monotonic clock and the wall clock; `TestClock` for tests. |
+| `server_link/tests.rs` | The tests below, against a fake server in the test. |
+| `commands/link.rs` | The eight `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`). |
+| `secrets.rs` | `DeviceTokenStore`: the device token in Credential Manager, target `WeMailIt/<store id>/device-link`, blob `{"v":1,"server","token"}`, under the same process-wide lock as the mail passwords; `MemoryDeviceTokenStore` for tests. |
+
+- **Who decides http.** `LinkConfig::app` allows plain `http` to loopback only when
+  `cfg!(debug_assertions)`; release builds use https only. Opening the server's page
+  goes through `links::open_server_page` with the same rule, and only for a page on the
+  linked server.
+- **The token never leaves Rust and the secret store.** Commands return
+  `LinkStateView` / `PendingView` (server, person, dates, lock reason, the code to
+  show); the poll token stays in memory. Logging names a command and an error code
+  only. `the_whole_link_flow_keeps_the_token_only_in_the_secret_store` scans every file
+  in the data folder and the views for the token.
+- **The lock.** `MailHost` has a `locked` flag. `mail::dispatch`, `accounts::dispatch`,
+  `attachments::dispatch` and `MailHost::engine` (so the HTML frame scheme and
+  background sync too) call `check_unlocked` first and answer `403 forbidden` ("This
+  app is locked…"). `MailHost::account_count` reads the count for the check-in without
+  the gate. The link commands are not gated. Test:
+  `every_mail_contacts_calendar_and_account_command_is_refused_while_locked` calls every
+  name in `MAIL_COMMANDS`, `ACCOUNT_COMMANDS` and the attachment commands and the
+  frame.
+- **The clock.** `offline::tick_seconds(mono, wall) = max(mono, max(wall, 0))` per
+  tick, saved with a wall-clock checkpoint; at start the time since the checkpoint is
+  added only when positive. Tests: `offline_warning_then_lock_until_a_check_in_succeeds`,
+  `setting_the_clock_back_never_unlocks`, `a_computer_that_slept_counts_the_wall_clock`.
+- **Answers.** `200` applies `status` (bounded times: check-in 1 minute to 1 hour,
+  limit at least 1 hour); `401`, or a file without its token, locks as
+  `unknown_to_server` and only `link_start` to the same server is allowed;
+  `429` is retried after `Retry-After` and counts as not reached; `unlinked` deletes
+  the token and returns to standalone with a notice. A token without its file comes
+  back linked and locked (offline) until a check-in.
+- **Errors.** `403 forbidden` for every gated command while locked (listed in
+  `commands/contract_tests.rs`); `502 server_unreachable` (desktop only, link commands
+  only) when the server cannot be reached or did not answer like a WeMailIt server;
+  `409 conflict` for starting while linked or Sign In Again when not asked.
+- **Web.** `web/src/api/tauriLink.ts` (client and parsing), `web/src/link/`
+  (`DesktopLinkGate`: polls `link_state` every 30 s and shows only the lock screen while
+  locked; `ServerLinkPage`: Settings → WeMailIt Server; `fakeLink.ts` for tests).
+  `web/src/api/desktopLinkWire.json` holds example views: the Rust test
+  `the_link_views_match_what_the_web_client_reads` serialises the real views and
+  compares, and `web/src/link/link.test.tsx` parses each with the real client.
+- **Run the tests:** `cargo test -p wemailit-desktop server_link` and, in `web/`,
+  `npx vitest run src/link`.
 
 ## Checks
 
