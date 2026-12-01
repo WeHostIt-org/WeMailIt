@@ -454,15 +454,30 @@ impl PgConn {
         )?;
         self.cursors.set(depth + 1);
         let fetch = format!("FETCH {CURSOR_BATCH} FROM {name}");
-        let result = (|| loop {
-            let rows = self.query(&fetch, &[])?;
-            for row in &rows {
-                if f(row)?.is_break() {
+        // Prepared here for this cursor, never cached: the text is the same
+        // for every cursor at this depth, but the columns a FETCH returns are
+        // those of the cursor it was prepared against. A cached plan from an
+        // earlier cursor would describe another statement's columns.
+        let result = (|| {
+            let stmt = {
+                let _running = self.start();
+                self.client().prepare(&fetch)
+            }
+            .map_err(|e| self.error(&e))?;
+            loop {
+                let rows = {
+                    let _running = self.start();
+                    self.client().query(&stmt, &[])
+                }
+                .map_err(|e| self.error(&e))?;
+                for row in &rows {
+                    if f(row)?.is_break() {
+                        return Ok(());
+                    }
+                }
+                if rows.len() < CURSOR_BATCH {
                     return Ok(());
                 }
-            }
-            if rows.len() < CURSOR_BATCH {
-                return Ok(());
             }
         })();
         self.cursors.set(depth);
