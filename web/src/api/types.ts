@@ -2590,6 +2590,12 @@ export interface CalendarMethods {
   updateEvent?(eventId: string, change: EventChangeWire): Promise<EventSaveWire>;
   /** Deletes an event (`series`), or one occurrence of its series. */
   deleteEvent?(eventId: string, request: EventDeleteRequestWire): Promise<EventDeleteWire>;
+  /** Moves or copies a whole event to another calendar. */
+  transferEvent?(eventId: string, request: EventTransferRequestWire): Promise<EventTransferWire>;
+  /** Moves that ended half done, unknown, or stopped between their steps (both calendars read). */
+  openTransfers?(): Promise<OpenTransferWire[]>;
+  /** The person's choice for an open move. */
+  resolveTransfer?(transferId: string, choice: TransferChoice): Promise<TransferResolvedWire>;
   /** Events under Recently Deleted. */
   deletedEvents?(): Promise<DeletedEventWire[]>;
   /** Puts deleted events back. */
@@ -2929,6 +2935,76 @@ export interface EventDeleteRequestWire {
 export interface EventDeleteWire {
   outcome: "deleted" | "changed" | "gone" | "unavailable" | "copy_not_kept";
   deletedId?: string | null;
+  current?: EventEditorWire | null;
+}
+
+/** The body of `transferEvent`: move or copy a whole event to another calendar. */
+export interface EventTransferRequestWire {
+  calendarId: string;
+  /** `move`: it leaves its calendar; `copy`: a new event without people, the original stays. */
+  mode: "move" | "copy";
+  /** `move`: the revision as read (required). */
+  revision?: string | null;
+}
+
+/** Why a move stopped half way, or why its outcome is not known. */
+export type EventHalfDone =
+  | "not_removed"
+  | "original_changed"
+  | "removal_unanswered"
+  | "not_checked"
+  | "copy_differs"
+  | "copy_unanswered"
+  | "move_unanswered"
+  | "interrupted";
+
+/** Where a half done move's event is, as read just now. */
+export type TransferPlace = "both" | "target_only" | "source_only" | "neither" | "unknown";
+
+/** Wire: `OpenTransferView`: a move that ended half done, unknown, or stopped between steps. */
+export interface OpenTransferWire {
+  id: string;
+  account: string;
+  fromCalendarId: string;
+  toCalendarId: string;
+  /** The server's text: show it as text. */
+  summary: string;
+  why: EventHalfDone;
+  place: TransferPlace;
+  originalEventId?: string | null;
+  eventId?: string | null;
+  /** Remove The Original is offered (copy compared and the original unchanged). */
+  canRemove: boolean;
+  /** The original's copy kept under Recently Deleted, if any. */
+  deletedId?: string | null;
+  startedAt: number;
+}
+
+/** Wire: `TransferResolvedView`. */
+export interface TransferResolvedWire {
+  /** `moved`: finished; `closed`: forgotten as it is; `open`: still open (`transfer`). */
+  outcome: "moved" | "closed" | "open";
+  transfer?: OpenTransferWire | null;
+}
+
+/** The person's choice for an open move. */
+export type TransferChoice = "check" | "remove_original" | "keep_both";
+
+/** Wire: `EventTransferView`. */
+export interface EventTransferWire {
+  /**
+   * `half_done`: not finished, or not known whether it was (`transfer` says what is known);
+   * `changed`: changed elsewhere, nothing done; `copy_not_kept`: no copy could be kept under
+   * Recently Deleted, nothing done.
+   */
+  outcome: "moved" | "copied" | "half_done" | "changed" | "gone" | "copy_not_kept";
+  /** The event in the new calendar (null until the next sync when not stored here). */
+  eventId?: string | null;
+  way?: "server_move" | "copy_then_remove" | null;
+  /** `copied`: the organizer and attendees were left out. */
+  withoutPeople: boolean;
+  /** `half_done`: the move as recorded. */
+  transfer?: OpenTransferWire | null;
   current?: EventEditorWire | null;
 }
 

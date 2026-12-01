@@ -14,14 +14,17 @@ import type {
   ContactsOutcome,
   EventEditorWire,
   EventFieldsWire,
+  EventHalfDone,
   EventLockedField,
   EventNotEditable,
   EventPersonWire,
   EventRepeatWire,
   EventRuleWire,
   EventStatus,
+  EventTransferWire,
   EventWire,
   OccurrenceWire,
+  OpenTransferWire,
   ReminderWire,
 } from "./types.ts";
 import { editProblems, instantOf, knownZone, sameFields, wallText } from "../calendar/eventEdit.ts";
@@ -1068,6 +1071,16 @@ export class FakeCalendar {
   /** Tests: the Recently Deleted copy cannot be kept (`copy_not_kept`). */
   noDeletedCopy = false;
   /**
+   * Tests: the calendar server does not move items between calendars (an event without people
+   * is then copied, checked and removed; a meeting is not moved).
+   */
+  refuseMoves = false;
+  /** Tests: a move stops half way for this reason (the copy made, the original kept). */
+  halfDone: EventHalfDone | null = null;
+  /** Moves that ended half done, per owner (as the engine's `calendar_transfers`). */
+  readonly openMoves: { owner: string; t: OpenTransferWire }[] = [];
+  private nextMove = 1;
+  /**
    * Round three: the first calendar sync also finds the event of the "Updated" invitation,
    * and the fake mailbox gets the invitation messages (development and tests).
    */
@@ -1416,6 +1429,32 @@ export class FakeCalendar {
       of.settings = { ...s, workDays: [...s.workDays] };
       return ok({ ...of.settings });
     }
+    if (path === "GET calendars/transfers")
+      return ok({
+        transfers: this.openMoves.filter((m) => m.owner === of.owner).map((m) => ({ ...m.t })),
+      });
+    const resolving = /^POST calendars\/transfers\/([^/]+)$/.exec(path);
+    if (resolving) {
+      const at = this.openMoves.findIndex(
+        (m) => m.owner === of.owner && m.t.id === decodeURIComponent(resolving[1] ?? ""),
+      );
+      const open = this.openMoves[at];
+      if (!open) return notFound;
+      const choice = record?.choice;
+      if (choice !== "check" && choice !== "remove_original" && choice !== "keep_both")
+        return fields("choice", "invalid", "Choose check, remove_original or keep_both.");
+      if (choice === "check") return ok({ outcome: "open", transfer: { ...open.t } });
+      if (choice === "keep_both") {
+        this.openMoves.splice(at, 1);
+        return ok({ outcome: "closed", transfer: null });
+      }
+      if (!open.t.canRemove) return ok({ outcome: "open", transfer: { ...open.t } });
+      const original = open.t.originalEventId;
+      of.events = of.events.filter((x) => x.id !== original && x.seriesOf !== original);
+      this.recount(of);
+      this.openMoves.splice(at, 1);
+      return ok({ outcome: "moved", transfer: null });
+    }
     if (path === "GET calendars/deleted")
       return ok({
         items: of.deleted
@@ -1700,6 +1739,8 @@ export class FakeCalendar {
       this.recount(of);
       return ok({ outcome: "deleted", deletedId: id, current: null });
     }
+    if (method === "POST" && parts.length === 4 && parts[3] === "transfer")
+      return e ? this.transfer(of, e, record) : notFound;
     if (method === "POST" && parts.length === 4 && parts[3] === "answer") {
       // Round three: answering an invitation in the calendar. The event first.
       if (!e) return notFound;
@@ -2185,6 +2226,143 @@ export class FakeCalendar {
     if (me) me.status = answer;
     else e.attendees = [...list, person(of.owner, null, answer, true)];
     e.rev = (e.rev ?? 1) + 1;
+  }
+
+  /**
+   * POST calendars/events/{id}/transfer, as the server: the event first (404), then the body,
+   * the other calendar (404 when not one of the person's shown calendars), the fields, then
+   * the engine's refusals and outcomes (`calendar::transfer`).
+   */
+  private transfer(of: CalendarOf, e: FakeEvent, record: Record<string, unknown> | null): Answer {
+    const known = ["calendarId", "mode", "revision"];
+    if (
+      !record ||
+      Object.keys(record).some((k) => !known.includes(k)) ||
+      typeof record.calendarId !== "string" ||
+      typeof record.mode !== "string" ||
+      !(
+        record.revision === undefined ||
+        record.revision === null ||
+        typeof record.revision === "string"
+      )
+    )
+      return err(400, "invalid_body", "The request body could not be read.");
+    const to = of.calendars.find((c) => c.id === record.calendarId && c.shown);
+    if (!to) return err(404, "not_found", "Not found.");
+    const problems: { field: string; code: string; message: string }[] = [];
+    if (to.id === e.calendarId)
+      problems.push({
+        field: "calendarId",
+        code: "invalid",
+        message: "The event is already in this calendar. Choose another one.",
+      });
+    if (record.mode !== "move" && record.mode !== "copy")
+      problems.push({ field: "mode", code: "invalid", message: "Choose move or copy." });
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    const revision = typeof record.revision === "string" ? record.revision : "";
+    if (record.mode === "move" && (revision === "" || revision.length > 1024))
+      return fields("revision", "revision", "Open the event again, then save.");
+    const answer = (a: Partial<EventTransferWire> & { outcome: EventTransferWire["outcome"] }) =>
+      ok({
+        eventId: null,
+        way: null,
+        withoutPeople: false,
+        transfer: null,
+        current: null,
+        ...a,
+      });
+    if (to.readOnly)
+      return err(
+        422,
+        "mail_action_refused",
+        "The calendar you chose is read-only for this account, so nothing can be added to it. Nothing was changed.",
+      );
+    const from = of.calendars.find((c) => c.id === e.calendarId);
+    // The whole item: a series with its changed days.
+    const whole = e.seriesOf ? (of.events.find((s) => s.id === e.seriesOf) ?? e) : e;
+    const parts = [whole, ...of.events.filter((x) => x.seriesOf === whole.id)];
+    const people = this.roleOf(of, whole) !== "none";
+    /** Copies of `parts` in `to` with new ids (no people when `own`). */
+    const copies = (own: boolean, note: string | null): FakeEvent => {
+      const first: FakeEvent = { ...whole, id: `e${String(this.nextEvent++)}`, rev: 1 };
+      first.calendarId = to.id;
+      const kids = parts.slice(1).map((p) => ({
+        ...p,
+        id: `e${String(this.nextEvent++)}`,
+        seriesOf: first.id,
+        calendarId: to.id,
+        rev: 1,
+      }));
+      for (const c of [first, ...kids]) {
+        if (own) {
+          delete c.organizer;
+          delete c.attendees;
+          delete c.repliesBy;
+          delete c.inviteVersion;
+        }
+        if (note) c.description = c.description.trim() ? `${c.description}\n\n${note}` : note;
+      }
+      of.events.push(first, ...kids);
+      return first;
+    };
+    if (record.mode === "copy") {
+      if (this.failWrites !== null) return this.writeFailure();
+      const note =
+        people || from?.readOnly
+          ? `Copied by WeMailIt from the calendar "${from?.name ?? ""}" of the account ${of.owner} on ${dateKey(this.clock())}. This copy does not follow later changes and has no people invited.`
+          : null;
+      const copy = copies(true, note);
+      this.recount(of);
+      return answer({ outcome: "copied", eventId: copy.id, withoutPeople: people });
+    }
+    if (from?.readOnly) return this.refusal("read_only_calendar");
+    if (this.changedElsewhere.delete(e.id)) e.rev = (e.rev ?? 1) + 1;
+    if (revision !== `"${String(e.rev ?? 1)}"`)
+      return answer({ outcome: "changed", current: this.editorOf(of, e, null) });
+    const same = from?.accountId === to.accountId;
+    if (people && !same)
+      return err(
+        422,
+        "mail_action_refused",
+        "A meeting with people cannot move to another account: their answers would no longer reach you. Copy it there without people instead. Nothing was changed.",
+      );
+    if (people && this.refuseMoves)
+      return err(
+        422,
+        "mail_action_refused",
+        "Your calendar server did not move this meeting to the other calendar. WeMailIt does not copy and remove meetings with people, because the server would send them invitations and cancellations. Nothing was changed.",
+      );
+    if (this.failWrites !== null) return this.writeFailure();
+    if (this.noDeletedCopy) return answer({ outcome: "copy_not_kept" });
+    const way = same && !this.refuseMoves ? "server_move" : "copy_then_remove";
+    if (this.halfDone) {
+      // Copied; the original stays where it was (read again: both are there).
+      const copy = copies(false, null);
+      this.recount(of);
+      const t: OpenTransferWire = {
+        id: `t${String(this.nextMove++)}`,
+        account: from?.accountId ?? "",
+        fromCalendarId: whole.calendarId,
+        toCalendarId: to.id,
+        summary: whole.summary,
+        why: this.halfDone,
+        place: "both",
+        originalEventId: whole.id,
+        eventId: copy.id,
+        canRemove: this.halfDone === "not_removed" || this.halfDone === "removal_unanswered",
+        deletedId: null,
+        startedAt: this.clock(),
+      };
+      this.openMoves.push({ owner: of.owner, t });
+      return answer({ outcome: "half_done", transfer: { ...t } });
+    }
+    // The item leaves its calendar; nothing of it stays under Recently Deleted (the
+    // engine's safety copy is dropped once the move is confirmed).
+    of.events = of.events.filter((x) => x.id !== whole.id && x.seriesOf !== whole.id);
+    const moved = copies(false, null);
+    this.recount(of);
+    return answer({ outcome: "moved", eventId: moved.id, way });
   }
 
   private writeFailure(): Answer {

@@ -1188,3 +1188,6 @@ async fn all_day_and_repeating_new_events() {
 
 #[path = "meeting_tests.rs"]
 mod meeting_tests;
+
+#[path = "calendar_transfer_tests.rs"]
+mod transfer_tests;

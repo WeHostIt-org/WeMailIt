@@ -60,6 +60,7 @@ mod actions;
 use actions::{check, timed_out};
 mod calendar;
 mod calendar_meeting;
+mod calendar_transfer;
 mod calendar_write;
 mod contacts;
 mod contacts_lists;
@@ -7200,6 +7201,38 @@ owner_operations! {
     /// As [`OwnerHandle::create_calendar_event`]; meetings and other events
     /// WeMailIt does not change are [`ErrorCode::Refused`].
     UpdateCalendarEvent => fn update_calendar_event(event: CalendarEventId, occurrence: Option<i64>, revision: String, base: crate::calendar::edit::EventFields, fields: crate::calendar::edit::EventFields, gate: crate::calendar::meeting::SendGate) -> crate::calendar::write::EventWrite;
+
+    /// Moves `event` (the whole item: a series with its changed days) to
+    /// `calendar`, or copies it there as a new event without people
+    /// ([`crate::calendar::transfer`]). A move needs `revision` (the version
+    /// read) and keeps a copy under Recently Deleted before the original
+    /// leaves its calendar.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign event or calendar;
+    /// [`ErrorCode::Refused`] for a read-only calendar chosen, a move out of
+    /// a read-only one, a meeting to another account or one the calendar
+    /// server did not move; [`ErrorCode::InvalidInput`] for the same
+    /// calendar or a move without `revision`; DAV errors.
+    TransferCalendarEvent => fn transfer_calendar_event(event: CalendarEventId, calendar: DavCollectionId, mode: crate::calendar::transfer::TransferMode, revision: Option<String>) -> crate::calendar::transfer::EventTransfer;
+
+    /// The moves of events between calendars that ended half done, whose
+    /// outcome is not known, or that stopped between their steps, each with
+    /// where the event is now (both calendars read again).
+    ///
+    /// # Errors
+    ///
+    /// Store errors.
+    OpenCalendarTransfers => fn open_calendar_transfers() -> Vec<crate::calendar::transfer::OpenTransfer>;
+
+    /// The person's choice for an open move (`id`, from
+    /// [`OwnerHandle::open_calendar_transfers`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or foreign move; DAV errors.
+    ResolveCalendarTransfer => fn resolve_calendar_transfer(id: i64, choice: crate::calendar::transfer::TransferChoice) -> crate::calendar::transfer::TransferResolved;
 
     /// Deletes `event` (`series`: the whole event, kept under Recently
     /// Deleted first) or one occurrence of its series (an `EXDATE`).

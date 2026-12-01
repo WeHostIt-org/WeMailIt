@@ -158,6 +158,7 @@ async fn attempt(
         | Operation::CheckSenders
         | Operation::DeletedContacts
         | Operation::DeletedCalendarEvents
+        | Operation::OpenCalendarTransfers
         | Operation::CalendarSettings
         | Operation::SetCalendarSettings
         | Operation::CalendarReminders
@@ -574,6 +575,26 @@ async fn attempt(
             )
             .await
             .map(drop)],
+        Operation::TransferCalendarEvent => vec![
+            handle
+                .transfer_calendar_event(
+                    ids.event,
+                    ids.dav_collection,
+                    crate::calendar::transfer::TransferMode::Move,
+                    Some("\"any\"".to_owned()),
+                )
+                .await
+                .map(drop),
+            handle
+                .transfer_calendar_event(
+                    ids.event,
+                    ids.dav_collection,
+                    crate::calendar::transfer::TransferMode::Copy,
+                    None,
+                )
+                .await
+                .map(drop),
+        ],
         Operation::DeleteCalendarEvent => vec![
             handle
                 .delete_calendar_event(
@@ -631,6 +652,14 @@ async fn attempt(
             .map(drop)],
         Operation::RemoveFromInvitation => vec![handle
             .remove_from_invitation(ids.message, "\"any\"".to_owned(), true)
+            .await
+            .map(drop)],
+        // Another owner's move id (any id not the owner's): not found.
+        Operation::ResolveCalendarTransfer => vec![handle
+            .resolve_calendar_transfer(
+                ids.deleted_event,
+                crate::calendar::transfer::TransferChoice::KeepBoth,
+            )
             .await
             .map(drop)],
         Operation::RestoreCalendarEvents => vec![handle

@@ -76,7 +76,8 @@ Inside the calendar: **T** goes to today, **Alt+Left** and **Alt+Right** go back
 forward, and **1** to **5** choose Day, Work Week, Week, Month and Agenda. The arrow
 keys move between events (Up and Down within a day, Left and Right to the next day
 with events); in Month they move between days, and Enter opens the day. Enter opens
-an event's details; Escape closes them and goes back to the event. Anywhere in WeMailIt,
+an event's details; Escape closes them and goes back to the event. **M** on an event
+moves it with the keys (see [Moving Events](#moving-events)). Anywhere in WeMailIt,
 **F6** moves to the reminder notices while one is shown, and **F6** again goes back.
 
 ### Syncing
@@ -221,6 +222,130 @@ of these applies.
 Parts of an event the editor cannot show faithfully (for example several reminders,
 or a reminder at a fixed time) are kept as they are and cannot be changed in the
 editor; the editor says which.
+
+## Moving Events
+
+### To Another Time
+
+In Day, Work Week, Week and Month, drag an event to another time or day; it is saved
+as soon as you let go, and the note at the bottom says where it went, with **Undo** for
+10 seconds. Times snap to quarters of an hour (hold **Alt** for five minutes). Drag the
+bottom edge of an event in Day, Work Week or Week to make it longer or shorter (never
+shorter than 15 minutes). An event dragged into the all-day row or to a day in Month
+keeps its time of day. While it moves, a faint copy stays at its old place and a tip
+shows the new day and time (while the bottom edge is dragged: the new end and the
+length, "Ends 12:45 · 1 h 45 min"); **Escape** puts it back. Let go outside the days and
+the calendar list and nothing moves. A press has to move a few pixels before the event
+lifts, so a click still opens it. On a touch screen, press and hold an event until it
+lifts, then move it. The bottom edge can be dragged past midnight into the next day.
+
+With the keyboard, press **M** on an event (or **Move To Another Time** in its
+details): the arrows move it (Left and Right by days, Up and Down by 15 minutes),
+**Shift** with Up or Down changes its length, **Enter** saves and **Escape** cancels. A
+screen reader hears where the event is, with its date, after every key. Past the days
+shown, the view moves along with the event. **Escape** cancels from anywhere, and moving
+the focus or clicking elsewhere cancels the move too (and says so). After the save the
+focus stays on the event. Agenda is a list, not a grid of times: events are not dragged
+or moved with **M** there.
+
+Days and times are the ones shown, in the time zone the calendar shows. An event made
+in another zone moves by the same number of days and minutes on its own zone's clock, so
+an event moved across a change of the clocks keeps its time of day in its own zone.
+
+A moved event is saved the way the editor saves it: over the version that was read,
+with only its times changed. If it was changed elsewhere meanwhile, nothing is saved and
+**Was Changed Elsewhere** offers **Move It Anyway** or **Cancel The Move**. **Move It
+Anyway** makes the same change again over the version on the server now: only its times
+move, and everything else of that version (its repeat rule, people and text) stays as it
+is there. If the save fails (for example the mail server does not answer), the event
+goes back to where it was, the note says why, and **Try Again** saves it again. The
+**Undo** note stays while the pointer is on it or it has the focus.
+
+- **A repeating event** asks first: **Only This One** (chosen at first) or **All Events
+  In The Series**. Days of the series changed on their own keep their own times. A change
+  of time on the same day can always go to the whole series. A move to another day goes
+  to the whole series only when every day of it follows the start: every day, every
+  week on the start's own weekday, every month on its day up to the 28th, every year on
+  its date (not 29 February). A series on several weekdays (Monday, Wednesday and
+  Friday; Monday to Friday), on a weekday's place in the month ("the 2nd Wednesday"), or
+  with a rule made elsewhere offers only **Only This One**, and the question says why;
+  change the series' days in the editor instead.
+- **A meeting you organize** asks **Send The New Time To N People?** before anything is
+  saved: **Cancel The Move**, **Edit The Event First** (the editor opens with the new
+  time, nothing saved yet) or **Move And Send**. Nothing is sent without one of these.
+  **Undo** of a moved meeting asks again, since the old time would go out too.
+- **Events that cannot be moved** say why instead of lifting: events of calendars shared
+  with you read only (with **Copy To My Calendar**), meetings organized by someone else
+  (only the organizer can move them; also with **Copy To My Calendar**), cancelled
+  events, repeating events whose rule WeMailIt cannot work out, and everything while you
+  are offline.
+
+### To Another Calendar
+
+**Move To Calendar…** and **Copy To Calendar…** in an event's details open a list of
+your calendars, by mail account. A calendar shared with you read only cannot be chosen
+("Read Only"), nor the event's own calendar. You can also drag an event onto a calendar
+in the list on the left: it moves there, and with **Ctrl** held it is copied.
+
+- **Moving** takes the whole event, a repeating one with all its days and the days
+  changed on their own (the note says "and all its days"). WeMailIt does not tell the
+  people of a meeting: nothing about the meeting changes for them. Whether a Mailcow
+  (SOGo) server sends anything itself when it moves a meeting is not known yet. A meeting (any event with people
+  invited, or organized by someone else, in any of its days) moves only within its mail
+  account, and only when the mail server moves it itself: it is never copied and
+  removed. Moving it to a calendar of another account says **This Meeting Cannot Move To
+  Another Account** and offers **Copy Without People** instead. An event that names only
+  you as its organizer arrives in another account without the organizer, so it never
+  looks like someone else's invitation there. The note offers **Undo** for 10 seconds,
+  which moves it back.
+- **An invitation you received** stays in the calendar it was added to: WeMailIt offers
+  only **Copy To My Calendar…** for it (a copy of your own, without people). The engine
+  and the server would let the mail server move it within the same account, but the
+  Calendar window does not offer that, so the organizer's updates keep finding it.
+- **Copying** makes a new event of its own. A copy of a meeting, or of an event of a
+  calendar shared with you, has no people invited, and its notes say where it was
+  copied from; it does not follow later changes and is not an invitation.
+- **Copy To My Calendar…** is offered for events of calendars shared with you read only
+  and for meetings organized by someone else.
+
+A move never loses the event. Before anything is sent, WeMailIt writes down the move it
+is about to make and keeps a copy of the event; while the move runs that copy is not
+listed under **Recently Deleted**. Within one account WeMailIt asks the mail server to
+move it. If the server does not do that, WeMailIt copies the event to the other
+calendar, reads the copy back and compares it with what it sent, and only then removes
+the original. Once the move is known to have happened, the copy is dropped: a moved
+event never shows up under Recently Deleted, and **Put Back** can never make it twice.
+
+The mail server's answers are read by what they mean. A refusal says what it is (sign in
+again, not allowed to move it there, the server sent the request elsewhere). When the
+server gives no answer, or one that says nothing, WeMailIt reads both calendars again
+before saying anything: if the event is in the new calendar, it moved; if it is still in
+the old one only, WeMailIt copies, checks and removes it as above. "Nothing was changed"
+is said only when reading again showed it.
+
+The copy is compared by its times (start, end, length), its repeat rule and days left out
+or added, its title, place, notes, status, free or busy, privacy, organizer and people,
+the number of attachments and its reminders (what they do and when). Servers may rewrite
+the rest, which is not compared: the time stamps, the change counter, the program name,
+the time zone definitions, `X-` properties, other parameters, line folding and the order
+of lines. A copy that is not the same keeps the original where it was.
+
+A move that ends half way, or without an answer, opens **Half Done**, which says only
+what was read just now and why it stopped: in both calendars, moved, still in the old
+calendar, in neither, or not known (the calendars could not be read). **Check Again**
+reads both calendars again; **Remove The Original** is offered only when the copy was
+compared and the original has not changed since; **Keep Both** (or **Leave It As It
+Is**) forgets the move as it is; **Later** keeps it open. A removal the server already
+made counts as done. While a move is open, its copy of the original is kept under
+Recently Deleted, and the dialog says so; it goes once the move is finished. A move
+WeMailIt was closed in the middle of (between the copy and the removal) is found the next
+time the Calendar opens and shown as Half Done with the same choices. The copy kept for
+an open move still counts towards the space of Recently Deleted until the move is
+finished.
+
+Moving between calendars has not met a real Mailcow (SOGo) server yet: whether SOGo moves
+events itself is not known, so WeMailIt tries that first and copies, checks and removes
+when SOGo refuses.
 
 ## Meetings
 
@@ -410,7 +535,7 @@ title, the people, a comment or anything else of the event or the mail.
 
 ## Not Supported Yet
 
-- Moving an event to another calendar.
+- Making a new event by dragging across empty time.
 - Changing the people of one day of a repeating meeting on its own; answering for one
   day of a series only (an answer is for the whole series); invitations, updates and
   cancellations in mail that are about one day of a series, new ones included (shown,
@@ -418,7 +543,6 @@ title, the people, a comment or anything else of the event or the mail.
 - Counter proposals (an answer suggesting another time), delegating, and room or
   resource booking.
 - Seeing whether invited people are free (free/busy).
-- **Copy To My Calendar** for events of shared calendars.
 - **Subscribe To A Calendar** (web calendar addresses).
 - Searching events.
 - Calendars with sample data and for single sign-on sessions.

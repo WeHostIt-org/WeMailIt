@@ -17,6 +17,7 @@
 
 mod actions;
 mod calendar;
+mod calendar_transfer;
 mod calendar_write;
 mod contacts;
 mod dav;
@@ -34,6 +35,7 @@ pub use pg::{DEFAULT_MAIL_SCHEMA, MAIL_IDLE_IN_TRANSACTION_TIMEOUT, MAIL_LOCK_TI
 
 pub(crate) use actions::{ActionTarget, Moved};
 pub(crate) use calendar::{RangeRow, RangeRows};
+pub(crate) use calendar_transfer::{NewTransfer, TransferRow};
 pub(crate) use calendar_write::{
     DeletedEventFacts, ReminderState, WritableCalendar, WritableEvent,
 };

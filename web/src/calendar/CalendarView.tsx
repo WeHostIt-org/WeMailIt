@@ -35,6 +35,8 @@ import {
   type WritableCalendar,
 } from "./CalendarWrite.tsx";
 import { writeErrorText } from "./writeHelpers.ts";
+import { MoveDialogs } from "./EventMove.tsx";
+import { useEventMoves, type MoveCalendar } from "./eventMoves.ts";
 import { replyStateOf, replyText } from "./meetingWords.ts";
 import { defaultStart, knownZone, newEventFields, occurrenceNumber } from "./eventEdit.ts";
 import { realOf, shownDate, shownOccurrences } from "./shownZone.ts";
@@ -1051,7 +1053,11 @@ export function CalendarView({
     deleted: boolean;
     /** Round three: Undo of a decline (or Show Declined Meetings). */
     undo?: { label: string; run: () => void } | undefined;
+    /** How long it stays (milliseconds; 8 seconds when not said). */
+    ms?: number | undefined;
   } | null>(null);
+  /** The pointer is on the toast or it has the focus: it stays. */
+  const [toastHeld, setToastHeld] = useState(false);
   const [draft, setDraftState] = useState<string | null>(null);
   const setDraft = useCallback((name: string | null) => {
     setDraftState(name);
@@ -1089,9 +1095,15 @@ export function CalendarView({
   const reload = () => {
     setRev((r) => ({ n: r.n + 1, byItself: false }));
   };
-  const say = (text: string, deleted = false, undo?: { label: string; run: () => void }) => {
+  const say = (
+    text: string,
+    deleted = false,
+    undo?: { label: string; run: () => void },
+    ms?: number,
+  ) => {
     setLive(text);
-    setToast({ text, deleted, undo });
+    setToastHeld(false);
+    setToast({ text, deleted, undo, ms });
   };
 
   /** The editor of `occ`: the series (`series`) or this day only. */
@@ -1418,16 +1430,17 @@ export function CalendarView({
       if (day && (day < range.from || day >= range.to)) setAnchor(day);
     }
   };
-  // The toast leaves after a while.
+  // The toast leaves after a while; not while the pointer is on it or it has the focus
+  // (Undo stays within reach, review L6): its time starts again once left.
   useEffect(() => {
-    if (!toast) return;
+    if (!toast || toastHeld) return;
     const t = window.setTimeout(() => {
       setToast(null);
-    }, 8000);
+    }, toast.ms ?? 8000);
     return () => {
       window.clearTimeout(t);
     };
-  }, [toast]);
+  }, [toast, toastHeld]);
 
   // A reminder's Open: its day is shown, and the event opened once the days are read.
   const [showSeen, setShowSeen] = useState(0);
@@ -1452,6 +1465,51 @@ export function CalendarView({
       setOpen({ occ, focusId: id });
     }
   }
+
+  // ---------------------------------------------------------------- moving events
+
+  const moveCalendars: MoveCalendar[] = useMemo(
+    () =>
+      accounts.flatMap((a) =>
+        a.calendars.map((c) => ({
+          id: c.id,
+          name: c.name,
+          accountId: a.accountId,
+          email: a.email,
+          readOnly: c.readOnly,
+          colorIndex: c.colorIndex,
+        })),
+      ),
+    [accounts],
+  );
+  const moves = useEventMoves({
+    writer,
+    online,
+    hour12,
+    calendars: moveCalendars,
+    editorFor,
+    loneChangedDay,
+    reload,
+    say: (text, action, ms) => {
+      say(text, false, action, ms);
+    },
+    notice: (title, text) => {
+      setStep({ kind: "notice", title, text });
+    },
+    openEditor: (editor, fields) => {
+      setStep({ kind: "edit", editor, initial: fields, n: Date.now() });
+    },
+    gone: (eventId) => {
+      if (open?.occ.eventId === eventId) setOpen(null);
+    },
+    dataStamp: events.data,
+    // A keyboard move past the days shown: the view follows it (review M6).
+    shows: (day) => range.days.some((d) => dayKey(d) === dayKey(day)),
+    follow: (day) => {
+      setAnchor(day);
+    },
+  });
+  const drawnOccs = moves.drawn(occs);
 
   // ---------------------------------------------------------------- keys
 
@@ -1508,6 +1566,17 @@ export function CalendarView({
     onOpen: openEvent,
     onFocusId: setFocusId,
     onRove: rove,
+    // Agenda is a list, not a grid of times: no dragging and no M there (review L5).
+    drag:
+      writer && current !== "agenda"
+        ? {
+            marks: moves.marks,
+            pointer: moves.pointerProps,
+            consumeClick: moves.consumeClick,
+            keyDown: moves.keyDown,
+            startKeys: moves.startKeys,
+          }
+        : undefined,
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -1961,7 +2030,7 @@ export function CalendarView({
         <MonthGrid
           days={range.days}
           month={anchor}
-          occs={occs}
+          occs={drawnOccs}
           cals={cals}
           now={now}
           hour12={hour12}
@@ -2022,7 +2091,7 @@ export function CalendarView({
     return (
       <TimeGrid
         days={range.days}
-        occs={occs}
+        occs={drawnOccs}
         cals={cals}
         now={now}
         hour12={hour12}
@@ -2069,6 +2138,45 @@ export function CalendarView({
           >
             <Icon name="trash" size="sm" />
             Delete
+          </button>
+        )}
+        {!cancelled && why === null && current !== "agenda" && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={stepBusy || moves.busy}
+            title="Or press M on the event"
+            onClick={() => {
+              moves.startKeys(openOcc);
+            }}
+          >
+            Move To Another Time
+          </button>
+        )}
+        {!cancelled && moves.canTransfer && why === null && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={stepBusy || moves.busy}
+            onClick={() => {
+              void moves.pick(openOcc, "move");
+            }}
+          >
+            Move To Calendar…
+          </button>
+        )}
+        {!cancelled && moves.canTransfer && online && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={stepBusy || moves.busy}
+            onClick={() => {
+              void moves.pick(openOcc, "copy");
+            }}
+          >
+            {openOcc.readOnly || roleOf(detEvent) === "attendee"
+              ? "Copy To My Calendar…"
+              : "Copy To Calendar…"}
           </button>
         )}
         {why && (
@@ -2221,6 +2329,7 @@ export function CalendarView({
           }}
         />
       )}
+      <MoveDialogs moves={moves} />
       {writeStep?.kind === "deleted" && (
         <RecentlyDeletedDialog
           writer={writer}
@@ -2237,7 +2346,21 @@ export function CalendarView({
         />
       )}
       {toast && (
-        <div className="cal-toast">
+        <div
+          className="cal-toast"
+          onPointerEnter={() => {
+            setToastHeld(true);
+          }}
+          onPointerLeave={() => {
+            setToastHeld(false);
+          }}
+          onFocus={() => {
+            setToastHeld(true);
+          }}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setToastHeld(false);
+          }}
+        >
           <span>{toast.text}</span>
           {toast.deleted && (
             <button
@@ -2255,7 +2378,7 @@ export function CalendarView({
             <button
               type="button"
               className="link-btn"
-              disabled={answering}
+              disabled={answering || moves.busy}
               onClick={() => {
                 const undo = toast.undo;
                 setToast(null);
