@@ -425,7 +425,8 @@ export class FakeMailcow {
       )
         return badBody();
       const link = this.liveLink(body.token);
-      if (!link) return err(404, "not_found", "This link does not work any more. Ask for a new one.");
+      if (!link)
+        return err(404, "not_found", "This link does not work any more. Ask for a new one.");
       if (body.password.length < 12)
         return invalid("password", "policy", "Use at least 12 characters.");
       const box = this.mailboxes.find((b) => b.address === link.mailbox);
@@ -650,7 +651,11 @@ export class FakeMailcow {
     if (source === "new") {
       const key = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
       return key === ""
-        ? invalid("apiKey", "invalid", "Paste the API key from Mailcow (letters, digits and dashes).")
+        ? invalid(
+            "apiKey",
+            "invalid",
+            "Paste the API key from Mailcow (letters, digits and dashes).",
+          )
         : { key };
     }
     if (source === "setup") {
@@ -1021,7 +1026,10 @@ export class FakeMailcow {
   }
 
   private passwordLink(caller: MailcowCaller, box: Box | undefined, body: unknown): Answer {
-    if (!fieldsOnly(body, ["blockSignIn"], ["blockSignIn"]) || typeof body.blockSignIn !== "boolean")
+    if (
+      !fieldsOnly(body, ["blockSignIn"], ["blockSignIn"]) ||
+      typeof body.blockSignIn !== "boolean"
+    )
       return badBody();
     if (!box) return this.noMailbox();
     if (box.state === "turned_off")
@@ -1037,7 +1045,9 @@ export class FakeMailcow {
     return ok({ linkToken: token, expiresAt: this.now + LINK_SECONDS, blockedSignIn: block });
   }
 
-  private targets(body: Record<string, unknown>): { goto: string[]; special: SpecialTarget | null } | Answer {
+  private targets(
+    body: Record<string, unknown>,
+  ): { goto: string[]; special: SpecialTarget | null } | Answer {
     const goto = Array.isArray(body.goto) ? body.goto : [];
     if (!goto.every((g): g is string => typeof g === "string")) return badBody();
     const special = (body.special ?? null) as SpecialTarget | null;
@@ -1050,7 +1060,10 @@ export class FakeMailcow {
   }
 
   private addAlias(caller: MailcowCaller, body: unknown): Answer {
-    if (!fieldsOnly(body, ["address", "goto", "special"], ["address"]) || typeof body.address !== "string")
+    if (
+      !fieldsOnly(body, ["address", "goto", "special"], ["address"]) ||
+      typeof body.address !== "string"
+    )
       return badBody();
     const address = body.address.trim().toLowerCase();
     if (!this.domains.some((d) => address.endsWith(`@${d.name}`)))
@@ -1059,7 +1072,13 @@ export class FakeMailcow {
     if ("status" in t) return t;
     const sent = this.send(caller, "mailcow.alias.added", address);
     if (sent) return sent;
-    this.aliases.push({ id: this.nextId++, address, goto: t.goto, special: t.special, active: true });
+    this.aliases.push({
+      id: this.nextId++,
+      address,
+      goto: t.goto,
+      special: t.special,
+      active: true,
+    });
     this.done(caller, "mailcow.alias.added", address);
     return ok({ result: "done" });
   }
@@ -1067,7 +1086,7 @@ export class FakeMailcow {
   private editAlias(caller: MailcowCaller, alias: MailcowAlias | undefined, body: unknown): Answer {
     if (!fieldsOnly(body, ["goto", "special"])) return badBody();
     if (!alias) return err(404, "not_found", "Mailcow does not have that alias.");
-    const t = this.targets(body as Record<string, unknown>);
+    const t = this.targets(body);
     if ("status" in t) return t;
     const sent = this.send(caller, "mailcow.alias.changed", alias.address);
     if (sent) return sent;
@@ -1077,8 +1096,13 @@ export class FakeMailcow {
     return ok({ result: "done" });
   }
 
-  private setAliasState(caller: MailcowCaller, alias: MailcowAlias | undefined, body: unknown): Answer {
-    if (!fieldsOnly(body, ["active"], ["active"]) || typeof body.active !== "boolean") return badBody();
+  private setAliasState(
+    caller: MailcowCaller,
+    alias: MailcowAlias | undefined,
+    body: unknown,
+  ): Answer {
+    if (!fieldsOnly(body, ["active"], ["active"]) || typeof body.active !== "boolean")
+      return badBody();
     if (!alias) return err(404, "not_found", "Mailcow does not have that alias.");
     if (alias.active === body.active) return ok({ result: "already" });
     const action = body.active ? "mailcow.alias.turned_on" : "mailcow.alias.turned_off";
@@ -1125,11 +1149,14 @@ export class FakeMailcow {
     id: number,
     body: unknown,
   ): Answer {
-    if (!fieldsOnly(body, ["active"], ["active"]) || typeof body.active !== "boolean") return badBody();
+    if (!fieldsOnly(body, ["active"], ["active"]) || typeof body.active !== "boolean")
+      return badBody();
     const p = box ? (this.appPasswords.get(box.address) ?? []).find((x) => x.id === id) : undefined;
     if (!box || !p) return err(404, "not_found", "Mailcow does not have that app password.");
     if (p.active === body.active) return ok({ result: "already" });
-    const action = body.active ? "mailcow.app_password.turned_on" : "mailcow.app_password.turned_off";
+    const action = body.active
+      ? "mailcow.app_password.turned_on"
+      : "mailcow.app_password.turned_off";
     const sent = this.send(caller, action, box.address);
     if (sent) return sent;
     p.active = body.active;

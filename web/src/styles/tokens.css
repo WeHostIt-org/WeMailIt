@@ -255,6 +255,16 @@
   --kv-label-w: 168px; /* provider details label column */
   --col-relink-w: 160px; /* people table action column (Cancel Re-Link) */
 
+  /* Administration · Mailcow (design/mockups/mailcow-control.html) */
+  --mc-page-max: 1120px; /* list + detail needs more than --content-max */
+  --mc-list-w: 360px; /* the list column beside the detail panel */
+  --mc-list-max-h: 560px;
+  --mc-stat-min: 168px; /* overview tiles */
+  --mc-meter-h: 6px; /* quota bars */
+  --mc-meter-w: 96px;
+  --mc-log-max-h: 420px;
+  --mc-key-w: 280px;
+
   /* Desktop Settings and Accounts (design/mockups/desktop-accounts.html) */
   --settings-nav-w: 184px; /* Settings side navigation */
   --account-kv-label-w: 140px; /* account details label column */

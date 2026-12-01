@@ -596,14 +596,7 @@ export class HttpMailcowClient implements MailcowClient {
     );
   }
   setPassword(token: string, password: string) {
-    return this.call(
-      "POST",
-      "/mailbox-password/set",
-      { token, password },
-      204,
-      () => null,
-      "none",
-    );
+    return this.call("POST", "/mailbox-password/set", { token, password }, 204, () => null, "none");
   }
 }
 
@@ -619,6 +612,8 @@ function wire(input: ConnectionInput): ConnectionInput {
 }
 
 /** An object answer, else an error (the contract test checks the fields). */
+// The caller names the answer type; the contract test checks it against the server.
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters
 function shape<T>(body: unknown, what: string): T {
   if (!isObject(body)) throw new ApiError(`Unexpected answer for ${what}`, 200);
   return body as T;

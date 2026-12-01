@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { DesktopSettings } from "./accounts/DesktopSettings.tsx";
 import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
+import { MailcowPage } from "./admin/mailcow/MailcowPage.tsx";
 import { SingleSignOnPage } from "./admin/SingleSignOnPage.tsx";
 import { ClientsContext } from "./api/clientsContext.ts";
 import { createHttpClients } from "./api/http.ts";
@@ -35,6 +36,7 @@ import { WebSetup } from "./setup/web/WebSetup.tsx";
 import type { AccountPage } from "./shell/AccountMenu.tsx";
 import { AppShell } from "./shell/AppShell.tsx";
 import type { EngineStatus } from "./shell/engineStatus.ts";
+import { MAILBOX_PASSWORD_PATH, MailboxPasswordPage } from "./signin/MailboxPasswordPage.tsx";
 import { RecoveryPage } from "./signin/RecoveryPage.tsx";
 import { SignInPage } from "./signin/SignInPage.tsx";
 import { usePageBackStack } from "./layout/hooks.ts";
@@ -296,6 +298,15 @@ export function App({
   const version = engine.kind === "ready" ? ` · Version ${engine.info.version}` : "";
 
   let screen;
+  // A one-time mailbox password link (Administration · Mailcow) needs no sign-in.
+  if (runtime === "web" && path === MAILBOX_PASSWORD_PATH)
+    return (
+      <BackContext value={back}>
+        <ClientsContext value={clients}>
+          <MailboxPasswordPage client={clients.mailcow} />
+        </ClientsContext>
+      </BackContext>
+    );
   switch (start.kind) {
     case "checking":
       screen = <StartChecking />;
@@ -371,6 +382,8 @@ export function App({
           >
             {page === "admin" && user.administrator && adminPage === "single-sign-on" ? (
               <SingleSignOnPage toast={showToast} you={user.email} />
+            ) : page === "admin" && user.administrator && adminPage === "mailcow" ? (
+              <MailcowPage toast={showToast} />
             ) : page === "admin" && user.administrator ? (
               <TwoStepAdminPage
                 toast={showToast}

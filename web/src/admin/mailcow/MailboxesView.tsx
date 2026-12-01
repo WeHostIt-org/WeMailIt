@@ -1,0 +1,749 @@
+/**
+ * Mailboxes (design/mockups/mailcow-control.html, view 4): the list with search and
+ * filters, and the selected mailbox: its WeMailIt person, details, sign-in, access by
+ * protocol, password and Turn Off Or Delete. Delete only explains and links to Mailcow.
+ */
+
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+
+import type {
+  MailboxList,
+  MailboxState,
+  MailcowFailure,
+  MailcowMailbox,
+  Protocols,
+} from "../../api/mailcow.ts";
+import { Avatar } from "../../ui/Avatar.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import {
+  AddMailboxDialog,
+  BlockSignInDialog,
+  ChangeNameDialog,
+  ChangeQuotaDialog,
+  DeleteMailboxDialog,
+  ResetPasswordDialog,
+  TurnOffMailboxDialog,
+} from "./MailboxDialogs.tsx";
+import { ShownOnceDialog } from "./Dialog.tsx";
+import {
+  ChangeButton,
+  ChangeFailure,
+  Loading,
+  Meter,
+  ReadFailure,
+  type Section,
+} from "./shared.tsx";
+import { useRead } from "./useRead.ts";
+import {
+  ago,
+  bytes,
+  clock,
+  firstName,
+  passwordLink,
+  percent,
+  PROTOCOLS,
+  STATE_TAG,
+  thousands,
+  when,
+} from "./text.ts";
+
+type Filter = "all" | "blocked" | "off" | "quota";
+
+const FILTERS: { f: Filter; label: string }[] = [
+  { f: "all", label: "All" },
+  { f: "blocked", label: "Sign-In Blocked" },
+  { f: "off", label: "Turned Off" },
+  { f: "quota", label: "Near Quota" },
+];
+
+function colour(address: string): 1 | 2 | 3 | 4 | 5 {
+  let h = 0;
+  for (const ch of address) h = (h * 31 + ch.charCodeAt(0)) % 997;
+  return ((h % 5) + 1) as 1 | 2 | 3 | 4 | 5;
+}
+
+export function StateTag({ state }: { state: MailboxState }) {
+  const t = STATE_TAG[state];
+  return t ? <span className={`tag ${t.kind}`}>{t.text}</span> : null;
+}
+
+type Dialog =
+  | { kind: "add" }
+  | { kind: "block" }
+  | { kind: "turnOff" }
+  | { kind: "delete" }
+  | { kind: "reset" }
+  | { kind: "name" }
+  | { kind: "quota" }
+  | {
+      kind: "link";
+      mailbox: MailcowMailbox | { address: string; name: string };
+      token: string;
+      expiresAt: number;
+      blocked: boolean;
+      note: string | null;
+    };
+
+export function MailboxesView({ section }: { section: Section }) {
+  const id = useId();
+  const { data, failure, loading, reload } = useRead(section, () => section.client.mailboxes());
+  const [filter, setFilter] = useState<Filter>("all");
+  const [search, setSearch] = useState("");
+  const [selected, setSelected] = useState<string | null>(section.select);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const { setCount } = section;
+
+  useEffect(() => {
+    if (data) setCount("mailboxes", data.mailboxes.length);
+  }, [data, setCount]);
+
+  const rows = useMemo(() => {
+    if (!data) return [];
+    const q = search.trim().toLowerCase();
+    return data.mailboxes.filter((b) => {
+      if (filter === "blocked" && b.state !== "sign_in_blocked") return false;
+      if (filter === "off" && b.state !== "turned_off") return false;
+      if (filter === "quota" && percent(b.usedBytes, b.quotaBytes) < 90) return false;
+      if (!q) return true;
+      return `${b.address} ${b.name} ${b.person?.name ?? ""}`.toLowerCase().includes(q);
+    });
+  }, [data, filter, search]);
+
+  if (!data && loading) return <Loading what="the mailboxes" />;
+  if (!data && failure) return <ReadFailure failure={failure} onRetry={reload} />;
+  if (!data) return null;
+
+  const box =
+    data.mailboxes.find((b) => b.address === selected) ?? rows[0] ?? data.mailboxes[0] ?? null;
+
+  return (
+    <>
+      {failure && <ReadFailure failure={failure} onRetry={reload} />}
+      <div className="mc-ld">
+        <section className="set-card mc-ld-list" aria-labelledby={`${id}-h`}>
+          <h2 className="visually-hidden" id={`${id}-h`}>
+            Mailboxes
+          </h2>
+          <div className="mc-ld-tools">
+            <div className="row">
+              <label className="search">
+                <Icon name="search" size="sm" />
+                <input
+                  type="search"
+                  placeholder="Search Mailboxes"
+                  aria-label="Search Mailboxes"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                  }}
+                />
+              </label>
+              <ChangeButton
+                label="Add Mailbox"
+                kind="btn-primary"
+                icon="plus"
+                why={section.why}
+                whyShown={false}
+                onClick={() => {
+                  setDialog({ kind: "add" });
+                }}
+              />
+            </div>
+            <div className="segmented" role="group" aria-label="Show">
+              {FILTERS.map((f) => (
+                <button
+                  key={f.f}
+                  type="button"
+                  aria-pressed={filter === f.f}
+                  onClick={() => {
+                    setFilter(f.f);
+                  }}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <ul className="mc-ld-rows" aria-label="Mailboxes">
+            {rows.map((b) => {
+              const p = percent(b.usedBytes, b.quotaBytes);
+              return (
+                <li key={b.address}>
+                  <button
+                    type="button"
+                    className="mc-row"
+                    aria-current={box?.address === b.address ? "true" : undefined}
+                    onClick={() => {
+                      setSelected(b.address);
+                    }}
+                  >
+                    <Avatar name={b.name || b.address} color={colour(b.address)} />
+                    <span className="l1">
+                      <span className="nm">{b.name || b.address}</span>
+                      <StateTag state={b.state} />
+                    </span>
+                    <span className="ad">{b.address}</span>
+                    <span className="l3">
+                      <Meter value={p} small />
+                      <span>
+                        {bytes(b.usedBytes)} of {bytes(b.quotaBytes)}
+                      </span>
+                      {b.person ? (
+                        <span className="who">
+                          <Icon name="link" size="sm" />
+                          WeMailIt: {b.person.name}
+                        </span>
+                      ) : (
+                        <span className="who none">
+                          <Icon name="users" size="sm" />
+                          No WeMailIt Person
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+            {rows.length === 0 && <li className="mc-ld-count">No mailboxes match.</li>}
+          </ul>
+          <p className="mc-ld-count">
+            {data.mailboxes.length} {data.mailboxes.length === 1 ? "mailbox" : "mailboxes"} in{" "}
+            {data.domainCount} {data.domainCount === 1 ? "domain" : "domains"} · read{" "}
+            {clock(data.readAt, section.nowMs)}
+          </p>
+        </section>
+        {box ? (
+          <MailboxDetail
+            key={box.address}
+            box={box}
+            section={section}
+            onDialog={setDialog}
+            onChanged={reload}
+          />
+        ) : (
+          <section className="set-card">
+            <p className="mc-card-body help">No mailbox in Mailcow yet.</p>
+          </section>
+        )}
+      </div>
+      {dialog && (
+        <MailboxDialogs
+          dialog={dialog}
+          box={box}
+          list={data}
+          section={section}
+          onClose={() => {
+            setDialog(null);
+          }}
+          onDialog={setDialog}
+          onChanged={(select) => {
+            if (select) setSelected(select);
+            reload();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function MailboxDialogs({
+  dialog,
+  box,
+  list,
+  section,
+  onClose,
+  onDialog,
+  onChanged,
+}: {
+  dialog: Dialog;
+  box: MailcowMailbox | null;
+  list: MailboxList;
+  section: Section;
+  onClose: () => void;
+  onDialog: (d: Dialog) => void;
+  onChanged: (select?: string) => void;
+}) {
+  const { client, change, toast } = section;
+  if (dialog.kind === "add")
+    return (
+      <AddMailboxDialog
+        list={list}
+        add={(input) =>
+          change("make your first change in Mailcow this session", () => client.addMailbox(input))
+        }
+        onCancel={onClose}
+        onDone={(added, name) => {
+          onChanged(added.address);
+          onDialog({
+            kind: "link",
+            mailbox: { address: added.address, name },
+            token: added.linkToken,
+            expiresAt: added.linkExpiresAt,
+            blocked: true,
+            note: added.personAdded
+              ? `${name} was also added to WeMailIt as a person with role User.`
+              : added.personNotAdded,
+          });
+        }}
+      />
+    );
+  if (dialog.kind === "link")
+    return (
+      <ShownOnceDialog
+        title={`Password Link For ${dialog.mailbox.address}`}
+        value={passwordLink(dialog.token)}
+        kind="link"
+        warning={
+          <>
+            <strong>Shown once.</strong> This is the only time this link is shown. WeMailIt keeps
+            only a fingerprint of it. Give it to {firstName(dialog.mailbox.name)} by a channel you
+            trust, then close this.
+          </>
+        }
+        help={
+          <>
+            Works once, until {clock(dialog.expiresAt, section.nowMs)}.{" "}
+            {dialog.blocked
+              ? "Nobody can sign in to the mailbox until the new password is set."
+              : "The old password keeps working until the new one is set."}{" "}
+            WeMailIt cannot send mail itself, so pass the link on yourself.
+            {dialog.note ? ` ${dialog.note}` : ""}
+          </>
+        }
+        onDone={() => {
+          onClose();
+          toast(`Password link made for ${dialog.mailbox.address}. Recorded under Changes.`);
+        }}
+      />
+    );
+  if (!box) return null;
+  switch (dialog.kind) {
+    case "block":
+      return (
+        <BlockSignInDialog
+          box={box}
+          block={() =>
+            change(`block sign-in for ${box.address}`, () =>
+              client.setMailboxState(box.address, "sign_in_blocked"),
+            )
+          }
+          onCancel={onClose}
+          onDone={(already) => {
+            onClose();
+            onChanged();
+            toast(
+              already
+                ? `Sign-in was already blocked for ${box.address}. Nothing was sent.`
+                : `Done: sign-in blocked for ${box.address} in Mailcow. Mail still arrives. Mailcow applies it within about 5 minutes.`,
+            );
+          }}
+        />
+      );
+    case "turnOff":
+      return (
+        <TurnOffMailboxDialog
+          box={box}
+          turnOff={() =>
+            change(`turn off ${box.address}`, () =>
+              client.setMailboxState(box.address, "turned_off"),
+            )
+          }
+          onCancel={onClose}
+          onDone={() => {
+            onClose();
+            onChanged();
+            toast(`Done: ${box.address} is turned off in Mailcow. Its messages are kept.`);
+          }}
+        />
+      );
+    case "delete":
+      return <DeleteMailboxDialog box={box} adminPage={section.adminPage} onClose={onClose} />;
+    case "reset":
+      return (
+        <ResetPasswordDialog
+          box={box}
+          make={(blockSignIn) =>
+            change(`make a password reset link for ${box.address}`, () =>
+              client.passwordLink(box.address, blockSignIn),
+            )
+          }
+          onCancel={onClose}
+          onDone={(made) => {
+            onChanged();
+            onDialog({
+              kind: "link",
+              mailbox: box,
+              token: made.linkToken,
+              expiresAt: made.expiresAt,
+              blocked: made.blockedSignIn,
+              note: null,
+            });
+          }}
+        />
+      );
+    case "name":
+      return (
+        <ChangeNameDialog
+          box={box}
+          save={(name) =>
+            change(`change the name of ${box.address}`, () =>
+              client.editMailbox(box.address, { name }),
+            )
+          }
+          onCancel={onClose}
+          onDone={() => {
+            onClose();
+            onChanged();
+            toast(`Done: the name of ${box.address} was changed in Mailcow.`);
+          }}
+        />
+      );
+    case "quota":
+      return (
+        <ChangeQuotaDialog
+          box={box}
+          domain={list.domains.find((d) => d.name === box.domain) ?? null}
+          save={(quotaMib) =>
+            change(`change the quota of ${box.address}`, () =>
+              client.editMailbox(box.address, { quotaMib }),
+            )
+          }
+          onCancel={onClose}
+          onDone={() => {
+            onClose();
+            onChanged();
+            toast(`Done: the quota of ${box.address} was changed in Mailcow.`);
+          }}
+        />
+      );
+  }
+}
+
+function MailboxDetail({
+  box,
+  section,
+  onDialog,
+  onChanged,
+}: {
+  box: MailcowMailbox;
+  section: Section;
+  onDialog: (d: Dialog) => void;
+  onChanged: () => void;
+}) {
+  const id = useId();
+  const { why, client, change, toast, nowMs, noteFailure } = section;
+  const [failure, setFailure] = useState<{
+    f: MailcowFailure;
+    what: string;
+    whether: string;
+    retry: () => void;
+  } | null>(null);
+  const [protocols, setProtocols] = useState<Protocols>(box.protocols);
+  const [busy, setBusy] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const p = percent(box.usedBytes, box.quotaBytes);
+  const first = firstName(box.name || box.address);
+
+  const setState = async (state: MailboxState, what: string, whether: string, done: string) => {
+    setFailure(null);
+    setBusy(true);
+    const r = await change(`${what.charAt(0).toLowerCase()}${what.slice(1)}`, () =>
+      client.setMailboxState(box.address, state),
+    );
+    setBusy(false);
+    if (!r || r.kind === "confirmRequired") return;
+    if (r.kind === "ok") {
+      onChanged();
+      toast(
+        r.value.result === "already" ? `${box.address} was already so. Nothing was sent.` : done,
+      );
+      return;
+    }
+    noteFailure(r.failure);
+    setFailure({
+      f: r.failure,
+      what,
+      whether,
+      retry: () => {
+        void setState(state, what, whether, done);
+      },
+    });
+  };
+
+  const saveAccess = async () => {
+    setFailure(null);
+    setBusy(true);
+    const r = await change(`change access by protocol for ${box.address}`, () =>
+      client.setProtocols(box.address, protocols),
+    );
+    setBusy(false);
+    if (!r || r.kind === "confirmRequired") return;
+    if (r.kind === "ok") {
+      onChanged();
+      toast(`Done: access by protocol saved for ${box.address}.`);
+      return;
+    }
+    noteFailure(r.failure);
+    setFailure({
+      f: r.failure,
+      what: `Changing access by protocol for ${box.address}`,
+      whether: `access by protocol was changed for ${box.address}`,
+      retry: () => {
+        void saveAccess();
+      },
+    });
+  };
+
+  const lastSignIn =
+    box.lastSignIn.length === 0
+      ? "Never"
+      : box.lastSignIn.map((s) => `${s.service.toUpperCase()} ${ago(s.at, nowMs)}`).join(" · ");
+  const accessChanged = PROTOCOLS.some((x) => protocols[x.key] !== box.protocols[x.key]);
+
+  return (
+    <section className="set-card" aria-labelledby={`${id}-h`}>
+      <div className="mc-det-head">
+        <Avatar name={box.name || box.address} color={colour(box.address)} size="lg" />
+        <div className="t">
+          <h2 id={`${id}-h`} tabIndex={-1} ref={titleRef}>
+            {box.name || box.address}
+          </h2>
+          <p className="ad">{box.address}</p>
+          <div className="tags">
+            {box.state === "allowed" ? (
+              <span className="tag tag-on">Sign-In Allowed</span>
+            ) : (
+              <StateTag state={box.state} />
+            )}
+          </div>
+        </div>
+      </div>
+      {failure && (
+        <div className="mc-det-sec">
+          <ChangeFailure
+            failure={failure.f}
+            what={failure.what}
+            whether={failure.whether}
+            onRetry={failure.retry}
+          />
+        </div>
+      )}
+      <div className="mc-det-sec">
+        {box.person ? (
+          <div className="mc-person-link">
+            <Icon name="link" />
+            <span className="t">
+              Matched to the WeMailIt person <b>{box.person.name}</b> by address.
+            </span>
+          </div>
+        ) : (
+          <div className="mc-person-link">
+            <Icon name="users" />
+            <span className="t">
+              No WeMailIt person has this address. A shared mailbox usually has none.
+            </span>
+          </div>
+        )}
+      </div>
+      <div className="mc-det-sec">
+        <h3>Details</h3>
+        <dl className="mc-kv">
+          <dt>Name</dt>
+          <dd>{box.name || "None"}</dd>
+          <span className="edit">
+            <ChangeButton
+              label="Change"
+              ariaLabel="Change Name"
+              kind="btn-ghost"
+              icon="pen"
+              why={why}
+              whyShown={false}
+              onClick={() => {
+                onDialog({ kind: "name" });
+              }}
+            />
+          </span>
+          <dt>Quota</dt>
+          <dd>
+            <Meter value={p} small />
+            {bytes(box.usedBytes)} of {bytes(box.quotaBytes)} ({p}%)
+          </dd>
+          <span className="edit">
+            <ChangeButton
+              label="Change"
+              ariaLabel="Change Quota"
+              kind="btn-ghost"
+              icon="pen"
+              why={why}
+              whyShown={false}
+              onClick={() => {
+                onDialog({ kind: "quota" });
+              }}
+            />
+          </span>
+          <dt>Messages</dt>
+          <dd>{thousands(box.messages)}</dd>
+          <span />
+          <dt>Last Sign-In</dt>
+          <dd>{lastSignIn}</dd>
+          <span />
+        </dl>
+      </div>
+      <div className="mc-det-sec">
+        <h3>Sign-In</h3>
+        {box.state === "allowed" && (
+          <>
+            <p className="help">Signing in is allowed: mail apps, SOGo and app passwords.</p>
+            <div className="acts">
+              <ChangeButton
+                label="Block Sign-In"
+                icon="lock"
+                why={why}
+                busy={busy}
+                onClick={() => {
+                  setFailure(null);
+                  onDialog({ kind: "block" });
+                }}
+              />
+            </div>
+            <p className="help">
+              Mail keeps arriving while sign-in is blocked. Nothing is deleted.
+            </p>
+          </>
+        )}
+        {box.state === "sign_in_blocked" && (
+          <>
+            <p className="help">
+              <b>Sign-in is blocked</b> in Mailcow. Mail still arrives.
+            </p>
+            <div className="acts">
+              <ChangeButton
+                label="Allow Sign-In Again"
+                icon="check"
+                why={why}
+                busy={busy}
+                onClick={() => {
+                  void setState(
+                    "allowed",
+                    `Allowing sign-in again for ${box.address}`,
+                    `sign-in was allowed again for ${box.address}`,
+                    `Done: sign-in allowed again for ${box.address}. Mailcow applies it within about 5 minutes.`,
+                  );
+                }}
+              />
+            </div>
+          </>
+        )}
+        {box.state === "turned_off" && (
+          <>
+            <p className="help">
+              <b>This mailbox is turned off</b> in Mailcow: nobody can sign in and mail sent to it
+              is refused. Its {thousands(box.messages)} messages are kept.
+            </p>
+            <div className="acts">
+              <ChangeButton
+                label="Turn On Mailbox"
+                icon="power"
+                why={why}
+                busy={busy}
+                onClick={() => {
+                  void setState(
+                    "allowed",
+                    `Turning on ${box.address}`,
+                    `${box.address} was turned on`,
+                    `Done: ${box.address} is turned on in Mailcow.`,
+                  );
+                }}
+              />
+            </div>
+          </>
+        )}
+      </div>
+      <fieldset className="mc-det-sec">
+        <legend className="visually-hidden">Access By Protocol</legend>
+        <h3 aria-hidden="true">Access By Protocol</h3>
+        <div className="mc-proto">
+          {PROTOCOLS.map((x) => {
+            const v = protocols[x.key];
+            return (
+              <div className="check" key={x.key}>
+                <input
+                  type="checkbox"
+                  id={`${id}-pr-${x.key}`}
+                  checked={v === true}
+                  disabled={why !== "" || v === null}
+                  onChange={(e) => {
+                    setProtocols((cur) => ({ ...cur, [x.key]: e.target.checked }));
+                  }}
+                />
+                <label htmlFor={`${id}-pr-${x.key}`}>
+                  {x.label}
+                  {v === null && " (not reported)"}
+                </label>
+              </div>
+            );
+          })}
+        </div>
+        <div className="acts">
+          <ChangeButton
+            label="Save Access"
+            why={why}
+            busy={busy || !accessChanged}
+            onClick={() => {
+              void saveAccess();
+            }}
+          />
+        </div>
+      </fieldset>
+      <div className="mc-det-sec">
+        <h3>Password</h3>
+        <p className="help">
+          WeMailIt never sees, sets or shows a mailbox password. Reset Password makes a one-time
+          link for {first} to choose a new one.
+          {box.resetLinkExpiresAt !== null &&
+            ` A reset link is open until ${when(box.resetLinkExpiresAt, nowMs)}.`}
+        </p>
+        <div className="acts">
+          <ChangeButton
+            label="Reset Password"
+            icon="key"
+            why={box.state === "turned_off" && why === "" ? "Turn the mailbox on first." : why}
+            onClick={() => {
+              onDialog({ kind: "reset" });
+            }}
+          />
+        </div>
+      </div>
+      <div className="mc-det-sec">
+        <h3>Turn Off Or Delete</h3>
+        <p className="help">
+          Turn Off Mailbox stops sign-in and refuses new mail, and keeps every message. Deleting a
+          mailbox removes its mail for good; WeMailIt does not do it.
+        </p>
+        <div className="acts">
+          {box.state !== "turned_off" && (
+            <ChangeButton
+              label="Turn Off Mailbox"
+              kind="btn-danger"
+              icon="power"
+              why={why}
+              onClick={() => {
+                onDialog({ kind: "turnOff" });
+              }}
+            />
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => {
+              onDialog({ kind: "delete" });
+            }}
+          >
+            <Icon name="trash" size="sm" />
+            Delete…
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}

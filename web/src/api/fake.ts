@@ -1425,6 +1425,11 @@ export class FakeServer implements ApiClients {
     for (const s of this.sessions.values()) s.method = "single_sign_on";
   }
 
+  /** Tests: the open sessions count as recovery sign-ins. */
+  sessionsFromRecovery(): void {
+    for (const s of this.sessions.values()) s.kind = "recovery";
+  }
+
   /** Tests: a person (by name) links to the first provider, as after a sign-in. */
   linkSsoPerson(name: string): void {
     const a = this.accounts.find((x) => x.name === name);
