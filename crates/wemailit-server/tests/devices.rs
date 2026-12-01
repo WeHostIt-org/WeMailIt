@@ -1,0 +1,698 @@
+//! Linked desktop apps: the link request and its code, approval in the
+//! browser, the device token, check-in, Lock, Unlink, Block and signing in
+//! again, against real PostgreSQL. Covers who may call each route, replaying
+//! and racing a link request, expiry, the audit rows, and that tokens are
+//! stored only as hashes.
+#![allow(clippy::many_single_char_names, clippy::too_many_lines)]
+
+mod common;
+
+use axum::http::{Method, StatusCode};
+use common::{Client, Res, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD};
+use serde_json::{json, Value};
+
+const SAM: &str = "sam@example.com";
+const INES: &str = "ines@example.com";
+
+fn id_of(email: &str) -> String {
+    format!("u-{}", email.replace(['@', '.'], "-"))
+}
+
+async fn signed_in<'a>(s: &'a TestServer, email: &str, password: &str) -> Client<'a> {
+    let mut c = s.client();
+    let r = c.login(email, password).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    c
+}
+
+fn app_info() -> Value {
+    json!({ "deviceName": "SAM-LAPTOP", "platform": "Windows 11", "appVersion": "0.9.0" })
+}
+
+fn check_in_body() -> Value {
+    json!({ "deviceName": "SAM-LAPTOP", "platform": "Windows 11", "appVersion": "0.9.1",
+            "mailAccounts": 2 })
+}
+
+/// The desktop app: no cookies, a device token when it has one.
+async fn app_send(
+    s: &TestServer,
+    method: Method,
+    path: &str,
+    body: Option<&Value>,
+    token: Option<&str>,
+) -> Res {
+    let mut c = s.client();
+    c.ip = "198.51.100.7:50000".parse().unwrap();
+    let auth = token.map(|t| format!("Bearer {t}"));
+    let extra: Vec<(&str, &str)> = auth
+        .as_deref()
+        .map_or_else(Vec::new, |a| vec![("authorization", a)]);
+    c.send(method, path, body, &extra).await
+}
+
+async fn check_in(s: &TestServer, token: &str) -> Res {
+    app_send(
+        s,
+        Method::POST,
+        "/api/v1/device/check-in",
+        Some(&check_in_body()),
+        Some(token),
+    )
+    .await
+}
+
+async fn poll(s: &TestServer, request: &Value) -> Res {
+    app_send(
+        s,
+        Method::POST,
+        &format!(
+            "/api/v1/device-links/{}/poll",
+            request["requestId"].as_str().unwrap()
+        ),
+        Some(&json!({ "pollToken": request["pollToken"] })),
+        None,
+    )
+    .await
+}
+
+async fn new_request(s: &TestServer) -> Value {
+    let r = app_send(
+        s,
+        Method::POST,
+        "/api/v1/device-links",
+        Some(&app_info()),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    r.json()
+}
+
+/// Links an app for `who` (signed in) and returns (device token, device id).
+async fn link(s: &TestServer, who: &mut Client<'_>) -> (String, String) {
+    let req = new_request(s).await;
+    let id = req["requestId"].as_str().unwrap();
+    let r = who
+        .post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = poll(s, &req).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["status"], "linked", "{v}");
+    (
+        v["deviceToken"].as_str().unwrap().to_owned(),
+        v["deviceId"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn actions(s: &TestServer) -> Vec<String> {
+    s.dir.sql(|c| {
+        c.query_map("SELECT action FROM audit_log ORDER BY id", [], |r| r.get(0))
+            .unwrap()
+    })
+}
+
+#[tokio::test]
+async fn a_desktop_app_links_after_the_person_approves_the_same_code() {
+    let s = TestServer::new();
+    let _ = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+
+    let req = new_request(&s).await;
+    let code = req["code"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 7);
+    assert_eq!(&code[3..4], "-");
+    assert_eq!(req["expiresAt"], 1_800_000_000 + 600);
+    let id = req["requestId"].as_str().unwrap().to_owned();
+    assert_eq!(
+        req["linkPath"],
+        format!("/link-device?request={id}").as_str()
+    );
+
+    // Waiting until someone answers in the browser.
+    assert_eq!(poll(&s, &req).await.json()["status"], "waiting");
+
+    // The browser shows the same code.
+    let r = sam.get(&format!("/api/v1/device-links/{id}")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["code"], code.as_str());
+    assert_eq!(v["deviceName"], "SAM-LAPTOP");
+    assert_eq!(v["state"], "waiting");
+    assert!(v.get("pollToken").is_none());
+
+    let r = sam
+        .post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["state"], "approved");
+    // Approving twice is refused.
+    let r = sam
+        .post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+
+    let r = poll(&s, &req).await;
+    let v = r.json();
+    assert_eq!(v["status"], "linked", "{v}");
+    assert_eq!(v["person"]["email"], SAM);
+    let token = v["deviceToken"].as_str().unwrap().to_owned();
+    assert_eq!(token.len(), 43);
+
+    // The token is handed out once: a replay is told expired, with no token.
+    let r = poll(&s, &req).await;
+    assert_eq!(r.json()["status"], "expired");
+    assert!(r.json().get("deviceToken").is_none());
+    assert_eq!(
+        sam.get(&format!("/api/v1/device-links/{id}")).await.json()["state"],
+        "linked"
+    );
+
+    // Check-in: active, and the device shows for the person and administrators.
+    let r = check_in(&s, &token).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["status"], "active");
+    assert_eq!(v["checkInSeconds"], 300);
+    assert_eq!(v["offlineLimitSeconds"], 7 * 24 * 3600);
+    assert!(v.get("administratorContact").is_none());
+    let own = sam.get("/api/v1/account/devices").await.json();
+    assert_eq!(own["devices"][0]["name"], "SAM-LAPTOP");
+    assert_eq!(own["devices"][0]["appVersion"], "0.9.1");
+    assert_eq!(own["devices"][0]["status"], "active");
+    assert!(own["devices"][0].get("mailAccounts").is_none());
+    let mut a = signed_in(&s, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    let list = a.get("/api/v1/admin/devices").await.json();
+    assert_eq!(list["devices"][0]["mailAccounts"], 2);
+    assert_eq!(list["devices"][0]["person"]["email"], SAM);
+    let people = a.get("/api/v1/admin/people").await.json();
+    let sam_row = people["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["email"] == SAM)
+        .unwrap()
+        .clone();
+    assert_eq!(sam_row["devices"], 1);
+
+    let acts = actions(&s);
+    assert!(acts.contains(&"device.link_approved".to_owned()));
+    assert!(acts.contains(&"device.linked".to_owned()));
+
+    // Tokens and codes are stored only as hashes (the code not at all).
+    let stored = s.dir.db_bytes();
+    for secret in [
+        token.as_str(),
+        req["pollToken"].as_str().unwrap(),
+        code.as_str(),
+    ] {
+        assert!(
+            !stored.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "a token is stored in the clear"
+        );
+    }
+    // And never shown to the administrator.
+    let seen = a.log.join("\n");
+    assert!(!seen.contains(&token));
+}
+
+#[tokio::test]
+async fn cancel_wrong_tokens_and_expiry() {
+    let s = TestServer::new();
+    let _ = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+
+    // Cancel.
+    let req = new_request(&s).await;
+    let id = req["requestId"].as_str().unwrap();
+    let r = sam
+        .post(&format!("/api/v1/device-links/{id}/deny"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(poll(&s, &req).await.json()["status"], "denied");
+    let r = sam
+        .post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+
+    // A wrong poll token reads like an unknown request.
+    let req = new_request(&s).await;
+    let mut wrong = req.clone();
+    wrong["pollToken"] = json!("A".repeat(43));
+    assert_eq!(poll(&s, &wrong).await.status, StatusCode::NOT_FOUND);
+    let mut unknown = req.clone();
+    unknown["requestId"] = json!("nope");
+    assert_eq!(poll(&s, &unknown).await.status, StatusCode::NOT_FOUND);
+
+    // Ten minutes later the code no longer works, approved or not.
+    s.clock.advance(601);
+    assert_eq!(poll(&s, &req).await.json()["status"], "expired");
+    let id = req["requestId"].as_str().unwrap();
+    let r = sam
+        .post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(
+        sam.get(&format!("/api/v1/device-links/{id}")).await.json()["state"],
+        "expired"
+    );
+
+    // Approved, but collected too late.
+    let req = new_request(&s).await;
+    let id = req["requestId"].as_str().unwrap();
+    sam.post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    s.clock.advance(601);
+    assert_eq!(poll(&s, &req).await.json()["status"], "expired");
+    let devices: i64 = s.dir.sql(|c| {
+        c.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(devices, 0);
+
+    // Bad app details.
+    let r = app_send(
+        &s,
+        Method::POST,
+        "/api/v1/device-links",
+        Some(&json!({ "deviceName": "", "platform": "x".repeat(65), "appVersion": "1\n2" })),
+        None,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.field_errors(), ["deviceName", "platform", "appVersion"]);
+}
+
+/// Two polls race for the same approved request: exactly one gets a token.
+#[tokio::test]
+async fn racing_polls_hand_out_one_device_token() {
+    let s = TestServer::new();
+    let _ = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    for _ in 0..3 {
+        let req = new_request(&s).await;
+        let id = req["requestId"].as_str().unwrap();
+        sam.post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+            .await;
+        let (a, b, c) = tokio::join!(poll(&s, &req), poll(&s, &req), poll(&s, &req));
+        let tokens = [a, b, c]
+            .iter()
+            .filter(|r| r.json().get("deviceToken").is_some())
+            .count();
+        assert_eq!(tokens, 1);
+    }
+    let devices: i64 = s.dir.sql(|c| {
+        c.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(devices, 3);
+}
+
+/// Two browsers answer the same request at once: one wins.
+#[tokio::test]
+async fn racing_approve_and_cancel_decide_once() {
+    let s = TestServer::new();
+    let _ = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut tab1 = signed_in(&s, SAM, USER_PASSWORD).await;
+    let mut tab2 = signed_in(&s, SAM, USER_PASSWORD).await;
+    let req = new_request(&s).await;
+    let id = req["requestId"].as_str().unwrap();
+    let approve = format!("/api/v1/device-links/{id}/approve");
+    let deny = format!("/api/v1/device-links/{id}/deny");
+    let empty = json!({});
+    let (r1, r2) = tokio::join!(tab1.post(&approve, &empty), tab2.post(&deny, &empty));
+    let ok = [r1.status, r2.status]
+        .iter()
+        .filter(|s| **s == StatusCode::OK)
+        .count();
+    assert_eq!(ok, 1);
+}
+
+#[tokio::test]
+async fn lock_unlock_and_unlink_take_effect_at_the_next_check_in() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let (token, device) = link(&s, &mut sam).await;
+
+    let r = a
+        .post(&format!("/api/v1/admin/devices/{device}/lock"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["devices"][0]["status"], "lock_pending");
+    let r = a
+        .post(&format!("/api/v1/admin/devices/{device}/lock"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+
+    let v = check_in(&s, &token).await.json();
+    assert_eq!(v["status"], "locked");
+    assert_eq!(v["reason"], "administrator");
+    assert_eq!(v["administratorContact"], ADMIN_EMAIL);
+    check_in(&s, &token).await;
+    let list = a.get("/api/v1/admin/devices").await.json();
+    assert_eq!(list["devices"][0]["status"], "locked");
+    // Recorded once, at the first check-in after the lock.
+    let acts = actions(&s);
+    assert_eq!(
+        acts.iter()
+            .filter(|a| *a == "device.checked_in_after_lock")
+            .count(),
+        1
+    );
+    assert!(acts.contains(&"device.locked".to_owned()));
+
+    let r = a
+        .post(
+            &format!("/api/v1/admin/devices/{device}/unlock"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(check_in(&s, &token).await.json()["status"], "active");
+
+    let r = a
+        .post(
+            &format!("/api/v1/admin/devices/{device}/unlink"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["devices"][0]["status"], "unlink_pending");
+    let v = check_in(&s, &token).await.json();
+    assert_eq!(v["status"], "unlinked");
+    // Gone from both lists; told "unlinked" again; never deleted.
+    assert_eq!(
+        a.get("/api/v1/admin/devices").await.json()["devices"],
+        json!([])
+    );
+    assert_eq!(
+        sam.get("/api/v1/account/devices").await.json()["devices"],
+        json!([])
+    );
+    assert_eq!(check_in(&s, &token).await.json()["status"], "unlinked");
+    let kept: i64 = s.dir.sql(|c| {
+        c.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(kept, 1);
+    assert!(actions(&s).contains(&"device.unlink_delivered".to_owned()));
+    // An unlinked app cannot ask to sign in again.
+    let r = app_send(
+        &s,
+        Method::POST,
+        "/api/v1/device/sign-in-requests",
+        None,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let r = a
+        .post(&format!("/api/v1/admin/devices/{device}/lock"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_blocked_persons_apps_lock_and_open_after_signing_in_again() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    s.add_user(INES, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let (token, device) = link(&s, &mut sam).await;
+
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"]["devicesLocked"], 1);
+    let v = check_in(&s, &token).await.json();
+    assert_eq!(
+        (v["status"].as_str(), v["reason"].as_str()),
+        (Some("locked"), Some("person_blocked"))
+    );
+    let list = a.get("/api/v1/admin/devices").await.json();
+    assert_eq!(list["devices"][0]["status"], "person_blocked");
+    // Unlock is refused while the person is blocked.
+    let r = a
+        .post(&format!("/api/v1/admin/devices/{device}/lock"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = a
+        .post(
+            &format!("/api/v1/admin/devices/{device}/unlock"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.json()["message"].as_str()),
+        (StatusCode::CONFLICT, Some("Unblock the person first."))
+    );
+
+    // A blocked person cannot approve a sign-in request (no session).
+    let r = app_send(
+        &s,
+        Method::POST,
+        "/api/v1/device/sign-in-requests",
+        None,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    assert_eq!(
+        r.json()["linkPath"]
+            .as_str()
+            .map(|p| p.starts_with("/link-device")),
+        Some(true)
+    );
+
+    // Unblock and unlock: still locked until Sam signs in again in the app.
+    a.post(
+        &format!("/api/v1/admin/people/{}/unblock", id_of(SAM)),
+        &json!({}),
+    )
+    .await;
+    a.post(
+        &format!("/api/v1/admin/devices/{device}/unlock"),
+        &json!({}),
+    )
+    .await;
+    let v = check_in(&s, &token).await.json();
+    assert_eq!(v["reason"], "sign_in_required");
+    let list = a.get("/api/v1/admin/devices").await.json();
+    assert_eq!(list["devices"][0]["status"], "sign_in_required");
+
+    let r = app_send(
+        &s,
+        Method::POST,
+        "/api/v1/device/sign-in-requests",
+        None,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let req = r.json();
+    let id = req["requestId"].as_str().unwrap();
+    // Another person cannot see or approve it: it reads like an unknown request.
+    let mut ines = signed_in(&s, INES, USER_PASSWORD).await;
+    assert_eq!(
+        ines.get(&format!("/api/v1/device-links/{id}")).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        ines.post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    // Sam approves: a new token; the old one stops working at once.
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let r = sam.get(&format!("/api/v1/device-links/{id}")).await;
+    assert_eq!(r.json()["kind"], "sign_in");
+    sam.post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    let v = poll(&s, &req).await.json();
+    assert_eq!(v["status"], "linked");
+    assert_eq!(v["deviceId"], device.as_str());
+    let new_token = v["deviceToken"].as_str().unwrap().to_owned();
+    assert_ne!(new_token, token);
+    assert_eq!(check_in(&s, &token).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(check_in(&s, &new_token).await.json()["status"], "active");
+    assert!(actions(&s).contains(&"device.signed_in_again".to_owned()));
+}
+
+#[tokio::test]
+async fn blocking_after_approval_stops_the_link() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let req = new_request(&s).await;
+    let id = req["requestId"].as_str().unwrap();
+    sam.post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    a.post(
+        &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+        &json!({ "blockSignIn": true, "blockMailcow": false }),
+    )
+    .await;
+    assert_eq!(poll(&s, &req).await.json()["status"], "denied");
+}
+
+#[tokio::test]
+async fn device_routes_need_a_valid_device_token() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    for (path, body) in [
+        ("/api/v1/device/check-in", Some(check_in_body())),
+        ("/api/v1/device/sign-in-requests", None),
+    ] {
+        for token in [None, Some("A".repeat(43)), Some("short".to_owned())] {
+            let r = app_send(&s, Method::POST, path, body.as_ref(), token.as_deref()).await;
+            assert_eq!(
+                (r.status, r.code().as_str()),
+                (StatusCode::UNAUTHORIZED, "unauthenticated"),
+                "{path}"
+            );
+        }
+        // A session cookie is not a device token.
+        let r = a.send(Method::POST, path, body.as_ref(), &[]).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    // A device token is not a session.
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let (token, _) = link(&s, &mut sam).await;
+    let r = app_send(
+        &s,
+        Method::GET,
+        "/api/v1/account/devices",
+        None,
+        Some(&token),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    let r = app_send(&s, Method::GET, "/api/v1/admin/devices", None, Some(&token)).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    // Bad check-in values.
+    let r = app_send(
+        &s,
+        Method::POST,
+        "/api/v1/device/check-in",
+        Some(&json!({ "deviceName": "X", "platform": "W", "appVersion": "1", "mailAccounts": -1 })),
+        Some(&token),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn ordinary_people_cannot_administer_devices_and_see_only_their_own() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    s.add_user(INES, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let mut ines = signed_in(&s, INES, USER_PASSWORD).await;
+    let (sam_token, sam_device) = link(&s, &mut sam).await;
+    for path in ["lock", "unlock", "unlink"] {
+        let r = ines
+            .post(
+                &format!("/api/v1/admin/devices/{sam_device}/{path}"),
+                &json!({}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}");
+        let r = sam
+            .post(
+                &format!("/api/v1/admin/devices/{sam_device}/{path}"),
+                &json!({}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{path}");
+        let r = s
+            .client()
+            .post(
+                &format!("/api/v1/admin/devices/{sam_device}/{path}"),
+                &json!({}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{path}");
+    }
+    assert_eq!(
+        ines.get("/api/v1/admin/devices").await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        ines.get("/api/v1/account/devices").await.json()["devices"],
+        json!([])
+    );
+    assert_eq!(check_in(&s, &sam_token).await.json()["status"], "active");
+    // Anonymous people cannot see or answer a link request.
+    let req = new_request(&s).await;
+    let id = req["requestId"].as_str().unwrap();
+    assert_eq!(
+        s.client()
+            .get(&format!("/api/v1/device-links/{id}"))
+            .await
+            .status,
+        StatusCode::UNAUTHORIZED
+    );
+    // An administrator has no extra power over someone else's link request
+    // beyond any signed-in person: approving links it to the administrator.
+    let r = a
+        .post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(poll(&s, &req).await.json()["person"]["email"], ADMIN_EMAIL);
+}
+
+#[tokio::test]
+async fn link_requests_are_rate_limited_per_address() {
+    let s = TestServer::new();
+    let _ = s.set_up().await;
+    let mut last = StatusCode::OK;
+    for _ in 0..11 {
+        last = app_send(
+            &s,
+            Method::POST,
+            "/api/v1/device-links",
+            Some(&app_info()),
+            None,
+        )
+        .await
+        .status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn the_recovery_sign_in_cannot_link_an_app() {
+    let s = TestServer::new();
+    let _ = s.set_up().await;
+    let mut r_client = s.client();
+    let r = r_client
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    r_client.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    let req = new_request(&s).await;
+    let id = req["requestId"].as_str().unwrap();
+    let r = r_client
+        .post(&format!("/api/v1/device-links/{id}/approve"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}

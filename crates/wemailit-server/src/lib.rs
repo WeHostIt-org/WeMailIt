@@ -11,6 +11,8 @@
 //! - [`api`]: the JSON API under `/api/v1`, route access classes, CSRF, handlers.
 //! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
 //!   password store, owners and the connect policy.
+//! - [`mailcow_control`]: what WeMailIt asks of Mailcow (block or allow mailbox
+//!   sign-in); this build only has "Mailcow control is not set up".
 //! - [`background`]: background mail sync for people who use WeMailIt now.
 //! - [`store`]: the server's own data in PostgreSQL (users, sessions, settings, audit
 //!   log); [`store_pg_schema`] makes its tables, [`legacy_sqlite`] describes the old
@@ -35,6 +37,7 @@ pub mod crypto;
 pub mod headers;
 pub mod legacy_sqlite;
 pub mod mail;
+pub mod mailcow_control;
 pub mod net;
 pub mod oidc;
 pub mod password;
@@ -100,6 +103,8 @@ pub struct ServerOptions {
     pub mail: MailOptions,
     /// Single sign-on limits.
     pub sso: oidc::OidcOptions,
+    /// What WeMailIt can do in Mailcow (Block Person, the People page).
+    pub mailcow: Arc<dyn mailcow_control::MailcowControl>,
 }
 
 impl std::fmt::Debug for ServerOptions {
@@ -132,6 +137,7 @@ impl ServerOptions {
             audit_limits: AuditLimits::default(),
             mail: MailOptions::default(),
             sso: oidc::OidcOptions::default(),
+            mailcow: Arc::new(mailcow_control::NotSetUp),
         }
     }
 }
@@ -174,6 +180,8 @@ struct Inner {
     deferred_mailboxes: api::two_step::DeferredMailboxes,
     /// Single sign-on: sign-ins in progress, cached provider documents, client.
     oidc: oidc::Oidc,
+    /// Mailcow control.
+    mailcow: Arc<dyn mailcow_control::MailcowControl>,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -292,6 +300,7 @@ impl AppState {
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
+                mailcow: options.mailcow,
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -322,6 +331,11 @@ impl AppState {
             state.announce_setup_code(&code);
         }
         Ok(state)
+    }
+
+    /// What WeMailIt can do in Mailcow.
+    pub fn mailcow(&self) -> &dyn mailcow_control::MailcowControl {
+        self.inner.mailcow.as_ref()
     }
 
     /// The server database.

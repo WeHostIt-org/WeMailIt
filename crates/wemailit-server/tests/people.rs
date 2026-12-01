@@ -1,0 +1,728 @@
+//! Administration · People: the list, a person's panel, Block Person, Unblock,
+//! the Mailcow block and Add Person, against real PostgreSQL and a fake
+//! Mailcow. Who may call each route, the last-administrator race, the audit
+//! rows, and that nothing secret is stored or answered.
+#![allow(clippy::many_single_char_names, clippy::too_many_lines)]
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use common::mailcow_fake::FakeMailcow;
+use common::{Client, TestServer, ADMIN_EMAIL, ADMIN_PASSWORD, USER_PASSWORD};
+use serde_json::{json, Value};
+use wemailit_server::mailcow_control::{MailcowFailure, MailcowState};
+
+const SAM: &str = "sam@example.com";
+const INES: &str = "ines@example.com";
+
+fn server_with(mailcow: &Arc<FakeMailcow>) -> TestServer {
+    TestServer::builder().mailcow(mailcow.clone()).build()
+}
+
+fn fake(state: MailcowState) -> Arc<FakeMailcow> {
+    Arc::new(FakeMailcow::with(
+        state,
+        &[ADMIN_EMAIL, SAM, INES, "jonas@example.com"],
+    ))
+}
+
+fn id_of(email: &str) -> String {
+    format!("u-{}", email.replace(['@', '.'], "-"))
+}
+
+/// A second administrator with a WeMailIt password.
+async fn add_admin(s: &TestServer, email: &str) {
+    s.add_user(email, USER_PASSWORD).await;
+    let email = email.to_owned();
+    s.dir.sql(move |c| {
+        c.execute(
+            "UPDATE users SET role = 'administrator' WHERE email = ?1",
+            wemailit_sql::params![email],
+        )
+        .unwrap();
+    });
+}
+
+async fn signed_in<'a>(s: &'a TestServer, email: &str, password: &str) -> Client<'a> {
+    let mut c = s.client();
+    let r = c.login(email, password).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    c
+}
+
+fn audit_rows(s: &TestServer) -> Vec<(String, String, Value)> {
+    s.dir.sql(|c| {
+        c.query_map(
+            "SELECT actor, action, details FROM audit_log ORDER BY id",
+            [],
+            |r| {
+                let d: String = r.get(2)?;
+                Ok((r.get(0)?, r.get(1)?, serde_json::from_str(&d).unwrap()))
+            },
+        )
+        .unwrap()
+    })
+}
+
+fn sessions_of(s: &TestServer, email: &str) -> i64 {
+    let email = email.to_owned();
+    s.dir.sql(move |c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.email = ?1",
+            wemailit_sql::params![email],
+            |r| r.get(0),
+        )
+        .unwrap()
+    })
+}
+
+fn row<'a>(list: &'a Value, email: &str) -> &'a Value {
+    list["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["email"] == email)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_people_page_lists_everyone_with_mailcow_and_devices() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let r = a.get("/api/v1/admin/people").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["mailcow"]["state"], "changes_allowed");
+    assert_eq!(v["mailcow"]["canBlock"], true);
+    assert_eq!(v["people"].as_array().unwrap().len(), 2);
+    // Administrators first.
+    assert_eq!(v["people"][0]["email"], ADMIN_EMAIL);
+    assert_eq!(v["people"][0]["role"], "administrator");
+    assert_eq!(v["people"][0]["status"], "active");
+    assert!(v["people"][0]["lastActiveAt"].is_i64(), "{v}");
+    let sam = row(&v, SAM);
+    assert_eq!(sam["signsInWith"], json!(["wemailit_password"]));
+    assert_eq!(sam["mailbox"], "not_linked");
+    assert_eq!(sam["devices"], 0);
+    assert_eq!(
+        v["you"],
+        a.get("/api/v1/auth/session").await.json()["user"]["id"]
+    );
+    // Mailboxes without an account.
+    let orphans: Vec<&str> = v["sync"]["withoutAccount"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(orphans, ["ines@example.com", "jonas@example.com"]);
+    assert_eq!(v["sync"]["mailboxes"], 4);
+
+    // Not set up: no sync, the column cannot say "no such mailbox".
+    mc.set_state(MailcowState::NotSetUp);
+    let v = a.get("/api/v1/admin/people").await.json();
+    assert_eq!(v["mailcow"]["state"], "not_set_up");
+    assert_eq!(v["mailcow"]["canBlock"], false);
+    assert!(v["sync"].is_null());
+
+    // A person's panel.
+    let r = a.get(&format!("/api/v1/admin/people/{}", id_of(SAM))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let d = &r.json()["detail"];
+    assert_eq!(d["person"]["email"], SAM);
+    assert_eq!(d["isYou"], false);
+    assert!(d["blockRefusal"].is_null());
+    let r = a.get("/api/v1/admin/people/nobody").await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_default_server_says_mailcow_control_is_not_set_up() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    let v = a.get("/api/v1/admin/people").await.json();
+    assert_eq!(v["mailcow"]["state"], "not_set_up");
+    s.add_user(SAM, USER_PASSWORD).await;
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": true }),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::CONFLICT, "conflict")
+    );
+    // Nothing was done.
+    assert!(!audit_rows(&s).iter().any(|r| r.1 == "person.blocked"));
+}
+
+#[tokio::test]
+async fn block_person_ends_sessions_refuses_sign_in_and_blocks_in_mailcow() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let mut sam2 = signed_in(&s, SAM, USER_PASSWORD).await;
+    assert_eq!(sessions_of(&s, SAM), 2);
+
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["outcome"]["signedInBlocked"], true);
+    assert_eq!(v["outcome"]["sessionsEnded"], 2);
+    assert_eq!(v["outcome"]["mailcow"], "done");
+    assert_eq!(v["detail"]["person"]["status"], "blocked");
+    assert_eq!(v["detail"]["person"]["mailbox"], "sign_in_blocked");
+    assert_eq!(v["detail"]["blockedBy"], ADMIN_EMAIL);
+    assert_eq!(mc.calls(), [(SAM.to_owned(), true)]);
+
+    // Sessions ended at once; sign-in refused like a wrong password.
+    assert_eq!(sessions_of(&s, SAM), 0);
+    assert_eq!(
+        sam.get("/api/v1/auth/session").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        sam2.get("/api/v1/account/devices").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let r = s.client().login(SAM, USER_PASSWORD).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::UNAUTHORIZED, "invalid_credentials")
+    );
+
+    // Audit: the block, then the Mailcow outcome (append-only).
+    let rows = audit_rows(&s);
+    let blocked = rows.iter().find(|r| r.1 == "person.blocked").unwrap();
+    assert_eq!(blocked.0, ADMIN_EMAIL);
+    assert_eq!(blocked.2["target"], SAM);
+    assert_eq!(blocked.2["wemailit"], "blocked");
+    assert_eq!(blocked.2["sessionsEnded"], 2);
+    assert_eq!(blocked.2["mailcow"], "asked");
+    assert!(rows
+        .iter()
+        .any(|r| r.1 == "person.mailcow_blocked" && r.2["target"] == SAM));
+
+    // The person is kept: blocked, never deleted.
+    let v = a.get("/api/v1/admin/people").await.json();
+    assert_eq!(row(&v, SAM)["status"], "blocked");
+
+    // Blocking again changes nothing but is recorded.
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"]["signedInBlocked"], false);
+
+    // Unblock: sign-in works again; Mailcow stays blocked until asked.
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/unblock", id_of(SAM)),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["detail"]["person"]["status"], "active");
+    assert_eq!(r.json()["detail"]["person"]["mailbox"], "sign_in_blocked");
+    signed_in(&s, SAM, USER_PASSWORD).await;
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/unblock", id_of(SAM)),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/mailcow/allow", id_of(SAM)),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"]["mailcow"], "done");
+    assert_eq!(r.json()["detail"]["person"]["mailbox"], "not_linked");
+    assert_eq!(mc.calls().last().unwrap(), &(SAM.to_owned(), false));
+    let actions: Vec<String> = audit_rows(&s).into_iter().map(|r| r.1).collect();
+    assert!(actions.contains(&"person.unblocked".to_owned()));
+    assert!(actions.contains(&"person.mailcow_allowed".to_owned()));
+}
+
+#[tokio::test]
+async fn a_failed_mailcow_block_is_partly_done_and_can_be_tried_again() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    mc.fail(Some(MailcowFailure::NotAnswering));
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": true }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["outcome"]["signedInBlocked"], true);
+    assert_eq!(v["outcome"]["mailcow"], "failed");
+    assert_eq!(v["outcome"]["mailcowFailure"], "not_answering");
+    assert_eq!(v["detail"]["person"]["mailbox"], "block_failed");
+    assert_eq!(v["detail"]["mailcowFailure"], "not_answering");
+    let rows = audit_rows(&s);
+    let failed = rows
+        .iter()
+        .find(|r| r.1 == "person.mailcow_block_failed")
+        .unwrap();
+    assert_eq!(failed.2["failure"], "not_answering");
+
+    mc.fail(None);
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/mailcow/block", id_of(SAM)),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"]["mailcow"], "done");
+    assert_eq!(r.json()["detail"]["person"]["mailbox"], "sign_in_blocked");
+}
+
+#[tokio::test]
+async fn read_only_mailcow_cannot_block_but_wemailit_can() {
+    let mc = fake(MailcowState::ReadOnly);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let v = a.get("/api/v1/admin/people").await.json();
+    assert_eq!(v["mailcow"]["canBlock"], false);
+    for path in ["block", "mailcow/block", "mailcow/allow"] {
+        let body = if path == "block" {
+            json!({ "blockSignIn": true, "blockMailcow": true })
+        } else {
+            json!({})
+        };
+        let r = a
+            .post(
+                &format!("/api/v1/admin/people/{}/{path}", id_of(SAM)),
+                &body,
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{path}: {}", r.body);
+    }
+    assert_eq!(mc.calls(), Vec::<(String, bool)>::new());
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"]["mailcow"], "not_asked");
+    // Neither asked.
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": false, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn an_administrator_cannot_block_themselves() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    let me = a.get("/api/v1/admin/people").await.json()["you"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let d = a.get(&format!("/api/v1/admin/people/{me}")).await.json();
+    assert_eq!(d["detail"]["isYou"], true);
+    assert_eq!(
+        d["detail"]["blockRefusal"],
+        "You cannot block yourself. Another administrator can."
+    );
+    for body in [
+        json!({ "blockSignIn": true, "blockMailcow": false }),
+        json!({ "blockSignIn": false, "blockMailcow": true }),
+    ] {
+        let r = a
+            .post(&format!("/api/v1/admin/people/{me}/block"), &body)
+            .await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    }
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{me}/mailcow/block"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert_eq!(mc.calls(), Vec::<(String, bool)>::new());
+    // Still an administrator who can sign in.
+    signed_in(&s, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+}
+
+/// Two administrators block each other at the same moment: the write
+/// transaction serialises them, so exactly one block happens and an
+/// administrator who can sign in is left.
+#[tokio::test]
+async fn two_administrators_blocking_each_other_leave_one_administrator() {
+    for _ in 0..3 {
+        let s = TestServer::new();
+        let _ = s.set_up().await;
+        add_admin(&s, INES).await;
+        let mut dana = signed_in(&s, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+        let mut ines = signed_in(&s, INES, USER_PASSWORD).await;
+        let dana_id = dana.get("/api/v1/admin/people").await.json()["you"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let body = json!({ "blockSignIn": true, "blockMailcow": false });
+        let ines_path = format!("/api/v1/admin/people/{}/block", id_of(INES));
+        let dana_path = format!("/api/v1/admin/people/{dana_id}/block");
+        let (r1, r2) = tokio::join!(dana.post(&ines_path, &body), ines.post(&dana_path, &body),);
+        let ok = [r1.status, r2.status]
+            .iter()
+            .filter(|s| **s == StatusCode::OK)
+            .count();
+        assert_eq!(ok, 1, "{} / {}", r1.body, r2.body);
+        let active: i64 = s.dir.sql(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM users WHERE role = 'administrator' AND NOT disabled",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        });
+        assert_eq!(active, 1);
+    }
+}
+
+#[tokio::test]
+async fn ordinary_and_blocked_people_cannot_use_the_people_routes() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    s.add_user(INES, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let routes: Vec<(axum::http::Method, String, Option<Value>)> = vec![
+        (axum::http::Method::GET, "/api/v1/admin/people".into(), None),
+        (
+            axum::http::Method::GET,
+            format!("/api/v1/admin/people/{}", id_of(INES)),
+            None,
+        ),
+        (
+            axum::http::Method::POST,
+            "/api/v1/admin/people".into(),
+            Some(json!({ "email": "jonas@example.com", "name": "Jonas" })),
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/api/v1/admin/people/{}/block", id_of(INES)),
+            Some(json!({ "blockSignIn": true, "blockMailcow": true })),
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/api/v1/admin/people/{}/unblock", id_of(INES)),
+            Some(json!({})),
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/api/v1/admin/people/{}/mailcow/block", id_of(INES)),
+            Some(json!({})),
+        ),
+        (
+            axum::http::Method::POST,
+            format!("/api/v1/admin/people/{}/mailcow/allow", id_of(INES)),
+            Some(json!({})),
+        ),
+    ];
+    // An ordinary person: 403, nothing changes (they cannot act on another person).
+    for (m, path, body) in &routes {
+        let r = sam.send(m.clone(), path, body.as_ref(), &[]).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (StatusCode::FORBIDDEN, "forbidden"),
+            "{m} {path}"
+        );
+        // Anonymous: 401.
+        let r = s.client().send(m.clone(), path, body.as_ref(), &[]).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{m} {path}");
+    }
+    assert_eq!(mc.calls(), Vec::<(String, bool)>::new());
+    let v = a.get("/api/v1/admin/people").await.json();
+    assert_eq!(row(&v, INES)["status"], "active");
+    assert_eq!(v["people"].as_array().unwrap().len(), 3);
+
+    // A blocked administrator's session ends: 401 everywhere after.
+    add_admin(&s, "ola@example.com").await;
+    let mut ola = signed_in(&s, "ola@example.com", USER_PASSWORD).await;
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of("ola@example.com")),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for (m, path, body) in &routes {
+        let r = ola.send(m.clone(), path, body.as_ref(), &[]).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{m} {path}");
+    }
+}
+
+#[tokio::test]
+async fn the_recovery_sign_in_cannot_block_or_add_people() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let _ = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut r_client = s.client();
+    let r = r_client
+        .post(
+            "/api/v1/auth/recovery",
+            &json!({ "email": ADMIN_EMAIL, "password": ADMIN_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    r_client.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
+    let r = r_client
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "forbidden")
+    );
+    let r = r_client
+        .post(
+            "/api/v1/admin/people",
+            &json!({ "email": "jonas@example.com", "name": "Jonas" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn block_needs_confirm_it_is_you_when_two_step_is_on() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    // Turn two-step verification on for the administrator.
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = a.post("/api/v1/account/two-step/setup", &json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let key = r.json()["setupKey"].as_str().unwrap().to_owned();
+    let now = s.clock.now();
+    let r = a
+        .post(
+            "/api/v1/account/two-step/setup/confirm",
+            &json!({ "code": common::totp(&key, now, 0) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Long after the last proof.
+    s.clock.advance(3600);
+    let path = format!("/api/v1/admin/people/{}/block", id_of(SAM));
+    let body = json!({ "blockSignIn": true, "blockMailcow": true });
+    let r = a.post(&path, &body).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required")
+    );
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/unblock", id_of(SAM)),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.code(), "confirm_required");
+    assert_eq!(sessions_of(&s, SAM), 0);
+    assert_eq!(mc.calls(), Vec::<(String, bool)>::new());
+    // Confirm with a code, then it works.
+    s.clock.advance(30);
+    let now = s.clock.now();
+    let r = a
+        .post(
+            "/api/v1/account/confirm",
+            &json!({ "code": common::totp(&key, now, 0) }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = a.post(&path, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+#[tokio::test]
+async fn block_without_two_step_needs_no_proof() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    s.clock.advance(3600);
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+#[tokio::test]
+async fn blocking_removes_the_stored_mail_password_and_mailbox_login() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    // A stored mail password (as Mailbox Login would leave).
+    let sam_id = s.dir.sql(|c| {
+        let id: i64 = c
+            .query_row(
+                "SELECT id FROM users WHERE email = ?1",
+                wemailit_sql::params![SAM],
+                |r| r.get(0),
+            )
+            .unwrap();
+        c.execute(
+            "INSERT INTO mail_secrets (owner, user_id, account, kind, key_id, algorithm, nonce,
+                                       ciphertext, updated_at)
+             VALUES ('o', ?1, 1, 'password', 'k', 'AES-256-GCM', '\\x00'::bytea, '\\x00'::bytea, 1)",
+            wemailit_sql::params![id],
+        )
+        .unwrap();
+        id
+    });
+    let r = a
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"]["mailPasswordsDeleted"], 1);
+    let left: i64 = s.dir.sql(move |c| {
+        c.query_row(
+            "SELECT COUNT(*) FROM mail_secrets WHERE user_id = ?1",
+            wemailit_sql::params![sam_id],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(left, 0);
+    // Mailbox Login is refused like a wrong password (before any mail server).
+    let r = s.client().login_mailbox(SAM, "whatever").await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+}
+
+#[tokio::test]
+async fn add_person_from_a_mailcow_mailbox() {
+    let mc = fake(MailcowState::ReadOnly);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    let r = a
+        .post(
+            "/api/v1/admin/people",
+            &json!({ "email": "Jonas@Example.com", "name": "Jonas Weber" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let d = &r.json()["detail"];
+    assert_eq!(d["person"]["email"], "jonas@example.com");
+    assert_eq!(d["person"]["role"], "user");
+    assert_eq!(d["person"]["signsInWith"], json!(["mail_account"]));
+    let has_password: bool = s.dir.sql(|c| {
+        c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM password_credentials p JOIN users u ON u.id = p.user_id
+                             WHERE u.email = 'jonas@example.com')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert!(!has_password);
+    assert!(audit_rows(&s)
+        .iter()
+        .any(|r| r.1 == "person.added" && r.2["target"] == "jonas@example.com"));
+    // Again: someone has it now.
+    let r = a
+        .post(
+            "/api/v1/admin/people",
+            &json!({ "email": "jonas@example.com", "name": "Jonas" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    // Not a Mailcow mailbox.
+    let r = a
+        .post(
+            "/api/v1/admin/people",
+            &json!({ "email": "nobody@example.com", "name": "Nobody" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    // Bad input.
+    let r = a
+        .post("/api/v1/admin/people", &json!({ "email": "x", "name": "" }))
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.field_errors(), ["name", "email"]);
+    // Mailcow not set up.
+    mc.set_state(MailcowState::NotSetUp);
+    let r = a
+        .post(
+            "/api/v1/admin/people",
+            &json!({ "email": INES, "name": "Ines" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn nothing_secret_is_answered_or_recorded() {
+    let mc = fake(MailcowState::ChangesAllowed);
+    let s = server_with(&mc);
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let sam_cookie = sam.session_cookie().unwrap();
+    a.get("/api/v1/admin/people").await;
+    a.get(&format!("/api/v1/admin/people/{}", id_of(SAM))).await;
+    a.post(
+        &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+        &json!({ "blockSignIn": true, "blockMailcow": true }),
+    )
+    .await;
+    let seen = a.log.join("\n");
+    for secret in [
+        USER_PASSWORD,
+        ADMIN_PASSWORD,
+        common::API_KEY,
+        sam_cookie.as_str(),
+    ] {
+        assert!(!seen.contains(secret), "a response holds a secret");
+    }
+    let audit = format!("{:?}", audit_rows(&s));
+    for secret in [USER_PASSWORD, common::API_KEY, sam_cookie.as_str()] {
+        assert!(!audit.contains(secret), "the audit log holds a secret");
+    }
+}

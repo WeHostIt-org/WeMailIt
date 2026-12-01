@@ -28,23 +28,28 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
     let Some((t, db, c)) = migrated("pgmigrate") else {
         return;
     };
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 1);
+    let migrations = i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap();
+    assert_eq!(migrations, 2, "the baseline and People And Devices");
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert_eq!(
         count(&c, "SELECT MAX(version)::bigint FROM schema_version"),
-        1
+        migrations
     );
     let tables = count(
         &c,
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
-    assert_eq!(tables, 25, "24 tables and schema_version");
+    assert_eq!(
+        tables, 28,
+        "24 baseline tables, 3 of People And Devices, and schema_version"
+    );
     // The one-row tables have their row.
     assert_eq!(count(&c, "SELECT COUNT(*) FROM setup_state"), 1);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM two_step_settings"), 1);
     drop(db);
     let again = Db::open(&t.config()).unwrap();
     drop(again);
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 1);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert!(store::schema_in_use(&t.config()).unwrap());
 }
 
@@ -107,7 +112,10 @@ fn servers_starting_at_once_migrate_once() {
     }
     drop(results);
     let c = t.connect().unwrap();
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 1);
+    assert_eq!(
+        count(&c, "SELECT COUNT(*) FROM schema_version"),
+        i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap()
+    );
 }
 
 /// The write lock makes a second server on the same schema wait, as SQLite's
