@@ -53,12 +53,15 @@ pub fn concrete(path: &str, value: &str) -> String {
     out
 }
 
-/// A server's storage for one test: a temporary data directory (mail store, key
-/// file) and a throwaway PostgreSQL schema for the server's own data. Both are
-/// removed on drop; reusing it in a second server simulates a restart.
+/// A server's storage for one test: a temporary data directory (key file) and a
+/// pair of throwaway PostgreSQL schemas, one for the server's own data and one
+/// for the mail store. All are removed on drop (the server's schema first: its
+/// drop also ends the engine's sessions, which carry the same application
+/// name); reusing it in a second server simulates a restart.
 pub struct TempDir {
     path: PathBuf,
     db: TestDb,
+    mail_db: TestDb,
 }
 
 /// The test database settings, or a panic that says how to get them: the
@@ -83,9 +86,14 @@ impl TempDir {
             b64url(&random_bytes::<9>().unwrap())
         ));
         std::fs::create_dir_all(&p).unwrap();
+        let db = test_database("server");
+        let mail_db = db.another("mail").unwrap_or_else(|e| {
+            panic!("cannot create a test schema (is the test server running?): {e}")
+        });
         Self {
             path: p,
-            db: test_database("server"),
+            db,
+            mail_db,
         }
     }
 
@@ -98,54 +106,147 @@ impl TempDir {
         self.db.config()
     }
 
+    /// The name of this server's mail store schema.
+    pub fn mail_schema(&self) -> &str {
+        self.mail_db.schema()
+    }
+
+    /// Server options for this storage: [`ServerOptions::new`] with this
+    /// server's schema and mail store schema (never the shared default).
+    pub fn options(&self) -> ServerOptions {
+        self.options_at(&self.path)
+    }
+
+    /// [`Self::options`] with another data directory.
+    pub fn options_at(&self, data_dir: &Path) -> ServerOptions {
+        let mut options = ServerOptions::new(data_dir, self.database());
+        self.mail_schema().clone_into(&mut options.mail_schema);
+        options
+    }
+
     /// Runs `f` on a connection of its own to this server's schema (on a plain
     /// thread: safe inside async tests).
     pub fn sql<T: Send>(&self, f: impl FnOnce(&wemailit_sql::Conn) -> T + Send) -> T {
         wemailit_sql::testing::off_runtime(|| f(&self.db.connect().expect("test database")))
     }
 
+    /// Runs `f` on a connection of its own to this server's mail store schema.
+    pub fn mail_sql<T: Send>(&self, f: impl FnOnce(&wemailit_sql::Conn) -> T + Send) -> T {
+        wemailit_sql::testing::off_runtime(|| f(&self.mail_db.connect().expect("test database")))
+    }
+
     /// Every value stored in this server's schema, as bytes: text as UTF-8,
     /// binary as is, numbers in decimal. For checks that a secret is stored
     /// nowhere in the clear (what scanning `server.db` did before).
     pub fn db_bytes(&self) -> Vec<u8> {
-        let schema = self.db.schema().to_owned();
-        self.sql(move |c| {
-            let tables: Vec<String> = c
-                .query_map(
-                    "SELECT tablename::text FROM pg_tables WHERE schemaname::text = ?1
-                      ORDER BY tablename",
-                    [schema.as_str()],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            let mut out = Vec::new();
-            for table in tables {
-                let quoted = table.replace('"', "\"\"");
-                c.query_each(&format!("SELECT * FROM \"{quoted}\""), (), |r| {
-                    for i in 0..r.len() {
-                        match r.get_ref(i)? {
-                            wemailit_sql::ValueRef::Text(s) => out.extend_from_slice(s.as_bytes()),
-                            wemailit_sql::ValueRef::Blob(b) => out.extend_from_slice(b),
-                            wemailit_sql::ValueRef::Integer(n) => {
-                                out.extend_from_slice(n.to_string().as_bytes());
-                            }
-                            _ => {}
-                        }
-                        out.push(b'\n');
-                    }
-                    Ok(())
-                })
-                .unwrap();
-            }
-            out
-        })
+        schema_bytes(&self.db)
     }
+
+    /// [`Self::db_bytes`] of the mail store's schema (what scanning `mail.db`
+    /// did before).
+    pub fn mail_db_bytes(&self) -> Vec<u8> {
+        schema_bytes(&self.mail_db)
+    }
+}
+
+/// Every value stored in the schema of `db`, as bytes (see [`TempDir::db_bytes`]).
+/// Columns of a type the adapter does not read (the mail store's `tsvector`
+/// search documents, made only from text stored beside them) are left out.
+fn schema_bytes(db: &TestDb) -> Vec<u8> {
+    let schema = db.schema().to_owned();
+    wemailit_sql::testing::off_runtime(|| {
+        let c = db.connect().expect("test database");
+        let tables: Vec<String> = c
+            .query_map(
+                "SELECT tablename::text FROM pg_tables WHERE schemaname::text = ?1
+                  ORDER BY tablename",
+                [schema.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        for table in tables {
+            let quoted = table.replace('"', "\"\"");
+            c.query_each(&format!("SELECT * FROM \"{quoted}\""), (), |r| {
+                for i in 0..r.len() {
+                    match r.get_ref(i) {
+                        Ok(wemailit_sql::ValueRef::Text(s)) => out.extend_from_slice(s.as_bytes()),
+                        Ok(wemailit_sql::ValueRef::Blob(b)) => out.extend_from_slice(b),
+                        Ok(wemailit_sql::ValueRef::Integer(n)) => {
+                            out.extend_from_slice(n.to_string().as_bytes());
+                        }
+                        _ => {}
+                    }
+                    out.push(b'\n');
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        out
+    })
 }
 
 impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
     }
+}
+
+/// SQLite's journal magic (the first and, after a super-journal name, the
+/// last 8 bytes of a rollback journal).
+pub const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+
+/// Appends to the rollback journal at `journal` the trailer SQLite writes
+/// for a transaction over several databases: the name of a "super-journal"
+/// (`target`, an absolute path), its length, its checksum and the magic.
+/// SQLite, playing such a hot journal back, opens the named file, reads it
+/// as a list of journal names and deletes it when none points back.
+pub fn name_super_journal(journal: &Path, target: &Path) {
+    use std::io::Write as _;
+    let name = target.to_str().unwrap().as_bytes().to_vec();
+    // SQLite's checksum: the sum of the name's bytes as (signed) chars.
+    let sum = name.iter().fold(0u32, |s, b| {
+        s.wrapping_add(i32::from(b.cast_signed()).cast_unsigned())
+    });
+    let mut trailer = Vec::new();
+    // The placeholder page number SQLite writes before the name.
+    trailer.extend_from_slice(&((0x4000_0000u32 / 4096) + 1).to_be_bytes());
+    trailer.extend_from_slice(&name);
+    trailer.extend_from_slice(&u32::try_from(name.len()).unwrap().to_be_bytes());
+    trailer.extend_from_slice(&sum.to_be_bytes());
+    trailer.extend_from_slice(&JOURNAL_MAGIC);
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(journal)
+        .unwrap();
+    f.write_all(&trailer).unwrap();
+}
+
+/// Makes `db` (a SQLite file holding the table `t`) and its `-journal` as a
+/// crash in the middle of a large transaction leaves them in `to` (under
+/// `name`): the main file holds part of the change, the journal is hot.
+pub fn hot_pair(staging: &Path, to: &Path, name: &str) {
+    let staged = staging.join(name);
+    let conn = wemailit_sql::rusqlite::Connection::open(&staged).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode = DELETE;
+         CREATE TABLE t (x TEXT);
+         INSERT INTO t VALUES ('committed');
+         PRAGMA cache_size = 10;
+         BEGIN;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+         INSERT INTO t SELECT printf('%.300c', 'y') FROM n;",
+    )
+    .unwrap();
+    for suffix in ["", "-journal"] {
+        std::fs::copy(
+            staging.join(format!("{name}{suffix}")),
+            to.join(format!("{name}{suffix}")),
+        )
+        .unwrap();
+    }
+    conn.execute_batch("ROLLBACK;").unwrap();
 }
 
 pub fn fixture_web_dir() -> PathBuf {
@@ -174,9 +275,16 @@ pub struct Builder {
     sso_max_people: Option<u32>,
     mailcow: Option<Arc<dyn wemailit_server::mailcow_control::MailcowControl>>,
     mailcow_limits: Option<wemailit_server::mailcow_control::MailcowLimits>,
+    import: Option<wemailit_server::import::StartOptions>,
 }
 
 impl Builder {
+    /// `WEMAILIT_IMPORT_WITHOUT` and `WEMAILIT_IMPORT_SQLITE_MINUTES`.
+    pub fn import(mut self, i: wemailit_server::import::StartOptions) -> Self {
+        self.import = Some(i);
+        self
+    }
+
     /// How long Mailcow may take (short limits test the timeouts for real).
     pub fn mailcow_limits(mut self, l: wemailit_server::mailcow_control::MailcowLimits) -> Self {
         self.mailcow_limits = Some(l);
@@ -248,7 +356,7 @@ impl Builder {
         let dir = self.dir.unwrap_or_else(TempDir::new);
         let clock = Clock::manual(1_800_000_000);
         let codes = Arc::new(Mutex::new(Vec::new()));
-        let mut options = ServerOptions::new(dir.path(), dir.database());
+        let mut options = dir.options();
         options.secure_cookies = self.secure;
         options.clock = clock.clone();
         options.public_origin = self.public_origin;
@@ -275,6 +383,9 @@ impl Builder {
         }
         if let Some(l) = self.mailcow_limits {
             options.mailcow_limits = l;
+        }
+        if let Some(i) = self.import {
+            options.import = i;
         }
         if !self.sink_to_log {
             let c = codes.clone();
@@ -344,11 +455,26 @@ impl TestServer {
             sso_max_people: None,
             mailcow: None,
             mailcow_limits: None,
+            import: None,
         }
     }
 
     pub fn new() -> Self {
         Self::builder().build()
+    }
+
+    /// Stops this server (its state, engine and connections go now) and
+    /// returns its storage, for a restart. Only one engine may use a mail
+    /// schema at a time, so the old server must be gone before the next opens
+    /// (`let TestServer { dir, .. } = s` keeps the rest of `s` alive until
+    /// `s` goes out of scope).
+    pub fn into_dir(self) -> TempDir {
+        let Self {
+            state, app, dir, ..
+        } = self;
+        drop(app);
+        drop(state);
+        dir
     }
 
     /// The most recently issued setup code.

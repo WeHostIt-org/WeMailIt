@@ -5696,6 +5696,7 @@ dependencies = [
  "libc",
  "rcgen",
  "ring",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "serde",

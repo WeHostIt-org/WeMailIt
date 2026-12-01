@@ -508,19 +508,26 @@ type EmailRow<'e> = (
 
 /// Inserts the `contact_emails` rows of `cards` (their old ones are gone):
 /// each card's addresses in its order; an address named twice in one card
-/// keeps its first place (`DO NOTHING`, row by row in order).
+/// keeps its first place (`DO NOTHING`, row by row in order). An address
+/// whose key is longer than [`super::MAX_INDEXED_TEXT_BYTES`] (no real one
+/// comes near) is left out of the index; the card keeps it.
 fn insert_emails(tx: &Conn, cards: &[&CardIndex<'_>]) -> Result<()> {
     let emails: Vec<EmailRow<'_>> = cards
         .iter()
         .flat_map(|c| {
-            c.row.emails.iter().enumerate().map(move |(p, e)| {
-                (
-                    *c,
-                    i64::try_from(p).unwrap_or(i64::MAX),
-                    e.label.kind.as_str(),
-                    e,
-                )
-            })
+            c.row
+                .emails
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.key.len() <= super::MAX_INDEXED_TEXT_BYTES)
+                .map(move |(p, e)| {
+                    (
+                        *c,
+                        i64::try_from(p).unwrap_or(i64::MAX),
+                        e.label.kind.as_str(),
+                        e,
+                    )
+                })
         })
         .collect();
     for chunk in emails.chunks(EMAIL_ROWS) {
@@ -2237,7 +2244,13 @@ impl Store {
                      last_sent_at = excluded.last_sent_at",
             )?;
             for (address, name) in recipients {
-                upsert.execute(params![id.0, host, address_key(address), address, name, at])?;
+                let key = address_key(address);
+                // Longer than an index entry holds (no real address comes
+                // near): not remembered.
+                if key.len() > super::MAX_INDEXED_TEXT_BYTES {
+                    continue;
+                }
+                upsert.execute(params![id.0, host, key, address, name, at])?;
             }
         }
         let keep = i64::try_from(MAX_RECENT).unwrap_or(i64::MAX);

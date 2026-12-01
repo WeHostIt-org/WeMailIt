@@ -809,9 +809,13 @@ pub fn fold(text: &str) -> String {
     out
 }
 
-/// The key two names are compared by: [`fold`] without any space.
+/// The key two names are compared by: [`fold`] without any space, cut to the
+/// longest indexed text the store keeps (2000 bytes, at a character boundary),
+/// so PostgreSQL can always index it. Both the saved side and the compared
+/// side are cut alike.
 pub fn name_key(text: &str) -> String {
-    fold(text).chars().filter(|c| *c != ' ').collect()
+    let key: String = fold(text).chars().filter(|c| *c != ' ').collect();
+    crate::search::cut_at(&key, crate::store::MAX_INDEXED_TEXT_BYTES).to_string()
 }
 
 /// The key two addresses are compared by: trimmed, ASCII letters made lower

@@ -23,6 +23,8 @@ mod contacts;
 mod contacts_merge;
 mod dav;
 mod drafts;
+#[cfg(feature = "postgres")]
+pub mod import_desc;
 mod migrations;
 #[cfg(feature = "postgres")]
 mod pg;
@@ -85,6 +87,26 @@ const PARTICIPANT_CHECK_ROWS: i64 = 200;
 /// Most folders stored per account. A server listing more fails the sync instead
 /// of making the store (and every folder listing) arbitrarily large.
 pub(crate) const MAX_FOLDERS: usize = 10_000;
+
+/// The most bytes the store keeps of a text that is a whole key of a B-tree
+/// index and cannot be cut (a folder's `path`, a DAV `href_key`, an
+/// `address_key`), on both back ends: what such a column holds must fit one
+/// PostgreSQL index entry (at most about 2,700 bytes on 8 KiB pages, less
+/// the other columns of the key; values that do not compress fail above
+/// it), and SQLite keeps the same so a store moved from one to the other
+/// fits. Longer values are left out, never cut (a cut one would name
+/// another folder, item or address).
+pub(crate) const MAX_INDEXED_TEXT_BYTES: usize = sql::PG_MAX_KEY_BYTES;
+
+/// Whether a listed folder can be stored: no U+0000 in its path or
+/// delimiter ([`crate::nul_text`]; the IMAP client already leaves these
+/// out: a path with U+0000 cannot be stored, and a replaced one could name
+/// another folder), and a path of at most [`MAX_INDEXED_TEXT_BYTES`].
+fn storable_folder(f: &RemoteFolder) -> bool {
+    !f.path.contains('\0')
+        && f.path.len() <= MAX_INDEXED_TEXT_BYTES
+        && !f.delimiter.as_deref().is_some_and(|d| d.contains('\0'))
+}
 
 /// A folder as reported by the server's `LIST`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -884,7 +906,7 @@ impl Store {
                 "INSERT INTO folders (account_id, path, name, delimiter, role, selectable) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
-            for f in folders {
+            for f in folders.iter().filter(|f| storable_folder(f)) {
                 insert.execute(params![
                     id.0,
                     f.path,
@@ -1065,12 +1087,7 @@ impl Store {
         if remote.len() > MAX_FOLDERS {
             return Err(crate::imap::session::too_many_folders());
         }
-        // The store's own guard ([`crate::nul_text`]; the IMAP client already
-        // leaves these out): a path with U+0000 cannot be stored, and a
-        // replaced one could name another folder.
-        let storable = |f: &&RemoteFolder| {
-            !f.path.contains('\0') && !f.delimiter.as_deref().is_some_and(|d| d.contains('\0'))
-        };
+        let storable = |f: &&RemoteFolder| storable_folder(f);
         let wanted: HashSet<&str> = remote
             .iter()
             .filter(storable)
