@@ -374,9 +374,30 @@ fn fill_latest(conn: &Connection) {
     .unwrap();
     conn.execute(
         "INSERT INTO contact_deleted (id, account_id, host, collection_id, book_name, href,
-                                      name, email, raw, size, deleted_at)
-         VALUES (61, 7, ?1, 31, 'Personal', '/dav/ada/personal/c.vcf', ?2, NULL, x'00ff', 2, 3)",
+                                      name, email, raw, size, deleted_at, is_list)
+         VALUES (61, 7, ?1, 31, 'Personal', '/dav/ada/personal/c.vcf', ?2, NULL, x'00ff', 2, 3,
+                 1)",
         params![host, marked("Old")],
+    )
+    .unwrap();
+    // SQLite migrations 23 and 24: senders whose pictures load, and a list's
+    // card kept for Undo (its AUTOINCREMENT mark past its row).
+    conn.execute(
+        "INSERT INTO image_senders (id, account_id, host, address_key, address, added_at)
+         VALUES (71, 7, ?1, 'zoe@example.org', ?2, 5)",
+        params![host, marked("Zo\u{eb}@Example.org")],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO contact_list_undo (id, account_id, host, collection_id, href, raw, etag,
+                                        made_at)
+         VALUES (81, 7, ?1, 31, '/dav/ada/personal/list.vcf', ?2, '\"e1\"', 6)",
+        params![host, marked("BEGIN:VCARD").into_bytes()],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sqlite_sequence SET seq = 90 WHERE name = 'contact_list_undo'",
+        [],
     )
     .unwrap();
     conn.execute(
@@ -812,6 +833,15 @@ fn every_row_arrives_as_the_postgresql_store_writes_it() {
             "SELECT pg_sequence_last_value(pg_get_serial_sequence('draft_copies', 'id')::regclass)",
             83,
         ),
+        (
+            "SELECT pg_sequence_last_value(pg_get_serial_sequence('image_senders', 'id')::regclass)",
+            71,
+        ),
+        (
+            "SELECT pg_sequence_last_value(pg_get_serial_sequence('contact_list_undo', 'id')::regclass)",
+            90,
+        ),
+        ("SELECT count(*) FROM contact_deleted WHERE is_list = 1", 1),
     ] {
         assert!(mail_number(&dir, sql) >= at_least, "{sql}");
     }

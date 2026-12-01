@@ -14,7 +14,9 @@
 //!   `mail_save_vacation`) in [`vacation`]; the Contacts commands (`mail_address_books`,
 //!   `mail_contacts_*`, `mail_contact`) in [`contacts`], their changes
 //!   (`mail_contact_create`, `_update`, `_copy`, `mail_contacts_delete`,
-//!   `_deleted`, `_restore`, `_export`) in [`contacts_write`]; the Calendar
+//!   `_deleted`, `_restore`, `_export`) in [`contacts_write`], the list
+//!   commands (`mail_list_create`, `_update`, `_copy`, `_undo`,
+//!   `mail_contact_lists`) in [`contacts_lists`]; the Calendar
 //!   commands (`mail_calendars`, `mail_calendar_*`) in [`calendar`], their
 //!   changes, Settings → Calendar and reminders (`mail_calendar_event_editor`,
 //!   `_create`, `_update`, `_delete`, `mail_calendar_deleted`, `_restore`,
@@ -24,14 +26,18 @@
 //!   [`calendar_meeting`]; drafts saved on the server (`mail_drafts_folder`,
 //!   `mail_set_drafts_folder`, `mail_save_draft`, `mail_open_draft`,
 //!   `mail_choose_draft_copy`, `mail_save_draft_to_sent`) in
-//!   [`drafts`].
+//!   [`drafts`]; pictures in mail (`mail_pictures`, `mail_trust_sender`,
+//!   `mail_trusted_senders`, `mail_remove_trusted_sender`) in [`pictures`].
 //! - The account commands ([`accounts::ACCOUNT_COMMANDS`]): add, change the
 //!   password of and remove the local owner's accounts, see [`accounts`]. Same
 //!   argument and error rules as the mail commands.
-//! - The attachment command ([`attachments::ATTACHMENT_COMMANDS`]):
+//! - The attachment commands ([`attachments::ATTACHMENT_COMMANDS`]):
 //!   `mail_save_attachment`, which asks where to save with the native Save
-//!   dialog and writes the file from Rust, see [`attachments`]. Same argument and
-//!   error rules; it takes no path or file name.
+//!   dialog and writes the file from Rust, see [`attachments`]; and the
+//!   pictures' `mail_picture_data`, `mail_save_picture` and
+//!   `mail_save_pictures` (a folder chosen with the native dialog), see
+//!   [`pictures`]. Same argument and error rules; they take no path or file
+//!   name.
 //! - The window commands ([`window::WINDOW_COMMANDS`]): `window_close_guard`
 //!   and `window_close`, so closing the main window asks "Discard Your
 //!   Changes?" while a contact has changes not saved; and
@@ -44,12 +50,14 @@ pub mod calendar;
 pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
+pub mod contacts_lists;
 pub mod contacts_write;
 pub mod drafts;
 pub mod error;
 pub mod filters;
 pub mod limits;
 pub mod mail;
+pub mod pictures;
 pub mod send;
 pub mod sent_copies;
 pub mod vacation;
@@ -109,6 +117,11 @@ pub const COMMANDS: &[&str] = &[
     "mail_contacts_deleted",
     "mail_contacts_restore",
     "mail_contacts_export",
+    "mail_list_create",
+    "mail_list_update",
+    "mail_list_copy",
+    "mail_list_undo",
+    "mail_contact_lists",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
@@ -136,6 +149,10 @@ pub const COMMANDS: &[&str] = &[
     "mail_open_draft",
     "mail_choose_draft_copy",
     "mail_save_draft_to_sent",
+    "mail_pictures",
+    "mail_trust_sender",
+    "mail_trusted_senders",
+    "mail_remove_trusted_sender",
     "account_list",
     "account_detect",
     "account_add",
@@ -145,6 +162,9 @@ pub const COMMANDS: &[&str] = &[
     "account_update_servers",
     "account_set_filter_server",
     "mail_save_attachment",
+    "mail_picture_data",
+    "mail_save_picture",
+    "mail_save_pictures",
     "window_close_guard",
     "window_close",
     "window_request_attention",
@@ -251,6 +271,11 @@ mail_commands!(
     mail_contacts_deleted,
     mail_contacts_restore,
     mail_contacts_export,
+    mail_list_create,
+    mail_list_update,
+    mail_list_copy,
+    mail_list_undo,
+    mail_contact_lists,
     mail_calendars,
     mail_calendar_sync,
     mail_calendar_sync_status,
@@ -278,6 +303,10 @@ mail_commands!(
     mail_open_draft,
     mail_choose_draft_copy,
     mail_save_draft_to_sent,
+    mail_pictures,
+    mail_trust_sender,
+    mail_trusted_senders,
+    mail_remove_trusted_sender,
 );
 
 /// One Tauri command per account command, each a thin wrapper over
@@ -314,20 +343,36 @@ account_commands!(
     account_set_filter_server,
 );
 
-/// The `mail_save_attachment` command (see [`attachments`]).
-///
-/// # Errors
-///
-/// The command's error, in the server's error shape.
-#[tauri::command]
-pub async fn mail_save_attachment(
-    host: State<'_, MailHost>,
-    request: Request<'_>,
-) -> Result<Value, CommandError> {
-    let args = arguments(&request)?;
-    let host = host.inner().clone();
-    attachments::dispatch(&host, "mail_save_attachment", args).await
+/// One Tauri command per attachment command (`mail_save_attachment` and the
+/// pictures' file commands), each a thin wrapper over
+/// [`attachments::dispatch`].
+macro_rules! attachment_commands {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[doc = concat!("The `", stringify!($name), "` command (see [`attachments`] and [`pictures`]).")]
+            #[doc = ""]
+            #[doc = "# Errors"]
+            #[doc = ""]
+            #[doc = "The command's error, in the server's error shape."]
+            #[tauri::command]
+            pub async fn $name(
+                host: State<'_, MailHost>,
+                request: Request<'_>,
+            ) -> Result<Value, CommandError> {
+                let args = arguments(&request)?;
+                let host = host.inner().clone();
+                attachments::dispatch(&host, stringify!($name), args).await
+            }
+        )*
+    };
 }
+
+attachment_commands!(
+    mail_save_attachment,
+    mail_picture_data,
+    mail_save_picture,
+    mail_save_pictures,
+);
 
 /// The `window_close_guard` command (see [`window`]): while `guarded`,
 /// closing the main window is held and the page told through

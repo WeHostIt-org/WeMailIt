@@ -403,6 +403,9 @@ pub struct DeletedContactView {
     pub account: String,
     /// When it was deleted (Unix seconds); kept 30 days.
     pub deleted_at: i64,
+    /// A list (shown with a list mark); Restore puts it back with the same
+    /// members.
+    pub list: bool,
 }
 
 /// Recently Deleted.
@@ -438,6 +441,7 @@ fn deleted_view(d: DeletedContact) -> DeletedContactView {
         book_name: d.book_name,
         account: d.account.0.to_string(),
         deleted_at: d.deleted_at,
+        list: d.list,
     }
 }
 
@@ -448,7 +452,7 @@ fn deleted_view(d: DeletedContact) -> DeletedContactView {
 /// An engine error of a contacts change: a refusal is
 /// `422 mail_action_refused` (the engine's fixed text), a running sync
 /// `429 mail_busy`, too much to export `413 payload_too_large`.
-fn write_error(err: &MailError) -> AppError {
+pub(super) fn write_error(err: &MailError) -> AppError {
     match err.code {
         MailCode::Refused => AppError::Api {
             status: StatusCode::UNPROCESSABLE_ENTITY,
@@ -481,7 +485,7 @@ fn write_error(err: &MailError) -> AppError {
 }
 
 /// Field problems as `422 validation_failed`.
-fn invalid(problems: Vec<wemailit_core::contacts::edit::FieldProblem>) -> AppError {
+pub(super) fn invalid(problems: Vec<wemailit_core::contacts::edit::FieldProblem>) -> AppError {
     let mut e = crate::settings::Errors::default();
     for p in problems {
         e.add(p.field, p.code, p.message);
@@ -754,7 +758,8 @@ pub async fn copy_contact(
 /// Deletes contacts (1 to 100) on their mail servers, each only if it was
 /// not changed there since it was read, keeping a copy of each under
 /// Recently Deleted for 30 days. When any contact is unknown or in a
-/// read-only address book, nothing is deleted.
+/// read-only address book, nothing is deleted. A list is deleted the same
+/// way; its members are other contacts and stay as they are.
 #[utoipa::path(
     post,
     path = "/mail/contacts/delete",
@@ -786,19 +791,27 @@ pub async fn delete_contacts(
         .delete_contacts(ids.into_iter().map(DavItemId).collect())
         .await
         .map_err(|e| write_error(&e))?;
-    // One audit entry per account with deletions.
-    let mut per_account: Vec<(wemailit_core::AccountId, u32)> = Vec::new();
+    // One audit entry per account with deletions (lists counted apart:
+    // `mail.list_deleted`).
+    let mut per_account: Vec<(wemailit_core::AccountId, bool, u32)> = Vec::new();
     for r in &results {
         if let DeleteOutcome::Deleted { .. } = r.outcome {
-            match per_account.iter_mut().find(|(a, _)| *a == r.account) {
-                Some((_, n)) => *n += 1,
-                None => per_account.push((r.account, 1)),
+            match per_account
+                .iter_mut()
+                .find(|(a, l, _)| *a == r.account && *l == r.list)
+            {
+                Some((_, _, n)) => *n += 1,
+                None => per_account.push((r.account, r.list, 1)),
             }
         }
     }
-    for (account, count) in per_account {
+    for (account, list, count) in per_account {
         mail.audit_contacts(
-            "mail.contact_deleted",
+            if list {
+                "mail.list_deleted"
+            } else {
+                "mail.contact_deleted"
+            },
             account,
             None,
             serde_json::json!({ "count": count }),

@@ -378,6 +378,8 @@ pub const TABLES: &[Table] = &[
             c("raw", Blob),
             c("size", Int),
             c("deleted_at", Int),
+            // Migration 24 (PostgreSQL 3).
+            c("is_list", Flag),
         ],
         key: &["id"],
         identity: &["id"],
@@ -470,6 +472,44 @@ pub const TABLES: &[Table] = &[
         key: &["account_id", "draft_message_id", "sent_message_id"],
         identity: &["seq"],
         autoincrement: false,
+    },
+    // Migration 23 (PostgreSQL 2): the senders whose pictures load.
+    Table {
+        name: "image_senders",
+        columns: &[
+            c("id", Int),
+            c("account_id", Int),
+            c("host", Text),
+            c("address_key", Text),
+            c("address", Text),
+            c("added_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
+    // Migration 24 (PostgreSQL 3): a list's card before a change, for Undo.
+    // Copied like every other table: the rows are few (at most
+    // `MAX_LIST_UNDO_PER_ACCOUNT` per account), the engine only offers
+    // those younger than `LIST_UNDO_SECS` (so the ones an import brings over
+    // are normally past it and do nothing) and drops the old ones at its
+    // next change; leaving them out would make this the one table whose
+    // rows are not all carried and checked.
+    Table {
+        name: "contact_list_undo",
+        columns: &[
+            c("id", Int),
+            c("account_id", Int),
+            c("host", Text),
+            c("collection_id", Int),
+            c("href", Text),
+            c("raw", Blob),
+            c("etag", Text),
+            c("made_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
     },
 ];
 
@@ -568,10 +608,20 @@ pub fn baseline_indexes() -> &'static str {
     pg_schema::BASELINE_INDEXES
 }
 
-/// After the import created the baseline itself (and loaded the rows) in
-/// `tx`: records the baseline as version 1 and applies every later
+/// After the import created the baseline's tables in `tx`, before it loads
+/// a row: records the baseline as version 1 and applies every later
 /// PostgreSQL migration with the step the engine's own migration uses
 /// (`wemailit_sql::apply_migration`). Returns the version reached.
+///
+/// Before the load, unlike the server's import: the old file was brought to
+/// the last SQLite version on the copy, so its rows already have the shape
+/// of the last PostgreSQL version (SQLite migration 23 is PostgreSQL 2,
+/// 24 is 3), and they go into the tables and columns the later migrations
+/// make (`image_senders`, `contact_deleted.is_list`, `contact_list_undo`).
+/// That is right only while every later migration just makes tables,
+/// columns and indexes, changes no row and adds no trigger, and needs
+/// nothing of [`baseline_indexes`] (tested:
+/// `the_later_migrations_only_make_things`).
 ///
 /// # Errors
 ///
@@ -878,6 +928,39 @@ mod tests {
         }
     }
 
+    /// The engine's PostgreSQL migrations after the baseline only make
+    /// tables, columns and indexes (no row changed, no trigger, nothing
+    /// dropped or renamed), so the import may run them before it loads the
+    /// rows of a file already at the last SQLite version (see
+    /// [`apply_later_migrations`]); and each SQLite migration from 23 on has
+    /// its PostgreSQL one, in step.
+    #[test]
+    fn the_later_migrations_only_make_things() {
+        let later = &pg_schema::PG_MIGRATIONS[1..];
+        assert_ne!(later.len(), 0);
+        for (i, parts) in later.iter().enumerate() {
+            let version = i + 2;
+            for part in *parts {
+                // A foreign key's actions are not statements.
+                let upper = part
+                    .to_ascii_uppercase()
+                    .replace("ON DELETE", "")
+                    .replace("ON UPDATE", "");
+                for word in [
+                    "INSERT ", "UPDATE ", "DELETE ", "TRIGGER", "DROP ", "RENAME", "FUNCTION",
+                ] {
+                    assert!(
+                        !upper.contains(word),
+                        "PostgreSQL migration {version} holds {word:?}"
+                    );
+                }
+            }
+        }
+        // SQLite 22 is the baseline (PostgreSQL 1); each later SQLite
+        // migration has a PostgreSQL one.
+        assert_eq!(sqlite_migrations().len() - 22, later.len());
+    }
+
     /// The import's later-migration loop (the engine's own migration step,
     /// `wemailit_sql::apply_migration`): with a made-up list, the baseline
     /// is recorded as version 1 and each later migration runs and is recorded
@@ -1044,6 +1127,9 @@ mod tests {
         let schema = db.schema().to_owned();
         let conn = db.connect().unwrap();
         conn.batch(baseline_tables()).unwrap();
+        for part in pg_schema::PG_MIGRATIONS[1..].iter().flat_map(|m| m.iter()) {
+            conn.batch(part).unwrap();
+        }
         conn.batch(baseline_indexes()).unwrap();
         let pg_tables: Vec<String> = conn
             .query_map(

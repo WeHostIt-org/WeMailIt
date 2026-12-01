@@ -34,6 +34,7 @@ on_postgres!(
     folders_sort_without_regard_to_ascii_case_only,
     postgres_schema_matches_the_sqlite_schema,
     list_members_go_with_their_list,
+    list_undo_is_kept_briefly_for_its_owner_only,
 );
 
 /// Columns (name, NOT NULL), foreign keys (column, parent table and
@@ -2021,4 +2022,135 @@ fn a_draft_copy_sent_twice_keeps_both_sent_messages() {
         store.sent_copies_waiting(account, &one).unwrap(),
         vec!["sent-b@x".to_owned()]
     );
+}
+
+/// A list kept for Undo: found by its owner in a visible account only,
+/// until it is two minutes old; at most 50 an account; dropped when used
+/// and with its account.
+#[test]
+#[allow(clippy::too_many_lines)] // one story: keep, find, expire, purge, forget
+fn list_undo_is_kept_briefly_for_its_owner_only() {
+    use crate::contacts::lists::{LIST_UNDO_SECS, MAX_LIST_UNDO_PER_ACCOUNT};
+    use crate::model::{DavCollectionId, DavItemId};
+    let mut store = test_store();
+    let account = store
+        .add_account(&AccountConfig::mailcow(
+            "Ada",
+            "ada@example.org",
+            "mail.example.org",
+        ))
+        .unwrap();
+    let host = super::dav::account_host(&store.conn, &l(), account)
+        .unwrap()
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO dav_collections (id, account_id, kind, host, href, href_key, home, \
+                 discovered_at) VALUES (7, ?1, 'contacts', ?2, '/b/', '/b/', '/', 0)",
+            params![account.0, host],
+        )
+        .unwrap();
+    let list = WritableContact {
+        id: DavItemId(1),
+        account,
+        book: DavCollectionId(7),
+        host: host.clone(),
+        book_name: "Personal".into(),
+        read_only: false,
+        href: "/b/crew.vcf".into(),
+        key: "/b/crew.vcf".into(),
+        etag: Some("\"1\"".into()),
+        raw: b"BEGIN:VCARD\r\nX-KEPT:\x01 as is\r\nEND:VCARD\r\n".to_vec(),
+        name: "Crew".into(),
+        email: None,
+        list: true,
+    };
+    let visible = [Visible {
+        account,
+        host: host.clone(),
+    }];
+    let id = store
+        .keep_list_undo(&l(), &list, "\"2\"", 1_000)
+        .unwrap()
+        .unwrap();
+    let kept = store.list_undo(&l(), &visible, id, 1_000).unwrap().unwrap();
+    assert_eq!(
+        (kept.raw, kept.etag),
+        (list.raw.clone(), "\"2\"".to_owned())
+    );
+    assert_eq!(
+        (kept.book, kept.href),
+        (DavCollectionId(7), list.href.clone())
+    );
+    // Another owner, an account not visible, too old: nothing.
+    let other = OwnerId::new("user:bea").unwrap();
+    assert!(store
+        .list_undo(&other, &visible, id, 1_000)
+        .unwrap()
+        .is_none());
+    assert!(store.list_undo(&l(), &[], id, 1_000).unwrap().is_none());
+    assert!(store
+        .list_undo(&l(), &visible, id, 1_001 + LIST_UNDO_SECS)
+        .unwrap()
+        .is_none());
+    // Another owner cannot keep one for this account's book.
+    assert!(store
+        .keep_list_undo(&other, &list, "\"3\"", 1_000)
+        .unwrap()
+        .is_none());
+    // Bounded per account; the oldest go first.
+    let mut newest = id;
+    for _ in 0..MAX_LIST_UNDO_PER_ACCOUNT {
+        newest = store
+            .keep_list_undo(&l(), &list, "\"2\"", 1_000)
+            .unwrap()
+            .unwrap();
+    }
+    let count = |store: &Store| -> i64 {
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM contact_list_undo", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count(&store), MAX_LIST_UNDO_PER_ACCOUNT);
+    assert!(store
+        .list_undo(&l(), &visible, id, 1_000)
+        .unwrap()
+        .is_none());
+    // Used: gone.
+    store.remove_list_undo(account, newest, 1_000).unwrap();
+    assert!(store
+        .list_undo(&l(), &visible, newest, 1_000)
+        .unwrap()
+        .is_none());
+    assert_eq!(count(&store), MAX_LIST_UNDO_PER_ACCOUNT - 1);
+    // Rows past two minutes go when the next is kept.
+    store
+        .keep_list_undo(&l(), &list, "\"4\"", 1_000 + LIST_UNDO_SECS + 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(count(&store), 1);
+    // ... and when any is used, or its list deleted.
+    let later = 1_000 + 3 * LIST_UNDO_SECS;
+    let fresh = store
+        .keep_list_undo(&l(), &list, "\"5\"", later)
+        .unwrap()
+        .unwrap();
+    store.remove_list_undo(account, fresh, later).unwrap();
+    assert_eq!(count(&store), 0, "the old row went with the used one");
+    store
+        .keep_list_undo(&l(), &list, "\"6\"", later)
+        .unwrap()
+        .unwrap();
+    store.forget_list_undo(account, &list.href, later).unwrap();
+    assert_eq!(count(&store), 0, "the deleted list's rows went");
+    store
+        .keep_list_undo(&l(), &list, "\"7\"", later)
+        .unwrap()
+        .unwrap();
+    assert_eq!(count(&store), 1);
+    // The account removed: its rows go.
+    assert!(store.delete_account(&l(), account).unwrap());
+    assert_eq!(count(&store), 0);
 }

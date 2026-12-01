@@ -14,7 +14,14 @@ import type {
   SearchQuery,
   SearchResults,
 } from "./model.ts";
-import type { ReadOptions, SaveOutcome } from "../api/types.ts";
+import type {
+  FrameOptions,
+  PictureListWire,
+  ReadOptions,
+  SaveAllOutcome,
+  SaveOutcome,
+  TrustedSenderWire,
+} from "../api/types.ts";
 
 /**
  * Where the mail view gets its data.
@@ -91,6 +98,46 @@ export interface MailSource {
    * message can be shown as it is. A source has either this or `downloadAttachment`.
    */
   saveAttachment?(messageId: string, attachmentId: string): Promise<SaveOutcome>;
+
+  /**
+   * Pictures in mail (design/mockups/pictures-in-mail.html). The address of the frame
+   * document as asked for: with the pictures Load Images fetched, Show Large Pictures,
+   * Show Pictures Sent Inside (Junk). null: the source cannot serve one. Sources without it
+   * show no picture actions.
+   */
+  frameSrc?(messageId: string, options: FrameOptions): string | null;
+
+  /** The pictures sent inside a message, and what Always Load can do for its sender. */
+  getPictures?(messageId: string): Promise<PictureListWire>;
+
+  /**
+   * One picture as a `data:` URL the page can show: its type comes from its own bytes
+   * (PNG, JPEG, GIF or WebP only); anything else is refused. Throws an error whose message
+   * can be shown as it is.
+   */
+  pictureData?(messageId: string, index: number): Promise<string>;
+
+  /**
+   * Saves one picture as it came: the browser's download (`downloaded`), or the desktop
+   * app's Save dialog (`saved` / `cancelled`).
+   */
+  savePicture?(
+    messageId: string,
+    index: number,
+    fileName: string,
+  ): Promise<SaveOutcome | "downloaded">;
+
+  /** Save All: a ZIP on the web (`downloaded`), a folder the person chooses on the desktop. */
+  saveAllPictures?(messageId: string): Promise<SaveAllOutcome | { outcome: "downloaded" }>;
+
+  /** Always Load From This Sender (the address is taken from the message itself). */
+  trustSender?(messageId: string): Promise<TrustedSenderWire>;
+
+  /** The senders whose remote images always load (Settings → Mail). */
+  trustedSenders?(): Promise<TrustedSenderWire[]>;
+
+  /** Stops loading remote images by themselves from a sender. */
+  removeTrustedSender?(senderId: string): Promise<void>;
 
   /**
    * Marks the selected conversations' messages in their folder read or unread, flagged or

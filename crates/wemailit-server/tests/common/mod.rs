@@ -3,6 +3,7 @@
 
 #![allow(dead_code, clippy::missing_panics_doc)]
 
+pub mod mailcow_fake;
 pub mod mailfake;
 
 use std::collections::HashMap;
@@ -271,9 +272,17 @@ pub struct Builder {
     trusted_proxies: Option<&'static str>,
     mail: Option<wemailit_server::mail::MailOptions>,
     sso_max_people: Option<u32>,
+    mailcow: Option<Arc<dyn wemailit_server::mailcow_control::MailcowControl>>,
+    mailcow_limits: Option<wemailit_server::mailcow_control::MailcowLimits>,
 }
 
 impl Builder {
+    /// How long Mailcow may take (short limits test the timeouts for real).
+    pub fn mailcow_limits(mut self, l: wemailit_server::mailcow_control::MailcowLimits) -> Self {
+        self.mailcow_limits = Some(l);
+        self
+    }
+
     /// Mail engine options (for example test hooks that trust a fake IMAP server).
     pub fn mail(mut self, m: wemailit_server::mail::MailOptions) -> Self {
         self.mail = Some(m);
@@ -297,6 +306,12 @@ impl Builder {
 
     pub fn trusted_proxies(mut self, list: &'static str) -> Self {
         self.trusted_proxies = Some(list);
+        self
+    }
+
+    /// What WeMailIt can do in Mailcow (see `FakeMailcow`).
+    pub fn mailcow(mut self, m: Arc<dyn wemailit_server::mailcow_control::MailcowControl>) -> Self {
+        self.mailcow = Some(m);
         self
     }
 
@@ -353,6 +368,12 @@ impl Builder {
         }
         if let Some(m) = self.mail {
             options.mail = m;
+        }
+        if let Some(m) = self.mailcow {
+            options.mailcow = m;
+        }
+        if let Some(l) = self.mailcow_limits {
+            options.mailcow_limits = l;
         }
         if !self.sink_to_log {
             let c = codes.clone();
@@ -420,6 +441,8 @@ impl TestServer {
             trusted_proxies: None,
             mail: None,
             sso_max_people: None,
+            mailcow: None,
+            mailcow_limits: None,
         }
     }
 
@@ -592,7 +615,8 @@ impl Client<'_> {
         let status = res.status();
         let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        // Downloads (pictures) may be binary: keep them readable, lossily.
+        let body = String::from_utf8_lossy(&bytes).into_owned();
         for sc in headers.get_all(header::SET_COOKIE) {
             let sc = sc.to_str().unwrap();
             let (pair, attrs) = sc.split_once(';').unwrap_or((sc, ""));

@@ -11,6 +11,9 @@
 //! - [`api`]: the JSON API under `/api/v1`, route access classes, CSRF, handlers.
 //! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
 //!   password store, owners and the connect policy.
+//! - [`mailcow_control`]: what WeMailIt asks of Mailcow (block or allow mailbox
+//!   sign-in); until the Mailcow client is merged, the server only has "Mailcow
+//!   control is not set up".
 //! - [`background`]: background mail sync for people who use WeMailIt now.
 //! - [`store`]: the server's own data in PostgreSQL (users, sessions, settings, audit
 //!   log); [`store_pg_schema`] makes its tables, [`legacy_sqlite`] describes the old
@@ -36,6 +39,7 @@ pub mod headers;
 pub mod import;
 pub mod legacy_sqlite;
 pub mod mail;
+pub mod mailcow_control;
 pub mod net;
 pub mod oidc;
 pub mod password;
@@ -107,6 +111,10 @@ pub struct ServerOptions {
     pub mail: MailOptions,
     /// Single sign-on limits.
     pub sso: oidc::OidcOptions,
+    /// What WeMailIt can do in Mailcow (Block Person, the People page).
+    pub mailcow: Arc<dyn mailcow_control::MailcowControl>,
+    /// How long Mailcow may take, per call and per request.
+    pub mailcow_limits: mailcow_control::MailcowLimits,
 }
 
 impl std::fmt::Debug for ServerOptions {
@@ -142,6 +150,8 @@ impl ServerOptions {
             audit_limits: AuditLimits::default(),
             mail: MailOptions::default(),
             sso: oidc::OidcOptions::default(),
+            mailcow: Arc::new(mailcow_control::NotSetUp),
+            mailcow_limits: mailcow_control::MailcowLimits::default(),
         }
     }
 
@@ -172,6 +182,10 @@ struct Inner {
     sending: Mutex<HashSet<i64>>,
     /// Attachment downloads in progress, per user (see `api::mail`).
     downloading: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Picture lists being worked out, per user (see `api::mail_pictures`).
+    listing_pictures: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Server-wide permits for picture lists being worked out.
+    picture_list_permits: Arc<tokio::sync::Semaphore>,
     /// Mail searches in progress, per user (see `api::mail`).
     searching: Mutex<std::collections::HashMap<i64, usize>>,
     /// Mail actions (flags, moves) in progress, per user (see `api::mail_actions`).
@@ -190,6 +204,12 @@ struct Inner {
     deferred_mailboxes: api::two_step::DeferredMailboxes,
     /// Single sign-on: sign-ins in progress, cached provider documents, client.
     oidc: oidc::Oidc,
+    /// Mailcow control.
+    mailcow: Arc<dyn mailcow_control::MailcowControl>,
+    /// How long Mailcow may take.
+    mailcow_limits: mailcow_control::MailcowLimits,
+    /// One Mailcow change at a time per person.
+    mailcow_person_locks: mailcow_control::PersonLocks,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -350,12 +370,19 @@ impl AppState {
                 background: Mutex::new(None),
                 sending: Mutex::new(HashSet::new()),
                 downloading: Mutex::new(std::collections::HashMap::new()),
+                listing_pictures: Mutex::new(std::collections::HashMap::new()),
+                picture_list_permits: Arc::new(tokio::sync::Semaphore::new(
+                    mail::PICTURE_LISTS_SERVER_WIDE,
+                )),
                 searching: Mutex::new(std::collections::HashMap::new()),
                 acting: Mutex::new(std::collections::HashMap::new()),
                 action_permits: Arc::new(tokio::sync::Semaphore::new(mail::ACTIONS_SERVER_WIDE)),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
+                mailcow: options.mailcow,
+                mailcow_limits: options.mailcow_limits,
+                mailcow_person_locks: mailcow_control::PersonLocks::default(),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -386,6 +413,21 @@ impl AppState {
             state.announce_setup_code(&code);
         }
         Ok(state)
+    }
+
+    /// What WeMailIt can do in Mailcow.
+    pub fn mailcow(&self) -> &dyn mailcow_control::MailcowControl {
+        self.inner.mailcow.as_ref()
+    }
+
+    /// A new budget for the Mailcow calls of one request.
+    pub fn mailcow_budget(&self) -> mailcow_control::Budget {
+        mailcow_control::Budget::start(self.inner.mailcow_limits)
+    }
+
+    /// One Mailcow change at a time per person.
+    pub fn mailcow_person_locks(&self) -> &mailcow_control::PersonLocks {
+        &self.inner.mailcow_person_locks
     }
 
     /// The server database.
@@ -529,6 +571,16 @@ impl AppState {
         &self.inner.downloading
     }
 
+    /// Picture lists being worked out, per user.
+    pub(crate) fn listing_pictures(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
+        &self.inner.listing_pictures
+    }
+
+    /// Server-wide permits for picture lists being worked out.
+    pub(crate) fn picture_list_permits(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.inner.picture_list_permits
+    }
+
     /// Mail searches in progress, per user.
     pub(crate) fn searching(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
         &self.inner.searching
@@ -583,10 +635,12 @@ impl AppState {
     /// Starts the background housekeeping of the running server: every minute,
     /// drops the deferred mailboxes (and their passwords) whose pending sign-in
     /// expired or was deleted ([`api::two_step::sweep_deferred_mailboxes`]),
-    /// deletes expired permissions to re-link single sign-on, and deletes
+    /// deletes expired permissions to re-link single sign-on, deletes
     /// provisional people whose first sign-in is gone
-    /// ([`store::delete_orphan_provisional_people`]).
-    /// Call once, inside the Tokio runtime.
+    /// ([`store::delete_orphan_provisional_people`]) and desktop app link
+    /// requests that expired more than a day ago
+    /// ([`store::people::delete_expired_link_requests`]): one
+    /// [`Self::housekeeping_pass`] a minute. Call once, inside the Tokio runtime.
     pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
         let state = self.clone();
         tokio::spawn(async move {
@@ -594,34 +648,52 @@ impl AppState {
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
-                if let Err(err) = api::two_step::sweep_deferred_mailboxes(&state).await {
-                    tracing::warn!(error = %err, "cannot sweep the mailboxes waiting for a second step");
-                }
-                let now = state.clock().now();
-                if let Err(err) = state
-                    .db()
-                    .call(move |c| {
-                        let tx = store::write_tx(c)?;
-                        store::delete_expired_relink_allowances(&tx, now)?;
-                        Ok(tx.commit()?)
-                    })
-                    .await
-                {
-                    tracing::warn!(error = %err, "cannot sweep expired permissions to re-link");
-                }
-                if let Err(err) = state
-                    .db()
-                    .call(move |c| {
-                        let tx = store::write_tx(c)?;
-                        store::delete_orphan_provisional_people(&tx, now)?;
-                        Ok(tx.commit()?)
-                    })
-                    .await
-                {
-                    tracing::warn!(error = %err, "cannot sweep abandoned first sign-ins of added people");
-                }
+                state.housekeeping_pass().await;
             }
         })
+    }
+
+    /// One pass of the housekeeping (see [`Self::spawn_housekeeping`]). Each
+    /// sweep runs in its own write transaction; a failed one is logged and the
+    /// others still run.
+    pub async fn housekeeping_pass(&self) {
+        if let Err(err) = api::two_step::sweep_deferred_mailboxes(self).await {
+            tracing::warn!(error = %err, "cannot sweep the mailboxes waiting for a second step");
+        }
+        let now = self.clock().now();
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::delete_expired_relink_allowances(&tx, now)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep expired permissions to re-link");
+        }
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::delete_orphan_provisional_people(&tx, now)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep abandoned first sign-ins of added people");
+        }
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::people::delete_expired_link_requests(&tx, now)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep expired desktop app link requests");
+        }
     }
 
     /// Starts background mail sync ([`background`]) with `options`, inside the

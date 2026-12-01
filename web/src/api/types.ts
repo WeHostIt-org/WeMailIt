@@ -14,6 +14,8 @@
  * passed through these calls and never kept anywhere else than in component state.
  */
 
+import type { PeopleClient } from "./peopleTypes.ts";
+
 /** A request the server could not answer, or answered with an unexpected status. */
 export class ApiError extends Error {
   /** HTTP status, or 0 when the server could not be reached at all. */
@@ -879,6 +881,69 @@ export interface RemoteImagesWire {
   asked: boolean;
 }
 
+/** Wire: `PictureKindView`: what a picture sent inside a message is, by its own bytes. */
+export type PictureKindWire = "png" | "jpeg" | "gif" | "webp" | "svg" | "other";
+
+/** Wire: `PictureStateView`: whether a picture is shown in the message, and if not why. */
+export type PictureStateWire =
+  "shown" | "large" | "too_large" | "too_big" | "not_picture" | "unreadable";
+
+/** Wire: `PictureView`: one picture sent inside a message. The name is already safe. */
+export interface PictureWire {
+  index: number;
+  filename: string;
+  kind: PictureKindWire;
+  /** The type's short name, e.g. `PNG`. */
+  label: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  /** The sender's description (`alt` text), cleaned: text, never markup. */
+  description: string | null;
+  state: PictureStateWire;
+}
+
+/** Wire: `SenderTrustView`: what Always Load From This Sender can do for a message. */
+export interface SenderTrustWire {
+  /** The exact address that would be trusted; only for a verified sender. */
+  address: string | null;
+  verified: boolean;
+  canAlwaysLoad: boolean;
+  alwaysLoad: boolean;
+  trustedId: string | null;
+}
+
+/** Wire: `PictureListView`: the pictures sent inside one message. */
+export interface PictureListWire {
+  messageId: string;
+  pictures: PictureWire[];
+  inJunk: boolean;
+  sender: SenderTrustWire;
+}
+
+/** Wire: `TrustedSenderView`: a sender whose remote images are always loaded. */
+export interface TrustedSenderWire {
+  id: string;
+  accountId: string;
+  address: string;
+  /** Unix seconds. */
+  addedAt: number;
+}
+
+/** How the frame document is asked for (pictures in mail). */
+export interface FrameOptions {
+  /** With the pictures Load Images fetched. */
+  withImages?: boolean;
+  /** Show Large Pictures. */
+  large?: boolean;
+  /** Show Pictures Sent Inside (Junk). */
+  inside?: boolean;
+}
+
+/** What Save All did on the desktop: the folder chosen, or nothing when cancelled. */
+export type SaveAllOutcome =
+  { outcome: "saved"; folder: string; saved: number } | { outcome: "cancelled" };
+
 /**
  * Wire: `MessageBodyView`. The server never sends HTML here; `hasHtml` says there is
  * some, and `html` how it can be shown (in the sandboxed frame, from `htmlUrl`).
@@ -1734,7 +1799,27 @@ export interface MailClient
    * pictures Load Images fetched (the same document when none were). null: this client cannot serve one (the
    * fake API), so the text is shown instead.
    */
-  htmlUrl(messageId: string, withImages?: boolean): string | null;
+  htmlUrl(messageId: string, withImages?: boolean, options?: FrameOptions): string | null;
+  /**
+   * The pictures sent inside a message (`GET /mail/messages/{id}/pictures`). Throws an
+   * `ApiError` whose message can be shown as it is. Clients without it show no pictures
+   * list.
+   */
+  pictures?(messageId: string): Promise<PictureListWire>;
+  /** One picture's bytes, as it came. Throws an `ApiError` like `attachment`. */
+  picture?(messageId: string, index: number): Promise<Blob>;
+  /** Save All on the web: a ZIP of every picture of the message. */
+  pictureArchive?(messageId: string): Promise<Blob>;
+  /** The desktop app: saves one picture with its own Save dialog. */
+  savePicture?(messageId: string, index: number): Promise<SaveOutcome>;
+  /** The desktop app: saves every picture into a folder the person chooses. */
+  savePictures?(messageId: string): Promise<SaveAllOutcome>;
+  /** Always Load From This Sender (the address is the message's own). */
+  trustSender?(messageId: string): Promise<TrustedSenderWire>;
+  /** The senders whose remote images always load. */
+  trustedSenders?(): Promise<TrustedSenderWire[]>;
+  /** Stops loading remote images by themselves from a sender. */
+  removeTrustedSender?(senderId: string): Promise<void>;
   /**
    * Load Images: the server fetches the remote pictures of this message (never in Junk)
    * and keeps the document with them for a while; then `htmlUrl(messageId, true)` shows
@@ -1926,7 +2011,7 @@ export interface ContactSummaryWire {
   email?: string | null;
   company: string;
   readOnly: boolean;
-  /** A contact list (a vCard of kind `group`), not a person: read-only in this version. */
+  /** A contact list (a vCard group, an Apple group or a SOGo list), not a person. */
   list: boolean;
   /** A list's members (0 for a person). */
   members: number;
@@ -1999,7 +2084,8 @@ export interface ContactWire {
   /**
    * Why not: `read_only_book`, `unreadable`, `old_version`, `undecodable`, `no_version`,
    * `too_large` (more lines than WeMailIt changes safely) or `not_kept` (saved on the mail
-   * server, not kept here until the next sync) or `list` (lists are read-only in this version).
+   * server, not kept here until the next sync). A list that is `editable` is changed with
+   * `updateList`, never `updateContact`.
    */
   notEditable?: string | null;
   /**
@@ -2031,6 +2117,37 @@ export interface ListMemberWire {
   name: string;
   /** The address used; null: no email address (left out when sending). */
   address: string | null;
+  /** The member's key: name it in `remove` of `updateList` to take the member out. */
+  key?: string | null;
+}
+
+/** A member to add to a list: a contact of the list's own address book, or a plain address. */
+export type ListMemberRequestWire = { contactId: string } | { address: string; name?: string };
+
+/** A change to a list; each part optional. */
+export interface ListChangeWire {
+  /** The `revision` of the list as read; needed with a new `name`. */
+  revision?: string | null;
+  name?: string | null;
+  /** At most 500; one already in the list is skipped. */
+  add?: ListMemberRequestWire[];
+  /** Member keys to take out (at most 1,000). */
+  remove?: string[];
+}
+
+/** Wire: `ListSaveView`: what saving a list (new, changed, copied, or undone) ended with. */
+export type ListSaveWire =
+  /** `undoId`: a saved change, undone with `undoListChange` within two minutes. */
+  | { outcome: "saved"; contact: ContactWire; kept: boolean; undoId: string | null }
+  /** Changed on the server first: nothing written; `contact` is the newer version. */
+  | { outcome: "changed"; contact: ContactWire | null }
+  | { outcome: "gone" };
+
+/** Wire: `ContactListView`: a list of a contact's address book. */
+export interface ContactListEntryWire {
+  list: ContactSummaryWire;
+  /** The contact's member key in the list; null: not a member. */
+  memberKey: string | null;
 }
 
 /** Wire: `ListView`: the members, looked up in the list's own address book only. */
@@ -2129,6 +2246,8 @@ export interface DeletedContactWire {
   account: string;
   /** Unix seconds. */
   deletedAt: number;
+  /** A list (shown with a list mark); Restore puts it back with the same members. */
+  list?: boolean;
 }
 
 /** What Export ended with: a file for the browser to download, or saved by the desktop app. */
@@ -2903,6 +3022,21 @@ export interface ContactsMethods {
   restoreContacts?(ids: string[]): Promise<ContactRestoreResultWire[]>;
   /** Exports cards as one vCard file. */
   exportContacts?(target: ContactsExportTarget): Promise<ContactsExportWire>;
+  // Round four: contact lists.
+  /** Makes a new list in a writable address book. */
+  createList?(
+    bookId: string,
+    name: string,
+    members: ListMemberRequestWire[],
+  ): Promise<ListSaveWire>;
+  /** Changes a list: a new name, members added and taken out. */
+  updateList?(listId: string, change: ListChangeWire): Promise<ListSaveWire>;
+  /** Undoes a list change (its `undoId`, within two minutes). */
+  undoListChange?(undoId: string): Promise<ListSaveWire>;
+  /** Copies a list into a writable address book, its members as plain addresses. */
+  copyList?(listId: string, bookId: string): Promise<ListSaveWire>;
+  /** The lists of a contact's address book, each with the contact's member key. */
+  contactLists?(contactId: string, options?: ReadOptions): Promise<ContactListEntryWire[]>;
 }
 
 export interface ApiClients {
@@ -2912,4 +3046,6 @@ export interface ApiClients {
   twoStep: TwoStepClient;
   account: AccountClient;
   admin: AdminClient;
+  /** Administration · People and Devices, your own linked devices, linking a desktop app. */
+  people: PeopleClient;
 }

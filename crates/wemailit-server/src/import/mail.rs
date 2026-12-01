@@ -9,7 +9,7 @@
 //!    the rename is done; a second server starting at once waits, logging
 //!    every 30 s, then finds the import done);
 //! 2. the file and its `-journal` / `-wal` are copied byte for byte into
-//!    `<data dir>/import-tmp-mail` (the original is only read, never opened
+//!    `<data dir>/import-tmp-mail-<schema>-<random>` (the original is only read, never opened
 //!    by SQLite); before anything in the copy runs, its schema is compared
 //!    with what the engine's own migrations made at its version (the search
 //!    index's FTS5 table and view are accepted only exactly as the engine
@@ -19,15 +19,15 @@
 //!    and each address book's and calendar's item totals are counted again
 //!    from its items (what PostgreSQL's triggers keep);
 //! 3. one PostgreSQL transaction, under the engine's migration lock: the
-//!    baseline's tables, every row of every table in
+//!    baseline's tables and the later migrations (the copy's rows already
+//!    have the last version's shape), every row of every table in
 //!    [`mail_import::TABLES`] (ids kept, `rowid` into `seq`, text changed
 //!    exactly as the PostgreSQL store writes it: U+0000, `\u0000` in JSON,
 //!    keys cut to what an index takes), the identity sequences moved past
 //!    the loaded ids, the search document of every message written as the
 //!    store writes it, the baseline's indexes and triggers (after the load),
 //!    a check of every table (row count and a digest of every value, read
-//!    back) and of the search table, any later migrations, the schema
-//!    version and the `import_log` row (in the mail schema, so emptying the
+//!    back) and of the search table, and the `import_log` row (in the mail schema, so emptying the
 //!    schema forgets the import too); then the commit;
 //! 4. only then the old file and its side files are renamed to
 //!    `mail.db.imported-<UTC time>` in the same directory (never deleted).
@@ -626,18 +626,8 @@ fn import(
              away to keep what is in the schema",
             path.display()
         );
-        let counts = load(&src, &tx, tables, &heartbeat, options)?;
+        let counts = load(&src, &tx, tables, &heartbeat, options, now)?;
         drop(src);
-        let known = mail_import::known_version()?;
-        heartbeat.step("finishing the schema");
-        // The engine's own migration step, one version after the other.
-        let reached = mail_import::apply_later_migrations(&tx, now).map_err(|(version, e)| {
-            anyhow::Error::new(e).context(format!("mail store migration {version} failed"))
-        })?;
-        anyhow::ensure!(
-            reached == known,
-            "the mail store's migrations end at {reached}, not {known}"
-        );
         let record = ImportRecord {
             source: MAIL_DB_FILE_NAME.to_owned(),
             source_bytes: copied.bytes,
@@ -683,18 +673,32 @@ fn import(
     Ok(Outcome::Imported { record, renamed })
 }
 
-/// Creates the baseline tables, copies every table, resets the sequences,
-/// writes the search documents, creates the indexes and triggers, and
-/// checks every copied row. Returns the row count of each table.
+/// Creates the baseline tables and runs the later migrations (the copy is
+/// at the last SQLite version, so its rows have the last PostgreSQL shape:
+/// see `mail_import::apply_later_migrations`), copies every table, resets
+/// the sequences, writes the search documents, creates the baseline's
+/// indexes and triggers, and checks every copied row. Returns the row count
+/// of each table.
 fn load(
     src: &rusqlite::Connection,
     tx: &wemailit_sql::Tx<'_>,
     tables: &[Table],
     heartbeat: &Heartbeat,
     options: &ImportOptions,
+    now: i64,
 ) -> Result<serde_json::Map<String, serde_json::Value>> {
     tx.batch(mail_import::baseline_tables())
         .context("cannot create the mail store's tables")?;
+    // The engine's own migration step, one version after the other, in this
+    // transaction.
+    let known = mail_import::known_version()?;
+    let reached = mail_import::apply_later_migrations(tx, now).map_err(|(version, e)| {
+        anyhow::Error::new(e).context(format!("mail store migration {version} failed"))
+    })?;
+    anyhow::ensure!(
+        reached == known,
+        "the mail store's migrations end at {reached}, not {known}"
+    );
     // The rows a new store starts with (`meta`) give way to the file's own.
     tx.execute("DELETE FROM meta", ())?;
     let mut copies = Vec::with_capacity(tables.len());

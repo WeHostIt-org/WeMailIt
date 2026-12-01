@@ -18,6 +18,8 @@ import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
 import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
+import { FakePeople, type HostPerson, type PeopleCaller, type PeopleHost } from "./fakePeople.ts";
+import type { PeopleClient } from "./peopleTypes.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
@@ -574,6 +576,8 @@ interface Account {
   twoStepAtFirstSignIn: boolean;
   passwordChangedAt: number | null;
   twoStep: TwoStepState;
+  /** Blocked by an administrator (Block Person): every sign-in is refused. */
+  blocked?: boolean;
 }
 
 interface Session {
@@ -961,6 +965,9 @@ export class FakeServer implements ApiClients {
   readonly twoStep: TwoStepClient;
   readonly account: AccountClient;
   readonly admin: AdminClient;
+  readonly people: PeopleClient;
+  /** Administration · People and Devices, and link requests (tests change it directly). */
+  readonly peopleState: FakePeople;
 
   /** Every request and answer, for tests (secrets included: this never leaves the test). */
   readonly exchanges: Exchange[] = [];
@@ -1053,6 +1060,26 @@ export class FakeServer implements ApiClients {
   readonly imagesAnswers: (number | Record<string, unknown>)[] = [];
   /** Tests: Load Images waits for this before it answers. */
   imagesHold: Promise<void> | null = null;
+  /**
+   * Tests: the pictures sent inside a message (`GET /mail/messages/{id}/pictures`), by
+   * message id: each a `PictureView` without `label`, and the sender as the server judged
+   * it (its own Authentication-Results). A message not listed has no pictures and no
+   * verified sender. The bytes are `pictureBytes` (`messageId/index`), else zeros.
+   */
+  readonly pictureLists = new Map<
+    string,
+    { pictures: FakePicture[]; sender: { address: string | null; verified: boolean } }
+  >();
+  /** Tests: the bytes of a picture, by `messageId/index`. */
+  readonly pictureBytes = new Map<string, Uint8Array<ArrayBuffer>>();
+  /** Tests: the next picture downloads answer this status (413, 429…), one per request. */
+  readonly pictureTroubles: number[] = [];
+  /** The senders each person always loads images from, by email (as the engine keeps them). */
+  private readonly imageSenders = new Map<
+    string,
+    { id: string; accountId: string; address: string; addedAt: number }[]
+  >();
+  private imageSenderSeq = 0;
   /** Tests: conversation ids whose message lists answer `502 mail_server_unavailable`. */
   readonly failingConversations = new Set<string>();
   /** Tests: folder conversation lists wait for this before they are answered. */
@@ -1265,6 +1292,9 @@ export class FakeServer implements ApiClients {
       );
     }
     if (!this.setupRequired) this.seedOtherSessions();
+    this.peopleState = new FakePeople(this.peopleHost());
+    const [admin, user] = this.peopleState.hostPeople();
+    if (admin && user) this.peopleState.seed(admin, user, FAKE_MAILBOX.email);
     if (start === "signedIn")
       this.jar.session = this.newSession(FAKE_ADMIN.email, "standard", "local_accounts", "none");
     const clients = createHttpClients({
@@ -1283,6 +1313,7 @@ export class FakeServer implements ApiClients {
     this.twoStep = clients.twoStep;
     this.account = clients.account;
     this.admin = clients.admin;
+    this.people = clients.people;
   }
 
   /** The clock in Unix seconds; tests may move it forward. */
@@ -1517,6 +1548,29 @@ export class FakeServer implements ApiClients {
       default:
         if (path === "/auth/two-step" || path.startsWith("/auth/two-step/"))
           return this.pendingRoute(method, path, csrf, body);
+        if (
+          path === "/admin/people" ||
+          path.startsWith("/admin/people/") ||
+          path === "/admin/devices" ||
+          path.startsWith("/admin/devices/")
+        )
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.peopleState.adminRoute(method, path, body, this.peopleCaller(session)),
+          );
+        if (path === "/account/devices" && method === "GET")
+          return this.withSession(csrf, false, (_token, session) =>
+            this.peopleState.ownDevices(this.peopleCaller(session)),
+          );
+        // The desktop app's side of linking (POST /device-links, …/poll) is public on the
+        // server, authenticated by its poll token, not a session. The fake does not play
+        // the desktop app: it answers 404 there before any session check, so a later test
+        // against it fails plainly instead of with a misleading 401.
+        if (path === "/device-links" || /^\/device-links\/[^/]+\/poll$/.test(path))
+          return err(404, "not_found", "No such API endpoint");
+        if (path.startsWith("/device-links/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.peopleState.linkRoute(method, path, body, this.peopleCaller(session)),
+          );
         if (path.startsWith("/account/"))
           return this.withSession(csrf, method !== "GET", (token, session) =>
             this.accountRoute(method, path, token, session, body),
@@ -1871,6 +1925,9 @@ export class FakeServer implements ApiClients {
   private afterPassword(email: string, kind: Session["kind"], method: SessionMethod): Answer {
     const account = this.accounts.find((a) => a.email === email);
     if (!account) return err(500, "internal", "Lost account.");
+    // A blocked person gets the same answer as a wrong password (decision 10).
+    if (account.blocked === true)
+      return err(401, "invalid_credentials", "The email address or password is incorrect.");
     const firstFactor: SessionMethod = kind === "recovery" ? "recovery" : method;
     const asks = kind === "recovery" || this.asksAfter(method);
     if (account.twoStep.secret && asks) {
@@ -2236,6 +2293,79 @@ export class FakeServer implements ApiClients {
     this.jar.session = fresh;
     const s = this.sessions.get(fresh);
     return s ? ok(this.sessionBody(fresh, s)) : err(500, "internal", "Lost session.");
+  }
+
+  // ------------------------------------------------------------ people and devices
+
+  private hostPerson(a: Account): HostPerson {
+    return {
+      id: a.id,
+      name: a.name,
+      email: a.email,
+      role: a.role,
+      hasPassword: a.password !== "",
+      singleSignOn: this.ssoLinks.has(a.id) || a.signsInWith === "single_sign_on",
+      twoStepOn: a.twoStep.secret !== null,
+      blocked: a.blocked === true,
+    };
+  }
+
+  private peopleHost(): PeopleHost {
+    return {
+      now: () => this.now,
+      people: () => this.accounts.map((a) => this.hostPerson(a)),
+      addPerson: (name, email) => {
+        if (this.accounts.some((a) => a.email === email)) return null;
+        const account: Account = {
+          id: `u${String(this.accounts.length + 1)}`,
+          role: "user",
+          name,
+          email,
+          password: "",
+          signsInWith: "mailbox_login",
+          twoStepAtFirstSignIn: false,
+          passwordChangedAt: null,
+          twoStep: freshTwoStep(),
+        };
+        this.accounts.push(account);
+        return this.hostPerson(account);
+      },
+      setBlocked: (id, blocked) => {
+        const account = this.accounts.find((a) => a.id === id);
+        if (!account) return 0;
+        account.blocked = blocked;
+        if (!blocked) return 0;
+        let ended = 0;
+        for (const [t, s] of this.sessions)
+          if (s.email === account.email) {
+            this.sessions.delete(t);
+            ended += 1;
+          }
+        for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+        return ended;
+      },
+      sessionsOf: (email) =>
+        [...this.sessions.values()]
+          .filter((s) => s.email === email)
+          .map((s) => ({ label: s.label, method: s.method, lastSeenAt: s.lastSeenAt })),
+    };
+  }
+
+  private peopleCaller(session: Session): PeopleCaller {
+    const account = this.accounts.find((a) => a.email === session.email);
+    const person: HostPerson = account
+      ? this.hostPerson(account)
+      : {
+          id: "",
+          name: "",
+          email: session.email,
+          role: "user",
+          hasPassword: false,
+          singleSignOn: false,
+          twoStepOn: false,
+          blocked: true,
+        };
+    return { person, recovery: session.kind === "recovery", proofFresh: this.proofOk(session) };
   }
 
   // ------------------------------------------------------------ account security
@@ -4417,6 +4547,140 @@ export class FakeServer implements ApiClients {
     return ok({ total, loaded: total, failed: 0, leftOut: 0, reasons: [], asked: total > 0 });
   }
 
+  /** A synced message of `box` and whether it is in Junk, or null (as the server's 404). */
+  private messageOf(box: FakeMailbox, messageId: string) {
+    const message = box.synced
+      ? box.conversations.flatMap((c) => c.messages).find((m) => m.meta.id === messageId)
+      : undefined;
+    if (!message) return null;
+    const folder = box.folders.find((f) => f.id === message.meta.folderId);
+    return { message, inJunk: folder?.role === "junk" };
+  }
+
+  /** The always-load record of `email` for the sender `address` (ignoring case), if any. */
+  private imageSenderFor(email: string, address: string | null) {
+    if (!address) return undefined;
+    const key = address.toLowerCase();
+    return this.imageSenders.get(email)?.find((s) => s.address.toLowerCase() === key);
+  }
+
+  /**
+   * The pictures routes like the server's: `GET messages/{id}/pictures` (the list),
+   * `…/pictures/{index}` (the bytes as a download), `…/picture-archive` (a ZIP),
+   * `GET trusted-senders` and `DELETE trusted-senders/{id}`. The same 404 for a missing
+   * message, another person's and a picture not listed.
+   */
+  private picturesRoute(box: FakeMailbox, email: string, method: string, parts: string[]): Answer {
+    const notFound = err(404, "not_found", "Not found.");
+    if (parts[0] === "trusted-senders") {
+      const mine = this.imageSenders.get(email) ?? [];
+      if (method === "GET" && parts.length === 1) return ok({ senders: [...mine].reverse() });
+      if (method === "DELETE" && parts.length === 2) {
+        const id = decodeURIComponent(parts[1] ?? "");
+        const at = mine.findIndex((s) => s.id === id);
+        if (at < 0) return notFound;
+        mine.splice(at, 1);
+        return { status: 204 };
+      }
+      return err(404, "not_found", "No such API endpoint");
+    }
+    const messageId = decodeURIComponent(parts[1] ?? "");
+    const found = this.messageOf(box, messageId);
+    if (!found || method !== "GET") return notFound;
+    const seeded = this.pictureLists.get(messageId);
+    const pictures = seeded?.pictures ?? [];
+    if (parts[2] === "pictures" && parts.length === 3) {
+      const verified = seeded?.sender.verified === true && seeded.sender.address !== null;
+      const trusted = verified ? this.imageSenderFor(email, seeded.sender.address) : undefined;
+      return ok({
+        messageId,
+        inJunk: found.inJunk,
+        pictures: pictures.map((p) => ({ ...p, label: FAKE_PICTURE_LABELS[p.kind] })),
+        sender: {
+          address: verified ? seeded.sender.address : null,
+          verified,
+          canAlwaysLoad: verified && !found.inJunk && !trusted,
+          alwaysLoad: verified && !found.inJunk && trusted !== undefined,
+          trustedId: trusted?.id ?? null,
+        },
+      });
+    }
+    const trouble = this.pictureTroubles.shift();
+    if (trouble === 429)
+      return err(429, "mail_busy", "You are downloading many attachments at once.", {
+        retryAfterSeconds: 5,
+      });
+    if (trouble === 413)
+      return err(413, "message_too_large", "This is larger than this server downloads.");
+    if (trouble !== undefined) return err(trouble, "internal", "Something went wrong.");
+    const headers = (type: string, name: string) => ({
+      "Content-Type": type,
+      "Content-Disposition": `attachment; filename="${name}"`,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; sandbox",
+      "Cross-Origin-Resource-Policy": "same-origin",
+    });
+    if (parts[2] === "pictures" && parts.length === 4) {
+      const index = parts[3] ?? "";
+      const picture = /^\d{1,10}$/.test(index)
+        ? pictures.find((p) => p.index === Number(index))
+        : undefined;
+      if (!picture) return notFound;
+      const file = this.pictureBytes.get(`${messageId}/${index}`) ?? new Uint8Array(picture.size);
+      // As the server: the type from the bytes only, and only for what the list shows as a
+      // picture (never the declared kind).
+      const sniffed =
+        picture.state === "not_picture" || picture.state === "unreadable"
+          ? null
+          : fakeRasterType(file);
+      return {
+        status: 200,
+        file,
+        headers: headers(sniffed ?? "application/octet-stream", picture.filename),
+      };
+    }
+    if (parts[2] === "picture-archive" && parts.length === 3) {
+      // Every listed picture, as the server's Save All.
+      if (pictures.length === 0) return notFound;
+      // Not a real ZIP: the page only hands the bytes to the browser.
+      const file = new TextEncoder().encode(`PK\u0003\u0004${String(pictures.length)}`);
+      return { status: 200, file, headers: headers("application/zip", "pictures.zip") };
+    }
+    return err(404, "not_found", "No such API endpoint");
+  }
+
+  /**
+   * POST /mail/messages/{id}/trusted-sender like the server's: `409 conflict` in Junk or
+   * for a sender the server did not verify (nothing added), else the record (once).
+   */
+  private trustSender(box: FakeMailbox, email: string, messageId: string): Answer {
+    const found = this.messageOf(box, messageId);
+    if (!found) return err(404, "not_found", "Not found.");
+    const sender = this.pictureLists.get(messageId)?.sender;
+    if (found.inJunk) return err(409, "conflict", "Images are never loaded in Junk.");
+    if (!sender?.verified || !sender.address)
+      return err(
+        409,
+        "conflict",
+        "WeMailIt cannot confirm who sent this message, so images cannot always be loaded from this sender.",
+      );
+    const known = this.imageSenderFor(email, sender.address);
+    if (known) return ok(known);
+    this.imageSenderSeq += 1;
+    const record = {
+      id: String(this.imageSenderSeq),
+      accountId: box.account.id,
+      // As it was shown; only the lookup ignores case (the server's `address_key`).
+      address: sender.address,
+      addedAt: this.now,
+    };
+    const mine = this.imageSenders.get(email) ?? [];
+    mine.push(record);
+    this.imageSenders.set(email, mine);
+    return ok(record);
+  }
+
   private download(box: FakeMailbox, messageId: string, index: string): Answer {
     const notFound = err(404, "not_found", "Not found.");
     if (!/^\d{1,10}$/.test(index)) return notFound;
@@ -5567,6 +5831,13 @@ export class FakeServer implements ApiClients {
       parts[2] === "attachments"
     )
       return this.download(box, id, parts[3] ?? "");
+    if (
+      parts[0] === "trusted-senders" ||
+      (parts[0] === "messages" && parts[2]?.startsWith("pictur"))
+    )
+      return this.picturesRoute(box, session.email, method, parts);
+    if (route === "POST messages/{id}/trusted-sender")
+      return this.trustSender(box, session.email, id);
     const folder = box.folders.find((f) => f.id === id);
     switch (route) {
       case "GET accounts/{id}/folders":
@@ -5654,6 +5925,38 @@ interface FakeMeta {
   flags: { seen: boolean; flagged: boolean };
   hasAttachments: boolean;
   size: number;
+}
+
+/** A picture sent inside a message, as the pictures route lists it (`PictureView`). */
+/** The server's short names of the picture kinds (`PictureKind::label`). */
+const FAKE_PICTURE_LABELS: Record<FakePicture["kind"], string> = {
+  png: "PNG",
+  jpeg: "JPEG",
+  gif: "GIF",
+  webp: "WebP",
+  svg: "SVG",
+  other: "Other",
+};
+
+/** The raster type of `bytes` by their signature, as the server's `raster_type`. */
+function fakeRasterType(bytes: Uint8Array): string | null {
+  const starts = (sig: readonly number[], from = 0) => sig.every((b, i) => bytes[from + i] === b);
+  if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (starts([0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (starts([0x47, 0x49, 0x46, 0x38])) return "image/gif";
+  if (starts([0x52, 0x49, 0x46, 0x46]) && starts([0x57, 0x45, 0x42, 0x50], 8)) return "image/webp";
+  return null;
+}
+
+export interface FakePicture {
+  index: number;
+  filename: string;
+  kind: "png" | "jpeg" | "gif" | "webp" | "svg" | "other";
+  size: number;
+  width: number | null;
+  height: number | null;
+  description: string | null;
+  state: "shown" | "large" | "too_large" | "too_big" | "not_picture" | "unreadable";
 }
 
 /** A stored message's attachment as the body route lists it (`MailAttachmentWire`). */

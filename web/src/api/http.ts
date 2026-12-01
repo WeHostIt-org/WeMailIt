@@ -56,6 +56,7 @@ import {
   type ProviderChangeEffects,
   type RelinkAllResult,
   type RelinkResult,
+  type SaveOutcome,
   type ResetTwoStepResult,
   type SingleSignOnAdmin,
   type SecondStep,
@@ -94,7 +95,11 @@ import {
   type CompletionWire,
   type ContactCardWire,
   type ContactListWire,
+  type ContactListEntryWire,
   type ContactSummaryWire,
+  type ListChangeWire,
+  type ListMemberRequestWire,
+  type ListSaveWire,
   type RecipientsWire,
   type ContactDeleteResultWire,
   type ContactFieldsWire,
@@ -155,6 +160,13 @@ import {
   type MessageBodyWire,
   type MessageHtmlWire,
   type PictureFailureWire,
+  type FrameOptions,
+  type PictureKindWire,
+  type PictureListWire,
+  type PictureStateWire,
+  type PictureWire,
+  type SaveAllOutcome,
+  type TrustedSenderWire,
   type RemoteImagesWire,
   type ReplyState,
   type SearchPageWire,
@@ -174,6 +186,17 @@ import {
   type SignInMethods,
   type SsoTestRequest,
 } from "./types.ts";
+import type {
+  BlockOutcome,
+  DevicesPage,
+  LinkRequest,
+  LinkRequestResult,
+  OwnDevice,
+  PeopleClient,
+  PeoplePage,
+  PeopleResult,
+  PersonPanel,
+} from "./peopleTypes.ts";
 
 export const API_BASE = "/api/v1";
 
@@ -261,6 +284,100 @@ export function parseRemoteImages(value: unknown): RemoteImagesWire | null {
     reasons,
     asked: value.asked === true,
   };
+}
+
+const PICTURE_KINDS: readonly PictureKindWire[] = ["png", "jpeg", "gif", "webp", "svg", "other"];
+const PICTURE_STATES: readonly PictureStateWire[] = [
+  "shown",
+  "large",
+  "too_large",
+  "too_big",
+  "not_picture",
+  "unreadable",
+];
+
+function dimension(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/** One `PictureView`, or null when it is not one. */
+function parsePicture(value: unknown): PictureWire | null {
+  if (!isObject(value)) return null;
+  const kind = PICTURE_KINDS.find((k) => k === value.kind);
+  const state = PICTURE_STATES.find((s) => s === value.state);
+  const filename = str(value.filename);
+  if (
+    kind === undefined ||
+    state === undefined ||
+    !filename ||
+    typeof value.index !== "number" ||
+    !Number.isSafeInteger(value.index) ||
+    value.index < 0
+  )
+    return null;
+  return {
+    index: value.index,
+    filename,
+    kind,
+    label: str(value.label) ?? kind.toUpperCase(),
+    size: count(value.size),
+    width: dimension(value.width),
+    height: dimension(value.height),
+    description: str(value.description) ?? null,
+    state,
+  };
+}
+
+/** A `PictureListView`, or null when it is not one (unknown pictures are dropped). */
+export function parsePictureList(value: unknown): PictureListWire | null {
+  if (!isObject(value) || !Array.isArray(value.pictures) || !isObject(value.sender)) return null;
+  const sender = value.sender;
+  const address = str(sender.address) ?? null;
+  const verified = sender.verified === true && address !== null;
+  return {
+    messageId: str(value.messageId) ?? "",
+    pictures: value.pictures.map(parsePicture).filter((p): p is PictureWire => p !== null),
+    inJunk: value.inJunk === true,
+    sender: {
+      address: verified ? address : null,
+      verified,
+      // Never offered or applied in Junk, whatever the answer says.
+      canAlwaysLoad: verified && value.inJunk !== true && sender.canAlwaysLoad === true,
+      alwaysLoad: verified && value.inJunk !== true && sender.alwaysLoad === true,
+      trustedId: str(sender.trustedId) ?? null,
+    },
+  };
+}
+
+/** A `TrustedSenderView`, or null. */
+export function parseTrustedSender(value: unknown): TrustedSenderWire | null {
+  if (!isObject(value)) return null;
+  const id = str(value.id);
+  const accountId = str(value.accountId);
+  const address = str(value.address);
+  if (!id || !accountId || !address) return null;
+  return { id, accountId, address, addedAt: count(value.addedAt) };
+}
+
+/** `?large=true&inside=true` for the frame document (nothing for the defaults). */
+export function frameQuery(options: FrameOptions | undefined): string {
+  const params: string[] = [];
+  if (options?.large === true) params.push("large=true");
+  if (options?.inside === true) params.push("inside=true");
+  return params.length > 0 ? `?${params.join("&")}` : "";
+}
+
+/** The answer of an exchange that has no such request (an older server or the desktop). */
+function notAvailable(): Promise<Reply> {
+  return Promise.resolve({
+    status: 501,
+    headers: new Headers(),
+    body: { code: "not_available_yet", message: "This is not available here yet." },
+  });
+}
+
+function notAvailableFile(): Promise<Reply & { file: Blob | null }> {
+  return notAvailable().then((reply) => ({ ...reply, file: null }));
 }
 
 function errorMessage(body: unknown): string {
@@ -1345,6 +1462,194 @@ class HttpAdminClient implements AdminClient {
   }
 }
 
+// ---------------------------------------------------------------- people and devices
+
+function peoplePage(body: unknown): PeoplePage {
+  if (!isObject(body) || !Array.isArray(body.people) || !isObject(body.mailcow))
+    throw new ApiError("Unexpected people list from the server", 200);
+  return body as unknown as PeoplePage;
+}
+
+function personPanel(body: unknown): PersonPanel {
+  if (!isObject(body) || !isObject(body.detail) || !isObject(body.mailcow))
+    throw new ApiError("Unexpected person from the server", 200);
+  return { mailcow: body.mailcow, detail: body.detail } as unknown as PersonPanel;
+}
+
+function devicesPage(body: unknown): DevicesPage {
+  if (!isObject(body) || !Array.isArray(body.devices))
+    throw new ApiError("Unexpected device list from the server", 200);
+  return body as unknown as DevicesPage;
+}
+
+function linkRequestBody(body: unknown): LinkRequest {
+  if (!isObject(body) || typeof body.requestId !== "string")
+    throw new ApiError("Unexpected link request from the server", 200);
+  return body as unknown as LinkRequest;
+}
+
+/** The message of the `code` field error of a 422, else the general message. */
+function codeFieldMessage(body: unknown): string {
+  if (isObject(body) && Array.isArray(body.fields)) {
+    const f: unknown = body.fields.find((x: unknown) => isObject(x) && x.field === "code");
+    if (isObject(f) && typeof f.message === "string") return f.message;
+  }
+  return errorMessage(body);
+}
+
+/** The answers every people action shares: proof, refusal (409), gone (404). */
+function peopleFailure(reply: Reply, what: string): PeopleResult<never> {
+  if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+    return { kind: "confirmRequired" };
+  if (reply.status === 409 || reply.status === 422)
+    return { kind: "refused", message: errorMessage(reply.body) };
+  if (reply.status === 404) return { kind: "notFound" };
+  throw accountFailure(reply, what);
+}
+
+class HttpPeopleClient implements PeopleClient {
+  private readonly http: Transport;
+
+  constructor(http: Transport) {
+    this.http = http;
+  }
+
+  async people(): Promise<PeoplePage> {
+    const reply = await this.http.request("GET", "/admin/people", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading people");
+    return peoplePage(reply.body);
+  }
+
+  async person(id: string): Promise<PeopleResult<{ panel: PersonPanel }>> {
+    const reply = await this.http.request("GET", `/admin/people/${encodeURIComponent(id)}`, "none");
+    if (reply.status === 200) return { kind: "ok", panel: personPanel(reply.body) };
+    return peopleFailure(reply, "Loading the person");
+  }
+
+  async addPerson(email: string, name: string): Promise<PeopleResult<{ panel: PersonPanel }>> {
+    const reply = await this.http.request("POST", "/admin/people", "session", { email, name });
+    if (reply.status === 201) return { kind: "ok", panel: personPanel(reply.body) };
+    return peopleFailure(reply, "Adding the person");
+  }
+
+  async block(
+    id: string,
+    blockSignIn: boolean,
+    blockMailcow: boolean,
+  ): Promise<PeopleResult<{ outcome: BlockOutcome; panel: PersonPanel }>> {
+    return this.outcome(`/admin/people/${encodeURIComponent(id)}/block`, "Blocking", {
+      blockSignIn,
+      blockMailcow,
+    });
+  }
+
+  async unblock(id: string): Promise<PeopleResult<{ panel: PersonPanel }>> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/people/${encodeURIComponent(id)}/unblock`,
+      "session",
+    );
+    if (reply.status === 200) return { kind: "ok", panel: personPanel(reply.body) };
+    return peopleFailure(reply, "Unblocking");
+  }
+
+  async mailcowBlock(
+    id: string,
+  ): Promise<PeopleResult<{ outcome: BlockOutcome; panel: PersonPanel }>> {
+    return this.outcome(
+      `/admin/people/${encodeURIComponent(id)}/mailcow/block`,
+      "Blocking in Mailcow",
+      undefined,
+    );
+  }
+
+  async mailcowAllow(
+    id: string,
+  ): Promise<PeopleResult<{ outcome: BlockOutcome; panel: PersonPanel }>> {
+    return this.outcome(
+      `/admin/people/${encodeURIComponent(id)}/mailcow/allow`,
+      "Allowing sign-in in Mailcow",
+      undefined,
+    );
+  }
+
+  private async outcome(
+    path: string,
+    what: string,
+    body: unknown,
+  ): Promise<PeopleResult<{ outcome: BlockOutcome; panel: PersonPanel }>> {
+    const reply = await this.http.request("POST", path, "session", body);
+    if (reply.status === 200) {
+      if (!isObject(reply.body) || !isObject(reply.body.outcome))
+        throw new ApiError("Unexpected answer from the server", 200);
+      return {
+        kind: "ok",
+        outcome: reply.body.outcome as unknown as BlockOutcome,
+        panel: personPanel(reply.body),
+      };
+    }
+    return peopleFailure(reply, what);
+  }
+
+  async devices(): Promise<DevicesPage> {
+    const reply = await this.http.request("GET", "/admin/devices", "none");
+    if (reply.status !== 200) throw accountFailure(reply, "Loading devices");
+    return devicesPage(reply.body);
+  }
+
+  async deviceAction(
+    id: string,
+    action: "lock" | "unlock" | "unlink",
+  ): Promise<PeopleResult<{ page: DevicesPage }>> {
+    const reply = await this.http.request(
+      "POST",
+      `/admin/devices/${encodeURIComponent(id)}/${action}`,
+      "session",
+    );
+    if (reply.status === 200) return { kind: "ok", page: devicesPage(reply.body) };
+    return peopleFailure(reply, "Changing the device");
+  }
+
+  async ownDevices(): Promise<OwnDevice[]> {
+    const reply = await this.http.request("GET", "/account/devices", "none");
+    if (reply.status !== 200 || !isObject(reply.body) || !Array.isArray(reply.body.devices))
+      throw accountFailure(reply, "Loading your devices");
+    return reply.body.devices as OwnDevice[];
+  }
+
+  async linkRequest(id: string): Promise<LinkRequestResult> {
+    const reply = await this.http.request("GET", `/device-links/${encodeURIComponent(id)}`, "none");
+    return this.linkResult(reply, "Loading the request");
+  }
+
+  async approveLink(id: string, code: string): Promise<LinkRequestResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/device-links/${encodeURIComponent(id)}/approve`,
+      "session",
+      { code },
+    );
+    return this.linkResult(reply, "Linking the app");
+  }
+
+  async denyLink(id: string): Promise<LinkRequestResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/device-links/${encodeURIComponent(id)}/deny`,
+      "session",
+    );
+    return this.linkResult(reply, "Cancelling");
+  }
+
+  private linkResult(reply: Reply, what: string): LinkRequestResult {
+    if (reply.status === 200) return { kind: "ok", request: linkRequestBody(reply.body) };
+    if (reply.status === 422) return { kind: "wrongCode", message: codeFieldMessage(reply.body) };
+    if (reply.status === 409) return { kind: "refused", message: errorMessage(reply.body) };
+    if (reply.status === 404) return { kind: "notFound" };
+    throw accountFailure(reply, what);
+  }
+}
+
 /** The wire body of a provider change; the secret only when saving. */
 function providerBody(change: ProviderChange, withSecret: boolean): ProviderChange {
   const body: ProviderChange = {
@@ -1811,6 +2116,15 @@ export interface MailExchange {
   body(messageId: string): Promise<Reply>;
   loadImages(messageId: string): Promise<Reply>;
   attachment(messageId: string, index: number): Promise<Reply & { file: Blob | null }>;
+  /** Pictures in mail; exchanges without them answer `501`. */
+  pictures?(messageId: string): Promise<Reply>;
+  picture?(messageId: string, index: number): Promise<Reply & { file: Blob | null }>;
+  pictureArchive?(messageId: string): Promise<Reply & { file: Blob | null }>;
+  savePicture?(messageId: string, index: number): Promise<Reply>;
+  savePictures?(messageId: string): Promise<Reply>;
+  trustSender?(messageId: string): Promise<Reply>;
+  trustedSenders?(): Promise<Reply>;
+  removeTrustedSender?(senderId: string): Promise<Reply>;
   setFlags(folderId: string, request: FlagsRequestWire): Promise<Reply>;
   moveMessages(folderId: string, request: MoveRequestWire): Promise<Reply>;
   limits(): Promise<Reply>;
@@ -1853,6 +2167,14 @@ export interface MailExchange {
   deletedContacts(options?: ReadOptions): Promise<Reply>;
   restoreContacts(request: { ids: string[] }): Promise<Reply>;
   exportContacts(request: ContactsExportTarget): Promise<Reply>;
+  createList(
+    bookId: string,
+    request: { name: string; members: ListMemberRequestWire[] },
+  ): Promise<Reply>;
+  updateList(listId: string, request: ListChangeWire): Promise<Reply>;
+  undoListChange(undoId: string): Promise<Reply>;
+  copyList(listId: string, request: { bookId: string }): Promise<Reply>;
+  contactLists(contactId: string, options?: ReadOptions): Promise<Reply>;
   calendars(options?: ReadOptions): Promise<Reply>;
   syncCalendars(accountId: string): Promise<Reply>;
   calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply>;
@@ -1945,6 +2267,44 @@ class HttpMailExchange implements MailExchange {
   attachment(messageId: string, index: number): Promise<Reply & { file: Blob | null }> {
     return this.http.download(
       `/mail/messages/${encodeURIComponent(messageId)}/attachments/${String(index)}`,
+    );
+  }
+
+  pictures(messageId: string): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/messages/${encodeURIComponent(messageId)}/pictures`,
+      "session",
+    );
+  }
+
+  picture(messageId: string, index: number): Promise<Reply & { file: Blob | null }> {
+    return this.http.download(
+      `/mail/messages/${encodeURIComponent(messageId)}/pictures/${String(index)}`,
+    );
+  }
+
+  pictureArchive(messageId: string): Promise<Reply & { file: Blob | null }> {
+    return this.http.download(`/mail/messages/${encodeURIComponent(messageId)}/picture-archive`);
+  }
+
+  trustSender(messageId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/messages/${encodeURIComponent(messageId)}/trusted-sender`,
+      "session",
+    );
+  }
+
+  trustedSenders(): Promise<Reply> {
+    return this.http.request("GET", "/mail/trusted-senders", "session");
+  }
+
+  removeTrustedSender(senderId: string): Promise<Reply> {
+    return this.http.request(
+      "DELETE",
+      `/mail/trusted-senders/${encodeURIComponent(senderId)}`,
+      "session",
     );
   }
 
@@ -2194,6 +2554,54 @@ class HttpMailExchange implements MailExchange {
     return this.http.request("POST", "/mail/contacts/export", "session", request);
   }
 
+  createList(
+    bookId: string,
+    request: { name: string; members: ListMemberRequestWire[] },
+  ): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/address-books/${encodeURIComponent(bookId)}/lists`,
+      "session",
+      request,
+    );
+  }
+
+  updateList(listId: string, request: ListChangeWire): Promise<Reply> {
+    return this.http.request(
+      "PUT",
+      `/mail/lists/${encodeURIComponent(listId)}`,
+      "session",
+      request,
+    );
+  }
+
+  undoListChange(undoId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/list-changes/${encodeURIComponent(undoId)}/undo`,
+      "session",
+    );
+  }
+
+  copyList(listId: string, request: { bookId: string }): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/lists/${encodeURIComponent(listId)}/copy`,
+      "session",
+      request,
+    );
+  }
+
+  contactLists(contactId: string, options?: ReadOptions): Promise<Reply> {
+    return this.http.request(
+      "GET",
+      `/mail/contacts/${encodeURIComponent(contactId)}/lists`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
   calendars(options?: ReadOptions): Promise<Reply> {
     return this.http.request("GET", "/mail/calendars", "none", undefined, options);
   }
@@ -2371,7 +2779,7 @@ class HttpMailExchange implements MailExchange {
 
 export interface ReplyMailClientOptions {
   /** The frame document's address; null when the client cannot serve one (text is shown). */
-  htmlUrl: (messageId: string, withImages: boolean) => string | null;
+  htmlUrl: (messageId: string, withImages: boolean, options?: FrameOptions) => string | null;
   texts?: MailTexts;
 }
 
@@ -2497,8 +2905,8 @@ export class ReplyMailClient implements MailClient {
    * GET /mail/messages/{id}/html (or `.../html/with-images`): the frame document,
    * loaded only by the sandboxed frame.
    */
-  htmlUrl(messageId: string, withImages = false): string | null {
-    return this.options.htmlUrl(messageId, withImages);
+  htmlUrl(messageId: string, withImages = false, options?: FrameOptions): string | null {
+    return this.options.htmlUrl(messageId, withImages, options);
   }
 
   /**
@@ -2539,6 +2947,124 @@ export class ReplyMailClient implements MailClient {
         "mail_busy",
       );
     throw mailFailure(reply, "Downloading the attachment", this.texts);
+  }
+
+  /**
+   * GET /mail/messages/{id}/pictures → 200 `PictureListView`; 404 gone or not yours. The
+   * pictures sent inside a message, with what Always Load From This Sender can do.
+   */
+  async pictures(messageId: string): Promise<PictureListWire> {
+    const reply = await (this.exchange.pictures?.(messageId) ?? notAvailable());
+    if (reply.status !== 200) throw mailFailure(reply, "Loading the pictures", this.texts);
+    const list = parsePictureList(reply.body);
+    if (!list) throw new ApiError("Unexpected answer from the server", 200);
+    return list;
+  }
+
+  /**
+   * GET /mail/messages/{id}/pictures/{index} → 200 the bytes (a download; the type is
+   * decided again by the page from the bytes); 413, 429 and 404 like `attachment`.
+   */
+  async picture(messageId: string, index: number): Promise<Blob> {
+    const reply = await (this.exchange.picture?.(messageId, index) ?? notAvailableFile());
+    if (reply.file) return reply.file;
+    throw this.fileFailure(reply, "This picture is larger than the server allows for downloads.");
+  }
+
+  /** GET /mail/messages/{id}/picture-archive → 200 a ZIP of every picture (Save All). */
+  async pictureArchive(messageId: string): Promise<Blob> {
+    const reply = await (this.exchange.pictureArchive?.(messageId) ?? notAvailableFile());
+    if (reply.file) return reply.file;
+    throw this.fileFailure(
+      reply,
+      "These pictures are larger together than the server hands out at once. Save them one at a time.",
+    );
+  }
+
+  private fileFailure(reply: Reply, tooLarge: string): ApiError {
+    const code = errorCode(reply.body);
+    if (reply.status === 413) return new ApiError(tooLarge, 413, code);
+    if (reply.status === 429 && code === "mail_busy")
+      return new ApiError(
+        "Other downloads are still running. Wait for them to finish and try again.",
+        429,
+        "mail_busy",
+      );
+    return mailFailure(reply, "Downloading the picture", this.texts);
+  }
+
+  /** The desktop app's Save dialog for one picture (see `TauriMailClient`). */
+  async savePicture(messageId: string, index: number): Promise<SaveOutcome> {
+    const reply = await (this.exchange.savePicture?.(messageId, index) ?? notAvailable());
+    const status = isObject(reply.body) ? reply.body.status : undefined;
+    if (reply.status === 200 && (status === "saved" || status === "cancelled")) return status;
+    throw this.saveFailure(reply, "Saving the picture");
+  }
+
+  /** The desktop app's folder choice for Save All (see `TauriMailClient`). */
+  async savePictures(messageId: string): Promise<SaveAllOutcome> {
+    const reply = await (this.exchange.savePictures?.(messageId) ?? notAvailable());
+    const body = reply.body;
+    if (reply.status === 200 && isObject(body)) {
+      if (body.status === "cancelled") return { outcome: "cancelled" };
+      const folder = str(body.folder);
+      if (body.status === "saved" && folder)
+        return { outcome: "saved", folder, saved: count(body.saved) };
+    }
+    throw this.saveFailure(reply, "Saving the pictures");
+  }
+
+  private saveFailure(reply: Reply, what: string): ApiError {
+    const code = errorCode(reply.body);
+    if (reply.status === 413)
+      return new ApiError("These pictures are larger than WeMailIt saves at once.", 413, code);
+    if (reply.status === 429 && code === "mail_busy")
+      return new ApiError(
+        "Other files are still being saved. Wait for them to finish and try again.",
+        429,
+        code,
+      );
+    // The app's own fixed texts ("could not be saved there…").
+    if (reply.status === 500 || reply.status === 504) {
+      const message = errorMessage(reply.body);
+      if (message) return new ApiError(message, reply.status, code);
+    }
+    return mailFailure(reply, what, this.texts);
+  }
+
+  /**
+   * POST /mail/messages/{id}/trusted-sender → 200 `TrustedSenderView`; 409 `conflict` in
+   * Junk or for a sender that is not verified (nothing added).
+   */
+  async trustSender(messageId: string): Promise<TrustedSenderWire> {
+    const reply = await (this.exchange.trustSender?.(messageId) ?? notAvailable());
+    if (reply.status === 409)
+      throw new ApiError(
+        errorMessage(reply.body) || "Images cannot always be loaded from this sender.",
+        409,
+        errorCode(reply.body),
+      );
+    if (reply.status !== 200) throw mailFailure(reply, "Trusting the sender", this.texts);
+    const sender = parseTrustedSender(reply.body);
+    if (!sender) throw new ApiError("Unexpected answer from the server", 200);
+    return sender;
+  }
+
+  /** GET /mail/trusted-senders → 200 `{ senders }`, newest first. */
+  async trustedSenders(): Promise<TrustedSenderWire[]> {
+    const reply = await (this.exchange.trustedSenders?.() ?? notAvailable());
+    if (reply.status !== 200 || !isObject(reply.body) || !Array.isArray(reply.body.senders))
+      throw mailFailure(reply, "Loading the senders", this.texts);
+    return reply.body.senders
+      .map(parseTrustedSender)
+      .filter((s): s is TrustedSenderWire => s !== null);
+  }
+
+  /** DELETE /mail/trusted-senders/{id} → 204; 404 when it is not (or no longer) yours. */
+  async removeTrustedSender(senderId: string): Promise<void> {
+    const reply = await (this.exchange.removeTrustedSender?.(senderId) ?? notAvailable());
+    if (reply.status === 204 || reply.status === 200 || reply.status === 404) return;
+    throw mailFailure(reply, "Removing the sender", this.texts);
   }
 
   /**
@@ -3310,6 +3836,7 @@ export class ReplyMailClient implements MailClient {
       bookName: d.bookName as string,
       account: typeof d.account === "string" ? d.account : "",
       deletedAt: d.deletedAt as number,
+      list: d.list === true,
     }));
   }
 
@@ -3369,6 +3896,62 @@ export class ReplyMailClient implements MailClient {
       count: body.count,
       skipped,
     };
+  }
+
+  /**
+   * POST /mail/address-books/{id}/lists `{ name, members }` → 200 `ListSaveView`; 422
+   * `validation_failed` is a `FieldsError` (`name`, `add.0`), `mail_action_refused` a
+   * read-only book.
+   */
+  async createList(
+    bookId: string,
+    name: string,
+    members: ListMemberRequestWire[],
+  ): Promise<ListSaveWire> {
+    const reply = await this.exchange.createList(bookId, { name, members });
+    if (reply.status === 200) return listSaveOf(reply.body);
+    throw listWriteFailure(reply, "Saving the list", this.texts, "book");
+  }
+
+  /** PUT /mail/lists/{id} `{ revision?, name?, add?, remove? }` → 200 `ListSaveView`. */
+  async updateList(listId: string, change: ListChangeWire): Promise<ListSaveWire> {
+    const reply = await this.exchange.updateList(listId, change);
+    if (reply.status === 200) return listSaveOf(reply.body);
+    throw listWriteFailure(reply, "Saving the list", this.texts, "list");
+  }
+
+  /** POST /mail/list-changes/{id}/undo → 200 `ListSaveView`. */
+  async undoListChange(undoId: string): Promise<ListSaveWire> {
+    const reply = await this.exchange.undoListChange(undoId);
+    if (reply.status === 200) return listSaveOf(reply.body);
+    throw listWriteFailure(reply, "Undoing the change", this.texts, "undo");
+  }
+
+  /** POST /mail/lists/{id}/copy `{ bookId }` → 200 `ListSaveView`. */
+  async copyList(listId: string, bookId: string): Promise<ListSaveWire> {
+    const reply = await this.exchange.copyList(listId, { bookId });
+    if (reply.status === 200) return listSaveOf(reply.body);
+    throw listWriteFailure(reply, "Copying the list", this.texts, "list");
+  }
+
+  /** GET /mail/contacts/{id}/lists → 200 `{ lists }`. */
+  async contactLists(contactId: string, options?: ReadOptions): Promise<ContactListEntryWire[]> {
+    const reply = await this.exchange.contactLists(contactId, options);
+    if (reply.status !== 200) throw contactsFailure(reply, "Loading the lists", this.texts);
+    const list = objects(isObject(reply.body) ? reply.body.lists : null);
+    if (
+      !list?.every(
+        (l) =>
+          isObject(l.list) &&
+          isContactSummary(l.list) &&
+          (l.memberKey === null || l.memberKey === undefined || typeof l.memberKey === "string"),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return list.map((l) => ({
+      list: summaryOf(l.list as ContactSummaryWire),
+      memberKey: typeof l.memberKey === "string" ? l.memberKey : null,
+    }));
   }
 
   /** GET /mail/calendars → 200 `CalendarsView`. */
@@ -4269,19 +4852,22 @@ function contactOf(body: unknown): ContactWire {
   const b = body as Record<string, unknown>;
   const fields = fieldsOf(b.fields);
   const hasRevision = typeof b.revision === "string" && b.revision !== "";
+  const list = listOf(b.list);
+  const summary = summaryOf(view.summary);
   return {
     ...view,
     revision: hasRevision ? (b.revision as string) : null,
     // The editor starts from the server's `fields` and sends them back as `base`: no
-    // fields, no editing.
-    editable: b.editable === true && hasRevision && fields !== null,
+    // fields, no editing. A list has no fields: Edit List changes it by member keys.
+    editable:
+      b.editable === true && hasRevision && (summary.list ? list !== null : fields !== null),
     notEditable: typeof b.notEditable === "string" ? b.notEditable : null,
     fields,
     lockedFields: Array.isArray(b.lockedFields)
       ? b.lockedFields.filter((f): f is string => typeof f === "string")
       : [],
-    summary: summaryOf(view.summary),
-    list: listOf(b.list),
+    summary,
+    list,
   };
 }
 
@@ -4386,6 +4972,66 @@ function contactSaveOf(body: unknown): ContactSaveWire {
     };
   if (body.outcome === "gone") return { outcome: "gone" };
   throw new ApiError("Unexpected answer from the server", 200);
+}
+
+/** A `ListSaveView`, checked on its shape; throws on anything else. */
+function listSaveOf(body: unknown): ListSaveWire {
+  if (!isObject(body)) throw new ApiError("Unexpected answer from the server", 200);
+  const undoId = typeof body.undoId === "string" ? body.undoId : null;
+  if (body.outcome === "saved") {
+    const contact = contactOf(body.contact);
+    if (body.kept === false)
+      return {
+        outcome: "saved",
+        kept: false,
+        undoId,
+        contact: { ...contact, editable: false, notEditable: "not_kept", revision: null },
+      };
+    return { outcome: "saved", contact, kept: true, undoId };
+  }
+  if (body.outcome === "changed")
+    return {
+      outcome: "changed",
+      contact: body.contact === null || body.contact === undefined ? null : contactOf(body.contact),
+    };
+  if (body.outcome === "gone") return { outcome: "gone" };
+  throw new ApiError("Unexpected answer from the server", 200);
+}
+
+/** A failed change of a list as an `ApiError` whose message can be shown as it is. */
+function listWriteFailure(
+  reply: Reply,
+  action: string,
+  texts: MailTexts,
+  what: "book" | "list" | "undo",
+): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "validation_failed")
+    return new FieldsError(
+      "Some members or the name need attention. Nothing was saved.",
+      422,
+      code,
+      errorFields(reply.body),
+    );
+  if (reply.status === 422 && code === "mail_action_refused")
+    return new ApiError(
+      "This address book is read-only, or WeMailIt cannot change this list safely. Nothing was changed.",
+      422,
+      code,
+    );
+  if (reply.status === 404)
+    return new ApiError(
+      what === "book"
+        ? "This address book, or a contact you chose, is no longer available. Sync contacts to bring the list up to date."
+        : what === "undo"
+          ? "This change can no longer be undone."
+          : "This list, or a contact you chose, is no longer available. Sync contacts to bring the list up to date.",
+      404,
+      code,
+    );
+  if (reply.status === 413)
+    return new ApiError("This list is larger than WeMailIt saves.", 413, code);
+  return contactWriteFailure(reply, action, texts, "contact");
 }
 
 /** A file name for the browser's download: plain characters only, ending in `.vcf`. */
@@ -4505,6 +5151,8 @@ function listOf(v: unknown): ContactListWire | null {
       contactId: m.contactId as string | null,
       name: m.name as string,
       address: m.address as string | null,
+      // An older server sent no keys: its lists cannot be changed member by member.
+      key: typeof m.key === "string" ? m.key : null,
     })),
     notFound: v.notFound,
     // An older server counted lists inside a list as not found and sent no `nested`.
@@ -4776,11 +5424,12 @@ export function createHttpClients(options: HttpOptions = {}): ApiClients {
         }),
     ),
     mail: new ReplyMailClient(new HttpMailExchange(transport), {
-      htmlUrl: (messageId, withImages) =>
-        `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html${withImages ? "/with-images" : ""}`,
+      htmlUrl: (messageId, withImages, options) =>
+        `${API_BASE}/mail/messages/${encodeURIComponent(messageId)}/html${withImages ? "/with-images" : ""}${frameQuery(options)}`,
     }),
     twoStep: new HttpTwoStepClient(transport),
     account: new HttpAccountClient(transport),
     admin: new HttpAdminClient(transport),
+    people: new HttpPeopleClient(transport),
   };
 }

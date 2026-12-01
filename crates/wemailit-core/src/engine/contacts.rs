@@ -546,15 +546,28 @@ impl Scope {
             .ok_or_else(|| contact_not_found(id))?;
         // Reading the card (photo included) is bounded work on its bytes.
         let raw = stored.raw;
-        let (card, edit) = tokio::task::spawn_blocking(move || {
+        let list = stored.summary.list;
+        let (card, edit, list_edit) = tokio::task::spawn_blocking(move || {
             let card = read_card(&raw, true);
-            let edit = crate::contacts::edit::editor_fields(&raw);
-            (card, edit)
+            if list {
+                let list_edit = crate::contacts::lists::list_editable(&raw);
+                (card, Err(NotEditable::List), list_edit)
+            } else {
+                let edit = crate::contacts::edit::editor_fields(&raw);
+                (card, edit, Err(NotEditable::List))
+            }
         })
         .await
         .map_err(|_| Error::Internal("reading a contact stopped".into()))?;
         let (editable, fields) = if stored.summary.list {
-            (Err(NotEditable::List), None)
+            // A list is changed with Edit List, never the contact editor.
+            if stored.summary.read_only {
+                (Err(NotEditable::ReadOnlyBook), None)
+            } else if stored.etag.is_none() {
+                (Err(NotEditable::NoVersion), None)
+            } else {
+                (list_edit, None)
+            }
         } else if stored.summary.read_only {
             (Err(NotEditable::ReadOnlyBook), None)
         } else {

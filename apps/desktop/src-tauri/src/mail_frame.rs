@@ -9,7 +9,9 @@
 //! address with `-images` after the id (`/{messageId}-images`) is the document
 //! with the pictures Load Images fetched (`mail_load_images`), the server's
 //! `GET /mail/messages/{messageId}/html/with-images`; nothing is fetched by
-//! showing it.
+//! showing it. `-large` after that (Show Large Pictures) and `-inside` last
+//! (Show Pictures Sent Inside, for Junk) are the server's `?large=true` and
+//! `?inside=true`; each suffix at most once and in that order.
 //!
 //! **What it answers** ([`answer`]): for `GET` of a plain positive id (digits,
 //! no sign, no leading zero, no query) of a message of the local owner, the same
@@ -48,6 +50,7 @@ use tauri::http::{HeaderName, HeaderValue, Method, Response, StatusCode, Uri};
 use wemailit_core::frame_document::{
     document, frame_csp_for, notice_document, problem_notice, text_document, FRAME_HEADERS,
 };
+use wemailit_core::pictures::FrameOptions;
 use wemailit_core::{ErrorCode as MailCode, HtmlOutcome, MessageId};
 
 use crate::commands::error::{mail_error, CommandError, ErrorCode};
@@ -87,15 +90,24 @@ pub fn frame_origin(windows: bool, https: bool) -> String {
     }
 }
 
-/// The message a request asks for and whether with the images Load Images
-/// fetched (`/{messageId}-images`), or the status of its refusal: `400` for
-/// another method or a query, `404` for anything else that is not
-/// `/{messageId}` or `/{messageId}-images` on the scheme's host.
+/// The path suffix of the document with the large pictures sent inside the
+/// message shown too (Show Large Pictures; the server's `?large=true`).
+pub const LARGE_SUFFIX: &str = "-large";
+
+/// The path suffix of a Junk message's document with the pictures sent inside
+/// it shown (Show Pictures Sent Inside; the server's `?inside=true`).
+pub const INSIDE_SUFFIX: &str = "-inside";
+
+/// The message a request asks for and how its document is wanted, or the
+/// status of its refusal: `400` for another method or a query, `404` for
+/// anything else that is not `/{messageId}` followed by none, some or all of
+/// [`IMAGES_SUFFIX`], [`LARGE_SUFFIX`] and [`INSIDE_SUFFIX`], each at most once
+/// and in that order, on the scheme's host.
 ///
 /// # Errors
 ///
 /// The refusal's status.
-pub fn parse_request(method: &Method, uri: &Uri) -> Result<(MessageId, bool), StatusCode> {
+pub fn parse_request(method: &Method, uri: &Uri) -> Result<(MessageId, FrameOptions), StatusCode> {
     if method != Method::GET || uri.query().is_some() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -108,16 +120,26 @@ pub fn parse_request(method: &Method, uri: &Uri) -> Result<(MessageId, bool), St
         return Err(StatusCode::NOT_FOUND);
     }
     let path = uri.path().strip_prefix('/').unwrap_or_default();
-    let (digits, with_images) = match path.strip_suffix(IMAGES_SUFFIX) {
-        Some(digits) => (digits, true),
-        None => (path, false),
-    };
+    // From the end, in reverse order: a suffix out of order or given twice
+    // leaves something that is not digits.
+    let mut options = FrameOptions::default();
+    let mut digits = path;
+    for (suffix, flag) in [
+        (INSIDE_SUFFIX, &mut options.inside),
+        (LARGE_SUFFIX, &mut options.large),
+        (IMAGES_SUFFIX, &mut options.with_images),
+    ] {
+        if let Some(rest) = digits.strip_suffix(suffix) {
+            digits = rest;
+            *flag = true;
+        }
+    }
     let plain = !digits.is_empty()
         && digits.len() <= 18
         && digits.bytes().all(|b| b.is_ascii_digit())
         && !digits.starts_with('0');
     match digits.parse::<i64>() {
-        Ok(id) if plain && id > 0 => Ok((MessageId(id), with_images)),
+        Ok(id) if plain && id > 0 => Ok((MessageId(id), options)),
         _ => Err(StatusCode::NOT_FOUND),
     }
 }
@@ -168,14 +190,14 @@ pub async fn answer(
     method: &Method,
     uri: &Uri,
 ) -> Response<Vec<u8>> {
-    let (id, with_images) = match parse_request(method, uri) {
+    let (id, options) = match parse_request(method, uri) {
         Ok(request) => request,
         Err(status) => return refusal(status),
     };
     let Some(host) = host else {
         return refusal(StatusCode::NOT_FOUND);
     };
-    let built = match tokio::time::timeout(DEADLINE, build(host, id, with_images)).await {
+    let built = match tokio::time::timeout(DEADLINE, build(host, id, options)).await {
         Ok(built) => built,
         Err(_) => Err(CommandError::new(
             504,
@@ -206,16 +228,18 @@ pub async fn answer(
     }
 }
 
-/// The document of message `id` (the server's `build`).
-async fn build(host: &MailHost, id: MessageId, with_images: bool) -> Result<String, CommandError> {
+/// The document of message `id` (the server's `build`): in Junk the pictures
+/// sent inside are held back unless `options.inside`, and the large ones are
+/// shown only with `options.large` (decided by the engine).
+async fn build(
+    host: &MailHost,
+    id: MessageId,
+    options: FrameOptions,
+) -> Result<String, CommandError> {
     let mail = host.mail()?;
     // The single owner-scoped lookup.
     mail.message(id).await.map_err(|e| mail_error(&e))?;
-    let rendered = if with_images {
-        mail.render_html_with_images(id).await
-    } else {
-        mail.render_html(id).await
-    };
+    let rendered = mail.render_frame_html(id, options).await;
     let notice = match rendered {
         Ok(r) => match r.outcome {
             HtmlOutcome::Shown(safe) => return Ok(document(&safe.html)),
@@ -247,17 +271,63 @@ mod tests {
         ] {
             assert!(parse_request(&Method::GET, &uri(raw)).is_ok(), "{raw}");
         }
-        assert_eq!(
-            parse_request(&Method::GET, &uri("http://wemailit-mail.localhost/42")),
-            Ok((MessageId(42), false))
-        );
-        assert_eq!(
-            parse_request(
-                &Method::GET,
-                &uri("http://wemailit-mail.localhost/42-images")
-            ),
-            Ok((MessageId(42), true))
-        );
+        every_other_request_is_refused();
+    }
+
+    #[test]
+    fn only_the_suffixes_in_their_one_order_are_options() {
+        let options = |with_images, large, inside| FrameOptions {
+            with_images,
+            large,
+            inside,
+        };
+        for (path, wanted) in [
+            ("42", options(false, false, false)),
+            ("42-images", options(true, false, false)),
+            ("42-large", options(false, true, false)),
+            ("42-inside", options(false, false, true)),
+            ("42-images-large", options(true, true, false)),
+            ("42-images-inside", options(true, false, true)),
+            ("42-large-inside", options(false, true, true)),
+            ("42-images-large-inside", options(true, true, true)),
+        ] {
+            assert_eq!(
+                parse_request(
+                    &Method::GET,
+                    &uri(&format!("http://wemailit-mail.localhost/{path}"))
+                ),
+                Ok((MessageId(42), wanted)),
+                "{path}"
+            );
+        }
+        // Out of order, twice, or with nothing before them: not an address.
+        for path in [
+            "42-large-images",
+            "42-inside-large",
+            "42-inside-images",
+            "42-large-large",
+            "42-inside-inside",
+            "42-images-large-inside-inside",
+            "-large",
+            "-inside",
+            "0-large",
+            "42-LARGE",
+            "42-big",
+            "42-large/",
+        ] {
+            assert_eq!(
+                parse_request(
+                    &Method::GET,
+                    &uri(&format!("http://wemailit-mail.localhost/{path}"))
+                ),
+                Err(StatusCode::NOT_FOUND),
+                "{path}"
+            );
+        }
+    }
+
+    /// Another method, a query, another host or anything but a plain id.
+    fn every_other_request_is_refused() {
         for (method, raw, status) in [
             (Method::POST, "http://wemailit-mail.localhost/1", 400),
             (Method::HEAD, "http://wemailit-mail.localhost/1", 400),

@@ -1028,6 +1028,25 @@ impl KeptLoads {
             .and_then(|k| k.document.clone())
     }
 
+    /// The pictures of the owner's kept load of `message` (with a document:
+    /// a load that showed something), for Show Large Pictures after Load
+    /// Images.
+    pub(crate) fn pictures(
+        &self,
+        owner: &OwnerId,
+        message: MessageId,
+    ) -> Option<HashMap<String, Arc<Vec<u8>>>> {
+        let now = std::time::Instant::now();
+        let state = self.lock();
+        state
+            .entries
+            .iter()
+            .find(|k| {
+                &k.owner == owner && k.message == message && k.fresh(now) && k.document.is_some()
+            })
+            .map(|k| k.pictures.clone())
+    }
+
     /// Keeps `kept` (replacing the owner's earlier one of the same message),
     /// dropping the oldest loads past the limits; nothing when an owner was
     /// forgotten since `epoch` was read ([`KeptLoads::epoch`]).

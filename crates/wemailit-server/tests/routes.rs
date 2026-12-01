@@ -21,6 +21,11 @@ const PUBLIC: &[(&str, &str)] = &[
     ("GET", "/auth/methods"),
     ("POST", "/auth/login"),
     ("POST", "/auth/recovery"),
+    // A desktop app asks to be linked and polls for the answer: limited per
+    // address; nothing is linked until a signed-in person approves in the
+    // browser, and the poll needs the secret poll token.
+    ("POST", "/device-links"),
+    ("POST", "/device-links/{requestId}/poll"),
 ];
 
 /// The reviewed single sign-on routes, below `/auth/oidc`. Both are public:
@@ -82,6 +87,15 @@ async fn public_routes_are_exactly_the_allow_list() {
         if r.path.starts_with("/account/") {
             assert_eq!(r.access, Access::SignedIn, "{} {}", r.method, r.path);
         }
+        // The device class (a linked desktop app's token) is used for exactly
+        // the `/device/` routes.
+        assert_eq!(
+            r.path.starts_with("/device/"),
+            r.access == Access::Device,
+            "{} {}",
+            r.method,
+            r.path
+        );
         assert_eq!(
             r.path.starts_with("/mail/"),
             r.access == Access::Mail,
@@ -117,6 +131,17 @@ const MAIL: &[(&str, &str)] = &[
     // server fetches only that stored message's pictures, never in Junk.
     ("POST", "/mail/messages/{messageId}/images"),
     ("GET", "/mail/messages/{messageId}/html/with-images"),
+    // Pictures in mail: the pictures sent inside a stored message (read-only,
+    // raster pictures only by their bytes), one ZIP of them, and Always Load
+    // From This Sender (the address comes from the verified message, never
+    // from the request; never in Junk). Removing a sender deletes only that
+    // WeMailIt setting, never mail.
+    ("GET", "/mail/messages/{messageId}/pictures"),
+    ("GET", "/mail/messages/{messageId}/pictures/{index}"),
+    ("GET", "/mail/messages/{messageId}/picture-archive"),
+    ("POST", "/mail/messages/{messageId}/trusted-sender"),
+    ("GET", "/mail/trusted-senders"),
+    ("DELETE", "/mail/trusted-senders/{senderId}"),
     ("GET", "/mail/messages/{messageId}/attachments/{index}"),
     ("POST", "/mail/folders/{folderId}/flags"),
     ("POST", "/mail/folders/{folderId}/move"),
@@ -155,6 +180,14 @@ const MAIL: &[(&str, &str)] = &[
     ("GET", "/mail/contacts/deleted"),
     ("POST", "/mail/contacts/deleted/restore"),
     ("POST", "/mail/contacts/export"),
+    // Contact lists changed (B1-B7): made, changed by a diff, undone for two minutes,
+    // copied into a writable book; the lists a person is in. Deleting a list goes
+    // through the contacts' delete (and Recently Deleted).
+    ("POST", "/mail/address-books/{bookId}/lists"),
+    ("PUT", "/mail/lists/{listId}"),
+    ("POST", "/mail/list-changes/{changeId}/undo"),
+    ("POST", "/mail/lists/{listId}/copy"),
+    ("GET", "/mail/contacts/{contactId}/lists"),
     // Calendars, round one (read-only calendars from the range index): the
     // only write is show/hide, kept by WeMailIt and never sent to the server.
     ("GET", "/mail/calendars"),
@@ -345,8 +378,8 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
     // Passive when asked (`X-Passive-Request: 1` on a GET, or on the one POST
     // lookup): exactly the mail reads the mail window makes again by itself
     // after a sync by itself, the Contacts window's reads while a contacts
-    // sync runs (Recently Deleted's count included; none of the routes that
-    // change contacts), the sender check of a list loaded again, and the
+    // sync runs (Recently Deleted's count and a person's lists included; none of
+    // the routes that change contacts or lists), the sender check of a list loaded again, and the
     // Calendar window's reads while a calendar sync runs or after one by
     // itself, and its round-two reads that change nothing (the editor's
     // starting values, Recently Deleted, Settings → Calendar; none of the
@@ -366,6 +399,7 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("GET", "/mail/contacts/{contactId}"),
         ("POST", "/mail/contacts/senders"),
         ("GET", "/mail/contacts/deleted"),
+        ("GET", "/mail/contacts/{contactId}/lists"),
         ("GET", "/mail/calendars"),
         ("GET", "/mail/accounts/{accountId}/calendars/sync"),
         ("GET", "/mail/calendars/events"),
@@ -495,6 +529,30 @@ async fn a_forged_session_cookie_is_rejected_everywhere() {
             r.path
         );
     }
+}
+
+/// The reviewed routes of a linked desktop app: its check-in and signing in
+/// again. Adding one means adding it here, in review; `tests/devices.rs`
+/// covers them.
+const DEVICE: &[(&str, &str)] = &[
+    ("POST", "/device/check-in"),
+    ("POST", "/device/sign-in-requests"),
+];
+
+#[tokio::test]
+async fn device_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let found: BTreeSet<(String, String)> = table
+        .iter()
+        .filter(|r| r.access == Access::Device)
+        .map(|r| (r.method.to_string(), r.path.to_owned()))
+        .collect();
+    let expected: BTreeSet<(String, String)> = DEVICE
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned()))
+        .collect();
+    assert_eq!(found, expected);
 }
 
 /// Signed-in people who are not administrators get 403 on every administrator route.

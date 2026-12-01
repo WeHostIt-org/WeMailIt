@@ -81,6 +81,7 @@ pub mod model;
 pub mod net;
 mod nul_text;
 pub mod owner;
+pub mod pictures;
 pub mod protocols;
 pub mod remote_images;
 mod search;

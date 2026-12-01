@@ -48,7 +48,9 @@ pub mod calendar;
 pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
+pub mod contacts_lists;
 pub mod contacts_write;
+pub mod devices;
 pub mod download;
 pub mod drafts;
 pub mod error;
@@ -58,8 +60,10 @@ pub mod mail;
 pub mod mail_actions;
 pub mod mail_html;
 pub mod mail_images;
+pub mod mail_pictures;
 pub mod mailbox_login;
 pub mod oidc;
+pub mod people;
 pub mod send;
 pub mod setup;
 pub mod sso_admin;
@@ -107,6 +111,9 @@ pub enum Access {
     /// recovery session. The handler gets only an owner-scoped engine handle for
     /// that person (see [`mail`]); administrators have no extra access.
     Mail,
+    /// A linked desktop app: its device token in `Authorization: Bearer`.
+    /// Only the `/device/` routes (see [`devices`]); no cookie, no CSRF token.
+    Device,
 }
 
 /// One registered route.
@@ -327,7 +334,7 @@ impl Routes {
 /// The API router and its route table.
 #[allow(clippy::too_many_lines)] // one entry per route, kept together
 pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
-    use Access::{Administrator, PendingSignIn, Public, SetupSession, SignedIn};
+    use Access::{Administrator, Device, PendingSignIn, Public, SetupSession, SignedIn};
     Routes::new(state.clone())
         // System.
         .add(Method::GET, "/health", Public, health)
@@ -608,6 +615,106 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Administrator,
             admin::audit_log,
         )
+        // People and devices (see `people` and `devices`).
+        .add(Method::GET, "/admin/people", Administrator, people::people)
+        .add(
+            Method::POST,
+            "/admin/people",
+            Administrator,
+            people::add_person,
+        )
+        .add(
+            Method::GET,
+            "/admin/people/{userId}",
+            Administrator,
+            people::person,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/block",
+            Administrator,
+            people::block,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/unblock",
+            Administrator,
+            people::unblock,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/mailcow/block",
+            Administrator,
+            people::mailcow_block,
+        )
+        .add(
+            Method::POST,
+            "/admin/people/{userId}/mailcow/allow",
+            Administrator,
+            people::mailcow_allow,
+        )
+        .add(
+            Method::GET,
+            "/admin/devices",
+            Administrator,
+            people::devices,
+        )
+        .add(
+            Method::POST,
+            "/admin/devices/{deviceId}/lock",
+            Administrator,
+            people::lock_device,
+        )
+        .add(
+            Method::POST,
+            "/admin/devices/{deviceId}/unlock",
+            Administrator,
+            people::unlock_device,
+        )
+        .add(
+            Method::POST,
+            "/admin/devices/{deviceId}/unlink",
+            Administrator,
+            people::unlink_device,
+        )
+        .add(
+            Method::GET,
+            "/account/devices",
+            SignedIn,
+            devices::own_devices,
+        )
+        .add(Method::POST, "/device-links", Public, devices::create)
+        .add(
+            Method::POST,
+            "/device-links/{requestId}/poll",
+            Public,
+            devices::poll,
+        )
+        .add(
+            Method::GET,
+            "/device-links/{requestId}",
+            SignedIn,
+            devices::get_request,
+        )
+        .add(
+            Method::POST,
+            "/device-links/{requestId}/approve",
+            SignedIn,
+            devices::approve,
+        )
+        .add(
+            Method::POST,
+            "/device-links/{requestId}/deny",
+            SignedIn,
+            devices::deny,
+        )
+        .add(Method::POST, "/device/check-in", Device, devices::check_in)
+        .add(
+            Method::POST,
+            "/device/sign-in-requests",
+            Device,
+            devices::sign_in_request,
+        )
         // Mail (the signed-in person's own; see `mail`). `mail_read`: the reads
         // the mail window also makes by itself after a sync by itself; passive
         // when a GET asks with `X-Passive-Request: 1` (see `RouteInfo`).
@@ -643,6 +750,37 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Method::POST,
             "/mail/messages/{messageId}/images",
             mail_images::load_images,
+        )
+        // Pictures in mail (see `mail_pictures`).
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/pictures",
+            mail_pictures::pictures,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/pictures/{index}",
+            mail_pictures::picture,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/picture-archive",
+            mail_pictures::picture_archive,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/trusted-sender",
+            mail_pictures::trust_sender,
+        )
+        .mail(
+            Method::GET,
+            "/mail/trusted-senders",
+            mail_pictures::trusted_senders,
+        )
+        .mail(
+            Method::DELETE,
+            "/mail/trusted-senders/{senderId}",
+            mail_pictures::remove_trusted_sender,
         )
         .mail(Method::POST, "/mail/search", mail::search)
         .mail(
@@ -751,6 +889,32 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Method::POST,
             "/mail/contacts/export",
             contacts_write::export_contacts,
+        )
+        // Contact lists (see `contacts_lists`): made and changed in the
+        // writable address books on the mail server.
+        .mail(
+            Method::POST,
+            "/mail/address-books/{bookId}/lists",
+            contacts_lists::create_list,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/lists/{listId}",
+            contacts_lists::update_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/lists/{listId}/copy",
+            contacts_lists::copy_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/list-changes/{changeId}/undo",
+            contacts_lists::undo_list_change,
+        )
+        .mail_read(
+            "/mail/contacts/{contactId}/lists",
+            contacts_lists::contact_lists,
         )
         // Calendars, round one (see `calendar`): read-only calendars found
         // and synced through the DAV base, answered from the range index.
@@ -964,6 +1128,7 @@ async fn guard(
         Access::PendingSignIn => two_step::authorize(&state, &mut req).await,
         Access::SignedIn => auth::authorize(&state, &mut req, false).await,
         Access::Administrator => auth::authorize(&state, &mut req, true).await,
+        Access::Device => devices::authorize(&state, &mut req).await,
         Access::Mail => {
             let passive = idle.passive_for(&req);
             mail::authorize(&state, &mut req, passive).await
@@ -1148,6 +1313,13 @@ impl Modify for SecuritySchemes {
             ))),
         );
         c.add_security_scheme(
+            "device",
+            SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
+                "Authorization",
+                "`Bearer <deviceToken>`: the device token a linked desktop app got once from `POST /device-links/{requestId}/poll`. Only the `/device/` routes accept it.",
+            ))),
+        );
+        c.add_security_scheme(
             "csrf",
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                 "X-CSRF-Token",
@@ -1230,6 +1402,25 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         sso_admin::add_person,
         sso_admin::cancel_person,
         admin::audit_log,
+        people::people,
+        people::add_person,
+        people::person,
+        people::block,
+        people::unblock,
+        people::mailcow_block,
+        people::mailcow_allow,
+        people::devices,
+        people::lock_device,
+        people::unlock_device,
+        people::unlink_device,
+        devices::own_devices,
+        devices::create,
+        devices::poll,
+        devices::get_request,
+        devices::approve,
+        devices::deny,
+        devices::check_in,
+        devices::sign_in_request,
         mail::accounts,
         mail::folders,
         mail::sync_account,
@@ -1240,6 +1431,12 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail_html::message_document,
         mail_html::message_document_with_images,
         mail_images::load_images,
+        mail_pictures::pictures,
+        mail_pictures::picture,
+        mail_pictures::picture_archive,
+        mail_pictures::trust_sender,
+        mail_pictures::trusted_senders,
+        mail_pictures::remove_trusted_sender,
         mail::search,
         mail_actions::set_flags,
         mail_actions::move_messages,
@@ -1277,6 +1474,11 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts_write::deleted_contacts,
         contacts_write::restore_contacts,
         contacts_write::export_contacts,
+        contacts_lists::create_list,
+        contacts_lists::update_list,
+        contacts_lists::copy_list,
+        contacts_lists::undo_list_change,
+        contacts_lists::contact_lists,
         calendar::calendars,
         calendar::start_sync,
         calendar::sync_status,
@@ -1307,6 +1509,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         (name = "auth", description = "Signing in and out, including the second step of two-step verification"),
         (name = "account", description = "The signed-in person's own security: two-step verification, trusted browsers, sessions"),
         (name = "admin", description = "Administration (administrators only)"),
+        (name = "devices", description = "Linking a desktop app to this server (decision 18 of People And Devices) and what a linked app asks: its check-in and signing in again. See docs/desktop-link.md."),
         (name = "mail", description = "The signed-in person's own mail (reading, searching, sync, changing flags, moving, sending and drafts; no message is deleted permanently, except WeMailIt's own replaced copy of a draft and a draft once its message was sent and saved in Sent), contacts and calendars (a deleted contact or event is kept 30 days under Recently Deleted). Not available to recovery sessions; administrators see only their own."),
     )
 )]

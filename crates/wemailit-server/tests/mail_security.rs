@@ -83,6 +83,8 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         ("bookId", "1".to_owned()),
         ("calendarId", "1".to_owned()),
         ("eventId", "1".to_owned()),
+        // The first trusted sender's id (tests/pictures.rs covers real ones).
+        ("senderId", "1".to_owned()),
     ])
 }
 
@@ -434,6 +436,7 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "bookId",
         "calendarId",
         "eventId",
+        "senderId",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))

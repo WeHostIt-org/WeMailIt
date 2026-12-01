@@ -277,6 +277,9 @@ END:VCARD
     let (calendar, event) = calendar_of(&mut b, &b_ids["accountId"]).await;
     b_ids.insert("calendarId", calendar);
     b_ids.insert("eventId", event);
+    // B trusts no sender: an id that would be one (see tests/pictures.rs for
+    // a sender another person really trusts).
+    b_ids.insert("senderId", "1".to_owned());
     // B's event as the editor opens it: the revision and fields B's own
     // change is made over.
     let editor = b
@@ -457,6 +460,22 @@ END:VCARD
             checked += 1;
             continue;
         }
+        // B's message has no pictures sent inside (only `a.pdf`) and no
+        // verified sender, and B trusts nobody: B's own requests get past the
+        // id check and find no picture, or are refused (tests/pictures.rs
+        // covers the ones that work).
+        let picture_status = match r.path {
+            "/mail/messages/{messageId}/pictures/{index}"
+            | "/mail/messages/{messageId}/picture-archive"
+            | "/mail/trusted-senders/{senderId}" => Some(StatusCode::NOT_FOUND),
+            "/mail/messages/{messageId}/trusted-sender" => Some(StatusCode::CONFLICT),
+            _ => None,
+        };
+        if let Some(status) = picture_status {
+            assert_eq!(own.status, status, "{} {}: {}", r.method, r.path, own.body);
+            checked += 1;
+            continue;
+        }
         if meeting_action {
             assert_eq!(
                 own.status,
@@ -501,8 +520,9 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 24,
-        "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET and PUT \
+        without_ids, 25,
+        "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET \
+         /mail/trusted-senders (each person's own; see tests/pictures.rs), GET and PUT \
          /mail/sync-settings, GET /mail/sync-status (each person's own; see \
          tests/background_sync.rs), GET /mail/address-books and the contacts \
          query, completion, sender check, forgetting and contacts as recipients \
@@ -875,6 +895,7 @@ async fn administrators_cannot_read_other_peoples_mail() {
     b_ids.insert("bookId", "1".to_owned());
     b_ids.insert("calendarId", "1".to_owned());
     b_ids.insert("eventId", "1".to_owned());
+    b_ids.insert("senderId", "1".to_owned());
 
     let mut admin = s.client();
     assert_eq!(
