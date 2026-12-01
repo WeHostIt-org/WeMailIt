@@ -83,6 +83,11 @@ pub(crate) fn fts_query(text: &str, max_chars: usize, max_terms: usize) -> Resul
 }
 
 impl SearchTerms {
+    /// The words, as typed (control characters made spaces).
+    pub(crate) fn words(&self) -> &[String] {
+        &self.words
+    }
+
     /// The FTS5 query: each word one quoted string, the last one a prefix.
     pub(crate) fn fts5(&self) -> String {
         let quote = |w: &str| format!("\"{}\"", w.replace('"', "\"\""));

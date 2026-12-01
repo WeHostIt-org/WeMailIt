@@ -60,6 +60,7 @@ mod actions;
 use actions::{check, timed_out};
 mod calendar;
 mod calendar_meeting;
+mod calendar_search;
 mod calendar_transfer;
 mod calendar_write;
 mod contacts;
@@ -7150,6 +7151,21 @@ owner_operations! {
     /// [`ErrorCode::NotFound`] for another owner's or a missing event,
     /// [`ErrorCode::Internal`] if the store fails.
     CalendarEvent => fn calendar_event(event: CalendarEventId) -> crate::calendar::EventDetails;
+
+    /// Searches the stored events of the shown calendars, from two years
+    /// back to two years ahead ([`crate::calendar::search`]): nothing is
+    /// asked of the mail server. Each event shows once (a series at its
+    /// next occurrence, else its latest one); upcoming ones first. The
+    /// words are never logged.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for text over
+    /// [`crate::calendar::search::MAX_SEARCH_CHARS`] characters or
+    /// [`crate::calendar::search::MAX_SEARCH_WORDS`] words, or an unknown
+    /// zone; [`ErrorCode::Busy`] when the owner's or the engine's events
+    /// queries are all taken; [`ErrorCode::Internal`] if the store fails.
+    SearchCalendarEvents => fn search_calendar_events(search: crate::calendar::search::EventSearch) -> crate::calendar::search::SearchResults;
 
     /// Checks that `calendar` is one of the owner's shown event calendars
     /// in the accounts this handle sees (before a request's body is read),

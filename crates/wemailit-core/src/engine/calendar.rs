@@ -262,7 +262,7 @@ impl Drop for BackgroundRun {
 
 impl Scope {
     /// The accounts this scope sees, with their current mail hosts.
-    async fn calendar_visible(&self) -> Result<Vec<Visible>> {
+    pub(super) async fn calendar_visible(&self) -> Result<Vec<Visible>> {
         Ok(self
             .accounts()
             .await?
