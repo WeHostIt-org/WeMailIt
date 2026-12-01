@@ -89,7 +89,8 @@ impl Scope {
                         let Ok(ev) = serde_json::from_str::<Indexed>(&row.data) else {
                             return ControlFlow::Continue(());
                         };
-                        let mine: Vec<String> = own.get(&row.account).cloned().into_iter().collect();
+                        let mine: Vec<String> =
+                            own.get(&row.account).cloned().into_iter().collect();
                         let declined = ev.declined_by(&mine);
                         if declined && !show_declined {
                             return ControlFlow::Continue(());
@@ -119,9 +120,10 @@ impl Scope {
                 Ok((found, left_out))
             })
             .await?;
-        let (hits, cut) = tokio::task::spawn_blocking(move || place(found, from, to, now, &viewer))
-            .await
-            .map_err(|_| Error::Internal("searching events stopped".into()))?;
+        let (hits, cut) =
+            tokio::task::spawn_blocking(move || place(&found, from, to, now, &viewer))
+                .await
+                .map_err(|_| Error::Internal("searching events stopped".into()))?;
         results.hits = hits;
         results.truncated = left_out || cut;
         Ok(results)
@@ -149,7 +151,10 @@ fn shown_occurrence(
         let start = end.saturating_sub(step).max(from);
         let (past, _) =
             occurrences_within(ev, start, end, viewer, MAX_OCCURRENCES_PER_EVENT, budget);
-        if let Some(o) = past.into_iter().max_by_key(|o| (o.start, std::cmp::Reverse(o.key))) {
+        if let Some(o) = past
+            .into_iter()
+            .max_by_key(|o| (o.start, std::cmp::Reverse(o.key)))
+        {
             return Some((o, false));
         }
         end = start;
@@ -203,7 +208,7 @@ fn order(a: &SearchHit, b: &SearchHit) -> std::cmp::Ordering {
 /// and its changed occurrences show once: the soonest ahead, else the
 /// latest); `true` when something was left out.
 fn place(
-    found: Vec<Found>,
+    found: &[Found],
     from: i64,
     to: i64,
     now: i64,
@@ -211,7 +216,7 @@ fn place(
 ) -> (Vec<SearchHit>, bool) {
     let budget = Budget::new(RANGE_WORK);
     let mut best: HashMap<i64, SearchHit> = HashMap::new();
-    for f in &found {
+    for f in found {
         if budget.spent() {
             break;
         }
@@ -243,8 +248,18 @@ fn place(
     if upcoming > MAX_SEARCH_RESULTS || past > MAX_SEARCH_RESULTS {
         cut = true;
         let mut kept = Vec::with_capacity(2 * MAX_SEARCH_RESULTS);
-        kept.extend(hits.iter().filter(|h| h.upcoming).take(MAX_SEARCH_RESULTS).cloned());
-        kept.extend(hits.iter().filter(|h| !h.upcoming).take(MAX_SEARCH_RESULTS).cloned());
+        kept.extend(
+            hits.iter()
+                .filter(|h| h.upcoming)
+                .take(MAX_SEARCH_RESULTS)
+                .cloned(),
+        );
+        kept.extend(
+            hits.iter()
+                .filter(|h| !h.upcoming)
+                .take(MAX_SEARCH_RESULTS)
+                .cloned(),
+        );
         hits = kept;
     }
     (hits, cut)

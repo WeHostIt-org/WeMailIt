@@ -244,8 +244,8 @@ impl Matcher {
             .people
             .iter()
             .map(|p| {
-                let mut t = p.name.as_deref().map(crate::search::tokens).unwrap_or_default();
-                t.extend(p.address.as_deref().map(crate::search::tokens).unwrap_or_default());
+                let mut t = p.name.as_deref().map_or_default(crate::search::tokens);
+                t.extend(p.address.as_deref().map_or_default(crate::search::tokens));
                 t
             })
             .collect();
@@ -298,11 +298,9 @@ impl Matcher {
     /// up to 5 before and 12 after, "…" where cut, on one line.
     fn notes_excerpt(&self, notes: &str) -> Option<String> {
         let words: Vec<&str> = notes.split_whitespace().collect();
-        let at = words.iter().position(|w| {
-            crate::search::tokens(w)
-                .iter()
-                .any(|t| self.wanted(t))
-        })?;
+        let at = words
+            .iter()
+            .position(|w| crate::search::tokens(w).iter().any(|t| self.wanted(t)))?;
         let start = at.saturating_sub(5);
         let end = (at + 13).min(words.len());
         let mut out = String::new();
@@ -348,10 +346,19 @@ mod tests {
         let r = row("Design Review", "Room 3", "");
         assert!(m("review").matches(&r).is_some());
         assert!(m("rev").matches(&r).is_some(), "the last word is a prefix");
-        assert!(m("REVIEW design").matches(&r).is_some(), "any order, any case");
-        assert!(m("rev design").matches(&r).is_none(), "only the last word is a prefix");
+        assert!(
+            m("REVIEW design").matches(&r).is_some(),
+            "any order, any case"
+        );
+        assert!(
+            m("rev design").matches(&r).is_none(),
+            "only the last word is a prefix"
+        );
         assert!(m("reveiw").matches(&r).is_none());
-        assert!(m("view").matches(&r).is_none(), "words start at a word's start");
+        assert!(
+            m("view").matches(&r).is_none(),
+            "words start at a word's start"
+        );
         // Every word must be found, in any of the fields.
         assert!(m("design room").matches(&r).is_some());
         assert!(m("design kitchen").matches(&r).is_none());
@@ -378,7 +385,9 @@ mod tests {
         assert!(Matcher::new("--- *** \"").unwrap().is_none());
         assert!(Matcher::new(&"a".repeat(MAX_SEARCH_CHARS + 1)).is_err());
         assert!(Matcher::new(&"a ".repeat(MAX_SEARCH_WORDS + 1)).is_err());
-        assert!(Matcher::new(&"a".repeat(MAX_SEARCH_CHARS)).unwrap().is_some());
+        assert!(Matcher::new(&"a".repeat(MAX_SEARCH_CHARS))
+            .unwrap()
+            .is_some());
     }
 
     #[test]

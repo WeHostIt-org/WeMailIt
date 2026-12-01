@@ -1455,13 +1455,8 @@ async fn cross_owner_access_is_refused_for_every_operation() {
         time_zone: "UTC".to_owned(),
         show_declined: true,
     };
-    assert!(bob
-        .handle
-        .search_calendar_events(search)
-        .await
-        .unwrap()
-        .hits
-        .is_empty());
+    let bob_found = bob.handle.search_calendar_events(search).await.unwrap();
+    assert_eq!(bob_found.hits.len(), 0, "{:?}", bob_found.hits);
     let alice_range = alice.handle.calendar_events(range("UTC")).await.unwrap();
     assert_eq!(alice_range.occurrences.len(), 1);
     assert_eq!(alice_range.occurrences[0].summary, "Secret Board Meeting");

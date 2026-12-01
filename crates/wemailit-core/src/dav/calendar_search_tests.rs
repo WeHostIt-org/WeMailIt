@@ -47,7 +47,13 @@ fn search(text: &str, show_declined: bool) -> EventSearch {
 fn titles(r: &SearchResults) -> Vec<(&str, i64, bool)> {
     r.hits
         .iter()
-        .map(|h| (h.occurrence.summary.as_str(), h.occurrence.start, h.upcoming))
+        .map(|h| {
+            (
+                h.occurrence.summary.as_str(),
+                h.occurrence.start,
+                h.upcoming,
+            )
+        })
         .collect()
 }
 
@@ -96,7 +102,15 @@ async fn a_search_finds_each_event_once_at_its_next_time() {
     ));
     env.dav.put_item(&work, "old.ics", &old);
     for (name, body) in [
-        ("budget.ics", single("budget", "Budget Review With Finance", h + 10 * DAY, "LOCATION:Room 3\r\n")),
+        (
+            "budget.ics",
+            single(
+                "budget",
+                "Budget Review With Finance",
+                h + 10 * DAY,
+                "LOCATION:Room 3\r\n",
+            ),
+        ),
         (
             "car.ics",
             single(
@@ -106,9 +120,15 @@ async fn a_search_finds_each_event_once_at_its_next_time() {
                 "DESCRIPTION:Bring it in for the annual review of tyres.\r\n",
             ),
         ),
-        ("quarterly.ics", single("quarterly", "Quarterly Review", h - 60 * DAY, "")),
+        (
+            "quarterly.ics",
+            single("quarterly", "Quarterly Review", h - 60 * DAY, ""),
+        ),
         // Beyond two years back: not searched.
-        ("ancient.ics", single("ancient", "Ancient Review", h - 800 * DAY, "")),
+        (
+            "ancient.ics",
+            single("ancient", "Ancient Review", h - 800 * DAY, ""),
+        ),
         (
             "retro.ics",
             single(
@@ -136,8 +156,11 @@ async fn a_search_finds_each_event_once_at_its_next_time() {
     ] {
         env.dav.put_item(&work, name, &body);
     }
-    env.dav
-        .put_item(&team, "team.ics", &single("team", "Team Review", h + DAY, ""));
+    env.dav.put_item(
+        &team,
+        "team.ics",
+        &single("team", "Team Review", h + DAY, ""),
+    );
     sync_calendars_now(&env).await;
 
     let found = env
