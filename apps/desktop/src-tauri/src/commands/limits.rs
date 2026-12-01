@@ -73,6 +73,11 @@ pub struct Policy {
     /// Load Images requests (`mail_load_images`), counted before anything is
     /// looked at. Server: 30 per minute (`mail_images`).
     pub image_loads: WindowLimit,
+    /// Pictures in mail (`mail_pictures`, `mail_picture_data`,
+    /// `mail_save_picture`, `mail_save_pictures`, `mail_trust_sender`,
+    /// `mail_trusted_senders`, `mail_remove_trusted_sender`), counted before
+    /// anything is looked at. Server: 300 per minute (`mail_pictures`).
+    pub pictures: WindowLimit,
     /// Filter requests and vacation reply saves (`mail_filters`,
     /// `mail_save_filters`, `mail_save_vacation`), counted before anything is
     /// looked at; each connects to the account's filter service. Server: 30
@@ -179,6 +184,10 @@ impl Policy {
             download_min_rate: 64 * 1024,
             image_loads: WindowLimit {
                 max: 30,
+                window: Duration::from_secs(60),
+            },
+            pictures: WindowLimit {
+                max: 300,
                 window: Duration::from_secs(60),
             },
             filters: WindowLimit {

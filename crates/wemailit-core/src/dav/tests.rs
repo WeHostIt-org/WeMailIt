@@ -3208,5 +3208,8 @@ mod contacts_write;
 #[path = "contacts_lists_tests.rs"]
 mod contacts_lists;
 
+#[path = "contacts_lists_write_tests.rs"]
+mod contacts_lists_write;
+
 #[path = "calendar_write_tests.rs"]
 mod calendar_write;

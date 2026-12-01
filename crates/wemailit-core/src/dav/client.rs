@@ -432,19 +432,61 @@ pub(crate) enum WriteOutcome {
     Gone,
 }
 
-/// What a `MOVE` did.
+/// What a `MOVE` answer means (review M1): only what the answer proves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MoveOutcome {
-    /// Moved.
-    Done,
+    /// `201` or `204` (or a `207` whose one answer is one of them): moved.
+    Moved,
     /// `412`: the item changed on the server, or something is already at
     /// the destination (`Overwrite: F`).
     Precondition,
-    /// The item is not there (`404`, `410`).
-    Gone,
-    /// Any other answer (`403`, `405`, `501`, `502` …): the server did not
-    /// move it; the status code only.
-    NotDone(u16),
+    /// `404`, `410`: the item, or the place it goes, is not there; which is
+    /// not known until both are read again.
+    NotFound,
+    /// The server said no (nothing moved).
+    Refused(MoveRefusal),
+    /// Not known whether it moved (`5xx` other than `501`/`502`/`507`, a
+    /// `207` that cannot be read, any other answer); the status code.
+    Unknown(u16),
+}
+
+/// Why a `MOVE` was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveRefusal {
+    /// `401`: the sign-in was refused.
+    SignIn,
+    /// `403`: not allowed.
+    Forbidden,
+    /// A redirect (never followed for a change).
+    Redirect,
+    /// `405`, `409`, `415`, `501`, `502`, `507` or another `4xx`: the server
+    /// does not move it (the status code).
+    NotSupported(u16),
+}
+
+/// The meaning of a `MOVE` answer with `status` and `body`.
+pub(crate) fn move_outcome(status: u16, body: &[u8]) -> MoveOutcome {
+    match status {
+        201 | 204 => MoveOutcome::Moved,
+        207 => {
+            // One answer inside, for the one item moved.
+            let inner: Vec<u16> = super::xml::multistatus(body).map_or_else(
+                |_| Vec::new(),
+                |m| m.responses.iter().filter_map(|r| r.status).collect(),
+            );
+            match inner.as_slice() {
+                [one] if *one != 207 => move_outcome(*one, &[]),
+                _ => MoveOutcome::Unknown(207),
+            }
+        }
+        412 => MoveOutcome::Precondition,
+        404 | 410 => MoveOutcome::NotFound,
+        401 => MoveOutcome::Refused(MoveRefusal::SignIn),
+        403 => MoveOutcome::Refused(MoveRefusal::Forbidden),
+        300..=399 => MoveOutcome::Refused(MoveRefusal::Redirect),
+        400..=499 | 501 | 502 | 507 => MoveOutcome::Refused(MoveRefusal::NotSupported(status)),
+        status => MoveOutcome::Unknown(status),
+    }
 }
 
 /// Ends the connection task when dropped.
@@ -926,21 +968,47 @@ impl DavSession {
         content_type: &'static str,
         condition: Condition,
     ) -> Result<WriteOutcome> {
-        let response = self
-            .send(DavRequest {
-                method: "PUT",
-                url,
-                depth: None,
-                body: Some(body),
-                content_type: Some(content_type),
-                accept: "*/*",
-                condition: Some(condition),
-                schedule_reply: None,
-                destination: None,
-                cap: super::MAX_SMALL_BYTES,
-            })
-            .await?;
+        let response = self.send_put(url, body, content_type, condition).await?;
         write_outcome("PUT", &response)
+    }
+
+    /// [`Self::put`] of a new item in a format the server may not take:
+    /// `Err(status)` when it answers `403`, `415` or `422` (the format
+    /// refused), so the caller can write it in another format.
+    pub(crate) async fn put_format(
+        &mut self,
+        url: url::Url,
+        body: Vec<u8>,
+        content_type: &'static str,
+        condition: Condition,
+    ) -> Result<std::result::Result<WriteOutcome, u16>> {
+        let response = self.send_put(url, body, content_type, condition).await?;
+        if matches!(response.status, 403 | 415 | 422) {
+            return Ok(Err(response.status));
+        }
+        write_outcome("PUT", &response).map(Ok)
+    }
+
+    async fn send_put(
+        &mut self,
+        url: url::Url,
+        body: Vec<u8>,
+        content_type: &'static str,
+        condition: Condition,
+    ) -> Result<DavResponse> {
+        self.send(DavRequest {
+            method: "PUT",
+            url,
+            depth: None,
+            body: Some(body),
+            content_type: Some(content_type),
+            accept: "*/*",
+            condition: Some(condition),
+            schedule_reply: None,
+            destination: None,
+            cap: super::MAX_SMALL_BYTES,
+        })
+        .await
     }
 
     /// Deletes `url` if its `ETag` is still `etag` (for the rounds that
@@ -985,7 +1053,7 @@ impl DavSession {
         to: url::Url,
         etag: String,
     ) -> Result<MoveOutcome> {
-        let response = self
+        let sent = self
             .send(DavRequest {
                 method: "MOVE",
                 url: from,
@@ -998,17 +1066,19 @@ impl DavSession {
                 destination: Some(to),
                 cap: super::MAX_SMALL_BYTES,
             })
-            .await?;
+            .await;
+        let response = match sent {
+            Ok(response) => response,
+            // A redirect of a change is never followed: nothing moved.
+            Err(Error::Protocol(text)) if text == WRITE_REDIRECTED => {
+                return Ok(MoveOutcome::Refused(MoveRefusal::Redirect))
+            }
+            Err(e) => return Err(e),
+        };
         if response.redirect_refused {
-            return Err(refused("MOVE", &response));
+            return Ok(MoveOutcome::Refused(MoveRefusal::Redirect));
         }
-        Ok(match response.status {
-            200..=299 => MoveOutcome::Done,
-            412 => MoveOutcome::Precondition,
-            404 | 410 => MoveOutcome::Gone,
-            401 => return Err(super::sign_in_refused()),
-            status => MoveOutcome::NotDone(status),
-        })
+        Ok(move_outcome(response.status, &response.body))
     }
 
     /// `OPTIONS` of `url`: the classes in its `DAV` header

@@ -48,6 +48,7 @@ pub mod calendar;
 pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
+pub mod contacts_lists;
 pub mod contacts_write;
 pub mod devices;
 pub mod download;
@@ -59,6 +60,7 @@ pub mod mail;
 pub mod mail_actions;
 pub mod mail_html;
 pub mod mail_images;
+pub mod mail_pictures;
 pub mod mailbox_login;
 pub mod oidc;
 pub mod people;
@@ -749,6 +751,37 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/messages/{messageId}/images",
             mail_images::load_images,
         )
+        // Pictures in mail (see `mail_pictures`).
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/pictures",
+            mail_pictures::pictures,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/pictures/{index}",
+            mail_pictures::picture,
+        )
+        .mail(
+            Method::GET,
+            "/mail/messages/{messageId}/picture-archive",
+            mail_pictures::picture_archive,
+        )
+        .mail(
+            Method::POST,
+            "/mail/messages/{messageId}/trusted-sender",
+            mail_pictures::trust_sender,
+        )
+        .mail(
+            Method::GET,
+            "/mail/trusted-senders",
+            mail_pictures::trusted_senders,
+        )
+        .mail(
+            Method::DELETE,
+            "/mail/trusted-senders/{senderId}",
+            mail_pictures::remove_trusted_sender,
+        )
         .mail(Method::POST, "/mail/search", mail::search)
         .mail(
             Method::GET,
@@ -857,6 +890,32 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/contacts/export",
             contacts_write::export_contacts,
         )
+        // Contact lists (see `contacts_lists`): made and changed in the
+        // writable address books on the mail server.
+        .mail(
+            Method::POST,
+            "/mail/address-books/{bookId}/lists",
+            contacts_lists::create_list,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/lists/{listId}",
+            contacts_lists::update_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/lists/{listId}/copy",
+            contacts_lists::copy_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/list-changes/{changeId}/undo",
+            contacts_lists::undo_list_change,
+        )
+        .mail_read(
+            "/mail/contacts/{contactId}/lists",
+            contacts_lists::contact_lists,
+        )
         // Calendars, round one (see `calendar`): read-only calendars found
         // and synced through the DAV base, answered from the range index.
         .mail_read("/mail/calendars", calendar::calendars)
@@ -901,6 +960,12 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Method::POST,
             "/mail/calendars/events/{eventId}/transfer",
             calendar_write::transfer_event,
+        )
+        .mail_read("/mail/calendars/transfers", calendar_write::open_transfers)
+        .mail(
+            Method::POST,
+            "/mail/calendars/transfers/{transferId}",
+            calendar_write::resolve_transfer,
         )
         .mail_read("/mail/calendars/deleted", calendar_write::deleted_events)
         .mail(
@@ -1377,6 +1442,12 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         mail_html::message_document,
         mail_html::message_document_with_images,
         mail_images::load_images,
+        mail_pictures::pictures,
+        mail_pictures::picture,
+        mail_pictures::picture_archive,
+        mail_pictures::trust_sender,
+        mail_pictures::trusted_senders,
+        mail_pictures::remove_trusted_sender,
         mail::search,
         mail_actions::set_flags,
         mail_actions::move_messages,
@@ -1414,6 +1485,11 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts_write::deleted_contacts,
         contacts_write::restore_contacts,
         contacts_write::export_contacts,
+        contacts_lists::create_list,
+        contacts_lists::update_list,
+        contacts_lists::copy_list,
+        contacts_lists::undo_list_change,
+        contacts_lists::contact_lists,
         calendar::calendars,
         calendar::start_sync,
         calendar::sync_status,
@@ -1425,6 +1501,8 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         calendar_write::update_event,
         calendar_write::delete_event,
         calendar_write::transfer_event,
+        calendar_write::open_transfers,
+        calendar_write::resolve_transfer,
         calendar_write::deleted_events,
         calendar_write::restore_events,
         calendar_write::calendar_settings,

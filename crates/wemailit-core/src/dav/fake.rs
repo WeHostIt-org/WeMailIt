@@ -106,6 +106,8 @@ pub(crate) struct Logged {
     /// `Destination` and `Overwrite` of a `MOVE`.
     pub destination: Option<String>,
     pub overwrite: Option<String>,
+    /// `Content-Type` of a request with a body.
+    pub content_type: Option<String>,
 }
 
 /// One calendar or address book.
@@ -176,6 +178,12 @@ pub(crate) struct DavState {
     /// `MOVE` is answered with this status and does nothing (a server that
     /// does not move items between collections); `None`: moved.
     pub refuse_move: Option<u16>,
+    /// Right after the next successful `PUT`, the item is changed again to
+    /// this body (someone else's change landing at once).
+    pub after_put: Option<Vec<u8>>,
+    /// A `PUT` whose `Content-Type` starts with the text is answered with
+    /// the status (a server that does not take that format).
+    pub refuse_type: Option<(String, u16)>,
 }
 
 impl Default for DavState {
@@ -198,6 +206,8 @@ impl Default for DavState {
             connections: 0,
             put_etag: true,
             refuse_move: None,
+            after_put: None,
+            refuse_type: None,
         }
     }
 }
@@ -466,6 +476,7 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
         schedule_reply: request.header("schedule-reply").map(str::to_owned),
         destination: request.header("destination").map(str::to_owned),
         overwrite: request.header("overwrite").map(str::to_owned),
+        content_type: request.header("content-type").map(str::to_owned),
     });
     if let Some(canned) = s
         .canned
@@ -610,7 +621,16 @@ fn put(s: &mut DavState, request: &Request) -> Canned {
     let Some((at, name)) = item_of(s, &request.path) else {
         return Canned::status(404);
     };
+    if let Some((prefix, status)) = &s.refuse_type {
+        if request
+            .header("content-type")
+            .is_some_and(|t| t.starts_with(prefix.as_str()))
+        {
+            return Canned::status(*status);
+        }
+    }
     let with_etag = s.put_etag;
+    let after = s.after_put.clone();
     let c = &mut s.collections[at];
     if c.read_only {
         return Canned::status(403);
@@ -628,7 +648,13 @@ fn put(s: &mut DavState, request: &Request) -> Canned {
     c.version += 1;
     let v = c.version;
     c.deleted.remove(&name);
-    c.items.insert(name, (v, request.body.clone()));
+    c.items.insert(name.clone(), (v, request.body.clone()));
+    if let Some(after) = after {
+        c.version += 1;
+        let later = c.version;
+        c.items.insert(name, (later, after));
+        s.after_put = None;
+    }
     Canned {
         status: if created { 201 } else { 204 },
         headers: if with_etag {

@@ -113,6 +113,13 @@ const CHECK_IN_SECONDS = 300;
 const OFFLINE_LIMIT_SECONDS = 7 * 86_400;
 const LINK_SECONDS = 600;
 const MAX_WRONG_CODES = 5;
+/** The Mailcow sign-in states Allow may lift: only a block WeMailIt made or asked for. */
+const ALLOWABLE = new Set<PersonDetail["mailcowSignIn"]>([
+  "blocked",
+  "block_pending",
+  "allow_failed",
+  "allow_pending",
+]);
 const WRONG_CODE = "That code does not match the one in your app.";
 
 /** Letters and digits only, upper case (as the server compares). */
@@ -342,16 +349,9 @@ export class FakePeople {
     };
   }
 
-  private activeAdmins(except: string): number {
-    return this.host
-      .people()
-      .filter((p) => p.role === "administrator" && !p.blocked && p.id !== except).length;
-  }
-
+  /** Only yourself, as on the server: whoever blocks remains an administrator. */
   private refusal(you: HostPerson, p: HostPerson): string | null {
     if (p.id === you.id) return "You cannot block yourself. Another administrator can.";
-    if (p.role === "administrator" && !p.blocked && this.activeAdmins(p.id) === 0)
-      return "This is the only administrator who can sign in, so they cannot be blocked.";
     return null;
   }
 
@@ -472,6 +472,10 @@ export class FakePeople {
         "Mailcow is set up read-only. An administrator can allow changes on Administration · Mailcow.",
       );
     if (this.mailcow === "not_set_up") return conflict("Mailcow is not set up.");
+    if (this.mailcow === "key_refused")
+      return conflict(
+        "Mailcow refused the saved API key. Test or replace it on Administration · Mailcow.",
+      );
     return null;
   }
 
@@ -519,6 +523,10 @@ export class FakePeople {
           return conflict("You cannot block yourself. Another administrator can.");
         const refused = this.mailcowRefusal();
         if (refused) return refused;
+        if (!block && !ALLOWABLE.has(this.extra(target.id).mailcowSignIn))
+          return conflict(
+            "WeMailIt has not blocked sign-in in Mailcow for this person. A block made in Mailcow itself is changed in Mailcow.",
+          );
         const mailcow = this.applyMailcow(you, target, block);
         return ok({
           outcome: {
@@ -556,9 +564,9 @@ export class FakePeople {
       mailcow: "not_asked",
       mailcowFailure: null,
     };
+    if (blockSignIn && target.blocked && !blockMailcow)
+      return conflict("This person is already blocked.");
     if (blockSignIn) {
-      const why = this.refusal(you, target);
-      if (why) return conflict(why);
       if (!target.blocked) {
         const e = this.extra(target.id);
         outcome.signedInBlocked = true;
@@ -572,7 +580,11 @@ export class FakePeople {
         for (const d of devices) d.signInRequired = true;
       }
     }
-    this.record(you.email, "person.blocked", target.email);
+    this.record(
+      you.email,
+      outcome.signedInBlocked ? "person.blocked" : "person.mailcow_block_asked",
+      target.email,
+    );
     if (blockMailcow) {
       outcome.mailcow = this.applyMailcow(you, target, true);
       outcome.mailcowFailure = this.extra(target.id).mailcowFailure;
@@ -603,6 +615,8 @@ export class FakePeople {
     const d = this.devices.find((x) => x.id === decodeURIComponent(parts[1] ?? ""));
     if (!d) return notFound("device");
     const owner = this.host.people().find((p) => p.id === d.personId);
+    if ((parts[2] === "lock" || parts[2] === "unlock") && d.unlinkRequestedAt !== null)
+      return conflict("This device unlinks at its next check-in.");
     switch (parts[2]) {
       case "lock":
         if (d.lockedAt !== null) return conflict("This device is already locked.");
@@ -681,7 +695,10 @@ export class FakePeople {
         );
       if (typed !== normalizeCode(r.code)) {
         r.wrongCodes += 1;
-        if (r.wrongCodes < MAX_WRONG_CODES) return codeError("wrong_code", WRONG_CODE);
+        if (r.wrongCodes < MAX_WRONG_CODES) {
+          this.record(caller.person.email, "device.link_wrong_code", caller.person.email);
+          return codeError("wrong_code", WRONG_CODE);
+        }
         r.state = "denied";
         this.record(caller.person.email, "device.link_cancelled_wrong_codes", caller.person.email);
         return conflict(`${WRONG_CODE} This request is cancelled. Start again in the desktop app.`);

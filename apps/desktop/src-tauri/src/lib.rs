@@ -42,6 +42,7 @@ extern "C" {}
 
 use crate::commands::accounts::NativeServerConfirm;
 use crate::commands::attachments::NativeSaveDialog;
+use crate::commands::pictures::NativeFolderDialog;
 use crate::commands::window::CloseGuard;
 use crate::commands::MailHost;
 use crate::engine_host::EngineState;
@@ -188,12 +189,13 @@ pub fn run() -> ExitCode {
             let handle = app.handle().clone();
             let state = engine_host::start(|| handle.path().app_local_data_dir().ok());
             let mail = MailHost::new(state.engine().cloned());
-            // The background sync choice (Settings → Mail), read before
+            // The background sync choice (Settings â†’ Mail), read before
             // background sync starts.
             if let EngineState::Running(host) = &state {
                 mail.set_settings_file(host.paths().dir().join(commands::mail::SYNC_SETTINGS_FILE));
             }
             mail.set_save_dialog(Arc::new(NativeSaveDialog::new(app.handle().clone())));
+            mail.set_folder_dialog(Arc::new(NativeFolderDialog::new(app.handle().clone())));
             mail.set_server_confirm(Arc::new(NativeServerConfirm::new(app.handle().clone())));
             // Stopped before the app exits (see the exit hold below).
             mail.start_background_sync(
@@ -251,6 +253,11 @@ pub fn run() -> ExitCode {
             commands::mail_contacts_deleted,
             commands::mail_contacts_restore,
             commands::mail_contacts_export,
+            commands::mail_list_create,
+            commands::mail_list_update,
+            commands::mail_list_copy,
+            commands::mail_list_undo,
+            commands::mail_contact_lists,
             commands::mail_calendars,
             commands::mail_calendar_sync,
             commands::mail_calendar_sync_status,
@@ -262,6 +269,8 @@ pub fn run() -> ExitCode {
             commands::mail_calendar_event_update,
             commands::mail_calendar_event_delete,
             commands::mail_calendar_event_transfer,
+            commands::mail_calendar_transfers,
+            commands::mail_calendar_transfer_resolve,
             commands::mail_calendar_deleted,
             commands::mail_calendar_restore,
             commands::mail_calendar_settings,
@@ -279,6 +288,10 @@ pub fn run() -> ExitCode {
             commands::mail_open_draft,
             commands::mail_choose_draft_copy,
             commands::mail_save_draft_to_sent,
+            commands::mail_pictures,
+            commands::mail_trust_sender,
+            commands::mail_trusted_senders,
+            commands::mail_remove_trusted_sender,
             commands::account_list,
             commands::account_detect,
             commands::account_add,
@@ -288,6 +301,9 @@ pub fn run() -> ExitCode {
             commands::account_update_servers,
             commands::account_set_filter_server,
             commands::mail_save_attachment,
+            commands::mail_picture_data,
+            commands::mail_save_picture,
+            commands::mail_save_pictures,
             commands::window_close_guard,
             commands::window_close,
             commands::window_request_attention,

@@ -30,6 +30,7 @@ use super::calendar as cal;
 use super::calendar_meeting as mtg;
 use super::calendar_write as cwr;
 use super::contacts as ct;
+use super::contacts_lists as cl;
 use super::contacts_write as cw;
 use super::drafts as drf;
 use super::error::{CommandError, FieldError};
@@ -198,6 +199,26 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         200,
     ),
     ("mail_contacts_export", "post", "/mail/contacts/export", 200),
+    (
+        "mail_list_create",
+        "post",
+        "/mail/address-books/{bookId}/lists",
+        200,
+    ),
+    ("mail_list_update", "put", "/mail/lists/{listId}", 200),
+    ("mail_list_copy", "post", "/mail/lists/{listId}/copy", 200),
+    (
+        "mail_list_undo",
+        "post",
+        "/mail/list-changes/{changeId}/undo",
+        200,
+    ),
+    (
+        "mail_contact_lists",
+        "get",
+        "/mail/contacts/{contactId}/lists",
+        200,
+    ),
     ("mail_calendars", "get", "/mail/calendars", 200),
     (
         "mail_calendar_sync",
@@ -252,6 +273,18 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "mail_calendar_event_transfer",
         "post",
         "/mail/calendars/events/{eventId}/transfer",
+        200,
+    ),
+    (
+        "mail_calendar_transfers",
+        "get",
+        "/mail/calendars/transfers",
+        200,
+    ),
+    (
+        "mail_calendar_transfer_resolve",
+        "post",
+        "/mail/calendars/transfers/{transferId}",
         200,
     ),
     (
@@ -355,6 +388,25 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "post",
         "/mail/messages/{messageId}/draft/save-to-sent",
         200,
+    ),
+    (
+        "mail_pictures",
+        "get",
+        "/mail/messages/{messageId}/pictures",
+        200,
+    ),
+    (
+        "mail_trust_sender",
+        "post",
+        "/mail/messages/{messageId}/trusted-sender",
+        200,
+    ),
+    ("mail_trusted_senders", "get", "/mail/trusted-senders", 200),
+    (
+        "mail_remove_trusted_sender",
+        "delete",
+        "/mail/trusted-senders/{senderId}",
+        204,
     ),
 ];
 
@@ -1092,11 +1144,13 @@ fn contact_view(full: bool) -> ct::ContactView {
                     contact_id: Some("22".into()),
                     name: "Quinn".into(),
                     address: None,
+                    key: Some("c:quinn-1".into()),
                 },
                 ct::ListMemberView {
                     contact_id: None,
                     name: String::new(),
                     address: Some("team@example.org".into()),
+                    key: None,
                 },
             ],
             not_found: 1,
@@ -1244,6 +1298,7 @@ fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                         book_name: "Personal".into(),
                         account: "1".into(),
                         deleted_at: 1_700_000_000,
+                        list: full,
                     }],
                 }),
                 full,
@@ -1304,7 +1359,117 @@ fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
         };
         all.push(("mail_contacts_restore", 200, to_value(view), false));
     }
+    all.extend(list_results());
     all
+}
+
+fn list_save(full: bool, outcome: &'static str) -> cl::ListSaveView {
+    cl::ListSaveView {
+        outcome,
+        contact: full.then(|| contact_view(true)),
+        kept: full,
+        undo_id: full.then(|| "9".into()),
+    }
+}
+
+/// Results of the list commands.
+fn list_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        all.extend([
+            (
+                "mail_list_create",
+                200,
+                to_value(list_save(full, "saved")),
+                full,
+            ),
+            (
+                "mail_list_update",
+                200,
+                to_value(list_save(full, "saved")),
+                full,
+            ),
+            (
+                "mail_list_copy",
+                200,
+                to_value(list_save(full, "saved")),
+                full,
+            ),
+            (
+                "mail_list_undo",
+                200,
+                to_value(list_save(full, "changed")),
+                full,
+            ),
+            (
+                "mail_contact_lists",
+                200,
+                to_value(cl::ContactListsView {
+                    lists: vec![cl::ContactListView {
+                        list: contact_view(true).summary,
+                        member_key: full.then(|| "c:mira-1".into()),
+                    }],
+                }),
+                full,
+            ),
+        ]);
+    }
+    for outcome in ["saved", "changed", "gone"] {
+        all.push((
+            "mail_list_update",
+            200,
+            to_value(list_save(false, outcome)),
+            false,
+        ));
+    }
+    all
+}
+
+fn list_arguments() -> Vec<(&'static str, Value)> {
+    let members = || {
+        vec![
+            cl::ListMemberRequest {
+                contact_id: Some(21),
+                address: None,
+                name: None,
+            },
+            cl::ListMemberRequest {
+                contact_id: None,
+                address: Some("pat@example.org".into()),
+                name: Some("Pat".into()),
+            },
+        ]
+    };
+    vec![
+        (
+            "mail_list_create",
+            json!({
+                "bookId": 4,
+                "request": to_value(cl::CreateListRequest { name: "Crew".into(), members: members() }),
+            }),
+        ),
+        (
+            "mail_list_update",
+            json!({
+                "listId": 30,
+                "request": to_value(cl::UpdateListRequest {
+                    revision: Some("\"etag-1\"".into()),
+                    name: Some("Crew".into()),
+                    add: members(),
+                    remove: vec!["c:mira-1".into()],
+                }),
+            }),
+        ),
+        (
+            "mail_list_copy",
+            json!({
+                "listId": 30,
+                "request": to_value(cl::CopyListRequest { book_id: 4 }),
+            }),
+        ),
+        ("mail_list_undo", json!({ "changeId": 9 })),
+        ("mail_contact_lists", json!({ "contactId": 21 })),
+    ]
 }
 
 fn contacts_write_arguments() -> Vec<(&'static str, Value)> {
@@ -1350,6 +1515,9 @@ fn contacts_write_arguments() -> Vec<(&'static str, Value)> {
             }),
         ),
     ]
+    .into_iter()
+    .chain(list_arguments())
+    .collect()
 }
 
 #[allow(clippy::too_many_lines)] // one result per contacts command
@@ -1766,6 +1934,23 @@ fn event_fields(full: bool) -> cwr::EventFieldsView {
     }
 }
 
+fn open_transfer(full: bool) -> cwr::OpenTransferView {
+    cwr::OpenTransferView {
+        id: "7".into(),
+        account: "1".into(),
+        from_calendar_id: "4".into(),
+        to_calendar_id: "5".into(),
+        summary: "Stand-up".into(),
+        why: "removal_unanswered".into(),
+        place: "both".into(),
+        original_event_id: full.then(|| "12".into()),
+        event_id: full.then(|| "13".into()),
+        can_remove: full,
+        deleted_id: full.then(|| "3".into()),
+        started_at: 1_700_000_000,
+    }
+}
+
 fn event_editor(full: bool) -> cwr::EventEditorView {
     cwr::EventEditorView {
         event_id: "12".into(),
@@ -1847,10 +2032,25 @@ fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                     event_id: full.then(|| "13".into()),
                     way: full.then(|| "copy_then_remove".into()),
                     without_people: full,
-                    half: full.then(|| "not_removed".into()),
-                    original_event_id: full.then(|| "12".into()),
-                    deleted_id: full.then(|| "3".into()),
+                    transfer: full.then(|| open_transfer(full)),
                     current: full.then(|| event_editor(false)),
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_transfers",
+                200,
+                to_value(cwr::OpenTransfersView {
+                    transfers: vec![open_transfer(full)],
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_transfer_resolve",
+                200,
+                to_value(cwr::TransferResolvedView {
+                    outcome: if full { "open" } else { "closed" }.into(),
+                    transfer: full.then(|| open_transfer(full)),
                 }),
                 full,
             ),
@@ -1973,6 +2173,16 @@ fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
                     calendar_id: 5,
                     mode: "move".into(),
                     revision: Some("\"1\"".into()),
+                },
+            }),
+        ),
+        ("mail_calendar_transfers", to_value(NoArgs {})),
+        (
+            "mail_calendar_transfer_resolve",
+            to_value(cwr::ResolveTransferArgs {
+                transfer_id: 7,
+                request: cwr::ResolveTransferRequest {
+                    choice: "check".into(),
                 },
             }),
         ),
@@ -2513,6 +2723,85 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     all.extend(calendar_write_results());
     all.extend(meeting_results());
     all.extend(drafts_results());
+    all.extend(pictures_results());
+    all
+}
+
+/// The pictures commands' results; every kind and state once.
+fn pictures_results() -> Vec<(&'static str, u16, Value, bool)> {
+    use super::pictures as pic;
+    let picture = |kind: &'static str, state: &'static str, full: bool| pic::PictureView {
+        index: 2,
+        filename: "logo.png".into(),
+        kind,
+        label: "PNG",
+        size: 10,
+        width: full.then_some(4),
+        height: full.then_some(3),
+        description: full.then(|| "Club logo".into()),
+        state,
+    };
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let list = pic::PictureListView {
+            message_id: "11".into(),
+            pictures: vec![picture("png", "shown", full)],
+            in_junk: !full,
+            sender: pic::SenderTrustView {
+                address: full.then(|| "news@harbor.example".into()),
+                verified: full,
+                can_always_load: false,
+                always_load: full,
+                trusted_id: full.then(|| "7".into()),
+            },
+        };
+        let sender = pic::TrustedSenderView {
+            id: "7".into(),
+            account_id: "1".into(),
+            address: "news@harbor.example".into(),
+            added_at: 1_700_000_000,
+        };
+        all.extend([
+            ("mail_pictures", 200, to_value(list), full),
+            ("mail_trust_sender", 200, to_value(sender.clone()), full),
+            (
+                "mail_trusted_senders",
+                200,
+                to_value(pic::TrustedSendersView {
+                    senders: if full { vec![sender] } else { Vec::new() },
+                }),
+                full,
+            ),
+        ]);
+    }
+    let kinds = ["png", "jpeg", "gif", "webp", "svg", "other"];
+    let states = [
+        "shown",
+        "large",
+        "too_large",
+        "too_big",
+        "not_picture",
+        "unreadable",
+    ];
+    for (kind, state) in kinds.into_iter().zip(states) {
+        all.push((
+            "mail_pictures",
+            200,
+            to_value(pic::PictureListView {
+                message_id: "11".into(),
+                pictures: vec![picture(kind, state, false)],
+                in_junk: false,
+                sender: pic::SenderTrustView {
+                    address: None,
+                    verified: false,
+                    can_always_load: false,
+                    always_load: false,
+                    trusted_id: None,
+                },
+            }),
+            false,
+        ));
+    }
     all
 }
 
@@ -2676,6 +2965,18 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
     all.extend(calendar_write_arguments());
     all.extend(meeting_arguments());
     all.extend(drafts_arguments());
+    all.extend([
+        ("mail_pictures", to_value(MessageArgs { message_id: 11 })),
+        (
+            "mail_trust_sender",
+            to_value(MessageArgs { message_id: 11 }),
+        ),
+        ("mail_trusted_senders", to_value(NoArgs {})),
+        (
+            "mail_remove_trusted_sender",
+            to_value(super::pictures::SenderArgs { sender_id: 7 }),
+        ),
+    ]);
     all
 }
 
@@ -3022,6 +3323,7 @@ fn errors() -> Vec<CommandError> {
         super::mail::images_in_junk(),
     ];
     all.extend(super::accounts::example_errors());
+    all.extend(super::pictures::example_errors());
     for code in [
         C::NotFound,
         C::InvalidInput,
@@ -3176,6 +3478,8 @@ fn every_result_matches_the_contract_and_has_every_field() {
     covered.insert("mail_contacts_export");
     // A reminder dismissed or snoozed answers `null` (the server's 204).
     covered.insert("mail_calendar_reminder_state");
+    // A sender removed answers `null` (the server's 204).
+    covered.insert("mail_remove_trusted_sender");
     assert_eq!(
         covered.len(),
         MAIL_COMMANDS.len(),
@@ -3281,11 +3585,20 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_contacts_export" => {
             serde_json::from_value::<cw::ExportRequest>(args["request"].clone()).map(drop)
         }
+        "mail_list_create" => {
+            serde_json::from_value::<cl::CreateListRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_list_update" => {
+            serde_json::from_value::<cl::UpdateListRequest>(args["request"].clone()).map(drop)
+        }
         "mail_calendar_event_delete" => {
             serde_json::from_value::<cwr::DeleteEventRequest>(args["request"].clone()).map(drop)
         }
         "mail_calendar_event_transfer" => {
             serde_json::from_value::<cwr::TransferEventRequest>(args["request"].clone()).map(drop)
+        }
+        "mail_calendar_transfer_resolve" => {
+            serde_json::from_value::<cwr::ResolveTransferRequest>(args["request"].clone()).map(drop)
         }
         "mail_calendar_event_answer" => {
             serde_json::from_value::<mtg::EventAnswerRequest>(args["request"].clone()).map(drop)
@@ -3373,12 +3686,21 @@ fn the_smallest_arguments_match_too() {
             json!({ "request": { "bookId": 4 } }),
         ),
         (
+            "mail_list_create",
+            json!({ "bookId": 4, "request": { "name": "Crew" } }),
+        ),
+        ("mail_list_update", json!({ "listId": 30, "request": {} })),
+        (
             "mail_calendar_event_delete",
             json!({ "eventId": 12, "request": { "revision": "e" } }),
         ),
         (
             "mail_calendar_event_transfer",
             json!({ "eventId": 12, "request": { "calendarId": 5, "mode": "copy" } }),
+        ),
+        (
+            "mail_calendar_transfer_resolve",
+            json!({ "transferId": 7, "request": { "choice": "check" } }),
         ),
         (
             "mail_calendar_event_answer",

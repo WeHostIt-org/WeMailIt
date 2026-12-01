@@ -185,6 +185,11 @@
   --meter-h: 5px;
   --dot-size: 8px;
   --attach-w: 196px;
+  /* Pictures in mail (design/mockups/pictures-in-mail.html) */
+  --pic-tile-w: 148px; /* one picture in "Pictures In This Message" */
+  --pic-thumb-h: 92px; /* its small picture */
+  --viewer-pad: 32px; /* space around the picture in the viewer */
+  --viewer-thumb: 44px; /* the row of small pictures in the viewer */
   --reader-max: 860px;
   --quick-reply-h: 64px;
   --menu-min-w: 176px;

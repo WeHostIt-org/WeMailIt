@@ -98,6 +98,17 @@ pub(crate) struct Version {
     hash: u64,
 }
 
+impl Version {
+    /// The version of the same message shown with its embedded pictures held
+    /// back (Junk): remembered apart from the ordinary outcome.
+    pub(crate) fn held(self) -> Self {
+        Self {
+            len: self.len,
+            hash: self.hash ^ 0x6a75_6e6b_6865_6c64,
+        }
+    }
+}
+
 /// What is remembered of one outcome.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Remembered {

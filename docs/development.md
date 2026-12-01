@@ -1427,8 +1427,9 @@ in the dark theme the frame is a light panel with a border. The frame's `title` 
 "Message From <sender>" (the name cut to 80 characters); it sits in the tab order after
 the message header.
 
-**Not built**: a switch between the formatted and the plain-text version, and "Always
-Load From This Sender" (see [Load Images](#load-images)).
+**Not built**: a switch between the formatted and the plain-text version. "Always Load
+From This Sender" and the pictures sent inside a message: see [Pictures In
+Mail](#pictures-in-mail).
 
 ### Load Images
 
@@ -1566,8 +1567,108 @@ CSRF, `WEMAILIT_IMAGES_DENY` and signing out dropping the kept pictures. Web tes
 the desktop command in `api/tauri.test.ts` and `commands/contract_tests.rs`, and the
 frame address in `mail_frame.rs`.
 
-**Not built**: "Always Load From This Sender" and the list in Settings → Mail (the
-mockup's decision: ship Load Images first).
+"Always Load From This Sender" and its list in Settings → Mail: see [Pictures In
+Mail](#pictures-in-mail).
+
+### Pictures In Mail
+
+The reading half of `design/mockups/pictures-in-mail.html` (decisions 1–6; pictures in
+what the person writes are not built yet). The frame stays sandboxed with no script:
+every picture action is in the app's own page.
+
+**Engine** (`wemailit-core/src/pictures.rs`, `engine/pictures.rs`):
+
+- `list_pictures` finds the parts with a `Content-ID` (at most `MAX_INLINE_PARTS`) whose
+  **bytes** are the raster type they declare (`html::claimed_raster`: PNG, JPEG, GIF,
+  WebP; a part declared one type holding another, SVG, or anything else is no picture
+  and stays an ordinary attachment; the display, `mime::prepare_html`, applies the same
+  rule), reads its dimensions (`html_image::inspect`, 40 megapixels and 8192 on a
+  side) and decides its state exactly as the display does (`shown` within 2 MiB each and
+  5 MiB together; `large` within 15 MiB each and 40 MiB together; `too_large`,
+  `too_big`, `unreadable`). Nothing past 15 MiB is decoded (such a part cannot be
+  checked, so it is no picture). Descriptions are the `alt` text of the `cid:` image
+  (html5ever tokenizer, cleaned, cut at `MAX_DESCRIPTION_CHARS`).
+- File names go through `safe_filename` (no path separators, `..`, control or invisible
+  characters, reserved Windows names, trailing dots or spaces, at most 120 characters),
+  and their extension is the one of the type the bytes have, never the sender's
+  (`invoice.exe` holding a PNG is saved as `invoice.png`). `unique_names` adds ` (2)`,
+  ` (3)`… ignoring case, cutting the stem first so the counter is never cut off; after
+  `MAX_NAME_TRIES` it falls back to `picture-N.ext`, so it always ends. Save All works
+  out names on the blocking pool.
+- `pictures_archive` builds a **stored** ZIP (no compression, so nothing is compressed
+  or decompressed on the server): at most 256 entries and `MAX_ARCHIVE_BYTES` (40 MiB),
+  CRC-32 per entry, names as above. `picture_files` gives the same files to the desktop's
+  Save All.
+- The frame document takes `FrameOptions { with_images, large, inside }`: `large` uses
+  the larger limits; in Junk the pictures sent inside are left out unless `inside`.
+- **Verified sender** (`verified_sender`), checked only when all of these hold:
+  the account is a Mailcow account (`AccountConfig::mailcow`, set by
+  `AccountConfig::mailcow(..)` and so by Detect Settings on the desktop when the servers
+  were not typed, and by the server's Mailbox Login on a Mail Server of kind Mailcow;
+  cleared when the account's servers are changed away from the Mailcow layout or host);
+  the message's folder is not Junk, Sent or Drafts (by role); exactly one
+  `Authentication-Results` header names the account's IMAP host as its `authserv-id`, and
+  it is the topmost. In that header (parsed strictly: no nested comments, no quote or
+  backslash inside a comment, no repeated property in a result, every result
+  `method=result` followed only by `reason=` or `ptype.property=` words) there must be
+  exactly one `dmarc` result, `pass`, with exactly one `header.from` equal to the From
+  domain; the message must have exactly one `From` address. DKIM results are not used.
+  Anything unclear is "not verified". The rule assumes the receiving server (rspamd on
+  Mailcow) adds its header on top of every message it accepts; that is still to be
+  confirmed on a real Mailcow (see the open points of the Pictures mockup).
+  `allow_sender_images` takes the address from the message (lower-cased), never from
+  the caller, refuses in Junk and for an unverified sender (`Refused`), and stores it per
+  owner and account (migration 23, `image_senders`, unique by owner, account and
+  address). `remove_trusted_sender` deletes only that row; another owner's id is
+  `NotFound`. Owner-scoped like every other operation (`owner_tests.rs`).
+
+**Server** (`api/mail_pictures.rs`, mail access class): `GET /mail/messages/{id}/pictures`,
+`GET …/pictures/{index}` and `GET …/picture-archive` (downloads through `download::send_file`:
+`Content-Disposition: attachment` with the safe name, the content type from the bytes or
+`application/octet-stream`, `nosniff`, `no-store`, `sandbox; default-src 'none'`; `HEAD`
+`405`; a download like an attachment: `begin_download`, so the person's 60 a minute and
+a download slot), `POST …/trusted-sender` (`409 conflict` in Junk or unverified;
+CSRF), `GET /mail/trusted-senders`, `DELETE /mail/trusted-senders/{senderId}` (204;
+CSRF). Every request counts towards `mail_pictures` (300 a minute per person) before
+anything else; the list takes a `PictureListSlot` (2 per person, 4 on the server, `429
+mail_busy` beyond); like every mail read, a `GET` whose `Sec-Fetch-Site` is not
+`same-origin` is `403` (`mail::is_own_read`); another person's ids answer exactly like
+missing ones. The frame
+routes take `?large=true` and `?inside=true`. Additions and removals are audited without
+the address.
+
+**Desktop** (`commands/pictures.rs`): `mail_pictures`, `mail_trust_sender`,
+`mail_trusted_senders` and `mail_remove_trusted_sender` stand for the server routes;
+`mail_picture_data` hands one raster picture to the window as base64 (refused for any
+other type and over 15 MiB); `mail_save_picture` uses the Save dialog; `mail_save_pictures`
+asks for a folder (`rfd`) and writes each picture with `write_new_file`: a temporary file
+in that folder, marked as from the internet, then `persist_noclobber`, so an existing
+file is never replaced (` (2)`… up to 100 tries) and nothing is written outside the
+folder (the target's parent must be the folder). The frame scheme takes the suffixes
+`-images`, `-large`, `-inside` in that order only (`mail_frame.rs`).
+
+**Web** (`mail/pictures.ts`, `mail/PicturesView.tsx`, `ReadingPane.tsx` `PicturedContent`,
+`settings/TrustedSendersCard.tsx`): the strips (large, could not be shown, Junk, trusted
+sender), **Always Load From …** next to Load Images, the list under the message
+(collapsed over six), the viewer (a modal dialog drawn into the reading pane, focus kept
+inside and returned to the tile, Left/Right/Escape, reduced motion respected) and the
+card in Settings → Mail. A picture is shown only as a `data:` URL made from its bytes
+after `sniffPictureType` agrees, and only within the page's own limits
+(`hasThumbnail`: 12 megapixels and 5 MiB for a tile; `isViewable`: 24 megapixels and 15
+MiB for the viewer; dimensions must be known): over them the tile keeps its icon and
+the viewer says "Too Large To Show Here" with Save Picture. `parsePictureList` forces
+Always Load off in Junk and for an unverified sender whatever the answer says.
+
+**Tests.** Engine: `pictures_tests.rs` (sniffing, states and limits, descriptions, safe
+and unique names, the ZIP read back, every forged `Authentication-Results` case, Junk,
+another owner, removing). Server: `tests/pictures.rs` (headers and types, the ZIP,
+another person's message and sender, forged senders, Junk and `?inside=true`), plus the
+route sweeps in `tests/mail.rs`, `tests/mail_security.rs` and `tests/routes.rs`. Desktop:
+`commands/pictures_tests.rs` (never replacing, staying in the folder, Mark of the Web,
+only raster pictures to the window, shapes, the order of checks and the rate limit),
+`contract_tests.rs`, `mail_frame.rs`. Web: `mail/picturesMail.test.tsx` (every mockup
+state, the viewer's keyboard and focus, Save All, the phone, the Settings card, the
+parsers and the desktop commands).
 
 ### Trying Setup And Sign-In Without A Server
 
@@ -1983,6 +2084,11 @@ for one route of the server and returns that route's result shape:
 | `mail_contacts_deleted` | `{}` | `DeletedContactsView` | `GET /mail/contacts/deleted` |
 | `mail_contacts_restore` | `{request: ContactIdsRequest}` | `RestoreResultsView` | `POST /mail/contacts/deleted/restore` |
 | `mail_contacts_export` | `{request: ExportRequest}` | `{saved, count}` (the app's Save dialog writes the file) | `POST /mail/contacts/export` |
+| `mail_list_create` | `{bookId, request: CreateListRequest}` | `ListSaveView` | `POST /mail/address-books/{id}/lists` |
+| `mail_list_update` | `{listId, request: UpdateListRequest}` | `ListSaveView` | `PUT /mail/lists/{id}` |
+| `mail_list_copy` | `{listId, request: CopyListRequest}` | `ListSaveView` | `POST /mail/lists/{id}/copy` |
+| `mail_list_undo` | `{changeId}` | `ListSaveView` | `POST /mail/list-changes/{id}/undo` |
+| `mail_contact_lists` | `{contactId}` | `ContactListsView` | `GET /mail/contacts/{id}/lists` |
 | `mail_calendars` | `{}` | `CalendarsView` | `GET /mail/calendars` |
 | `mail_calendar_sync` | `{accountId}` | `CalendarSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/calendars/sync` |
 | `mail_calendar_sync_status` | `{accountId}` | `CalendarSyncView` | `GET /mail/accounts/{id}/calendars/sync` |
@@ -2006,11 +2112,19 @@ for one route of the server and returns that route's result shape:
 | `mail_message_invitation_update` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/update` |
 | `mail_message_invitation_remove` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/remove` |
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
+| `mail_pictures` | `{messageId}` | `PictureListView` | `GET /mail/messages/{id}/pictures` |
+| `mail_trust_sender` | `{messageId}` | `TrustedSenderView` (`409 conflict` in Junk or unverified) | `POST /mail/messages/{id}/trusted-sender` |
+| `mail_trusted_senders` | `{}` | `TrustedSendersView` | `GET /mail/trusted-senders` |
+| `mail_remove_trusted_sender` | `{senderId}` | `null` | `DELETE /mail/trusted-senders/{id}` (204) |
+| `mail_picture_data` | `{messageId, index}` | `{contentType, data}` (base64; raster pictures only) | `GET /mail/messages/{id}/pictures/{index}` |
+| `mail_save_picture` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/pictures/{index}` |
+| `mail_save_pictures` | `{messageId}` | `{status, folder?, saved}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/picture-archive` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
 (see **In the desktop app** under [HTML Mail](#html-mail)); the document with the
 pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
-[Load Images](#load-images)).
+[Load Images](#load-images)), followed by `-large` (Show Large Pictures) and `-inside`
+(Show Pictures Sent Inside) in that order (see [Pictures In Mail](#pictures-in-mail)).
 
 - **Saving attachments** (`commands/attachments.rs`). `mail_save_attachment` takes
   only the message id and the attachment's `index` from `mail_body`, never a path or a
@@ -4442,7 +4556,8 @@ in [desktop-link.md](desktop-link.md).
   stored; `wrong_codes` counts wrong codes typed). `person_states.mailcow_sign_in`
   also has `block_pending` / `allow_pending`: "asked, outcome not known".
   Store functions are in `store/people.rs`.
-- **Routes** (`api/people.rs`, `api/devices.rs`, tags `people` and `devices`):
+- **Routes** (`api/people.rs`, `api/devices.rs`, tags `admin` for the administrator
+  routes, `account` for `GET /account/devices` and `devices` for the rest):
   - administrator only: `GET /admin/people`, `GET /admin/people/{userId}`,
     `POST /admin/people` (Add Person from a mailbox),
     `POST /admin/people/{userId}/block | unblock`,
@@ -4459,9 +4574,18 @@ in [desktop-link.md](desktop-link.md).
   Block, Unblock and the Mailcow calls need a fresh Confirm It Is You when the
   administrator has two-step verification on (`403 confirm_required`; the page
   asks only when the server does). Every
-  read-decide-write runs in `store::write_tx`: the last administrator cannot be
-  blocked, an administrator cannot block themselves (`409 conflict`), and a
-  link request is collected once. Block ends the person's sessions, refuses
+  read-decide-write runs in `store::write_tx`. There is no separate
+  last-administrator rule: the transaction checks that the actor is still an
+  active administrator and refuses blocking yourself (`409 conflict`), so the
+  one who blocks always remains, and of two administrators blocking each other
+  only the first succeeds (the other is signed out). Blocking a blocked person
+  again is `409` unless only the Mailcow block is asked, which is recorded as
+  `person.mailcow_block_asked`. A link request is collected once. Mailcow
+  changes are made one at a time per person (a second one at once is `409`) and
+  share one time budget per request (15 s per call, 20 s in all). Allow in
+  Mailcow only lifts a block WeMailIt made. Lock and Unlock are `409` while a
+  device waits to unlink. The every-minute housekeeping (and start-up) deletes
+  link requests a day after they expire. Block ends the person's sessions, refuses
   sign-in and Mailbox Login (it sets `users.disabled`, whose existing trigger
   removes saved mail passwords, pending sign-ins and trusted browsers), drops
   the mailbox passwords waiting in memory for those pending sign-ins at once
@@ -4472,15 +4596,18 @@ in [desktop-link.md](desktop-link.md).
   `approve` takes `{ "code" }`, derives the code again inside its write
   transaction and compares it in constant time. A wrong code is `422`
   (`code`/`wrong_code`, "That code does not match the one in your app."),
-  counted per request; the fifth cancels the request (`denied`). Wrong codes
-  are also limited per person (`device_wrong_codes`, key `<person>:code` in the
-  lookup scope). Approve and Cancel re-read the person and their session inside
+  counted per request and audited (`device.link_wrong_code`); the fifth cancels
+  the request (`denied`). Wrong codes are also limited per person (their own
+  scope `device_wrong_codes`, keyed by the person). Approve and Cancel re-read the person and their session inside
   the transaction, so a Block that commits after the session guard is never
   undone by a late approval. The page states "Only continue if you started this
   on your own computer just now. Linking gives that app access as you." and
   shows the computer name as reported by the app.
 - **Devices.** Only an `active` check-in stores the name, platform, version and
-  account count; a locked, blocked or unlinking app cannot rename itself. An
+  account count; a locked, blocked or unlinking app cannot rename itself.
+  Check-in reads the device state first and never refuses a valid token because
+  of its body: bad details are ignored, shortened or clamped and listed in
+  `adjustedDetails`. An
   unlinked app's token is told `unlinked` with no person. Unknown device tokens
   are counted per address (`device_token_failures_ip`, `429` past it). Poll and
   device tokens are `IssuedSecret` / `SecretString`: `[redacted]` in `Debug`,
@@ -4496,12 +4623,15 @@ in [desktop-link.md](desktop-link.md).
   for Try Again and Allow, before asking), so a request cut off half-way leaves
   "not known" with Try Again; a timeout (`not_answering`) is recorded as not
   known (`person.mailcow_block_unknown`, outcome `unknown`), never as failed.
-  Only failure classes are stored, never Mailcow's text.
+  Only failure classes are stored, never Mailcow's text: `not_set_up`,
+  `read_only`, `not_answering`, `unreachable`, `refused`, `no_such_mailbox`,
+  `turned_off`; a key Mailcow refuses is its own state, `key_refused`.
 - **Audit**: `person.blocked`, `person.unblocked`, `person.mailcow_blocked`,
   `person.mailcow_allowed`, `person.mailcow_block_failed`,
   `person.mailcow_allow_failed`, `person.mailcow_block_unknown`,
-  `person.mailcow_allow_unknown`, `person.added`, `device.link_approved`,
-  `device.link_cancelled`, `device.link_cancelled_wrong_codes`,
+  `person.mailcow_allow_unknown`, `person.mailcow_block_asked`, `person.added`,
+  `device.link_approved`, `device.link_cancelled`, `device.link_wrong_code`,
+  `device.link_cancelled_wrong_codes`,
   `device.linked`, `device.signed_in_again`, `device.locked`, `device.unlocked`,
   `device.unlinked`, `device.checked_in_after_lock`, `device.unlink_delivered`.
   No token, code or hash is ever written there.
@@ -4517,8 +4647,8 @@ in [desktop-link.md](desktop-link.md).
 
 Tests: `tests/people.rs` and `tests/devices.rs` (against PostgreSQL) check every
 route as anonymous, an ordinary person, an administrator, a blocked person and
-the wrong person, the last-administrator and enrolment-code races, the audit
-rows, and that only hashes are stored; `web/src/admin/PeoplePage.test.tsx` and
+the wrong person, the races (two administrators blocking each other, approve
+against cancel, two Mailcow changes at once), the housekeeping, the audit rows, and that only hashes are stored; `web/src/admin/PeoplePage.test.tsx` and
 `DevicesPage.test.tsx` cover the mockup's screen states.
 
 ### Mail Filters: Sieve And ManageSieve
@@ -5474,6 +5604,102 @@ deleted and restored contacts, Recently Deleted and export. Lists are round thre
   `tests/contacts_write.rs` (flow and audit, a second person's ids before any body,
   CSRF, the rate window). Desktop: the contract tests. `FakeContacts` gains `items`
   and `writes`.
+
+### Changing Contact Lists (B1–B7)
+
+Decisions B1–B7 of `design/mockups/contact-lists-and-merge.html` (merging, B8–B17, is
+not built). Server and desktop offer the same operations.
+
+- **The format of a new list is decided in one place**:
+  `contacts::lists::new_list_format(book_href)` (`crates/wemailit-core/src/contacts/lists.rs`).
+  A book under `/SOGo/dav/` gets SOGo's own list (`BEGIN:VLIST`, `CARD;EMAIL=…;FN=…:<file>`
+  lines, file `<uid>.vlf`, content type `text/x-vlist; charset=utf-8`); every other book
+  gets a vCard 4 group (`KIND:group`, `MEMBER:urn:uuid:<uid>` or `MEMBER:mailto:<address>`,
+  `<uid>.vcf`). An existing list keeps its format: vCard 4 groups, Apple's
+  `X-ADDRESSBOOKSERVER-KIND`/`-MEMBER` form and SOGo lists are all changed in place.
+- **A change is a diff** (`update_list`): an optional new name (needs the `revision` read,
+  so a rename never lands on a version not seen), members to add (`{contactId}` of the
+  list's own book, a person, or `{address, name?}`) and member **keys** to remove. Every
+  member of `ListMemberView` carries its key: `c:<uid>`, `a:<address>`, `f:<file>` (SOGo
+  card reference) or `r:<address>` (a SOGo plain address), lower-cased; a member that
+  cannot be named (a SOGo file name with a space) has no key and cannot be removed here.
+  Adding one already in the list is skipped. The writer (`lists::apply_change`) changes
+  only the member and name lines it must; every other line stays byte for byte. Validation
+  answers `422 validation_failed` with fields `name`, `add.N` (`other_book`, `list`,
+  `not_member`), `add.N.address`, `add`, `remove`, `revision`; a read-only book or a list
+  WeMailIt cannot change is `422 mail_action_refused`.
+- **Limits (B5)**: at most 500 added per request (`MAX_ADD_MEMBERS`), 1,000 members per
+  list (`MAX_LIST_MEMBERS`), 1,000 removed per request (`MAX_REMOVE_MEMBERS`), names of at
+  most 255 characters, 5,000 lines per list card (`MAX_LIST_LINES`); a list past 1,000
+  members can only be renamed. Request bodies at most 1 MiB (copy 4 KiB).
+- **Writes** use the contact writes' rules: the DAV claim, `If-None-Match: *` for a new
+  list or a copy, `If-Match: <stored ETag>` for a change; a stale `revision` or a `412` is
+  `changed` with the newer list; the list is fetched again and stored after the write.
+- **Undo (B7)**: a saved change keeps the list as it was in `contact_list_undo`
+  (SQLite migration 23, PostgreSQL step 2) for `LIST_UNDO_SECS` = 120 s, at most 50 per
+  account, for its owner only; `undo_list_change` writes it back with `If-Match` of the
+  version the change made, so it never writes over a later change (`changed`), and works
+  once. That version is the `ETag` the server answered the change's `PUT` with: no
+  `ETag`, or a list fetched again that is already another version (a change landed in
+  between), and no undo id is given. Rows past their time go whenever one is kept or
+  used, and a deleted list's rows go with it. The web shows Undo for 10 s
+  (`listEdit.LIST_UNDO_MS`, waiting while hovered or focused); the server keeps it longer
+  so a slow click still works. New lists and copies have no undo id. A future import of
+  an old `mail.db` into PostgreSQL must carry `contact_deleted.is_list`;
+  `contact_list_undo` rows may be dropped (they last two minutes).
+- **A SOGo server that refuses SOGo's list format** (`403`, `415` or `422` on the `PUT` of
+  the new `.vlf`, `DavSession::put_format`) gets the same list as a vCard 4 group
+  (`.vcf`) in the same book, in the same DAV session (`put_new_card`).
+- **No duplicate lines**: a member whose address is named by a line already (a
+  `mailto:` member, a SOGo `CARD;EMAIL=`) is skipped, and `contact_lists` finds a
+  person's SOGo plain-address member (with or without a saved name) by an address only
+  they have in the book. A member's `UID` is written exactly as its card has it
+  (escaped), and a SOGo file name with `/` or `%` once decoded names no member, so every
+  member written reads back with the key that removes it.
+- **Delete (B6)** goes through `delete_contacts`: lists are allowed now and their copy
+  under Recently Deleted is marked `is_list` (migration 23); Restore writes it back with
+  the same bytes, so the same members.
+- **Copy List To My Contacts (B4)**: `copy_list(list, book)` writes a new vCard 4 or SOGo
+  list (by the target book's format) whose members are the source members' addresses;
+  the web says how many were left out (no address, not found, nested, past 1,000).
+  Delete List is offered for any list of a writable book whose version is known, also
+  one WeMailIt does not change line by line.
+- **The lists of a person** (`contact_lists`): every list of the person's book, with the
+  person's member key or null; for the card's Lists section and Add To List's ticks.
+- **Routes** (`api/contacts_lists.rs`, counted in `mail_contacts_write` first, then the
+  path id, then the body; a foreign id is the same `404` before any body is read). Audit:
+  `mail.list_created` (`count`, `members`, or `copied`), `mail.list_changed` (the counts
+  of the change, or `undone`), and deleting lists is `mail.list_deleted` (`count`; a
+  request with people and lists records `mail.contact_deleted` for the people too);
+  account, sign-in method and book only, never a name or an address.
+
+  | Route | Body / result |
+  |---|---|
+  | `POST /mail/address-books/{bookId}/lists` | `{name, members}` → `ListSaveView` |
+  | `PUT /mail/lists/{listId}` | `{revision?, name?, add?, remove?}` → `ListSaveView` |
+  | `POST /mail/list-changes/{changeId}/undo` | → `ListSaveView` |
+  | `POST /mail/lists/{listId}/copy` | `{bookId}` → `ListSaveView` |
+  | `GET /mail/contacts/{contactId}/lists` | `ContactListsView` |
+
+  `ListSaveView` is `{outcome: saved | changed | gone, contact, kept, undoId}`.
+- **Desktop commands** (`commands/contacts_lists.rs`): `mail_list_create`,
+  `mail_list_update`, `mail_list_copy`, `mail_list_undo`, `mail_contact_lists`, with
+  numeric ids, in the server's order of checks; arguments at most 1 MiB.
+- **Web**: `contacts/ListEditor.tsx` (New List and Edit List, Add A Member as a combobox,
+  the conflict and error notes), `listEdit.ts` (limits, typed addresses, texts),
+  `AddToListDialog.tsx` (a sheet on a phone), `ListCard.tsx` (Edit List, the read-only
+  reason, Copy List To My Contacts, Delete List…), the Lists section in `ContactCard.tsx`,
+  and `ContactsView.tsx` (New List, Add To List on the card menu and the choose bar,
+  Delete on lists, the 10 s Undo note, the list mark in Recently Deleted). Add As A New
+  Contact saves the contact first (the existing create route), then adds it as a member.
+- **Tests.** Engine: `contacts/lists_tests.rs`, the fake-DAV tests in
+  `dav/contacts_lists_write_tests.rs` (VLIST and vCard writes and headers, validation,
+  limits, Apple lines kept, undo byte for byte and once, conflicts, read-only refused,
+  delete and restore, copy, the lists of a person), the store test
+  `list_undo_is_kept_briefly_for_its_owner_only` on both back ends. Server:
+  `tests/contacts_lists_write.rs` (the flow and audit, a second person's ids, CSRF and the
+  rate window). Desktop: the contract tests. Web: `ContactsListEdit.test.tsx`, and the
+  contract tests check the fake against `api/openapi.json`.
 - **Not tried against a real SOGo server.** Contact writing (create, line-by-line
   change, conflict, delete, restore, copy) has only been tested against the
   SOGo-shaped fake DAV server (`dav/fake.rs`), not a real SOGo (Mailcow) server:

@@ -824,6 +824,81 @@ CREATE TABLE draft_sent_copies (
     PRIMARY KEY (account_id, draft_message_id, sent_message_id)
 );
 ",
+    // 23: pictures in mail. `image_senders`: the senders whose remote images
+    //    the person chose to always load, per account and the mail host it
+    //    pointed at when the sender was added (a row of an earlier host is
+    //    never used, and goes at the next change); `address_key` is the
+    //    exact address in lower case ([`crate::contacts::address_key`]),
+    //    `address` as it was shown. At most 1000 per account.
+    r"
+CREATE TABLE image_senders (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host        TEXT    NOT NULL,
+    address_key TEXT    NOT NULL,
+    address     TEXT    NOT NULL,
+    added_at    INTEGER NOT NULL,
+    UNIQUE (account_id, address_key)
+);
+",
+    // 24: writing contact lists (`crate::contacts::lists`, round four). A
+    //    Recently Deleted copy knows whether it is a list (`is_list`, shown
+    //    with a list mark). `contact_list_undo` keeps, for a short while
+    //    (`LIST_UNDO_SECS`), the card of a list as it was before a change
+    //    WeMailIt saved, with the version the change made (`etag`): Undo
+    //    writes it back only over that version. At most
+    //    `MAX_LIST_UNDO_PER_ACCOUNT` rows per account (the oldest dropped);
+    //    removed with the account and when the account points at another
+    //    mail host.
+    r"
+ALTER TABLE contact_deleted ADD COLUMN is_list INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE contact_list_undo (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    collection_id INTEGER NOT NULL,
+    href          TEXT    NOT NULL,
+    raw           BLOB    NOT NULL,
+    etag          TEXT    NOT NULL,
+    made_at       INTEGER NOT NULL
+);
+CREATE INDEX contact_list_undo_account ON contact_list_undo (account_id, made_at);
+",
+    // 25: moving an event to another calendar (`engine::calendar_transfer`).
+    //    `calendar_transfers` records a move before anything is sent: the
+    //    original (`from_*`, the version moved), where it goes (`to_*`), the
+    //    item sent there for the copy check (`sent`), and the copy kept under
+    //    Recently Deleted (`deleted_copy`, hidden while `state` is
+    //    'running'). A move that ends cleanly removes its row; one that ends
+    //    half done or unknown keeps it as 'half' (shown as Half Done with its
+    //    choices); a 'running' row of another run of the program (`boot`)
+    //    stopped between its steps and is shown the same way. At most
+    //    `MAX_TRANSFERS_PER_ACCOUNT` rows per account, 30 days.
+    r"
+CREATE TABLE calendar_transfers (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    from_calendar INTEGER NOT NULL,
+    from_href     TEXT    NOT NULL,
+    from_etag     TEXT    NOT NULL,
+    event_key     TEXT    NOT NULL,
+    summary       TEXT    NOT NULL,
+    to_account_id INTEGER NOT NULL,
+    to_host       TEXT    NOT NULL,
+    to_calendar   INTEGER NOT NULL,
+    to_href       TEXT    NOT NULL,
+    sent          BLOB    NOT NULL,
+    way           TEXT    NOT NULL,
+    state         TEXT    NOT NULL,
+    reason        TEXT    NOT NULL DEFAULT '',
+    deleted_copy  INTEGER,
+    boot          TEXT    NOT NULL,
+    started_at    INTEGER NOT NULL
+);
+CREATE INDEX calendar_transfers_account ON calendar_transfers (account_id, started_at);
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

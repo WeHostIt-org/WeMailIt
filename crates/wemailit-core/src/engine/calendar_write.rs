@@ -117,6 +117,42 @@ pub(super) async fn fetch_one(
     })
 }
 
+/// What reading one item again showed.
+#[derive(Debug)]
+pub(super) enum Reread {
+    /// It is there (as now).
+    Found(Fetched),
+    /// The server says it is not there.
+    Missing,
+    /// Not known: no answer, or an answer that does not say.
+    Unknown,
+}
+
+/// Reads the item at `href` of calendar `calendar_href` again, telling a
+/// missing item from a read that failed (review L12, M1).
+pub(super) async fn reread(session: &mut DavSession, calendar_href: &str, href: &str) -> Reread {
+    let key = path_key(href);
+    match sync::fetch(
+        session,
+        DavKind::Calendar,
+        calendar_href,
+        &[href.to_owned()],
+    )
+    .await
+    {
+        Ok(batch) => {
+            if let Some(item) = batch.items.into_iter().find(|i| path_key(&i.href) == key) {
+                Reread::Found(item)
+            } else if batch.gone.iter().any(|g| path_key(g) == key || *g == key) {
+                Reread::Missing
+            } else {
+                Reread::Unknown
+            }
+        }
+        Err(_) => Reread::Unknown,
+    }
+}
+
 /// The path of a new item named `uid` in the calendar at `calendar`.
 pub(super) fn member_href(calendar: &str, uid: &str) -> String {
     if calendar.ends_with('/') {
@@ -1290,6 +1326,52 @@ impl Scope {
         Ok(out)
     }
 
+    /// Whether the event of `copy` is already on the server, so putting it
+    /// back would make it twice: `Exists` (the copy is dropped),
+    /// `Unavailable` (not known) or `None` (it may be put back).
+    async fn already_there(
+        &self,
+        cal: &WritableCalendar,
+        copy: &crate::store::DeletedCopy,
+    ) -> Result<Option<EventRestoreOutcome>> {
+        let (account, id) = (copy.account, copy.id);
+        // The copy a move kept: when the event reached the other calendar,
+        // putting it back would make the same event twice (review H1).
+        match self.moved_copy_arrived(account, id).await? {
+            Some(false) => {}
+            Some(true) => {
+                self.db()
+                    .call(move |s| s.remove_deleted_event(account, id))
+                    .await?;
+                return Ok(Some(EventRestoreOutcome::Exists));
+            }
+            None => return Ok(Some(EventRestoreOutcome::Unavailable)),
+        }
+        // One changed day of a series: while that day is still in the
+        // series (its delete got no answer and did not happen), putting the
+        // copy back would show it twice. The copy is then dropped.
+        let origin = self
+            .db()
+            .read(move |s| s.deleted_event_origin(account, id))
+            .await?;
+        if let Some((series_href, day_key)) = origin {
+            if !crate::dav::is_inside(&path_key(&series_href), &path_key(&cal.href)) {
+                return Ok(Some(EventRestoreOutcome::CalendarGone));
+            }
+            match self.day_still_there(cal, &series_href, day_key).await? {
+                Some(false) => {}
+                Some(true) => {
+                    self.db()
+                        .call(move |s| s.remove_deleted_event(account, id))
+                        .await?;
+                    return Ok(Some(EventRestoreOutcome::Exists));
+                }
+                None => return Ok(Some(EventRestoreOutcome::Unavailable)),
+            }
+        }
+        Ok(None)
+    }
+
     async fn restore_event(
         &self,
         copy: &crate::store::DeletedCopy,
@@ -1308,28 +1390,9 @@ impl Scope {
             }
             _ => return Ok(EventRestoreOutcome::CalendarGone),
         };
-        // One changed day of a series: while that day is still in the
-        // series (its delete got no answer and did not happen), putting the
-        // copy back would show it twice. The copy is then dropped.
         let (account, id) = (copy.account, copy.id);
-        let origin = self
-            .db()
-            .read(move |s| s.deleted_event_origin(account, id))
-            .await?;
-        if let Some((series_href, day_key)) = origin {
-            if !crate::dav::is_inside(&path_key(&series_href), &path_key(&cal.href)) {
-                return Ok(EventRestoreOutcome::CalendarGone);
-            }
-            match self.day_still_there(&cal, &series_href, day_key).await? {
-                Some(false) => {}
-                Some(true) => {
-                    self.db()
-                        .call(move |s| s.remove_deleted_event(account, id))
-                        .await?;
-                    return Ok(EventRestoreOutcome::Exists);
-                }
-                None => return Ok(EventRestoreOutcome::Unavailable),
-            }
+        if let Some(outcome) = self.already_there(&cal, copy).await? {
+            return Ok(outcome);
         }
         // The account's meeting put back: the calendar server invites
         // everyone again.

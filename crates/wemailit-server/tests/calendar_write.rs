@@ -357,8 +357,9 @@ async fn events_move_and_copy_between_calendars() {
     );
     let transfer = |e: &str| format!("{CALENDARS}/events/{e}/transfer");
 
-    // The stand-up series moves to Home by the server's MOVE, a copy kept
-    // under Recently Deleted first.
+    // The stand-up series moves to Home by the server's MOVE; the copy kept
+    // while it moves is gone once the move is known (nothing under Recently
+    // Deleted, nothing open).
     let (standup, _) = event_of(&mut c, "Standup").await;
     let editor = c
         .get(&format!("{CALENDARS}/events/{standup}/editor"))
@@ -374,7 +375,11 @@ async fn events_move_and_copy_between_calendars() {
     let moved = r.json();
     assert_eq!(moved["outcome"], "moved", "{moved}");
     assert_eq!(moved["way"], "server_move");
-    assert!(moved["deletedId"].is_string(), "{moved}");
+    assert!(moved["transfer"].is_null(), "{moved}");
+    let deleted = c.get(&format!("{CALENDARS}/deleted")).await.json();
+    assert_eq!(deleted["items"], json!([]), "{deleted}");
+    let open = c.get(&format!("{CALENDARS}/transfers")).await.json();
+    assert_eq!(open["transfers"], json!([]), "{open}");
     assert!(!f.items(&work_path).contains_key("standup.ics"));
     assert!(f.items(&home_path).contains_key("standup.ics"));
     let now = moved["eventId"].as_str().unwrap().to_owned();

@@ -779,6 +779,14 @@ async fn an_invitation_is_read_and_answered_through_the_commands() {
         )
         .await;
     assert_eq!(e, CommandError::not_found());
+    // An open move that is not Ada's.
+    let e = f
+        .fail(
+            "mail_calendar_transfer_resolve",
+            json!({ "transferId": 987_654_321, "request": { "choice": "keep_both" } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
 
     // A calendar that is not Ada's is not found, as a number or a string.
     for calendar in [json!(987_654_321), json!("987654321"), json!("x")] {

@@ -53,6 +53,7 @@ use super::accounts::{AccountStatus, ServerConfirm};
 use super::attachments::SaveDialog;
 use super::error::{action_error, mail_error, CommandError, ErrorCode};
 use super::limits::{InFlight, InFlightGuard, Policy, Window};
+use super::pictures::FolderDialog;
 use super::send::{link_not_found, prepare, send_error, Prepared};
 use super::sent_copies::{Recorded, Registry};
 use super::wire::{
@@ -105,6 +106,11 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_contacts_deleted",
     "mail_contacts_restore",
     "mail_contacts_export",
+    "mail_list_create",
+    "mail_list_update",
+    "mail_list_copy",
+    "mail_list_undo",
+    "mail_contact_lists",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
@@ -116,6 +122,8 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_calendar_event_update",
     "mail_calendar_event_delete",
     "mail_calendar_event_transfer",
+    "mail_calendar_transfers",
+    "mail_calendar_transfer_resolve",
     "mail_calendar_deleted",
     "mail_calendar_restore",
     "mail_calendar_settings",
@@ -133,6 +141,10 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_open_draft",
     "mail_choose_draft_copy",
     "mail_save_draft_to_sent",
+    "mail_pictures",
+    "mail_trust_sender",
+    "mail_trusted_senders",
+    "mail_remove_trusted_sender",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -164,6 +176,9 @@ struct Inner {
     in_flight: InFlight,
     /// The Save dialog of `mail_save_attachment` ([`MailHost::set_save_dialog`]).
     save_dialog: OnceLock<Arc<dyn SaveDialog>>,
+    /// The folder choice of `mail_save_pictures`
+    /// ([`MailHost::set_folder_dialog`]).
+    folder_dialog: OnceLock<Arc<dyn FolderDialog>>,
     /// The confirmation of a new mail server in Server Settings
     /// ([`MailHost::set_server_confirm`]).
     server_confirm: OnceLock<Arc<dyn ServerConfirm>>,
@@ -171,7 +186,7 @@ struct Inner {
     background: Mutex<Option<BackgroundSync<AccountId>>>,
     /// The one sync slot, for `mail_sync_account` and background syncs.
     sync_slots: SyncSlots<(), Shared>,
-    /// How often mail syncs by itself (Settings → Mail), as saved.
+    /// How often mail syncs by itself (Settings â†’ Mail), as saved.
     sync_choice: Mutex<SyncChoice>,
     /// Where the choice is saved ([`MailHost::set_settings_file`]); without
     /// one (tests) it is kept in memory only.
@@ -192,6 +207,7 @@ struct State {
     checks: Window,
     downloads: Window,
     image_loads: Window,
+    pictures: Window,
     filters: Window,
     vacation_reads: Window,
     filter_apply: Window,
@@ -306,6 +322,7 @@ impl MailHost {
                 sent_copies: Mutex::new(Registry::default()),
                 in_flight: InFlight::default(),
                 save_dialog: OnceLock::new(),
+                folder_dialog: OnceLock::new(),
                 server_confirm: OnceLock::new(),
                 background: Mutex::new(None),
                 sync_slots: SyncSlots::new(),
@@ -427,6 +444,26 @@ impl MailHost {
         self.hit(|s| &mut s.image_loads, |p| p.image_loads)
     }
 
+    /// Counts one pictures request, before anything is looked at.
+    pub(super) fn hit_pictures(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.pictures, |p| p.pictures)
+    }
+
+    /// Sets the folder choice `mail_save_pictures` asks (the native one in
+    /// the app, a stand-in in tests). Only the first call counts; without
+    /// one, Save All fails with `internal`.
+    pub fn set_folder_dialog(&self, dialog: Arc<dyn FolderDialog>) {
+        let _ = self.inner.folder_dialog.set(dialog);
+    }
+
+    pub(super) fn folder_dialog(&self) -> Result<Arc<dyn FolderDialog>, CommandError> {
+        self.inner
+            .folder_dialog
+            .get()
+            .cloned()
+            .ok_or_else(CommandError::internal)
+    }
+
     /// Counts one filter request (`mail_filters`, `mail_save_filters`) or
     /// vacation reply save (`mail_save_vacation`), before anything is looked
     /// at.
@@ -484,7 +521,7 @@ impl MailHost {
     }
 
     /// Counts one calendar change (an event added, changed, deleted or
-    /// restored, Settings → Calendar saved, a reminder dismissed or
+    /// restored, Settings â†’ Calendar saved, a reminder dismissed or
     /// snoozed), before anything is looked at.
     pub(super) fn hit_calendar_write(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.calendar_write, |p| p.calendar_write)
@@ -713,6 +750,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         "mail_contact_create" | "mail_contact_update" => {
             super::contacts_write::MAX_CONTACT_ARGS_BYTES
         }
+        "mail_list_create" | "mail_list_update" => super::contacts_lists::MAX_LIST_ARGS_BYTES,
         "mail_calendar_event_create" | "mail_calendar_event_update" => {
             super::calendar_write::MAX_EVENT_ARGS_BYTES
         }
@@ -749,6 +787,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         name if super::contacts_write::CONTACTS_WRITE_COMMANDS.contains(&name) => {
             super::contacts_write::dispatch(host, name, args).await
         }
+        name if super::contacts_lists::LIST_COMMANDS.contains(&name) => {
+            super::contacts_lists::dispatch(host, name, args).await
+        }
         name if super::calendar::CALENDAR_COMMANDS.contains(&name) => {
             super::calendar::dispatch(host, name, args).await
         }
@@ -760,6 +801,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::drafts::DRAFTS_COMMANDS.contains(&name) => {
             super::drafts::dispatch(host, name, args).await
+        }
+        name if super::pictures::PICTURES_COMMANDS.contains(&name) => {
+            super::pictures::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }
@@ -1123,7 +1167,7 @@ async fn run_account_sync(host: &MailHost, mail: &OwnerHandle, account: AccountI
 // ---------------------------------------------------------------------------
 
 /// How often each account syncs by itself on the desktop at most: the
-/// person's choice in Settings → Mail ([`SyncChoice`]) can only make it less
+/// person's choice in Settings â†’ Mail ([`SyncChoice`]) can only make it less
 /// frequent, or turn it off ("Only When I Press Sync").
 pub const BACKGROUND_SYNC_INTERVAL: Duration = wemailit_core::background::DEFAULT_INTERVAL;
 

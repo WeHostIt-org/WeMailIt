@@ -109,6 +109,47 @@ describe("TauriMailClient", () => {
     ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
   });
 
+  it("contacts round four: list commands with integer ids, members under request", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_list_create: { outcome: "gone" },
+      mail_list_update: { outcome: "gone" },
+      mail_list_undo: { outcome: "gone" },
+      mail_list_copy: { outcome: "gone" },
+      mail_contact_lists: { lists: [] },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.createList("3", "Crew", [{ contactId: "5" }, { address: "a@example.test" }]),
+    ).toEqual({ outcome: "gone" });
+    await mail.updateList("7", { revision: '"e1"', add: [{ address: "b@x.test", name: "B" }] });
+    await mail.updateList("7", { remove: ["c:ada-1"] });
+    await mail.undoListChange("12");
+    await mail.copyList("7", "3");
+    expect(await mail.contactLists("5")).toEqual([]);
+    expect(calls).toEqual([
+      {
+        command: "mail_list_create",
+        args: {
+          bookId: 3,
+          request: { name: "Crew", members: [{ contactId: 5 }, { address: "a@example.test" }] },
+        },
+      },
+      {
+        command: "mail_list_update",
+        args: {
+          listId: 7,
+          request: { revision: '"e1"', add: [{ address: "b@x.test", name: "B" }] },
+        },
+      },
+      { command: "mail_list_update", args: { listId: 7, request: { remove: ["c:ada-1"] } } },
+      { command: "mail_list_undo", args: { changeId: 12 } },
+      { command: "mail_list_copy", args: { listId: 7, request: { bookId: 3 } } },
+      { command: "mail_contact_lists", args: { contactId: 5 } },
+    ]);
+    // A list id that is not a number never reaches the app.
+    await expect(mail.updateList("x", {})).rejects.toMatchObject({ status: 404 });
+  });
+
   it("calendar round three: answers and invitations with integer ids, bodies under request", async () => {
     const invitation = {
       messageId: "20",

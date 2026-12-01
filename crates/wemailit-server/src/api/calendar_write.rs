@@ -57,7 +57,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wemailit_core::calendar::edit::{EditScope, EventFields, Repeat, RepeatFrequency, RepeatRule};
-use wemailit_core::calendar::transfer::{EventTransfer, MoveWay, TransferMode};
+use wemailit_core::calendar::transfer::{
+    EventTransfer, MoveWay, OpenTransfer, TransferChoice, TransferMode, TransferResolved,
+};
 use wemailit_core::calendar::write::{
     AllDayReminder, CalendarSettings, DeletedEvent, EventDelete, EventEditor, EventRestoreOutcome,
     EventTarget, EventWrite, OpenIn, Reminder, ReminderAction, WeekStart, MAX_RESTORE_EVENTS,
@@ -440,34 +442,94 @@ pub struct EventDeleteView {
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventTransferView {
-    /// `moved`; `copied`; `half_done` (the copy is in the new calendar and
-    /// the original is still in its old one, or may be: `half` says why);
+    /// `moved`; `copied`; `half_done` (not finished, or not known whether it
+    /// was: `transfer` says what is known and what can be done);
     /// `changed` (changed on the mail server since it was read: nothing was
     /// done; `current` the version there now); `gone` (no longer on the
     /// server); `copy_not_kept` (no copy could be kept under Recently
-    /// Deleted, so nothing was done); `unavailable` (the mail server did not
-    /// answer the move: it may have moved or not, the next sync shows where).
+    /// Deleted, so nothing was done).
     pub outcome: String,
-    /// `moved`, `copied`, `half_done`: the event in the new calendar (`null`
-    /// until the next sync when it could not be stored here).
+    /// `moved`, `copied`: the event in the new calendar (`null` until the
+    /// next sync when it could not be stored here).
     pub event_id: Option<String>,
-    /// A move: `server_move` (the mail server moved it) or
-    /// `copy_then_remove` (copied, checked, then the original removed).
+    /// `moved`: `server_move` (the mail server moved it) or
+    /// `copy_then_remove` (copied, compared, then the original removed).
     pub way: Option<String>,
     /// `copied`: the organizer and attendees were left out.
     pub without_people: bool,
-    /// `half_done`: `not_removed` (the original could not be removed),
-    /// `original_changed` (the original changed meanwhile and was kept),
-    /// `removal_unanswered` (no answer: it may still be there),
-    /// `not_checked` (the copy could not be read back, so the original was
-    /// kept).
-    pub half: Option<String>,
-    /// `half_done`: the original, in its old calendar.
-    pub original_event_id: Option<String>,
-    /// A move: the copy of the original kept under Recently Deleted.
-    pub deleted_id: Option<String>,
+    /// `half_done`: the move as recorded (also listed by
+    /// `GET /mail/calendars/transfers` until it is resolved).
+    pub transfer: Option<OpenTransferView>,
     /// `changed`: the version there now.
     pub current: Option<EventEditorView>,
+}
+
+/// A move between calendars that ended half done, whose outcome is not
+/// known, or that stopped between its steps.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenTransferView {
+    /// The open move (for `POST /mail/calendars/transfers/{transferId}`).
+    pub id: String,
+    /// The account of the original.
+    pub account: String,
+    /// The calendar the event was in.
+    pub from_calendar_id: String,
+    /// The calendar it was moving to.
+    pub to_calendar_id: String,
+    /// The event's title (the server's text: show it as text).
+    pub summary: String,
+    /// Why: `not_removed` (the original could not be removed),
+    /// `original_changed` (the original changed meanwhile and was kept),
+    /// `removal_unanswered` (removing the original got no answer),
+    /// `not_checked` (the copy could not be read back), `copy_differs` (the
+    /// copy read back is not what was sent), `copy_unanswered` (writing the
+    /// copy got no answer), `move_unanswered` (the mail server's move got no
+    /// answer that says), `interrupted` (the program stopped between the
+    /// steps).
+    pub why: String,
+    /// Where the event is, as read just now: `both`, `target_only`,
+    /// `source_only`, `neither` or `unknown` (a calendar could not be read).
+    pub place: String,
+    /// The original, in its old calendar (when it is there and stored).
+    pub original_event_id: Option<String>,
+    /// The event in the new calendar (when it is there and stored).
+    pub event_id: Option<String>,
+    /// Remove The Original is offered: in both calendars, the copy is the
+    /// same as what was sent, and the original is the version copied.
+    pub can_remove: bool,
+    /// The copy of the original kept under Recently Deleted, if any.
+    pub deleted_id: Option<String>,
+    /// Unix seconds.
+    pub started_at: i64,
+}
+
+/// The open moves.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenTransfersView {
+    /// Oldest first.
+    pub transfers: Vec<OpenTransferView>,
+}
+
+/// The person's choice for an open move.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResolveTransferRequest {
+    /// `check` (read both calendars again), `remove_original` (only when
+    /// `canRemove`), `keep_both`.
+    pub choice: String,
+}
+
+/// How a choice for an open move ended.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferResolvedView {
+    /// `moved` (the move is finished), `closed` (forgotten as it is), `open`
+    /// (still open: `transfer` as it is now).
+    pub outcome: String,
+    /// `open`: the move as it is now.
+    pub transfer: Option<OpenTransferView>,
 }
 
 /// An event under Recently Deleted (the server's text: show it as text).
@@ -1160,11 +1222,35 @@ pub async fn transfer_event(
         .await
         .map_err(|e| write_error(&e))?;
     let mode = transfer_mode(&request, target.calendar == source.calendar)?;
-    let answer = mail
+    let answer = match mail
         .mail()
         .transfer_calendar_event(id, to, mode, request.revision)
         .await
-        .map_err(|e| write_error(&e))?;
+    {
+        Ok(answer) => answer,
+        Err(e) => {
+            // The mail server may have taken a write before the answer was
+            // lost (review L10): recorded as not known.
+            if matches!(
+                e.code,
+                MailCode::ConnectionFailed | MailCode::Timeout | MailCode::OutcomeUnknown
+            ) {
+                let action = if mode == TransferMode::Move {
+                    "mail.calendar_event_moved"
+                } else {
+                    "mail.calendar_event_copied"
+                };
+                let extra = serde_json::json!({
+                    "scope": "event",
+                    "to": to.0,
+                    "toAccount": target.account.0,
+                    "outcome": "not_known",
+                });
+                audit(&mail, action, source, extra).await;
+            }
+            return Err(write_error(&e));
+        }
+    };
     let (view, record) = transfer_view(answer);
     if let Some(r) = record {
         let extra = serde_json::json!({
@@ -1214,23 +1300,40 @@ struct TransferRecord {
     copy: bool,
 }
 
+/// The view of an open move.
+fn open_view(t: OpenTransfer) -> OpenTransferView {
+    OpenTransferView {
+        id: t.id.to_string(),
+        account: t.account.0.to_string(),
+        from_calendar_id: t.from_calendar.0.to_string(),
+        to_calendar_id: t.to_calendar.0.to_string(),
+        summary: t.summary,
+        why: t.why.as_str().into(),
+        place: t.place.as_str().into(),
+        original_event_id: t.original.map(|e| e.0.to_string()),
+        event_id: t.event.map(|e| e.0.to_string()),
+        can_remove: t.can_remove,
+        deleted_id: t.copy.map(|c| c.to_string()),
+        started_at: t.started_at,
+    }
+}
+
 /// The answer of a transfer, and what it is recorded as (nothing when nothing was written).
 fn transfer_view(answer: EventTransfer) -> (EventTransferView, Option<TransferRecord>) {
     const MOVED: &str = "mail.calendar_event_moved";
     match answer {
-        EventTransfer::Moved { event, way, copy } => (
+        EventTransfer::Moved { event, way } => (
             EventTransferView {
                 outcome: "moved".into(),
                 event_id: event.map(|e| e.0.to_string()),
                 way: Some(way.as_str().into()),
-                deleted_id: copy.map(|c| c.to_string()),
                 ..EventTransferView::default()
             },
             Some(TransferRecord {
                 action: MOVED,
                 outcome: "moved",
                 way: Some(way),
-                copy: copy.is_some(),
+                copy: false,
             }),
         ),
         EventTransfer::Copied {
@@ -1250,29 +1353,24 @@ fn transfer_view(answer: EventTransfer) -> (EventTransferView, Option<TransferRe
                 copy: false,
             }),
         ),
-        // The copy was written: recorded as a move that stopped half way.
-        EventTransfer::Half {
-            event,
-            original,
-            why,
-            copy,
-        } => (
-            EventTransferView {
-                outcome: "half_done".into(),
-                event_id: event.map(|e| e.0.to_string()),
-                way: Some(MoveWay::CopyThenRemove.as_str().into()),
-                half: Some(why.as_str().into()),
-                original_event_id: Some(original.0.to_string()),
-                deleted_id: copy.map(|c| c.to_string()),
-                ..EventTransferView::default()
-            },
-            Some(TransferRecord {
-                action: MOVED,
-                outcome: why.as_str(),
-                way: Some(MoveWay::CopyThenRemove),
-                copy: copy.is_some(),
-            }),
-        ),
+        // Something may have been written: recorded as a move that
+        // stopped half way (or whose outcome is not known).
+        EventTransfer::Half(t) => {
+            let (why, copy) = (t.why, t.copy.is_some());
+            (
+                EventTransferView {
+                    outcome: "half_done".into(),
+                    transfer: Some(open_view(*t)),
+                    ..EventTransferView::default()
+                },
+                Some(TransferRecord {
+                    action: MOVED,
+                    outcome: why.as_str(),
+                    way: None,
+                    copy,
+                }),
+            )
+        }
         EventTransfer::Changed(current) => (
             EventTransferView {
                 outcome: "changed".into(),
@@ -1295,22 +1393,117 @@ fn transfer_view(answer: EventTransfer) -> (EventTransferView, Option<TransferRe
             },
             None,
         ),
-        // No answer: it may have moved.
-        EventTransfer::Unavailable { copy } => (
-            EventTransferView {
-                outcome: "unavailable".into(),
-                way: Some(MoveWay::ServerMove.as_str().into()),
-                deleted_id: copy.map(|c| c.to_string()),
-                ..EventTransferView::default()
-            },
-            Some(TransferRecord {
-                action: MOVED,
-                outcome: "unavailable",
-                way: Some(MoveWay::ServerMove),
-                copy: copy.is_some(),
-            }),
-        ),
     }
+}
+
+/// Moves between calendars that ended half done, whose outcome is not
+/// known, or that stopped between their steps, each with where the event
+/// is now (both calendars are read again).
+#[utoipa::path(
+    get,
+    path = "/mail/calendars/transfers",
+    operation_id = "open_calendar_transfers",
+    tag = "mail",
+    security(("session" = [])),
+    responses(
+        (status = 200, description = "The open moves, oldest first", body = OpenTransfersView),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin", body = ApiError),
+        (status = 429, description = "`rate_limited` (300 calendar requests a minute)", body = ApiError),
+    )
+)]
+pub async fn open_transfers(mail: MailAccess) -> ApiResult<Json<OpenTransfersView>> {
+    mail.count_calendar(false)?;
+    let list = mail
+        .mail()
+        .open_calendar_transfers()
+        .await
+        .map_err(|e| write_error(&e))?;
+    Ok(Json(OpenTransfersView {
+        transfers: list.into_iter().map(open_view).collect(),
+    }))
+}
+
+/// The person's choice for an open move: read both calendars again, remove
+/// the original (only when `canRemove`, and only the version that was
+/// copied), or keep both.
+#[utoipa::path(
+    post,
+    path = "/mail/calendars/transfers/{transferId}",
+    operation_id = "resolve_calendar_transfer",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    params(("transferId" = String, Path, description = "Open move id")),
+    request_body = ResolveTransferRequest,
+    responses(
+        (status = 200, description = "How it ended", body = TransferResolvedView),
+        (status = 400, description = "`invalid_body` (also for unknown fields)", body = ApiError),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such open move of yours", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`", body = ApiError),
+        (status = 422, description = "`validation_failed` (`choice`)", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 calendar changes a minute) or `mail_busy` (the move is still running)", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+    )
+)]
+pub async fn resolve_transfer(
+    mail: MailAccess,
+    Path(transfer): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    mail.count_calendar_write()?;
+    let id = parse_id(&transfer)?;
+    let request: ResolveTransferRequest = match read_json(req, MAX_SMALL_BODY_BYTES).await? {
+        Ok(r) => r,
+        Err(res) => return Ok(res),
+    };
+    let Some(choice) = TransferChoice::parse(&request.choice) else {
+        let mut e = crate::settings::Errors::default();
+        e.add(
+            "choice",
+            "invalid",
+            "Choose check, remove_original or keep_both.",
+        );
+        return Err(AppError::validation(e.into_vec()));
+    };
+    let answer = mail
+        .mail()
+        .resolve_calendar_transfer(id, choice)
+        .await
+        .map_err(|e| write_error(&e))?;
+    let view = match answer {
+        TransferResolved::Moved { account, calendar } => {
+            // The original was removed (or found removed): recorded as the
+            // end of the move.
+            audit(
+                &mail,
+                "mail.calendar_event_moved",
+                EventTarget { account, calendar },
+                serde_json::json!({
+                    "scope": "event",
+                    "transfer": id,
+                    "choice": request.choice,
+                    "outcome": "finished",
+                }),
+            )
+            .await;
+            TransferResolvedView {
+                outcome: "moved".into(),
+                transfer: None,
+            }
+        }
+        TransferResolved::Closed => TransferResolvedView {
+            outcome: "closed".into(),
+            transfer: None,
+        },
+        TransferResolved::Open(t) => TransferResolvedView {
+            outcome: "open".into(),
+            transfer: Some(open_view(*t)),
+        },
+    };
+    Ok(Json(view).into_response())
 }
 
 /// Events under Recently Deleted (30 days), newest first.

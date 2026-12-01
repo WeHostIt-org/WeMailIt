@@ -23,6 +23,7 @@ export const MAILCOW_TAG: Record<MailcowState, TagText> = {
   read_only: { text: "Read-Only", tone: "warn" },
   changes_allowed: { text: "Changes Allowed", tone: "on" },
   not_answering: { text: "Not Answering", tone: "bad" },
+  key_refused: { text: "Key Refused", tone: "bad" },
 };
 
 export const MAILBOX_TAG: Record<MailboxState, TagText> = {
@@ -74,6 +75,10 @@ export function mailcowFailureText(f: MailcowFailure | null): string {
   switch (f) {
     case "not_answering":
       return "Mailcow did not answer.";
+    case "unreachable":
+      return "Mailcow could not be reached; nothing was changed.";
+    case "turned_off":
+      return "The mailbox is turned off in Mailcow; nothing was changed.";
     case "refused":
       return "Mailcow refused the change.";
     case "no_such_mailbox":
@@ -126,6 +131,10 @@ const ACTIVITY: Record<
     byThem: (t) => `Asked Mailcow to allow sign-in for ${t}; not known whether it did`,
     toThem: (by) => `Mailcow allow not confirmed${by ? ` (asked${by})` : ""}`,
   },
+  "person.mailcow_block_asked": {
+    byThem: (t) => `Asked to block sign-in in Mailcow for ${t}, who was already blocked`,
+    toThem: (by) => `Block in Mailcow asked while already blocked${by}`,
+  },
   "device.linked": {
     byThem: () => "Linked a desktop app",
     toThem: () => "A desktop app was linked",
@@ -141,6 +150,10 @@ const ACTIVITY: Record<
   "device.link_cancelled": {
     byThem: () => "Cancelled linking a desktop app",
     toThem: (by) => `Linking a desktop app cancelled${by}`,
+  },
+  "device.link_wrong_code": {
+    byThem: () => "Typed a wrong code while linking a desktop app",
+    toThem: () => "A wrong code was typed while linking a desktop app",
   },
   "device.link_cancelled_wrong_codes": {
     byThem: () => "Linking a desktop app was cancelled after 5 wrong codes",
@@ -192,6 +205,7 @@ const TARGETED = new Set<ActivityAction>([
   "person.mailcow_allowed",
   "person.mailcow_allow_failed",
   "person.mailcow_allow_unknown",
+  "person.mailcow_block_asked",
   "device.locked",
   "device.unlocked",
   "device.unlinked",

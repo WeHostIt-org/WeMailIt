@@ -83,6 +83,19 @@ function desktop(save: () => Promise<unknown>) {
             { index: 0, filename: "a.pdf", contentType: "application/pdf", size: 9, inline: false },
           ],
         });
+      case "mail_pictures":
+        return Promise.resolve({
+          messageId: "11",
+          inJunk: false,
+          pictures: [],
+          sender: {
+            address: null,
+            verified: false,
+            canAlwaysLoad: false,
+            alwaysLoad: false,
+            trustedId: null,
+          },
+        });
       case "mail_save_attachment":
         return save();
       default:

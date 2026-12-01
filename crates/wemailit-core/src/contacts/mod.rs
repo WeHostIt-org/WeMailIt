@@ -25,9 +25,13 @@
 //!   is listed among the contacts and offered by completion; its members
 //!   (`contact_members`, at most [`vcard::MAX_MEMBERS`]) are looked up by
 //!   `UID` ([`vcard::uid_key`]) in the list's own address book only, never
-//!   another; a `mailto:` member is a plain address. Lists are never
-//!   changed, copied or deleted ([`edit::NotEditable::List`]). The sender
-//!   check and the look-alike check use people only.
+//!   another; a `mailto:` member is a plain address. The sender check and
+//!   the look-alike check use people only.
+//! - **Writing lists** (round four, [`lists`]; `engine/contacts_lists.rs`):
+//!   new lists, renamed, members added and removed line by line, Undo of a
+//!   change for a short while (store migration 23), Copy List To My
+//!   Contacts, and Delete List to Recently Deleted like a contact. The
+//!   contact editor still never changes a list ([`edit::NotEditable::List`]).
 //! - **Folding** ([`fold`]): NFKC (full-width and compatibility forms
 //!   become plain ones), lower case, NFD with every combining mark,
 //!   format character and hidden character dropped (so accents go in every
@@ -44,6 +48,7 @@
 //!   [`CONTACTS_BACKGROUND_RETRY`] after a failure).
 
 pub mod edit;
+pub mod lists;
 pub mod vcard;
 
 #[cfg(test)]
@@ -319,6 +324,30 @@ pub struct ListMember {
     /// The first email address; `None` when the contact has none (left out
     /// when sending).
     pub address: Option<String>,
+    /// The member's key in the list's card ([`vcard::CardMember::key`]): a
+    /// change of the list names a member to remove by it.
+    pub key: Option<String>,
+}
+
+/// A list of a contact's address book, and whether the contact is in it
+/// ([`crate::OwnerHandle::contact_lists`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListMembership {
+    /// The list.
+    pub list: ContactSummary,
+    /// The contact's member key in it, when the contact is a member.
+    pub key: Option<String>,
+}
+
+/// What saving a list (new, changed, copied, or a change undone) ended
+/// with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListSave {
+    /// As for a contact.
+    pub write: ContactWrite,
+    /// A saved change that can be undone for a short while
+    /// ([`lists::LIST_UNDO_SECS`]): [`crate::OwnerHandle::undo_list_change`].
+    pub undo: Option<i64>,
 }
 
 /// The members of a list, looked up in the list's own address book only.
@@ -484,6 +513,8 @@ pub struct DeleteResult {
     pub account: AccountId,
     /// How it ended.
     pub outcome: DeleteOutcome,
+    /// A list (its members were not deleted).
+    pub list: bool,
 }
 
 /// How restoring one deleted contact ended.
@@ -534,6 +565,8 @@ pub struct DeletedContact {
     pub account: AccountId,
     /// When it was deleted (Unix seconds).
     pub deleted_at: i64,
+    /// A list, not a person.
+    pub list: bool,
 }
 
 /// What to export.

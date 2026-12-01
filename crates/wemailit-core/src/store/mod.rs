@@ -17,6 +17,7 @@
 
 mod actions;
 mod calendar;
+mod calendar_transfer;
 mod calendar_write;
 mod contacts;
 mod dav;
@@ -26,6 +27,7 @@ mod migrations;
 mod pg;
 #[cfg(feature = "postgres")]
 mod pg_schema;
+mod pictures;
 mod sql;
 
 #[cfg(feature = "postgres")]
@@ -33,6 +35,7 @@ pub use pg::{DEFAULT_MAIL_SCHEMA, MAIL_IDLE_IN_TRANSACTION_TIMEOUT, MAIL_LOCK_TI
 
 pub(crate) use actions::{ActionTarget, Moved};
 pub(crate) use calendar::{RangeRow, RangeRows};
+pub(crate) use calendar_transfer::{NewTransfer, TransferRow};
 pub(crate) use calendar_write::{
     DeletedEventFacts, ReminderState, WritableCalendar, WritableEvent,
 };
@@ -2340,6 +2343,8 @@ fn delete_empty_conversations(tx: &Conn, account: AccountId) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod pictures_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

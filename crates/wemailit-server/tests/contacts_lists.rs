@@ -1,4 +1,4 @@
-//! Contacts, round three: lists shown and used as recipients, read-only
+//! Contacts, round three: lists shown and used as recipients
 //! (`show` on `/mail/contacts/query`, a list's members on
 //! `/mail/contacts/{contactId}`, the lists group of completion, and
 //! `POST /mail/contacts/recipients`), against the engine's fake mail servers
@@ -15,7 +15,6 @@ use wemailit_core::testing::FakeContacts;
 const QUERY: &str = "/api/v1/mail/contacts/query";
 const COMPLETE: &str = "/api/v1/mail/contacts/complete";
 const RECIPIENTS: &str = "/api/v1/mail/contacts/recipients";
-const DELETE: &str = "/api/v1/mail/contacts/delete";
 
 fn card(version: &str, lines: &[&str]) -> Vec<u8> {
     let mut out = format!("BEGIN:VCARD\r\nVERSION:{version}\r\n");
@@ -221,15 +220,18 @@ async fn lists_are_shown_opened_completed_and_turned_into_recipients() {
         .await
         .json();
     assert_eq!(view["summary"]["list"], true);
-    assert_eq!(view["editable"], false);
-    assert_eq!(view["notEditable"], "list");
+    // Changed with Edit List (`PUT /mail/lists/{listId}`), never the fields.
+    assert_eq!(view["editable"], true);
+    assert_eq!(view["notEditable"], Value::Null);
     assert!(view["fields"].is_null());
     assert_eq!(
         view["list"]["members"],
         json!([
-            { "contactId": mira, "name": "Mira Okafor", "address": "mira@okafor.example" },
-            { "contactId": lee, "name": "Lee Park", "address": null },
-            { "contactId": null, "name": "", "address": "studio@example.org" },
+            { "contactId": mira, "name": "Mira Okafor", "address": "mira@okafor.example",
+              "key": "c:mira-1" },
+            { "contactId": lee, "name": "Lee Park", "address": null, "key": "c:lee-1" },
+            { "contactId": null, "name": "", "address": "studio@example.org",
+              "key": "a:studio@example.org" },
         ]),
         "{view}"
     );
@@ -314,15 +316,16 @@ async fn lists_are_shown_opened_completed_and_turned_into_recipients() {
     );
 }
 
+/// The contact routes never change a list (Edit List does, see
+/// `contacts_lists_write.rs`).
 #[tokio::test]
-async fn lists_are_read_only_and_never_written() {
+async fn the_contact_routes_never_write_a_list() {
     let (contacts, personal_path) = ada_contacts().await;
     let (_fakes, s) = mailfake::start_with_contacts(&contacts).await;
     let (mut c, account) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
     sync(&mut c, &account).await;
     let design = id_of(&mut c, "Design Team").await;
     let mira = id_of(&mut c, "Mira Okafor").await;
-    let jonas = id_of(&mut c, "Jonas Berg").await;
     let view = c.get(&format!("/api/v1/mail/contacts/{mira}")).await.json();
     let books = c.get("/api/v1/mail/address-books").await.json();
     let personal = books["accounts"][0]["books"]
@@ -351,16 +354,13 @@ async fn lists_are_read_only_and_never_written() {
         "{}",
         r.body
     );
-    // Copying a list, and a delete that includes one (with a person):
-    // refused, nothing deleted.
+    // Copying a list as a contact: refused (Copy List does it).
     let r = c
         .post(
             &format!("/api/v1/mail/contacts/{design}/copy"),
             &json!({ "bookId": personal }),
         )
         .await;
-    assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
-    let r = c.post(DELETE, &json!({ "ids": [jonas, design] })).await;
     assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
 
     assert_eq!(contacts.writes().len(), writes);
@@ -403,15 +403,17 @@ async fn sogo_lists_are_lists_and_recipients_have_their_own_window() {
         .get(&format!("/api/v1/mail/contacts/{board}"))
         .await
         .json();
-    assert_eq!(view["notEditable"], "list", "{view}");
+    assert_eq!(view["editable"], true, "{view}");
     assert_eq!(view["unreadable"], Value::Null, "{view}");
     assert!(view["card"].is_object(), "{view}");
     assert_eq!(
         view["list"],
         json!({
             "members": [
-                { "contactId": mira, "name": "Mira Okafor", "address": "mira@okafor.example" },
-                { "contactId": null, "name": "Gone Person", "address": "old@example.org" },
+                { "contactId": mira, "name": "Mira Okafor", "address": "mira@okafor.example",
+                  "key": "f:mira.vcf" },
+                { "contactId": null, "name": "Gone Person", "address": "old@example.org",
+                  "key": "f:gone.vcf" },
             ],
             "notFound": 0,
             "nested": 1,

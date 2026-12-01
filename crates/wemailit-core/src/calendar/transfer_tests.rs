@@ -42,7 +42,7 @@ END:VCALENDAR\r\n";
 
 #[test]
 fn a_copy_gets_a_new_identity_and_no_people() {
-    let note = origin_note("Board\r\nX-EVIL:1", "ada@example.org", "2026-12-01");
+    let note = origin_note("Board\r\nX-EVIL:1", "ada@example.org", "2026-12-01", false);
     assert!(!note.contains('\n'));
     let out = copy_as_own(
         SERIES_WITH_PEOPLE.as_bytes(),

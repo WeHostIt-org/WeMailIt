@@ -369,9 +369,11 @@ export function PeoplePage({ toast, now = Date.now }: PeoplePageProps) {
   const syncWhy =
     data.mailcow.state === "not_answering"
       ? "Mailcow is not answering. Try again later."
-      : data.mailcow.state === "not_set_up"
-        ? "Mailcow is not set up."
-        : "Mailcow cannot be read right now.";
+      : data.mailcow.state === "key_refused"
+        ? "Mailcow refuses the API key WeMailIt has."
+        : data.mailcow.state === "not_set_up"
+          ? "Mailcow is not set up."
+          : "Mailcow cannot be read right now.";
   const detail = panel?.detail ?? null;
   const person = detail?.person ?? null;
 
@@ -907,7 +909,11 @@ function MailcowCard({ status, nowMs }: { status: MailcowStatus; nowMs: number }
   const tag = MAILCOW_TAG[status.state];
   const icon: IconName = status.state === "not_answering" ? "cloudOff" : "server";
   const iconTone =
-    status.state === "not_set_up" ? "" : status.state === "not_answering" ? " bad" : " on";
+    status.state === "not_set_up"
+      ? ""
+      : status.state === "not_answering" || status.state === "key_refused"
+        ? " bad"
+        : " on";
   const checked = status.checkedAt === null ? null : formatWhen(status.checkedAt, nowMs);
   const desc = {
     not_set_up:
@@ -917,6 +923,7 @@ function MailcowCard({ status, nowMs }: { status: MailcowStatus; nowMs: number }
     changes_allowed:
       "WeMailIt reads the mailbox list from Mailcow and may block or allow sign-in to a mailbox when you choose it in Block Person.",
     not_answering: `Mailcow did not answer the last check${checked ? `, ${checked}` : ""}. Block In Mailcow will try and report if it fails.`,
+    key_refused: `Mailcow refused the API key WeMailIt has${checked ? `, ${checked}` : ""}. WeMailIt cannot read the mailbox list or block sign-in in Mailcow until a new key is entered.`,
   }[status.state];
   return (
     <section className="set-card" aria-labelledby="mc-h">

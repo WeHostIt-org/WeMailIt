@@ -20,7 +20,7 @@
 pub const MAX_FILENAME_CHARS: usize = 120;
 
 /// Longest extension kept when a file name is shortened, in characters.
-const MAX_EXTENSION_CHARS: usize = 16;
+pub(crate) const MAX_EXTENSION_CHARS: usize = 16;
 
 /// The file name used when a message gives none (or nothing usable).
 pub const FALLBACK_FILENAME: &str = "attachment";

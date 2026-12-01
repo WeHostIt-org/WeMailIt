@@ -1145,7 +1145,7 @@ async fn pages_and_limits_are_bounded() {
 }
 
 #[tokio::test]
-async fn one_contact_is_read_with_its_card_and_lists_are_read_only() {
+async fn one_contact_is_read_with_its_card_and_its_lists() {
     let env = env().await;
     let mira = env.id_of("mira").await;
     let contact = env.handle.contact(mira).await.unwrap();
@@ -1154,8 +1154,9 @@ async fn one_contact_is_read_with_its_card_and_lists_are_read_only() {
     assert!(!contact.summary.list);
     let card = contact.card.unwrap();
     assert_eq!(card.emails.len(), 2);
-    // Lists are read (round three), never editable; hidden books' contacts
-    // are "not found", like missing ones.
+    // Lists are read (round three); stored without a version here, they
+    // cannot be changed; hidden books' contacts are "not found", like
+    // missing ones.
     let (personal, hidden) = (env.personal, env.hidden);
     let (lists, hidden_ids): (Vec<DavItemId>, Vec<DavItemId>) = env
         .engine
@@ -1180,7 +1181,10 @@ async fn one_contact_is_read_with_its_card_and_lists_are_read_only() {
     for id in lists {
         let list = env.handle.contact(id).await.unwrap();
         assert!(list.summary.list);
-        assert_eq!(list.editable, Err(crate::contacts::edit::NotEditable::List));
+        assert_eq!(
+            list.editable,
+            Err(crate::contacts::edit::NotEditable::NoVersion)
+        );
         assert!(list.list.is_some());
     }
     assert_eq!(hidden_ids.len(), 1);
