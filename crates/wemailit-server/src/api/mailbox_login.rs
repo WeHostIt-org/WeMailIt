@@ -540,6 +540,8 @@ pub(super) async fn add_mailbox(
     let task_state = state.clone();
     let public_id = user.public_id.clone();
     let (email, name) = (email.to_owned(), user.name.clone());
+    let user_id = user.id;
+    let now = state.clock().now();
     let task = tokio::spawn(async move {
         // The account is built from the Mail Server as stored now, not from
         // the copy taken when the password was checked: an administrator
@@ -575,22 +577,41 @@ pub(super) async fn add_mailbox(
                         handle.set_filter_server(a.id, again.filters).await?;
                     }
                 }
-                Ok(())
+                Ok(a.id)
             }
             Some(a) => {
                 // Same IMAP server, other settings (for example the SMTP side
                 // changed): replace the account.
                 handle.remove_account(a.id).await?;
-                handle.add_account(config, secret).await.map(drop)
+                handle.add_account(config, secret).await.map(|a| a.id)
             }
-            None => handle.add_account(config, secret).await.map(drop),
+            None => handle.add_account(config, secret).await.map(|a| a.id),
         };
-        if stored.is_ok() {
+        if let Ok(account) = stored {
+            // The mailbox's own password was given: it is linked (an account
+            // the person unlinked is shown again, with its kept mail).
+            let owner = handle.owner().as_str().to_owned();
+            let uid = user_id;
+            let linked = task_state
+                .db()
+                .call(move |c| {
+                    let tx = store::write_tx(c)?;
+                    let Some(user) = store::user_by_id(&tx, uid)? else {
+                        return Ok(());
+                    };
+                    store::links::mark_linked(&tx, &owner, account.0, &user, &email, now)?;
+                    tx.commit()?;
+                    Ok(())
+                })
+                .await;
+            if let Err(e) = linked {
+                tracing::warn!(error = %e, "could not record the mailbox as linked");
+            }
             // A background sync running now started with the old password:
             // ended (a Sync that joined it runs itself, with the new one).
             task_state.stop_background_sync_of(&public_id);
         }
-        stored
+        stored.map(drop)
     });
     let wait = state.mail_options().auto_add_wait;
     match tokio::time::timeout(wait, task).await {
@@ -676,6 +697,27 @@ pub(super) async fn check_own_mailbox_password(
         Err(BusyOrRefusal::Refused(why)) if why.counts() => MailboxCheck::Rejected,
         Err(BusyOrRefusal::Refused(_)) => MailboxCheck::Unavailable,
     })
+}
+
+/// Checks `password` for `email` against `imap` (the Mail Server's IMAP
+/// server, for Link Mailbox), under the same per-client cap, check pool and
+/// time limit as Mailbox Login. The caller counts the attempt.
+pub(super) async fn check_mailbox_password_at(
+    state: &AppState,
+    ip: IpAddr,
+    imap: &wemailit_core::ServerEndpoint,
+    email: &str,
+    password: &SecretString,
+) -> MailboxCheck {
+    if password.expose().is_empty() {
+        return MailboxCheck::Rejected;
+    }
+    match verify(state, ip, imap, email, password).await {
+        Ok(()) => MailboxCheck::Accepted,
+        Err(BusyOrRefusal::Busy) => MailboxCheck::Busy,
+        Err(BusyOrRefusal::Refused(why)) if why.counts() => MailboxCheck::Rejected,
+        Err(BusyOrRefusal::Refused(_)) => MailboxCheck::Unavailable,
+    }
 }
 
 /// `429` when every Mailbox Login check slot is busy.

@@ -1642,6 +1642,46 @@ async fn a_handle_restricted_to_one_imap_server_sees_no_other_account() {
         2
     );
     restricted.list_folders(checked.account.id).await.unwrap();
+
+    // An account hidden by id (an unlinked mailbox) behaves the same way for
+    // every operation, and nothing of it is removed.
+    let without = engine
+        .for_owner(alice_id())
+        .without_accounts(&[other.account.id]);
+    let logins = other.imap.with(|s| s.logins);
+    for &op in Operation::ALL {
+        let from_hidden = attempt(&without, checked.account.id, op, hidden).await;
+        let from_missing = attempt(&without, checked.account.id, op, missing).await;
+        for (i, (h, m)) in from_hidden.iter().zip(&from_missing).enumerate() {
+            let h = h.as_ref().expect_err("a hidden account's id was accepted");
+            assert_eq!(h.code, ErrorCode::NotFound, "{}[{i}]: {h:?}", op.name());
+            assert_eq!(Some(h), m.as_ref().err(), "{}[{i}]", op.name());
+        }
+    }
+    assert_eq!(other.imap.with(|s| s.logins), logins, "hidden account used");
+    assert_eq!(
+        without
+            .search(SearchQuery::new("Plan"))
+            .await
+            .unwrap()
+            .items,
+        []
+    );
+    assert_eq!(
+        without.accounts().await.unwrap(),
+        std::slice::from_ref(&checked.account)
+    );
+    // An empty list hides nothing; the handle without it sees both.
+    assert_eq!(
+        engine
+            .for_owner(alice_id())
+            .without_accounts(&[])
+            .accounts()
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
 }
 
 /// The same holds for ids passed to the internal scope directly, and the error

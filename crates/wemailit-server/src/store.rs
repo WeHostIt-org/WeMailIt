@@ -65,6 +65,7 @@ use crate::settings::{
 };
 use crate::store_pg_schema::PG_MIGRATIONS;
 
+pub mod links;
 pub mod people;
 
 /// The schema the server uses when none is configured.
@@ -1611,10 +1612,38 @@ pub fn session_opens_mail(
         .is_some())
 }
 
-/// The live, non-recovery sessions that can open mail (a WeMailIt password or
-/// a Mailbox Login sign-in) of enabled people, seen at or after `since`, with
-/// their user and origin: who background sync works for. Only `user`'s when
-/// given.
+/// Whether the single sign-on session `hash` still opens mail
+/// (people-and-devices.html decision 22): live (not expired, idle or
+/// absolute), standard, its person enabled, and its identity link to the
+/// session's provider still there. Which accounts it opens (the linked
+/// mailboxes at the Mail Server) is the caller's scope. Does not refresh
+/// `last_seen_at`.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn sso_session_opens_mail(conn: &Conn, hash: &[u8], now: i64) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+              WHERE s.token_hash = ?1 AND s.kind = 'standard' AND s.expires_at > ?2
+                AND s.last_seen_at + s.idle_timeout > ?2 AND NOT u.disabled
+                AND starts_with(s.method, ?3)
+                AND EXISTS (SELECT 1 FROM sso_identities i
+                             WHERE i.user_id = s.user_id
+                               AND ?3 || i.provider_id = s.method)",
+            params![hash, now, session_method_sso("")],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// The live, non-recovery sessions that can open mail (a WeMailIt password,
+/// a Mailbox Login or a single sign-on sign-in) of enabled people, seen at or
+/// after `since`, with their user and origin: who background sync works for.
+/// Only `user`'s when given. A single sign-on session reaches only the linked
+/// mailboxes at the Mail Server (the caller's rule).
 ///
 /// # Errors
 ///
@@ -1631,7 +1660,12 @@ pub fn recent_mail_sessions(
            FROM sessions s JOIN users u ON u.id = s.user_id
           WHERE s.kind = 'standard' AND s.expires_at > ?1
             AND s.last_seen_at + s.idle_timeout > ?1 AND s.last_seen_at >= ?2
-            AND NOT u.disabled AND s.method IN (?3, ?4)
+            AND NOT u.disabled
+            AND (s.method IN (?3, ?4)
+                 OR (starts_with(s.method, ?6)
+                     AND EXISTS (SELECT 1 FROM sso_identities i
+                                  WHERE i.user_id = s.user_id
+                                    AND ?6 || i.provider_id = s.method)))
             AND (?5::bigint IS NULL OR u.id = ?5)
           ORDER BY u.id"
     ))?;
@@ -1642,7 +1676,8 @@ pub fn recent_mail_sessions(
                 since,
                 SESSION_METHOD_LOCAL,
                 SESSION_METHOD_MAILBOX,
-                user
+                user,
+                session_method_sso("")
             ],
             |r| {
                 Ok((

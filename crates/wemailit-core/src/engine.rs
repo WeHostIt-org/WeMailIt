@@ -2210,10 +2210,11 @@ enum KeyClaim {
     Replay(SendOutcome),
 }
 
-/// Whether a scope restricted to the IMAP fingerprint `only` (if any) sees
-/// `account`.
-fn visible(only: Option<&str>, account: &Account) -> bool {
+/// Whether a scope restricted to the IMAP fingerprint `only` (if any), and
+/// without the accounts `hidden` (if any), sees `account`.
+fn visible(only: Option<&str>, hidden: Option<&[AccountId]>, account: &Account) -> bool {
     only.is_none_or(|only| account.config.imap.fingerprint() == only)
+        && hidden.is_none_or(|hidden| !hidden.contains(&account.id))
 }
 
 /// Whether two host names name the same server: the same name, ignoring case
@@ -2691,6 +2692,7 @@ impl Engine {
             engine: self.clone(),
             owner,
             imap_only: None,
+            hidden: None,
         }
     }
 
@@ -3207,6 +3209,9 @@ pub(crate) struct Scope {
     /// [`ServerEndpoint::fingerprint`](crate::config::ServerEndpoint::fingerprint)
     /// exist for this scope (see [`OwnerHandle::restricted_to_imap`]).
     imap_only: Option<Arc<str>>,
+    /// When set, these accounts of the owner do not exist for this scope (see
+    /// [`OwnerHandle::without_accounts`]).
+    hidden: Option<Arc<[AccountId]>>,
 }
 
 /// Tests reach the engine's test accessors through a scope.
@@ -3238,9 +3243,14 @@ impl Scope {
         &self.owner
     }
 
-    /// Whether this scope may see `account` (see `imap_only`).
+    /// Whether this scope may see `account` (see `imap_only` and `hidden`).
     fn sees(&self, account: &Account) -> bool {
-        visible(self.imap_only.as_deref(), account)
+        visible(self.imap_only.as_deref(), self.hidden.as_deref(), account)
+    }
+
+    /// Whether this scope sees only some of the owner's accounts.
+    fn restricted(&self) -> bool {
+        self.imap_only.is_some() || self.hidden.is_some()
     }
 
     /// The client-safe form of `err` under this engine's policy.
@@ -4387,11 +4397,12 @@ impl Scope {
     pub(crate) async fn list_folders(&self, account: AccountId) -> Result<Vec<Folder>> {
         let owner = self.owner.clone();
         let only = self.imap_only.clone();
+        let hidden = self.hidden.clone();
         self.db()
             .read(move |s| {
                 if !s
                     .account(&owner, account)?
-                    .is_some_and(|a| visible(only.as_deref(), &a))
+                    .is_some_and(|a| visible(only.as_deref(), hidden.as_deref(), &a))
                 {
                     return Err(account_not_found(account));
                 }
@@ -4403,7 +4414,7 @@ impl Scope {
     /// Fails with `not_found` unless this scope sees the account `account` (a
     /// no-op without a restriction).
     async fn check_visible(&self, account: AccountId, not_found: Error) -> Result<()> {
-        if self.imap_only.is_none() {
+        if !self.restricted() {
             return Ok(());
         }
         self.account(account).await.map(drop).map_err(|_| not_found)
@@ -4664,7 +4675,7 @@ impl Scope {
             .read(move |s| s.folder(&owner, folder))
             .await?
             .ok_or_else(|| folder_not_found(folder))?;
-        if self.imap_only.is_some() {
+        if self.restricted() {
             self.check_visible(info.account_id, folder_not_found(folder))
                 .await?;
         }
@@ -5182,7 +5193,7 @@ impl Scope {
     /// The complete message: from the body cache, or downloaded (and cached)
     /// like [`OwnerHandle::fetch_body`] does.
     async fn load_message(&self, id: MessageId) -> Result<Loaded> {
-        if self.imap_only.is_some() {
+        if self.restricted() {
             // Before the cache: a cached body of an account this scope does not
             // see is not found, like any other part of that account.
             self.message(id).await?;
@@ -6141,6 +6152,21 @@ impl OwnerHandle {
     #[must_use]
     pub fn restricted_to_imap(mut self, imap: &str) -> Self {
         self.scope.imap_only = Some(Arc::from(imap));
+        self
+    }
+
+    /// This handle without the owner's accounts `hidden`: each of them, and its
+    /// folders, conversations, messages and cached bodies, behaves exactly like
+    /// one that does not exist ([`ErrorCode::NotFound`]), as with
+    /// [`OwnerHandle::restricted_to_imap`]. Nothing is removed: a handle made
+    /// without this sees them as before. For a host that lets a person unlink
+    /// a mailbox while keeping its downloaded mail, hidden, for a later link.
+    /// An empty list changes nothing.
+    #[must_use]
+    pub fn without_accounts(mut self, hidden: &[AccountId]) -> Self {
+        if !hidden.is_empty() {
+            self.scope.hidden = Some(Arc::from(hidden));
+        }
         self
     }
 

@@ -210,10 +210,20 @@ async fn active_people(
 ) -> anyhow::Result<Vec<(User, Reach)>> {
     let now = state.clock().now();
     let since = now.saturating_sub(window);
-    let rows = state
+    let (rows, server) = state
         .db()
-        .call(move |c| store::recent_mail_sessions(c, since, now, user))
+        .call(move |c| {
+            Ok((
+                store::recent_mail_sessions(c, since, now, user)?,
+                store::mail_server(c)?,
+            ))
+        })
         .await?;
+    // A single sign-on session reaches the linked mailboxes at the Mail
+    // Server only (people-and-devices.html decision 22); without a stored
+    // password an account is never ready, so nothing else is synced for it.
+    let mail_server = server.map(|s| crate::mail::mail_server_endpoints(&s).0.fingerprint());
+    let sso_prefix = store::session_method_sso("");
     let mut people: Vec<(User, Reach)> = Vec::new();
     for (person, origin) in rows {
         if people.last().is_none_or(|(u, _)| u.id != person.id) {
@@ -224,11 +234,24 @@ async fn active_people(
         };
         if origin.method == store::SESSION_METHOD_LOCAL {
             reach.everything = true;
+        } else if origin.method.starts_with(&sso_prefix) {
+            if let Some(fp) = &mail_server {
+                reach.checked_by.insert(fp.clone());
+            }
         } else if let Some(endpoint) = origin.verified_endpoint {
             reach.checked_by.insert(endpoint);
         }
     }
     Ok(people)
+}
+
+/// The accounts `owner` unlinked (never synced).
+async fn hidden_accounts(state: &AppState, owner: &str) -> anyhow::Result<Vec<i64>> {
+    let owner = owner.to_owned();
+    state
+        .db()
+        .call(move |c| store::links::hidden_accounts(c, &owner))
+        .await
 }
 
 /// The stored password versions of `owner`, by account.
@@ -310,6 +333,12 @@ impl ServerHost {
             })?
             .into_iter()
             .collect();
+        let hidden = hidden_accounts(&self.state, &owner_text)
+            .await
+            .map_err(|err| {
+                tracing::warn!(error = %err, "background sync: cannot read unlinked accounts");
+                "store"
+            })?;
         let accounts = self
             .state
             .engine()
@@ -319,6 +348,9 @@ impl ServerHost {
             .map_err(|err| err.code.as_str())?;
         let mut out = Vec::new();
         for account in accounts {
+            if hidden.contains(&account.id.0) {
+                continue;
+            }
             if reach
                 .scope_for(&account.config.imap.fingerprint())
                 .is_none()
@@ -560,8 +592,22 @@ impl ServerHost {
             return Err(Attempt::Skipped);
         };
         let now = self.state.clock().now();
-        let Ok(mail) = MailAccess::new(&self.state, &person, &scope, versions, now, None, None)
-        else {
+        let Ok(hidden) = hidden_accounts(&self.state, &owner_text).await else {
+            return Err(Attempt::Failed);
+        };
+        if hidden.contains(&key.account.0) {
+            return Err(Attempt::Skipped);
+        }
+        let Ok(mail) = MailAccess::new(
+            &self.state,
+            &person,
+            &scope,
+            &hidden,
+            versions,
+            now,
+            None,
+            None,
+        ) else {
             return Err(Attempt::Skipped);
         };
         let started = Started {

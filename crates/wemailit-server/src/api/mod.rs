@@ -56,6 +56,7 @@ pub mod drafts;
 pub mod error;
 pub mod extract;
 pub mod filters;
+pub mod links;
 pub mod mail;
 pub mod mail_actions;
 pub mod mail_html;
@@ -864,6 +865,49 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             SignedIn,
             devices::own_devices,
         )
+        // The person's own links (see `links`).
+        .add(
+            Method::GET,
+            "/account/mailbox",
+            SignedIn,
+            links::get_mailbox,
+        )
+        .add(
+            Method::POST,
+            "/account/mailbox",
+            SignedIn,
+            links::link_mailbox,
+        )
+        .add(
+            Method::PUT,
+            "/account/mailbox/{accountId}/password",
+            SignedIn,
+            links::replace_password,
+        )
+        .add(
+            Method::POST,
+            "/account/mailbox/{accountId}/unlink",
+            SignedIn,
+            links::unlink_mailbox,
+        )
+        .add(
+            Method::GET,
+            "/account/sign-in-methods",
+            SignedIn,
+            links::sign_in_methods,
+        )
+        .add(
+            Method::POST,
+            "/account/sso/{providerId}/link",
+            SignedIn,
+            links::sso_link,
+        )
+        .add(
+            Method::POST,
+            "/account/sso/{providerId}/unlink",
+            SignedIn,
+            links::sso_unlink,
+        )
         .add(Method::POST, "/device-links", Public, devices::create)
         .add(
             Method::POST,
@@ -1635,6 +1679,13 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         people::unlock_device,
         people::unlink_device,
         devices::own_devices,
+        links::get_mailbox,
+        links::link_mailbox,
+        links::replace_password,
+        links::unlink_mailbox,
+        links::sign_in_methods,
+        links::sso_link,
+        links::sso_unlink,
         devices::create,
         devices::poll,
         devices::get_request,
