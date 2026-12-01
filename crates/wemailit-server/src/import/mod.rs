@@ -42,6 +42,9 @@
 
 pub mod mail;
 pub mod server;
+pub mod start;
+
+pub use start::{check_old_files, OldFile, StartOptions};
 
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
@@ -2393,6 +2396,18 @@ pub fn finish_renames(dir: &Path, file_name: &str, record: &ImportRecord) -> Res
     let target = dir.join(&record.renamed_to);
     let mut outcome = RenameOutcome::AlreadyRenamed;
     if regular_file_at(&main)? {
+        // Cheap looks first, so a state that stays (a taken name, a changed
+        // file) does not read a file of many GiB at every start: another
+        // size is another file, and a new name taken by a file that cannot
+        // be the imported one is left as it is.
+        let main_meta = std::fs::symlink_metadata(&main)
+            .with_context(|| format!("cannot check {}", main.display()))?;
+        if main_meta.len() != record.source_bytes {
+            return Ok(RenameOutcome::DifferentFile);
+        }
+        if taken_by_another(&target, &main_meta)? {
+            return Ok(RenameOutcome::TargetTaken);
+        }
         if file_sha256(&main)? != record.source_sha256 {
             return Ok(RenameOutcome::DifferentFile);
         }
@@ -2419,6 +2434,7 @@ pub fn finish_renames(dir: &Path, file_name: &str, record: &ImportRecord) -> Res
         outcome = RenameOutcome::Renamed;
     }
     // The main file is gone from its old name: its side files follow it.
+    let mut taken = false;
     for suffix in SIDE_SUFFIXES {
         let side = dir.join(format!("{}{suffix}", record.source));
         let side_target = dir.join(format!("{}{suffix}", record.renamed_to));
@@ -2428,10 +2444,20 @@ pub fn finish_renames(dir: &Path, file_name: &str, record: &ImportRecord) -> Res
         match rename_no_replace(&side, &side_target) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                // Left alone unless the new name holds the same bytes.
+                // Left alone unless the new name holds the same bytes, and
+                // said: a side file left at the old name would be opened
+                // with a `mail.db` put back there (a `-journal` is then a
+                // hot journal).
                 if !(regular_file_at(&side_target)?
                     && file_sha256(&side_target)? == file_sha256(&side)?)
                 {
+                    tracing::warn!(
+                        file = %side.display(),
+                        taken = %side_target.display(),
+                        "a side file of the imported old database stays under its old name: its \
+                         new name is taken by another file. Move one of them away"
+                    );
+                    taken = true;
                     continue;
                 }
                 std::fs::remove_file(&side)
@@ -2448,7 +2474,25 @@ pub fn finish_renames(dir: &Path, file_name: &str, record: &ImportRecord) -> Res
         owner_only(&side_target);
         outcome = RenameOutcome::Renamed;
     }
+    if taken {
+        return Ok(RenameOutcome::TargetTaken);
+    }
     Ok(outcome)
+}
+
+/// Whether `target` is taken by something that cannot be the imported file
+/// `main` (metadata `main_meta`) under its new name: not a regular file, or
+/// another size or modification time. A hard link of `main` (what a crash
+/// between the two steps of [`rename_no_replace`] leaves) shares both, and
+/// is then told apart by its bytes.
+fn taken_by_another(target: &Path, main_meta: &std::fs::Metadata) -> Result<bool> {
+    match std::fs::symlink_metadata(target) {
+        Ok(m) => Ok(!m.is_file()
+            || m.len() != main_meta.len()
+            || m.modified().ok() != main_meta.modified().ok()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => bail!("cannot check {}: {}", target.display(), e.kind()),
+    }
 }
 
 /// Makes a renamed file owner-only on Unix (it holds hashes and sealed

@@ -313,6 +313,7 @@ async fn serve(config: Config) -> Result<()> {
     options.mail.html_worker = html_worker_setting(&config)?;
     check_html_worker(&options.mail.html_worker, &options.mail.limits).await;
     options.sso.max_people = config.sso_max_people;
+    options.import = config.import;
     let engine_limits = options.mail.limits.clone();
     let state = AppState::open(options, keys)?;
     let _housekeeping = state.spawn_housekeeping();

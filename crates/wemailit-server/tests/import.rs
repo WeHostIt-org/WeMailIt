@@ -1603,7 +1603,15 @@ async fn the_server_starts_on_imported_data_and_people_sign_in() {
     .unwrap();
     let expected = expected_rows(dir.path());
 
-    let new = TestServer::builder().dir(dir).build();
+    // The old install's mail store is not part of this test: the
+    // administrator states there is no old mail.db.
+    let new = TestServer::builder()
+        .dir(dir)
+        .import(wemailit_server::import::StartOptions {
+            without: Some(wemailit_server::import::OldFile::MailDb),
+            ..Default::default()
+        })
+        .build();
     assert!(
         new.codes.lock().unwrap().is_empty(),
         "no setup code: setup was done"

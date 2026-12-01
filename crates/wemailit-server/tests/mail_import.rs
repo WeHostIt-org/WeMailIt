@@ -32,7 +32,7 @@ use wemailit_server::crypto::Keyring;
 use wemailit_server::import::mail::{
     import_at_start, remind, Fault, ImportOptions, Outcome, REMINDER_DAYS, SCRATCH_DIR,
 };
-use wemailit_server::import::{imported_name, Limits, RenameOutcome};
+use wemailit_server::import::{imported_name, Limits, OldFile, RenameOutcome};
 use wemailit_server::mail::{MailOptions, MAIL_DB_FILE_NAME};
 use wemailit_server::AppState;
 use wemailit_sql::rusqlite::{self, Connection};
@@ -400,6 +400,22 @@ fn fill_latest(conn: &Connection) {
         [],
     )
     .unwrap();
+    // SQLite migration 25: a move the old server was making when it stopped
+    // ('running' under its own boot), shown as Half Done after the upgrade.
+    conn.execute(
+        "INSERT INTO calendar_transfers (id, account_id, host, from_calendar, from_href,
+                                         from_etag, event_key, summary, to_account_id, to_host,
+                                         to_calendar, to_href, sent, way, state, reason,
+                                         deleted_copy, boot, started_at)
+         VALUES (91, 7, ?1, 31, '/dav/ada/cal/a.ics', '\"e2\"', 'uid-1', ?2, 7, ?1, 31,
+                 '/dav/ada/other/a.ics', ?3, 'move', 'running', '', NULL, 'old-boot', 8)",
+        params![
+            host,
+            marked("Dentist"),
+            marked("BEGIN:VCALENDAR").into_bytes()
+        ],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO calendar_deleted (id, account_id, host, collection_id, calendar_name, href,
                                        summary, start, all_day, start_date, raw, size,
@@ -670,6 +686,14 @@ fn mail_config(dir: &TempDir) -> wemailit_sql::PgConfig {
     dir.options().mail_database()
 }
 
+/// The mail store's settings with an address where nothing listens: a test
+/// that passes with it never connected.
+fn unreachable(dir: &TempDir) -> wemailit_sql::PgConfig {
+    wemailit_sql::PgConfig::new("127.0.0.1", 1, "wemailit", "wemailit")
+        .with_schema(dir.mail_schema())
+        .with_connect_timeout(Duration::from_secs(5))
+}
+
 fn run(dir: &TempDir, fault: Option<Fault>) -> anyhow::Result<Outcome> {
     run_with(
         dir,
@@ -764,9 +788,56 @@ fn every_row_arrives_as_the_postgresql_store_writes_it() {
     assert_eq!(names_starting(dir.path(), SCRATCH_DIR), 0);
     assert_tables(&expected, &dir);
 
-    // What the store's own rules made of the edge values.
-    let subject = mail_text(&dir, "SELECT subject FROM messages WHERE id = 21");
-    assert!(subject.contains('\u{FFFD}') && !subject.contains('\0'));
+    // What the store's own rules made of the edge values, written out by
+    // hand (not with the import's own cleaning functions): U+0000 becomes
+    // U+FFFD in text and in JSON columns (raw or as an escape), and a key is cut at
+    // a character boundary to at most 2,000 bytes.
+    for (sql, want) in [
+        (
+            "SELECT subject FROM messages WHERE id = 21",
+            format!("{MARK} Caf\u{e9} cr\u{e8}me\u{fffd}end"),
+        ),
+        (
+            "SELECT owner FROM accounts WHERE id = 9",
+            "user:\u{fffd}two".to_owned(),
+        ),
+        (
+            "SELECT value FROM meta WHERE key = 'note'",
+            format!("{MARK} x\u{fffd}y"),
+        ),
+        (
+            "SELECT keywords_json FROM messages WHERE id = 22",
+            "[\"a\u{fffd}b\"]".to_owned(),
+        ),
+        (
+            "SELECT keywords_json FROM messages WHERE id = 21",
+            "[\"$label\u{fffd}x\"]".to_owned(),
+        ),
+        (
+            // A plain text column (not JSON to the store): the six
+            // characters of the escape are text PostgreSQL keeps as they are.
+            "SELECT sent_copy_json FROM send_keys WHERE key = 'k-a'",
+            "{\"y\":\"\\u0000\"}".to_owned(),
+        ),
+        (
+            "SELECT company FROM contact_index WHERE item_id = 42",
+            "Firma\u{fffd}GmbH".to_owned(),
+        ),
+        (
+            // "sé" is 3 bytes: 666 of them and one more "s" are 1,999
+            // bytes; the next "é" would pass 2,000.
+            "SELECT subject_key FROM conversations WHERE id = 11",
+            format!("{}s", "s\u{e9}".repeat(666)),
+        ),
+        (
+            // ASCII: exactly the first 2,000 bytes.
+            "SELECT message_id_header FROM messages WHERE id = 21",
+            long_id()[..2000].to_owned(),
+        ),
+    ] {
+        let got = dir.mail_sql(move |c| c.query_row(sql, [], |r| r.get::<String>(0)).unwrap());
+        assert_eq!(got, want, "{sql}");
+    }
     assert_eq!(
         mail_number(
             &dir,
@@ -842,6 +913,10 @@ fn every_row_arrives_as_the_postgresql_store_writes_it() {
             90,
         ),
         ("SELECT count(*) FROM contact_deleted WHERE is_list = 1", 1),
+        (
+            "SELECT count(*) FROM calendar_transfers WHERE state = 'running' AND boot = 'old-boot'",
+            1,
+        ),
     ] {
         assert!(mail_number(&dir, sql) >= at_least, "{sql}");
     }
@@ -879,8 +954,19 @@ fn every_row_arrives_as_the_postgresql_store_writes_it() {
     );
 
     // Started again: nothing happens (the file has its new name; with no
-    // old file the import does not even connect).
+    // old file the import does not even connect: an address where nothing
+    // listens is never tried).
     assert_eq!(run(&dir, None).unwrap(), Outcome::NoOldFile);
+    assert_eq!(
+        import_at_start(
+            dir.path(),
+            &unreachable(&dir),
+            NOW,
+            &ImportOptions::default()
+        )
+        .unwrap(),
+        Outcome::NoOldFile
+    );
     // The reminder: an info line now, a warning after REMINDER_DAYS.
     let file = renamed_path(dir.path()).display().to_string();
     let before = log_lines_with(&file, "WeMailIt never deletes it");
@@ -1509,6 +1595,159 @@ async fn a_mail_db_that_is_not_a_file_stops_the_start_before_the_server_import()
     assert_no_values(Some(&e));
 }
 
+/// Tables in the server's own schema (0: nothing was created).
+fn server_tables(dir: &TempDir) -> i64 {
+    dir.sql(|c| {
+        c.query_row(
+            "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    })
+}
+
+/// Server options stating that `without` does not exist.
+fn options_without(dir: &TempDir, without: OldFile) -> wemailit_server::ServerOptions {
+    let mut options = dir.options();
+    options.import.without = Some(without);
+    options
+}
+
+/// Only `server.db`, both schemas empty: the start is refused before either
+/// import, naming the missing `mail.db` and the way out; nothing changes.
+#[tokio::test]
+async fn only_server_db_refuses_to_start() {
+    logs();
+    let dir = TempDir::new();
+    server_db(dir.path());
+    let original = file_bytes(&dir.path().join("server.db"));
+    let e = format!(
+        "{:#}",
+        AppState::open(dir.options(), keys(&dir)).unwrap_err()
+    );
+    assert!(e.contains("holds the old server.db but no mail.db"), "{e}");
+    assert!(e.contains("Nothing was changed"), "{e}");
+    assert!(e.contains("Copy the old mail.db"), "{e}");
+    assert!(e.contains("WEMAILIT_IMPORT_WITHOUT=mail.db"), "{e}");
+    assert_eq!(file_bytes(&dir.path().join("server.db")), original);
+    assert_eq!(names_starting(dir.path(), "server.db.imported-"), 0);
+    assert_eq!(server_tables(&dir), 0);
+    assert_eq!(relations(&dir), 0);
+}
+
+/// Only `mail.db`, both schemas empty: refused the same way, naming the
+/// missing `server.db`; nothing changes and no setup code is issued.
+#[tokio::test]
+async fn only_mail_db_refuses_to_start() {
+    logs();
+    let dir = TempDir::new();
+    small_fixture(dir.path());
+    let original = file_bytes(&db_path(dir.path()));
+    let mut options = dir.options();
+    let codes = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = codes.clone();
+    options.setup_code_sink = Arc::new(move |c: &str| sink.lock().unwrap().push(c.to_owned()));
+    let e = format!("{:#}", AppState::open(options, keys(&dir)).unwrap_err());
+    assert!(e.contains("holds the old mail.db but no server.db"), "{e}");
+    assert!(e.contains("First Time Setup"), "{e}");
+    assert!(e.contains("Nothing was changed"), "{e}");
+    assert!(e.contains("WEMAILIT_IMPORT_WITHOUT=server.db"), "{e}");
+    assert!(codes.lock().unwrap().is_empty(), "no setup code");
+    assert_eq!(file_bytes(&db_path(dir.path())), original);
+    assert_eq!(names_starting(dir.path(), "mail.db.imported-"), 0);
+    assert_eq!(server_tables(&dir), 0);
+    assert_eq!(relations(&dir), 0);
+    assert_no_values(Some(&e));
+}
+
+/// Neither file: the normal first start, nothing refused.
+#[tokio::test]
+async fn neither_old_file_starts_normally() {
+    logs();
+    let dir = TempDir::new();
+    let state = AppState::open(dir.options(), keys(&dir));
+    assert!(state.is_ok(), "{:#}", state.err().unwrap());
+}
+
+/// `WEMAILIT_IMPORT_WITHOUT=mail.db` with only `server.db`: the server's
+/// file is imported alone and the mail store starts empty.
+#[tokio::test]
+async fn the_opt_out_imports_server_db_alone() {
+    logs();
+    let dir = TempDir::new();
+    server_db(dir.path());
+    let state = AppState::open(options_without(&dir, OldFile::MailDb), keys(&dir));
+    let state = state.unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(server_imports(&dir), 1);
+    assert_eq!(names_starting(dir.path(), "server.db.imported-"), 1);
+    assert_eq!(mail_number(&dir, "SELECT count(*) FROM accounts"), 0);
+    drop(state);
+}
+
+/// `WEMAILIT_IMPORT_WITHOUT=server.db` with only `mail.db`: the mail is
+/// imported alone, and the log says plainly that there are no people and
+/// First Time Setup will be offered (with its code).
+#[tokio::test]
+async fn the_opt_out_imports_mail_db_alone_and_says_setup_is_offered() {
+    logs();
+    let dir = TempDir::new();
+    small_fixture(dir.path());
+    let before = log_lines_with("WEMAILIT_IMPORT_WITHOUT=server.db", "First Time Setup");
+    let mut options = options_without(&dir, OldFile::ServerDb);
+    let codes = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink = codes.clone();
+    options.setup_code_sink = Arc::new(move |c: &str| sink.lock().unwrap().push(c.to_owned()));
+    let state = AppState::open(options, keys(&dir));
+    let state = state.unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(
+        log_lines_with("WEMAILIT_IMPORT_WITHOUT=server.db", "First Time Setup"),
+        before + 1
+    );
+    assert!(
+        log_lines_with("WEMAILIT_IMPORT_WITHOUT=server.db", "WARN") > 0,
+        "logged as a warning"
+    );
+    assert_eq!(codes.lock().unwrap().len(), 1, "setup is offered");
+    assert_eq!(mail_number(&dir, "SELECT count(*) FROM messages"), 1);
+    assert_eq!(names_starting(dir.path(), "mail.db.imported-"), 1);
+    drop(state);
+    assert_no_values(None);
+}
+
+/// The opt-out naming a file that is there is refused, whatever else is
+/// there; nothing changes.
+#[tokio::test]
+async fn the_opt_out_naming_a_present_file_is_refused() {
+    logs();
+    let dir = TempDir::new();
+    server_db(dir.path());
+    let e = format!(
+        "{:#}",
+        AppState::open(options_without(&dir, OldFile::ServerDb), keys(&dir)).unwrap_err()
+    );
+    assert!(
+        e.contains("WEMAILIT_IMPORT_WITHOUT=server.db says there is no old server.db"),
+        "{e}"
+    );
+    assert!(e.contains("Nothing was changed"), "{e}");
+    assert!(dir.path().join("server.db").exists());
+    assert_eq!(server_tables(&dir), 0);
+
+    small_fixture(dir.path());
+    let e = format!(
+        "{:#}",
+        AppState::open(options_without(&dir, OldFile::MailDb), keys(&dir)).unwrap_err()
+    );
+    assert!(
+        e.contains("WEMAILIT_IMPORT_WITHOUT=mail.db says there is no old mail.db"),
+        "{e}"
+    );
+    assert!(db_path(dir.path()).exists());
+    assert_eq!(server_tables(&dir), 0);
+    assert_eq!(relations(&dir), 0);
+}
+
 // ---------------------------------------------------------------------------
 // Hostile files
 // ---------------------------------------------------------------------------
@@ -1675,6 +1914,225 @@ fn a_lost_import_lock_stops_before_the_load() {
     assert_untouched(&dir, &original);
     assert_lock_free(&dir);
     assert_no_values(Some(&e));
+}
+
+/// The case the docs describe: the import's own connection is gone (here the
+/// server ended the session) while SQLite works on the copy. The lock check
+/// fails on the dead connection and the import stops before its
+/// transaction; the next start imports.
+#[test]
+fn a_lost_connection_stops_before_the_load() {
+    let dir = TempDir::new();
+    latest_fixture(dir.path());
+    let original = file_bytes(&db_path(dir.path()));
+    let e = format!(
+        "{:#}",
+        run(&dir, Some(Fault::LoseConnectionAfterCopy)).unwrap_err()
+    );
+    for want in ["holds the import lock", "was lost", "nothing was imported"] {
+        assert!(e.contains(want), "{want:?} not in: {e}");
+    }
+    assert_untouched(&dir, &original);
+    assert_lock_free(&dir);
+    assert_no_values(Some(&e));
+    assert!(matches!(run(&dir, None).unwrap(), Outcome::Imported { .. }));
+}
+
+/// Another program set the mail schema up while the file was being checked
+/// (an engine of another server on the same schema): refused with its own
+/// message, without the general "the schema is still empty" (it is not),
+/// and the file is untouched.
+#[test]
+fn a_schema_set_up_meanwhile_is_refused_with_its_own_message() {
+    let dir = TempDir::new();
+    latest_fixture(dir.path());
+    let original = file_bytes(&db_path(dir.path()));
+    let e = format!("{:#}", run(&dir, Some(Fault::SetUpBeforeLoad)).unwrap_err());
+    assert!(e.contains("set the mail store's database schema"), "{e}");
+    assert!(e.contains("the file was not imported"), "{e}");
+    assert!(!e.contains("still empty"), "{e}");
+    assert!(!e.contains("Nothing was changed in the mail store"), "{e}");
+    assert_eq!(file_bytes(&db_path(dir.path())), original);
+    assert!(!renamed_path(dir.path()).exists());
+    // The schema set up meanwhile has no import_log (only an import makes it).
+    assert_eq!(
+        mail_number(
+            &dir,
+            "SELECT count(*) FROM pg_class
+              WHERE oid = to_regclass('import_log')"
+        ),
+        0
+    );
+    assert_lock_free(&dir);
+}
+
+/// A value too long for a PostgreSQL index entry in a column that is a whole
+/// key (here a folder path an older engine kept): refused before the load
+/// with the table, column and row and the way on, never the value; nothing
+/// changed.
+#[test]
+fn an_indexed_text_too_long_for_postgresql_is_refused_by_name() {
+    let dir = TempDir::new();
+    small_fixture(dir.path());
+    {
+        let conn = Connection::open(db_path(dir.path())).unwrap();
+        conn.execute(
+            "INSERT INTO folders (id, account_id, path, name, selectable)
+             VALUES (2, 1, ?1, 'Deep', 1)",
+            [format!("{MARK}/{}", "d".repeat(2100))],
+        )
+        .unwrap();
+    }
+    let original = file_bytes(&db_path(dir.path()));
+    let e = format!("{:#}", run(&dir, None).unwrap_err());
+    for want in [
+        "table folders, row 2 (SQLite rowid), column path",
+        "more than the 2000 bytes PostgreSQL keeps",
+        "Nothing was imported",
+        "DELETE FROM folders WHERE rowid = 2",
+        "move mail.db out of the data directory",
+    ] {
+        assert!(e.contains(want), "{want:?} not in: {e}");
+    }
+    assert_untouched(&dir, &original);
+    assert_no_values(Some(&e));
+}
+
+/// An import that committed but stopped before the rename (as a crash
+/// there leaves it).
+fn imported_not_renamed(dir: &TempDir) {
+    latest_fixture(dir.path());
+    assert!(matches!(
+        run(dir, Some(Fault::StopAfterCommit)).unwrap(),
+        Outcome::Imported { renamed: false, .. }
+    ));
+    assert!(db_path(dir.path()).exists());
+}
+
+/// The mail import's own rename branches at the next start: the new name
+/// taken by another file (left alone, warned), a changed import record
+/// (nothing moved, warned), and a rename that fails (warned, tried again at
+/// the next start, which then finishes it).
+#[test]
+fn the_mail_imports_rename_branches() {
+    // Taken by another file.
+    let dir = TempDir::new();
+    imported_not_renamed(&dir);
+    std::fs::write(renamed_path(dir.path()), b"someone else's").unwrap();
+    let file = renamed_path(dir.path()).display().to_string();
+    let before = log_lines_with(&file, "its new name is taken");
+    assert_eq!(
+        run(&dir, None).unwrap(),
+        Outcome::AlreadyImported(RenameOutcome::TargetTaken)
+    );
+    assert_eq!(log_lines_with(&file, "its new name is taken"), before + 1);
+    assert!(db_path(dir.path()).exists());
+    assert_eq!(file_bytes(&renamed_path(dir.path())), b"someone else's");
+
+    // A changed record.
+    let dir = TempDir::new();
+    imported_not_renamed(&dir);
+    dir.mail_sql(|c| {
+        c.execute("UPDATE import_log SET renamed_to = '../elsewhere'", ())
+            .unwrap();
+    });
+    let before = log_lines_with("old mail store", "names files WeMailIt never uses");
+    assert_eq!(
+        run(&dir, None).unwrap(),
+        Outcome::AlreadyImported(RenameOutcome::Failed)
+    );
+    assert_eq!(
+        log_lines_with("old mail store", "names files WeMailIt never uses"),
+        before + 1
+    );
+    assert!(db_path(dir.path()).exists());
+    assert!(!dir.path().parent().unwrap().join("elsewhere").exists());
+
+    // A rename that fails: the file is held open without sharing (Windows)
+    // or the directory is read-only (Unix).
+    let dir = TempDir::new();
+    imported_not_renamed(&dir);
+    let before = log_lines_with("old mail store was imported", "renaming it failed");
+    {
+        let _hold = block_rename(dir.path());
+        assert_eq!(
+            run(&dir, None).unwrap(),
+            Outcome::AlreadyImported(RenameOutcome::Failed)
+        );
+    }
+    assert_eq!(
+        log_lines_with("old mail store was imported", "renaming it failed"),
+        before + 1
+    );
+    assert!(db_path(dir.path()).exists());
+    assert_eq!(
+        run(&dir, None).unwrap(),
+        Outcome::AlreadyImported(RenameOutcome::Renamed)
+    );
+    assert!(!db_path(dir.path()).exists());
+    assert!(renamed_path(dir.path()).exists());
+}
+
+/// Makes renaming `mail.db` in `dir` fail until the returned guard drops.
+#[cfg(windows)]
+fn block_rename(dir: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(db_path(dir))
+        .unwrap()
+}
+
+/// Makes renaming `mail.db` in `dir` fail until the returned guard drops.
+#[cfg(unix)]
+fn block_rename(dir: &Path) -> impl Drop {
+    /// Gives the directory its permissions back.
+    use std::os::unix::fs::PermissionsExt as _;
+    struct ReadOnly(PathBuf);
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    ReadOnly(dir.to_path_buf())
+}
+
+/// A side file whose new name is taken stays under its old name, said in a
+/// warning naming both paths; the outcome is `TargetTaken`, not `Renamed`.
+#[test]
+fn a_side_file_whose_new_name_is_taken_is_reported() {
+    let dir = TempDir::new();
+    latest_fixture(dir.path());
+    // An empty journal: not hot, copied and renamed with the file.
+    let journal = dir.path().join(format!("{MAIL_DB_FILE_NAME}-journal"));
+    std::fs::write(&journal, b"").unwrap();
+    assert!(matches!(
+        run(&dir, Some(Fault::StopAfterCommit)).unwrap(),
+        Outcome::Imported { renamed: false, .. }
+    ));
+    let taken = dir
+        .path()
+        .join(format!("{}-journal", imported_name(MAIL_DB_FILE_NAME, NOW)));
+    std::fs::write(&taken, b"another journal").unwrap();
+    let shown = journal.display().to_string();
+    let before = log_lines_with(&shown, "its new name is taken by another file");
+    assert_eq!(
+        run(&dir, None).unwrap(),
+        Outcome::AlreadyImported(RenameOutcome::TargetTaken)
+    );
+    assert_eq!(
+        log_lines_with(&shown, "its new name is taken by another file"),
+        before + 1
+    );
+    assert!(log_text()
+        .lines()
+        .any(|l| l.contains(&shown) && l.contains(&taken.display().to_string())));
+    assert!(!db_path(dir.path()).exists(), "the main file is renamed");
+    assert!(renamed_path(dir.path()).exists());
+    assert!(journal.exists(), "the side file stays");
+    assert_eq!(file_bytes(&taken), b"another journal");
 }
 
 /// An id the PostgreSQL sequences could not go past (above 2^62), in a row

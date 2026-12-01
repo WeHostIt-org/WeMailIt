@@ -137,6 +137,14 @@ pub enum Fault {
     /// Release the import lock right after the copy (as a lost connection
     /// would): the import must stop before its transaction.
     LoseLockAfterCopy,
+    /// End the import's own database session right after the copy (as a
+    /// lost connection would): the lock check fails on a dead connection and
+    /// the import must stop before its transaction.
+    LoseConnectionAfterCopy,
+    /// Set the mail schema up (version 1, the baseline tables) in a
+    /// transaction of its own just before the load, as an engine starting
+    /// meanwhile would: the import must refuse.
+    SetUpBeforeLoad,
 }
 
 /// Options of [`import_at_start`].
@@ -218,6 +226,20 @@ pub enum Outcome {
     /// ignored.
     Ignored,
 }
+
+/// The refusal when another program set the mail schema up while this
+/// server was importing: the schema is not empty, so the general "the schema
+/// is still empty" context must not be added; the message says it all.
+#[derive(Debug)]
+struct SetUpMeanwhile(String);
+
+impl std::fmt::Display for SetUpMeanwhile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SetUpMeanwhile {}
 
 /// The import's own failure at the commit, when the connection was lost.
 #[derive(Debug)]
@@ -320,7 +342,9 @@ pub fn import_at_start(
             return Ok(Outcome::NoOldFile);
         }
         import(&conn, data_dir, &schema, now, options).map_err(|e| {
-            if e.downcast_ref::<Committed>().is_some() {
+            if e.downcast_ref::<Committed>().is_some()
+                || e.downcast_ref::<SetUpMeanwhile>().is_some()
+            {
                 e
             } else if e.downcast_ref::<CommitUnknown>().is_some() {
                 e.context(format!(
@@ -440,8 +464,9 @@ fn rename(data_dir: &Path, record: &ImportRecord) -> Result<RenameOutcome> {
         Ok(RenameOutcome::TargetTaken) => {
             tracing::warn!(
                 file = %new.display(),
-                "the imported old mail store is still under its old name, and its new name is \
-                 taken by another file; this server ignores it. Move one of them away"
+                "the imported old mail store (or one of its side files) is still under its old \
+                 name, and its new name is taken by another file; this server ignores it. Move \
+                 one of them away"
             );
             RenameOutcome::TargetTaken
         }
@@ -518,6 +543,49 @@ fn migrate_copy(src: &mut rusqlite::Connection, from: usize) -> Result<()> {
     Ok(())
 }
 
+/// Refuses, before the load, a row whose value in a column that is a whole
+/// key of a PostgreSQL index ([`mail_import::INDEXED_TEXT_COLUMNS`]) is
+/// longer than [`mail_import::MAX_INDEXED_TEXT_BYTES`]: PostgreSQL could not
+/// store it, and such a row is not damage (an older engine kept DAV hrefs
+/// up to 4,096 bytes and folder paths of any length). The message names the
+/// table, the column and the row (SQLite `rowid`), never the value, and says
+/// how to go on.
+fn check_indexed_text(src: &rusqlite::Connection) -> Result<()> {
+    let max = i64::try_from(mail_import::MAX_INDEXED_TEXT_BYTES)?;
+    for (table, column) in mail_import::INDEXED_TEXT_COLUMNS {
+        let sql = format!(
+            "SELECT rowid, octet_length({c}) FROM {t} WHERE octet_length({c}) > ?1 \
+             ORDER BY rowid LIMIT 1",
+            c = super::ident(column)?,
+            t = super::ident(table)?
+        );
+        let found: Option<(i64, i64)> = src
+            .query_row(&sql, [max], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map(Some)
+            .or_else(|e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(None),
+                e => Err(e),
+            })
+            .map_err(sqlite)
+            .with_context(|| format!("cannot check the lengths in table {table}"))?;
+        if let Some((rowid, len)) = found {
+            anyhow::bail!(
+                "table {table}, row {rowid} (SQLite rowid), column {column}: holds {len} bytes, \
+                 more than the {max} bytes PostgreSQL keeps of a value it indexes. The old \
+                 server kept it, but it cannot be imported. Nothing was imported. To go on, \
+                 with WeMailIt stopped and on a backup copy of mail.db, delete that row (for \
+                 example sqlite3 mail.db \"PRAGMA foreign_keys = ON; DELETE FROM {table} \
+                 WHERE rowid = {rowid}\", which removes what belongs to it too; a \
+                 folder, calendar, address book or contact the mail server still has comes \
+                 back at the next sync) and start again, or move mail.db out of the data \
+                 directory to start without what it holds (see docs/install.md, \"The Old Mail \
+                 Store\")"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Each calendar's and address book's item count and bytes, counted again
 /// from its items on the copy: what PostgreSQL's triggers keep (they start
 /// at 0 and follow every insert, change and delete of an item). The copy's
@@ -560,6 +628,12 @@ fn import(
     if options.fault == Some(Fault::LoseLockAfterCopy) {
         conn.query_row("SELECT pg_advisory_unlock_all()", (), |_| Ok(()))?;
     }
+    if options.fault == Some(Fault::LoseConnectionAfterCopy) {
+        // The server ends this session; the call itself fails with it.
+        let _ = conn.query_row("SELECT pg_terminate_backend(pg_backend_pid())", (), |_| {
+            Ok(())
+        });
+    }
     // The import lock is a session lock on `conn`, which sits idle while
     // SQLite works: checked after each long step, and before the load.
     let key = import_lock_key(schema);
@@ -599,6 +673,7 @@ fn import(
         alive()?;
         heartbeat.step("checking the tables");
         check_source(&src, tables)?;
+        check_indexed_text(&src)?;
         check_value_sizes(&src, tables, limits.value_bytes)?;
         check_id_range(&src, tables)?;
         // Only plain tables are read from here on, bounded by the file size.
@@ -614,18 +689,27 @@ fn import(
         }
 
         heartbeat.step("loading into PostgreSQL");
+        if options.fault == Some(Fault::SetUpBeforeLoad) {
+            let tx = conn.write_immediate(mail_import::migrate_lock_key(schema)?)?;
+            mail_import::prepare_schema(&tx, schema)?;
+            tx.batch(mail_import::baseline_tables())?;
+            tx.execute("INSERT INTO schema_version VALUES (1, 0)", ())?;
+            tx.commit()?;
+        }
         let tx = conn.write_immediate(mail_import::migrate_lock_key(schema)?)?;
         let version_now = mail_import::prepare_schema(&tx, schema)?;
         // An engine sets the schema up holding the same lock: this means one
         // started meanwhile (another server on the same schema).
-        anyhow::ensure!(
-            version_now == 0,
-            "another program set the mail store's database schema \"{schema}\" up while this \
-             server was importing {}; the file was not imported. Stop the other server, empty \
-             the schema (see docs/install.md, Going Back) and start again, or move the file \
-             away to keep what is in the schema",
-            path.display()
-        );
+        if version_now != 0 {
+            return Err(SetUpMeanwhile(format!(
+                "another program set the mail store's database schema \"{schema}\" up while \
+                 this server was importing {}; the file was not imported and is untouched. Stop \
+                 the other server, empty the schema (see docs/install.md, Going Back) and start \
+                 again, or move the file away to keep what is in the schema",
+                path.display()
+            ))
+            .into());
+        }
         let counts = load(&src, &tx, tables, &heartbeat, options, now)?;
         drop(src);
         let record = ImportRecord {
@@ -756,7 +840,9 @@ fn write_search(
 ) -> Result<u64> {
     heartbeat.table("writing the search index", "messages");
     let batch = i64::try_from(options.search_batch.max(1))?;
-    let mut after = i64::MIN;
+    // The first id of the next round (inclusive, so a message with id
+    // `i64::MIN` is not skipped).
+    let mut from = i64::MIN;
     let mut done = 0u64;
     loop {
         // Each message with the size of what its document is made from: a
@@ -771,8 +857,8 @@ fn write_search(
                      + COALESCE(octet_length(m.snippet), 0)
                      + COALESCE((SELECT octet_length(b.search_text) FROM message_bodies b
                                   WHERE b.message_id = m.id), 0))::bigint
-               FROM messages m WHERE m.id > ?1 ORDER BY m.id LIMIT ?2",
-            params![after, batch],
+               FROM messages m WHERE m.id >= ?1 ORDER BY m.id LIMIT ?2",
+            params![from, batch],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let mut ids = Vec::with_capacity(sized.len());
@@ -791,10 +877,14 @@ fn write_search(
             .context("cannot write the search index of the imported mail")?;
         done += ids.len() as u64;
         heartbeat.rows(ids.len() as u64);
-        after = last;
         if options.fault == Some(Fault::FailDuringSearch) {
             anyhow::bail!("test fault while writing the search index");
         }
+        // `i64::MAX` was the last possible id: nothing comes after it.
+        let Some(next) = last.checked_add(1) else {
+            break;
+        };
+        from = next;
     }
     tracing::info!(
         messages = done,

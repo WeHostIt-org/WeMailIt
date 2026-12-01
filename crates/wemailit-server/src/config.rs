@@ -35,6 +35,8 @@
 //! | `WEMAILIT_HTML_WORKER_MEMORY_MB` | `256` | Memory limit of one HTML mail helper process, in MiB (250–65536) |
 //! | `WEMAILIT_BACKGROUND_SYNC_MINUTES` | `5` | How often the mail accounts of people who used WeMailIt in the last 30 minutes sync by themselves, in minutes (1–1440); `0` turns background sync off |
 //! | `WEMAILIT_IMAGES_DENY` | unset | Comma-separated IPs/CIDRs (IPv4 and IPv6) Load Images never fetches pictures from, on top of the built-in refusals; list the server's own public addresses |
+//! | `WEMAILIT_IMPORT_WITHOUT` | unset | `mail.db` or `server.db`: states that this old file really does not exist, so the other is imported alone at the first start against PostgreSQL (without it, only one of the two refuses to start) |
+//! | `WEMAILIT_IMPORT_SQLITE_MINUTES` | unset | Base of SQLite's time budget for opening and checking an old `server.db` or `mail.db`, in minutes (1–1440); unset: 2 for `server.db`, 10 plus 1 per GiB (at most 6 hours) for `mail.db` |
 //!
 //! The key variables are read by [`crate::crypto::Keyring::load`], not here, so the
 //! key never sits in [`Config`]. Likewise the database password: [`Config`] keeps
@@ -112,6 +114,9 @@ pub struct Config {
     /// `WEMAILIT_IMAGES_DENY`: addresses Load Images never fetches pictures
     /// from, on top of the built-in refusals (it can only refuse more).
     pub images_deny: wemailit_core::PictureDenyList,
+    /// `WEMAILIT_IMPORT_WITHOUT` and `WEMAILIT_IMPORT_SQLITE_MINUTES`: the
+    /// settings for importing the old `server.db` and `mail.db` at start.
+    pub import: crate::import::StartOptions,
 }
 
 /// `WEMAILIT_DATABASE_URL` as given (checked when read). Its `Debug` shows it with
@@ -516,6 +521,7 @@ impl Config {
             );
         }
         let images_deny = parse_images_deny(lookup("WEMAILIT_IMAGES_DENY").as_deref())?;
+        let import = parse_import(&lookup)?;
         Ok(Self {
             bind,
             web_dir,
@@ -535,8 +541,30 @@ impl Config {
             html_in_process,
             background_sync_minutes,
             images_deny,
+            import,
         })
     }
+}
+
+/// `WEMAILIT_IMPORT_WITHOUT` (`mail.db` or `server.db`) and
+/// `WEMAILIT_IMPORT_SQLITE_MINUTES` (1 to 1440).
+fn parse_import(lookup: &impl Fn(&str) -> Option<String>) -> Result<crate::import::StartOptions> {
+    use crate::import::start::{IMPORT_SQLITE_MINUTES_VAR, IMPORT_WITHOUT_VAR, MAX_SQLITE_MINUTES};
+    let without = crate::import::OldFile::parse_without(lookup(IMPORT_WITHOUT_VAR).as_deref())?;
+    let sqlite_minutes = match lookup(IMPORT_SQLITE_MINUTES_VAR).as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(v) => {
+            let minutes: u32 = parse_number(IMPORT_SQLITE_MINUTES_VAR, Some(v), 0)?;
+            if !(1..=MAX_SQLITE_MINUTES).contains(&minutes) {
+                bail!("{IMPORT_SQLITE_MINUTES_VAR} must be 1 to {MAX_SQLITE_MINUTES}");
+            }
+            Some(minutes)
+        }
+    };
+    Ok(crate::import::StartOptions {
+        without,
+        sqlite_minutes,
+    })
 }
 
 /// `WEMAILIT_AUDIT_MAX_ROWS` (at least 1000) and `WEMAILIT_AUDIT_RETENTION_DAYS`.
@@ -986,6 +1014,52 @@ mod tests {
         for bad in ["everyone", "10.0.0.0/40", "1.2.3.4;5.6.7.8", "example.com"] {
             let err = with(bad).unwrap_err().to_string();
             assert!(err.contains("WEMAILIT_IMAGES_DENY"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_import_settings_are_checked_at_start() {
+        use crate::import::{OldFile, StartOptions};
+        let with = |k: &'static str, v: &'static str| {
+            Config::from_lookup(move |key| (key == k).then(|| v.into()))
+        };
+        assert_eq!(
+            Config::from_lookup(|_| None).unwrap().import,
+            StartOptions::default()
+        );
+        assert_eq!(
+            with("WEMAILIT_IMPORT_WITHOUT", "mail.db")
+                .unwrap()
+                .import
+                .without,
+            Some(OldFile::MailDb)
+        );
+        assert_eq!(
+            with("WEMAILIT_IMPORT_WITHOUT", "server.db")
+                .unwrap()
+                .import
+                .without,
+            Some(OldFile::ServerDb)
+        );
+        let err = with("WEMAILIT_IMPORT_WITHOUT", "both")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("WEMAILIT_IMPORT_WITHOUT"), "{err}");
+        assert_eq!(
+            with("WEMAILIT_IMPORT_SQLITE_MINUTES", " 45 ")
+                .unwrap()
+                .import
+                .sqlite_minutes,
+            Some(45)
+        );
+        for bad in ["0", "1441", "-1", "ten"] {
+            let err = with("WEMAILIT_IMPORT_SQLITE_MINUTES", bad)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("WEMAILIT_IMPORT_SQLITE_MINUTES"),
+                "{bad}: {err}"
+            );
         }
     }
 

@@ -4728,36 +4728,20 @@ pub(crate) fn has_version_table(conn: &Conn, schema: &str) -> Result<bool> {
     )?)
 }
 
-/// Whether the server's schema (named by `config`) already holds server tables
-/// at some version. Connects on a thread of its own.
+/// Whether the schema `config` names already holds a store at some version
+/// (a `schema_version` above 0): the server's or the mail engine's. Used by
+/// the start-up check of the old files (`import::check_old_files`).
+/// Connects on a thread of its own, with `config`'s settings; never creates
+/// or changes anything.
 ///
 /// # Errors
 ///
 /// Database errors, or no schema in `config`.
 pub fn schema_in_use(config: &PgConfig) -> Result<bool> {
-    versioned_schema(config, "the server", "the server database")
-}
-
-/// Whether the mail store's schema (named by `config`) already holds a
-/// migrated store (a `schema_version` above 0). Connects on a thread of its
-/// own, with `config`'s settings; never creates or changes anything.
-///
-/// # Errors
-///
-/// Database errors, or no schema in `config`.
-pub fn mail_schema_in_use(config: &PgConfig) -> Result<bool> {
-    versioned_schema(config, "the mail store", "the mail store's database")
-}
-
-/// Whether the schema `config` names has a `schema_version` above 0. `what`
-/// and `database` name the store in errors.
-fn versioned_schema(config: &PgConfig, what: &str, database: &str) -> Result<bool> {
-    let schema = config
-        .schema()
-        .with_context(|| format!("no database schema configured for {what}"))?;
+    let schema = config.schema().context("no database schema configured")?;
     off_runtime(|| {
-        let conn =
-            Conn::connect(config).with_context(|| format!("cannot connect to {database}"))?;
+        let conn = Conn::connect(config)
+            .with_context(|| format!("cannot connect to the database (schema \"{schema}\")"))?;
         Ok(has_version_table(&conn, schema)? && schema_version(&conn)? > 0)
     })
 }

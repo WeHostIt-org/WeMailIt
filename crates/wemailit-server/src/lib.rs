@@ -120,6 +120,10 @@ pub struct ServerOptions {
     pub people_mailcow: Option<Arc<dyn mailcow_control::MailcowControl>>,
     /// How long Mailcow may take, per call and per request.
     pub mailcow_limits: mailcow_control::MailcowLimits,
+    /// The administrator's settings for importing the old `server.db` and
+    /// `mail.db` at start (`WEMAILIT_IMPORT_WITHOUT`,
+    /// `WEMAILIT_IMPORT_SQLITE_MINUTES`).
+    pub import: import::StartOptions,
 }
 
 impl std::fmt::Debug for ServerOptions {
@@ -157,6 +161,7 @@ impl ServerOptions {
             sso: oidc::OidcOptions::default(),
             people_mailcow: None,
             mailcow_limits: mailcow_control::MailcowLimits::default(),
+            import: import::StartOptions::default(),
         }
     }
 
@@ -284,18 +289,29 @@ impl AppState {
         // A link or an unreadable path at `mail.db` stops the start here,
         // before the `server.db` import below commits and renames its file.
         import::mail::check_paths(&options.data_dir)?;
+        // Both old files together, before either import commits: only one
+        // of them next to empty stores refuses to start (the other would be
+        // set up empty and could never be imported later), unless
+        // WEMAILIT_IMPORT_WITHOUT names the missing one.
+        import::check_old_files(
+            &options.data_dir,
+            &options.database,
+            &mail_database,
+            &options.import,
+        )?;
+        let mut server_import = import::server::ImportOptions::default();
+        let mut mail_import = import::mail::ImportOptions::default();
+        if let Some(time) = options.import.sqlite_time() {
+            server_import.limits.sqlite_time = time;
+            mail_import.limits.sqlite_time = time;
+        }
         // Before anything else touches the schema: an old `server.db` next
         // to an empty schema is imported, or the server refuses to start
         // (never a fresh setup next to data that is not imported). A schema
         // already in use without an import of the file keeps its data and the
         // file is ignored with a warning; one holding an import of another
         // state of the file refuses to start (the operator chooses).
-        import::server::import_at_start(
-            &options.data_dir,
-            &options.database,
-            now,
-            &import::server::ImportOptions::default(),
-        )?;
+        import::server::import_at_start(&options.data_dir, &options.database, now, &server_import)?;
         let db = Db::open_with(&options.database, options.audit_limits)?;
         import::server::remind(&db, &options.data_dir, now);
         // Then the old mail store, before the engine opens (and would set up)
@@ -305,12 +321,7 @@ impl AppState {
         // import of the file keeps its mail and the file is ignored with a
         // warning; one holding an import of another state of the file
         // refuses to start.
-        import::mail::import_at_start(
-            &options.data_dir,
-            &mail_database,
-            now,
-            &import::mail::ImportOptions::default(),
-        )?;
+        import::mail::import_at_start(&options.data_dir, &mail_database, now, &mail_import)?;
         import::mail::remind(&options.data_dir, now);
 
         db.call_sync(|conn| rotate_secrets(conn, &keys, now))?;

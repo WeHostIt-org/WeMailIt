@@ -275,9 +275,16 @@ pub struct Builder {
     sso_max_people: Option<u32>,
     mailcow: Option<Arc<dyn wemailit_server::mailcow_control::MailcowControl>>,
     mailcow_limits: Option<wemailit_server::mailcow_control::MailcowLimits>,
+    import: Option<wemailit_server::import::StartOptions>,
 }
 
 impl Builder {
+    /// `WEMAILIT_IMPORT_WITHOUT` and `WEMAILIT_IMPORT_SQLITE_MINUTES`.
+    pub fn import(mut self, i: wemailit_server::import::StartOptions) -> Self {
+        self.import = Some(i);
+        self
+    }
+
     /// How long Mailcow may take (short limits test the timeouts for real).
     pub fn mailcow_limits(mut self, l: wemailit_server::mailcow_control::MailcowLimits) -> Self {
         self.mailcow_limits = Some(l);
@@ -377,6 +384,9 @@ impl Builder {
         if let Some(l) = self.mailcow_limits {
             options.mailcow_limits = l;
         }
+        if let Some(i) = self.import {
+            options.import = i;
+        }
         if !self.sink_to_log {
             let c = codes.clone();
             options.setup_code_sink =
@@ -445,6 +455,7 @@ impl TestServer {
             sso_max_people: None,
             mailcow: None,
             mailcow_limits: None,
+            import: None,
         }
     }
 

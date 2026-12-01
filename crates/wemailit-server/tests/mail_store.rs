@@ -114,7 +114,11 @@ async fn an_old_mail_db_that_cannot_be_imported_refuses_and_is_left_alone() {
     let keys_now = keys(&dir);
     let before: Vec<String> = names_in(&dir);
 
-    let err = format!("{:#}", AppState::open(dir.options(), keys_now).unwrap_err());
+    // Without server.db next to it, the administrator states that it does
+    // not exist (or the start is refused before any import).
+    let mut options = dir.options();
+    options.import.without = Some(wemailit_server::import::OldFile::ServerDb);
+    let err = format!("{:#}", AppState::open(options, keys_now).unwrap_err());
     assert!(err.contains("cannot import the old mail store"), "{err}");
     assert!(err.contains(dir.mail_schema()), "{err}");
     assert!(
