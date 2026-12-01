@@ -25,6 +25,7 @@ import {
   missingFiles,
   missingFilesText,
   savedFiles,
+  splitSaved,
   savePlan,
   type SavePlan,
   unmatchedFiles,
@@ -97,9 +98,16 @@ function noteOf(note: DraftSavedWire["note"]): "newer" | "removed" | null {
   return note === "newer_copy_elsewhere" ? "newer" : null;
 }
 
-/** A refused kept file (`keptAttachments[i]`, or the `kept_file_missing` code). */
+/**
+ * A refused kept file or picture (`keptAttachments[i]`, `keptPictures[i]`, or the
+ * `kept_file_missing` code).
+ */
 function keptProblem(f: { field: string; code: string }): boolean {
-  return f.field.startsWith("keptAttachments") || f.code === "kept_file_missing";
+  return (
+    f.field.startsWith("keptAttachments") ||
+    f.field.startsWith("keptPictures") ||
+    f.code === "kept_file_missing"
+  );
 }
 
 export class DraftSaver {
@@ -457,7 +465,8 @@ export class DraftSaver {
         run.retried = false;
         run.busyWaited = false;
         run.dirtySince = null;
-        const matched = savedFiles(plan.expect, saved.attachments);
+        const split = splitSaved(plan.pictureIds, saved.attachments);
+        const matched = savedFiles(plan.expect, split.files);
         const forwarded = (plan.request.forwardAttachments?.length ?? 0) > 0;
         const copyId = saved.messageId;
         const files: SavedFile[] = matched ?? unmatchedFiles(plan.expect);
@@ -471,6 +480,7 @@ export class DraftSaver {
             savedAt: new Date(saved.savedAt * 1000),
             savedEdit: edit,
             files,
+            pictures: split.pictures,
             forwardCopied: matched !== null && (d.server.forwardCopied || forwarded),
             copies: d.server.copies.includes(copyId)
               ? d.server.copies
@@ -589,7 +599,9 @@ export class DraftSaver {
             const m = /^keptAttachments\[(\d+)\]/.exec(f.field);
             const at = m ? kept[Number(m[1])] : undefined;
             if (at !== undefined) refused.add(at);
-            else if (keptProblem(f)) for (const i of kept) refused.add(i);
+            // A refused picture leaves the files as they are (the pictures go again).
+            else if (keptProblem(f) && !f.field.startsWith("keptPictures"))
+              for (const i of kept) refused.add(i);
           }
           const gone = (f: SavedFile) => copyGone || refused.has(f.index);
           // The draft's own files are uploaded again and a forward's copied again from the
@@ -606,12 +618,15 @@ export class DraftSaver {
                   draftId: null,
                   savedCopyId: null,
                   files: filesAfter(s),
+                  // The text's pictures go again with their bytes.
+                  pictures: [],
                   forwardCopied: false,
                   note: "removed",
                 }
               : keptGone
                 ? {
                     files: filesAfter(s),
+                    pictures: [],
                     forwardCopied:
                       s.forwardCopied && !s.files.some((f) => f.origin === "forward" && gone(f)),
                   }

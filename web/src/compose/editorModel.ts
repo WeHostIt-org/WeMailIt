@@ -14,7 +14,14 @@
  *   attribute value. `toText` builds the plain-text alternative that is always sent.
  * - `renderBlocks` turns the model into DOM nodes with `createElement` and text nodes
  *   (never `innerHTML`), for putting sanitised pastes and saved drafts into the editor.
+ *
+ * Pictures put in the text are the one kind of image the model holds: an `img` is kept
+ * only when it names one of the draft's own pictures (`PictureOptions`), and the editor
+ * shows it from a `data:` URL made from the draft's bytes. Pasted HTML is read without
+ * those options, so its pictures (from the internet) are always left out.
  */
+
+import { type PictureSize, SIZE_WIDTH } from "./inlinePictures.ts";
 
 /** Formatting of a run of text. */
 export interface Marks {
@@ -33,7 +40,73 @@ export interface Inline extends Marks {
 export type Block =
   | { kind: "paragraph"; content: Inline[] }
   | { kind: "bullets" | "numbers"; items: Inline[][] }
-  | { kind: "quote"; children: Block[] };
+  | { kind: "quote"; children: Block[] }
+  | PictureBlock;
+
+/**
+ * A picture in the text, on a line of its own: `id` is its Content-ID (the picture's
+ * bytes are the draft's, see `inlinePictures.ts`); `alt` its description, as text.
+ */
+export interface PictureBlock {
+  kind: "picture";
+  id: string;
+  alt: string;
+  size: PictureSize;
+}
+
+/**
+ * Which pictures the DOM may name: the draft's own, by Content-ID. Without it every
+ * picture is dropped (pastes, drops), as before.
+ */
+export interface PictureOptions {
+  known: (id: string) => boolean;
+}
+
+/** The longest description kept (the engine has no limit; a description is a line). */
+export const MAX_DESCRIPTION = 500;
+
+/** A Content-ID the composer writes into its own HTML: printable, no `<>"`, short. */
+export function safeContentId(id: string): boolean {
+  return id.length > 0 && id.length <= 250 && /^[\x21-\x7e]+$/.test(id) && !/[<>"]/.test(id);
+}
+
+function pictureSizeOf(el: Element): PictureSize {
+  for (const size of ["small", "medium", "large", "original"] as const)
+    if (el.classList.contains(`pic--${size}`)) return size;
+  const width = Number(el.getAttribute("width") ?? "");
+  if (!Number.isFinite(width) || width <= 0) return "original";
+  if (width <= SIZE_WIDTH.small) return "small";
+  if (width <= SIZE_WIDTH.medium) return "medium";
+  if (width <= SIZE_WIDTH.large) return "large";
+  return "original";
+}
+
+/** The picture an `img` names: the editor's own (`data-picture`) or a saved `cid:`. */
+function pictureOf(el: Element, opts: PictureOptions | undefined): PictureBlock | null {
+  if (!opts) return null;
+  let id = el.getAttribute("data-picture");
+  if (id === null) {
+    const src = (el.getAttribute("src") ?? "").trim();
+    if (!/^cid:/i.test(src)) return null;
+    try {
+      id = decodeURIComponent(src.slice(4));
+    } catch {
+      return null;
+    }
+  }
+  if (!safeContentId(id) || !opts.known(id)) return null;
+  const alt = normaliseText(el.getAttribute("alt") ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_DESCRIPTION);
+  return { kind: "picture", id, alt, size: pictureSizeOf(el) };
+}
+
+/** How many pictures pasted HTML holds (all left out, decision 15). */
+export function picturesIn(html: string): number {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  return doc.body.querySelectorAll("img, picture, svg image").length;
+}
 
 const SAFE_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
@@ -262,7 +335,13 @@ function inlinesOf(node: Node, marks: Marks, depth: number): Inline[] {
   return out;
 }
 
-function walkBlocks(node: Node, b: Builder, marks: Marks, depth: number): void {
+function walkBlocks(
+  node: Node,
+  b: Builder,
+  marks: Marks,
+  depth: number,
+  opts?: PictureOptions,
+): void {
   for (const child of Array.from(node.childNodes)) {
     if (child.nodeType === 3) {
       b.text(normaliseText(child.nodeValue ?? ""), marks);
@@ -271,6 +350,11 @@ function walkBlocks(node: Node, b: Builder, marks: Marks, depth: number): void {
     if (child.nodeType !== 1) continue;
     const el = child as Element;
     const tag = el.localName;
+    if (tag === "img") {
+      const picture = pictureOf(el, opts);
+      if (picture) b.add(picture);
+      continue;
+    }
     if (DROP.has(tag)) continue;
     if (depth > MAX_DEPTH) {
       b.text(normaliseText(el.textContent), marks);
@@ -295,7 +379,7 @@ function walkBlocks(node: Node, b: Builder, marks: Marks, depth: number): void {
     }
     if (tag === "blockquote") {
       const inner = new Builder();
-      walkBlocks(el, inner, marks, depth + 1);
+      walkBlocks(el, inner, marks, depth + 1, opts);
       inner.flush();
       if (inner.blocks.length > 0) b.add({ kind: "quote", children: inner.blocks });
       continue;
@@ -307,11 +391,11 @@ function walkBlocks(node: Node, b: Builder, marks: Marks, depth: number): void {
     }
     if (BLOCK.has(tag)) {
       b.flush();
-      walkBlocks(el, b, marksInside(el, marks), depth + 1);
+      walkBlocks(el, b, marksInside(el, marks), depth + 1, opts);
       b.flush();
       continue;
     }
-    walkBlocks(el, b, marksInside(el, marks), depth + 1);
+    walkBlocks(el, b, marksInside(el, marks), depth + 1, opts);
   }
 }
 
@@ -333,9 +417,9 @@ function mergeLists(blocks: Block[]): Block[] {
 }
 
 /** The allow-listed content of a DOM tree (see the module comment). */
-export function blocksFromDom(root: Node): Block[] {
+export function blocksFromDom(root: Node, opts?: PictureOptions): Block[] {
   const b = new Builder();
-  walkBlocks(root, b, {}, 0);
+  walkBlocks(root, b, {}, 0, opts);
   b.flush();
   // Leading and trailing empty paragraphs say nothing.
   const blocks = mergeLists(b.blocks);
@@ -349,9 +433,31 @@ function isEmptyBlock(block: Block | undefined): boolean {
 }
 
 /** Pasted or dropped HTML, sanitised. The HTML is parsed into an inert document. */
-export function blocksFromHtml(html: string): Block[] {
+export function blocksFromHtml(html: string, opts?: PictureOptions): Block[] {
   const doc = new DOMParser().parseFromString(html, "text/html");
-  return blocksFromDom(doc.body);
+  return blocksFromDom(doc.body, opts);
+}
+
+/** The pictures the text holds, in order (one picture can be in the text twice). */
+export function picturesOf(blocks: Block[]): PictureBlock[] {
+  return blocks.flatMap((b): PictureBlock[] =>
+    b.kind === "picture" ? [b] : b.kind === "quote" ? picturesOf(b.children) : [],
+  );
+}
+
+/** The text with every picture taken out (switching to Plain Text, decision 16). */
+export function withoutPictures(blocks: Block[]): Block[] {
+  return blocks.flatMap((b): Block[] => {
+    if (b.kind === "picture")
+      return [{ kind: "paragraph", content: [{ text: pictureText(b.alt) }] }];
+    if (b.kind === "quote") return [{ kind: "quote", children: withoutPictures(b.children) }];
+    return [b];
+  });
+}
+
+/** How a picture reads in plain text: "[Picture: Beach at dusk]". */
+export function pictureText(alt: string): string {
+  return alt.trim() === "" ? "[Picture]" : `[Picture: ${alt.trim()}]`;
 }
 
 /** Plain text as paragraphs, one per line. */
@@ -383,6 +489,7 @@ export function hasFormatting(blocks: Block[]): boolean {
       case "numbers":
         return true;
       case "quote":
+      case "picture":
         return true;
     }
   });
@@ -418,10 +525,29 @@ function inlineHtml(inlines: Inline[]): string {
     .join("");
 }
 
-function blocksHtml(blocks: Block[]): string {
+/** A picture's natural width, when known (a size never makes a picture larger). */
+export type WidthOf = (id: string) => number | null;
+
+/** The width attribute a picture is sent with; null for Original. */
+export function pictureWidth(b: PictureBlock, widthOf?: WidthOf): number | null {
+  if (b.size === "original") return null;
+  const natural = widthOf?.(b.id) ?? null;
+  const wanted = SIZE_WIDTH[b.size];
+  return natural !== null && natural < wanted ? natural : wanted;
+}
+
+function blocksHtml(blocks: Block[], widthOf?: WidthOf): string {
   return blocks
     .map((b) => {
       switch (b.kind) {
+        case "picture": {
+          if (!safeContentId(b.id)) return "";
+          const width = pictureWidth(b, widthOf);
+          // Never wider than the text, whatever size was chosen.
+          return `<div><img src="cid:${escapeHtml(b.id)}" alt="${escapeHtml(b.alt)}"${
+            width === null ? "" : ` width="${String(width)}"`
+          } style="max-width:100%;height:auto"></div>`;
+        }
         case "paragraph":
           return b.content.length === 0 ? "<div><br></div>" : `<div>${inlineHtml(b.content)}</div>`;
         case "bullets":
@@ -430,15 +556,18 @@ function blocksHtml(blocks: Block[]): string {
           return `<${tag}>${b.items.map((item) => `<li>${inlineHtml(item)}</li>`).join("")}</${tag}>`;
         }
         case "quote":
-          return `<blockquote>${blocksHtml(b.children)}</blockquote>`;
+          return `<blockquote>${blocksHtml(b.children, widthOf)}</blockquote>`;
       }
     })
     .join("");
 }
 
-/** The HTML that is sent: the allow-listed elements only, every value escaped. */
-export function toHtml(blocks: Block[]): string {
-  return blocksHtml(blocks);
+/**
+ * The HTML that is sent: the allow-listed elements only, every value escaped. A picture
+ * is an `img` with its `cid:` address (sent with it, `multipart/related`).
+ */
+export function toHtml(blocks: Block[], widthOf?: WidthOf): string {
+  return blocksHtml(blocks, widthOf);
 }
 
 function inlineText(inlines: Inline[]): string {
@@ -473,6 +602,8 @@ function blocksText(blocks: Block[]): string[] {
         );
       case "quote":
         return blocksText(b.children).map((line) => (line === "" ? ">" : `> ${line}`));
+      case "picture":
+        return [pictureText(b.alt)];
     }
   });
 }
@@ -505,12 +636,40 @@ function appendInlines(doc: Document, parent: Node, inlines: Inline[]): void {
   }
 }
 
+/** The `data:` URL the editor shows a picture from; null while it is not there. */
+export type PictureSrc = (id: string) => string | null;
+
+/**
+ * A picture as the editor holds it: a line of its own that cannot be typed into, with the
+ * picture named by `data-picture`, its size as a class and its description as `alt`.
+ * Only a `data:image/` URL is ever set as its address.
+ */
+export function renderPicture(doc: Document, b: PictureBlock, src?: PictureSrc): HTMLElement {
+  const wrap = doc.createElement("div");
+  wrap.className = "pic-line";
+  wrap.setAttribute("contenteditable", "false");
+  const img = doc.createElement("img");
+  img.setAttribute("data-picture", b.id);
+  img.className = `pic pic--${b.size}`;
+  img.setAttribute("alt", b.alt);
+  img.setAttribute("draggable", "false");
+  img.setAttribute("tabindex", "-1");
+  const url = src?.(b.id) ?? null;
+  if (url?.startsWith("data:image/")) img.setAttribute("src", url);
+  else img.classList.add("pic--loading");
+  wrap.appendChild(img);
+  return wrap;
+}
+
 /** DOM nodes for the model, built element by element (never from an HTML string). */
-export function renderBlocks(doc: Document, blocks: Block[]): DocumentFragment {
+export function renderBlocks(doc: Document, blocks: Block[], src?: PictureSrc): DocumentFragment {
   const fragment = doc.createDocumentFragment();
   const add = (parent: Node, list: Block[]) => {
     for (const b of list) {
       switch (b.kind) {
+        case "picture":
+          parent.appendChild(renderPicture(doc, b, src));
+          break;
         case "paragraph": {
           const div = doc.createElement("div");
           if (b.content.length === 0) div.appendChild(doc.createElement("br"));

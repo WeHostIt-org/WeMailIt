@@ -594,22 +594,26 @@ describe("contract with api/openapi.json", () => {
       kind: "invalid",
       fields: [expect.objectContaining({ field: "forwardAttachments[1]", code: "duplicate" })],
     });
-    // The engine's rule: only an inline part with a Content-ID stays behind.
+    // The engine's rule since decision 17: every part can be forwarded as a file, a picture
+    // in the original's text (an inline part with a Content-ID) too.
     const email = FAKE_MAILBOX.email;
     const file = { contentType: "image/png", size: 4, inline: true };
     const cid = fake.addAttachment(email, "m3", { ...file, filename: "logo.png" }, true);
     const photo = fake.addAttachment(email, "m3", { ...file, filename: "photo.png" });
     const listed = (await mail.body("m3")).attachments;
-    expect(listed.map((a) => a.forwardable)).toEqual([true, true, true, false, true]);
-    expect(await send("cid", { link: forward, forwardAttachments: [cid] })).toMatchObject({
-      kind: "invalid",
-      fields: [expect.objectContaining({ field: "forwardAttachments[0]", code: "not_found" })],
-    });
-    expect(fake.transmitted).toHaveLength(0);
-    expect(await send("photo", { link: forward, forwardAttachments: [photo] })).toMatchObject({
+    expect(listed.map((a) => a.forwardable)).toEqual([true, true, true, true, true]);
+    // The picture's Content-ID is read (to show it in the text), the other inline part has none.
+    expect(listed.map((a) => a.contentId ?? null)).toEqual([
+      null,
+      null,
+      null,
+      `part${String(cid)}@example.org`,
+      null,
+    ]);
+    expect(await send("cid", { link: forward, forwardAttachments: [cid, photo] })).toMatchObject({
       kind: "sent",
     });
-    expect(fake.transmitted[0]?.files).toEqual(["photo.png"]);
+    expect(fake.transmitted[0]?.files).toEqual(["logo.png", "photo.png"]);
     fake.transmitted.length = 0;
 
     // A forward with numbers.csv: sent along, and the original is marked forwarded.
@@ -1074,6 +1078,120 @@ describe("contract with api/openapi.json", () => {
     expect(
       await mail.setDraftsFolder(accountId, { action: "choose", folderId: notes }),
     ).toMatchObject({ chosen: true, folder: { id: notes } });
+    expectContract(fake);
+  });
+
+  it("pictures in the text: saved once, kept by index, sent, and refused by their place", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    const accountId = (await mail.accounts())[0]?.id ?? "";
+    await mail.syncAccount(accountId);
+    if (!mail.saveDraft) throw new Error("the HTTP client saves drafts");
+    const saveDraft = mail.saveDraft.bind(mail);
+    const header = new Uint8Array(33);
+    header.set([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    header.set([0, 0, 1, 0, 0, 0, 0, 200], 16);
+    const pngBase64 = btoa(String.fromCharCode(...header));
+    const cid = "0123456789abcdef0123456789abcdef@wemailit";
+    const html = `<p>The harbour:</p><div><img src="cid:${cid}" alt="Harbour" width="256" style="max-width:100%;height:auto"></div>`;
+    const request = {
+      keptAttachments: [],
+      to: [{ address: "bea@example.test" }],
+      cc: [],
+      bcc: [],
+      subject: "Harbour",
+      text: "The harbour:\n\n[Picture: Harbour]",
+      html,
+      attachments: [],
+    };
+    const picture = { contentId: cid, filename: "harbour.png", contentBase64: pngBase64 };
+    const first = await saveDraft(accountId, { ...request, pictures: [picture] });
+    if (first.kind !== "saved") throw new Error(first.kind);
+    // The saved copy lists the picture by its Content-ID.
+    const part = first.saved.attachments.find((a) => a.contentId === cid);
+    expect(part).toMatchObject({ inline: true, contentType: "image/png" });
+    // The next save keeps it by index, nothing uploaded again.
+    const second = await saveDraft(accountId, {
+      ...request,
+      draftId: first.saved.draftId,
+      savedCopyId: first.saved.messageId,
+      keptPictures: [{ index: part?.index ?? -1 }],
+    });
+    if (second.kind !== "saved") throw new Error(second.kind);
+    const kept = second.saved.attachments.find((a) => a.contentId === cid);
+    expect(kept).toBeDefined();
+    // Refusals name the picture by its place.
+    const refused: [Record<string, unknown>, string, string][] = [
+      [
+        { pictures: [{ ...picture, contentId: "mine@example.org" }] },
+        "pictures[0].contentId",
+        "invalid",
+      ],
+      [{ pictures: [picture, picture] }, "pictures[1]", "duplicate"],
+      [{ pictures: [{ ...picture, contentBase64: btoa("<svg/>") }] }, "pictures[0]", "not_allowed"],
+      [{ pictures: [picture], html: "<p>No picture</p>" }, "pictures[0]", "not_in_text"],
+      [{ keptPictures: [{ index: 99 }] }, "keptPictures[0]", "kept_file_missing"],
+    ];
+    for (const [extra, field, code] of refused)
+      expect(
+        await saveDraft(accountId, {
+          ...request,
+          draftId: second.saved.draftId,
+          savedCopyId: second.saved.messageId,
+          ...extra,
+        }),
+      ).toMatchObject({
+        kind: "invalid",
+        fields: expect.arrayContaining([expect.objectContaining({ field, code })]) as unknown,
+      });
+    // More than 50 pictures in one message.
+    const many = Array.from({ length: 51 }, (_, i) => ({
+      ...picture,
+      contentId: `${i.toString(16).padStart(32, "0")}@wemailit`,
+    }));
+    expect(
+      await saveDraft(accountId, {
+        ...request,
+        html: many.map((p) => `<img src="cid:${p.contentId}" alt="">`).join(""),
+        pictures: many,
+      }),
+    ).toMatchObject({ kind: "tooLarge" });
+    // Sent from the saved copy: the picture is kept by index, in multipart/related.
+    // A send has no top-level keptAttachments (they are in `draft`).
+    const message = {
+      to: request.to,
+      cc: request.cc,
+      bcc: request.bcc,
+      subject: request.subject,
+      text: request.text,
+      html: request.html,
+      attachments: request.attachments,
+    };
+    expect(
+      await mail.send(accountId, {
+        idempotencyKey: "pictures",
+        ...message,
+        draft: {
+          messageId: second.saved.messageId,
+          draftId: second.saved.draftId,
+          keptAttachments: [],
+          keptPictures: [{ index: kept?.index ?? -1 }],
+        },
+      }),
+    ).toMatchObject({ kind: "sent" });
+    expect(fake.transmitted.at(-1)?.pictures).toEqual([cid]);
+    // A new message sends its picture with its bytes.
+    expect(
+      await mail.send(accountId, {
+        idempotencyKey: "new-picture",
+        ...message,
+        pictures: [picture],
+      }),
+    ).toMatchObject({ kind: "sent" });
+    expect(fake.transmitted.at(-1)?.pictures).toEqual([cid]);
     expectContract(fake);
   });
 

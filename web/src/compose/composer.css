@@ -887,6 +887,133 @@
   margin: var(--space-0) auto;
 }
 
+/* ---------- Pictures in the text (pictures-in-mail.html, decisions 7 to 18) ---------- */
+/* A formatted message offers two drop targets instead of the one for attaching. */
+.composer[data-drag="true"]:has(.drop-targets) .dropzone {
+  display: none;
+}
+
+.drop-targets {
+  position: absolute;
+  inset: var(--space-4);
+  z-index: var(--z-composer-drop);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+}
+
+.drop-target {
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: var(--space-2);
+  text-align: center;
+  padding: var(--space-6);
+  border: var(--border-width-strong) dashed var(--color-accent);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  color: var(--color-accent-text);
+}
+
+.drop-target--over {
+  background: var(--color-accent-soft);
+}
+
+.drop-target strong {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+}
+
+.drop-target span {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.drop-target .icon {
+  width: var(--avatar-md);
+  height: var(--avatar-md);
+  pointer-events: none;
+}
+
+/* A picture is a line of its own, never wider than the text. */
+.editor .pic-line {
+  margin: var(--space-2) var(--space-0);
+}
+
+.editor .pic {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.editor .pic--small {
+  width: var(--pic-small);
+}
+
+.editor .pic--medium {
+  width: var(--pic-medium);
+}
+
+.editor .pic--large {
+  width: var(--pic-large);
+}
+
+.editor .pic--loading {
+  min-height: var(--avatar-md);
+  background: var(--color-surface-sunken);
+}
+
+.editor .pic--chosen {
+  outline: var(--border-width-strong) solid var(--color-accent);
+  outline-offset: var(--space-1);
+}
+
+.pic-bar,
+.pic-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.pic-bar .sep {
+  width: var(--border-width);
+  align-self: stretch;
+  background: var(--color-divider);
+}
+
+.pic-list__label {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.composer .pic-note {
+  margin: var(--space-2) var(--space-4);
+  align-items: center;
+}
+
+.composer .pic-note p {
+  flex: 1;
+  margin: var(--space-0);
+}
+
+.pic-dialog .check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.pic-dialog .hint {
+  margin: var(--space-1) var(--space-0) var(--space-0);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
 /* ---------- Confirmation dialogs (inside the composer) ---------- */
 .cmp-scrim {
   position: absolute;

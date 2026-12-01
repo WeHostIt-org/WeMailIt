@@ -13,6 +13,7 @@
  * of a production build: `main.tsx` only imports it in Vite dev mode.
  */
 
+import { sniffPictureType } from "../mail/pictures.ts";
 import { matches, parseSearch, searchProblem } from "../mail/searchText.ts";
 import { charCount } from "../setup/web/model.ts";
 import { slugify } from "../setup/web/presets.ts";
@@ -118,6 +119,8 @@ export const FAKE_LIMITS: MailLimits = {
   maxRecipients: 100,
   maxRequestBytes: 51 * MIB,
   maxActionMessages: 1000,
+  maxPictureBytes: 10 * MIB,
+  maxPictures: 50,
 };
 
 /** The real server's default attachment download limit (`WEMAILIT_MAIL_MAX_ATTACHMENT_MB`). */
@@ -1211,6 +1214,8 @@ export class FakeServer implements ApiClients {
     html: string | null;
     /** File names attached: uploaded ones, then the original's forwarded along. */
     files: string[];
+    /** Pictures in the text, by Content-ID: sent with their bytes, then kept ones. */
+    pictures?: string[];
   }[] = [];
   private loseResponse = false;
   /** Save To Sent outcomes by `messageId/key` (the engine's idempotency record). */
@@ -3428,13 +3433,32 @@ export class FakeServer implements ApiClients {
       attachments.length + forwarded.length + sentKept.length > this.limits.maxAttachments
     )
       add("attachments", "too_many", "Too many attachments.");
+    // Pictures in the text: with their bytes, or kept from the saved draft by index.
+    const keptPictures: unknown = draftRef?.keptPictures;
+    if (Array.isArray(keptPictures) && keptPictures.length > 0 && sentDraftId === null)
+      add("draft.keptPictures", "not_allowed", "Pictures can only be kept from a saved draft.");
+    const pictures = fakePictures(
+      body,
+      typeof body.html === "string" ? body.html : null,
+      sentDraftGone ? [] : (sentDraft?.files ?? []),
+      "draft.keptPictures",
+      keptPictures,
+    );
+    if (pictures.invalid)
+      return err(400, "invalid_body", "The request body is not valid JSON or is missing fields.");
+    if (pictures.tooLarge)
+      return err(413, "message_too_large", "A picture is larger than WeMailIt sends.", {
+        fields: pictures.problems.filter((p) => p.code === "too_large" || p.code === "too_many"),
+      });
+    problems.push(...pictures.problems);
+    size += pictures.bytes;
     if (problems.length > 0)
       return err(422, "validation_failed", "Some values need attention.", { fields: problems });
     size += keptFiles.reduce((n, f) => n + f.size, 0);
     if (tooLarge || size > this.limits.maxMessageBytes)
       return err(413, "message_too_large", "The message is too large.");
-    // The engine's check: the original's forwardable files only (not an inline part with a
-    // Content-ID), each within the attachment limit, all within the message limit.
+    // The engine's check: the original's forwardable parts (every part, pictures in its text
+    // too since decision 17), each within the attachment limit, all within the message limit.
     const forwardedFiles: FakeAttachment[] = [];
     if (original && link?.kind === "forward" && forwarded.length > 0) {
       const files =
@@ -3499,6 +3523,9 @@ export class FakeServer implements ApiClients {
         ...forwardedFiles.map((f) => f.filename ?? "attachment"),
         ...keptFiles.map((f) => f.filename ?? "attachment"),
       ],
+      ...(pictures.parts.length > 0
+        ? { pictures: pictures.parts.map((p) => p.contentId ?? "") }
+        : {}),
     });
     if (accepted.some((r) => r.address === FAKE_UNKNOWN_OUTCOME)) {
       box.sends.set(key, { kind: "unknown" });
@@ -3728,6 +3755,8 @@ export class FakeServer implements ApiClients {
       "link",
       "forwardAttachments",
       "manual",
+      "keptPictures",
+      "pictures",
     ];
     if (!isObject(body) || Object.keys(body).some((k) => !known.includes(k))) return invalid;
     if (body.manual !== undefined && body.manual !== null && typeof body.manual !== "boolean")
@@ -3853,6 +3882,23 @@ export class FakeServer implements ApiClients {
         "not_found",
         "The message you are replying to or forwarding was not found.",
       );
+    // Pictures in the text: new ones checked now, kept ones once the saved copy is known.
+    const fresh = fakePictures(body, html, null, "keptPictures", undefined);
+    if (fresh.invalid) return invalid;
+    const keptPictures: unknown = body.keptPictures;
+    if (keptPictures !== undefined && !Array.isArray(keptPictures)) return invalid;
+    if (Array.isArray(keptPictures) && keptPictures.length > 0 && savedCopyId === null)
+      add(
+        "keptPictures",
+        "not_allowed",
+        "Pictures can only be kept from a saved copy of the draft.",
+      );
+    problems.push(...fresh.problems);
+    size += fresh.bytes;
+    if (fresh.tooLarge)
+      return err(413, "message_too_large", "A picture is larger than WeMailIt sends.", {
+        fields: fresh.problems.filter((p) => p.code === "too_large" || p.code === "too_many"),
+      });
     if (problems.length > 0)
       return err(422, "validation_failed", "Some values need attention.", { fields: problems });
     if (tooLarge || size > this.limits.maxMessageBytes)
@@ -3931,6 +3977,18 @@ export class FakeServer implements ApiClients {
     }
     if (missing.length > 0)
       return err(422, "validation_failed", "Some values need attention.", { fields: missing });
+    // As the engine: kept pictures come from the saved copy itself, by index.
+    const pictures = fakePictures(
+      { pictures: body.pictures },
+      html,
+      old?.files ?? [],
+      "keptPictures",
+      body.keptPictures,
+    );
+    if (pictures.problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", {
+        fields: pictures.problems,
+      });
     const forwardedFiles: FakeAttachment[] = [];
     if (original && link?.kind === "forward") {
       const files =
@@ -3950,7 +4008,11 @@ export class FakeServer implements ApiClients {
         forwardedFiles.push(file);
       }
     }
-    const total = size + [...keptFiles, ...forwardedFiles].reduce((n, f) => n + f.size, 0);
+    const total =
+      size -
+      fresh.bytes +
+      pictures.bytes +
+      [...keptFiles, ...forwardedFiles].reduce((n, f) => n + f.size, 0);
     // As the engine: only the direct predecessor is ever removed. Any other copy of the
     // same draft in the folder (another tab, browser or device) means it was changed
     // elsewhere: that copy is kept and this one is saved as a new draft.
@@ -4017,10 +4079,10 @@ export class FakeServer implements ApiClients {
         box.bigSaves.set("manual:account", this.now);
       }
     }
-    const files = [...keptFiles, ...forwardedFiles, ...uploaded].map((f, index) => ({
-      ...f,
-      index,
-    }));
+    // The engine's order: the text's pictures (multipart/related), then the files.
+    const files = [...pictures.parts, ...keptFiles, ...forwardedFiles, ...uploaded].map(
+      (f, index) => ({ ...f, index }),
+    );
     const revision = old && !elsewhere ? old.revision + 1 : 1;
     const record: FakeDraft = {
       draftId: newId,
@@ -5119,7 +5181,8 @@ export class FakeServer implements ApiClients {
 
   /**
    * Tests: `messageId` of `email` gets one more attachment; `contentId` says whether the
-   * part has a Content-ID (only an inline part with one cannot be forwarded). Returns its index.
+   * part has a Content-ID (an inline part with one is a picture in the text: listed by its
+   * `contentId`, forwarded as a file since decision 17). Returns its index.
    */
   addAttachment(
     email: string,
@@ -5134,7 +5197,12 @@ export class FakeServer implements ApiClients {
     if (!message) throw new Error(`no message ${messageId}`);
     const body = message.body as { attachments: FakeAttachment[] };
     const index = body.attachments.length;
-    body.attachments.push({ ...file, index, forwardable: !(file.inline && contentId) });
+    body.attachments.push({
+      ...file,
+      index,
+      forwardable: true,
+      contentId: file.inline && contentId ? `part${String(index)}@example.org` : null,
+    });
     return index;
   }
 
@@ -5966,8 +6034,133 @@ interface FakeAttachment {
   contentType: string;
   size: number;
   inline: boolean;
-  /** The engine's rule (`forwardable`): every file except an inline part with a Content-ID. */
+  /** The engine's rule (`forwardable`): every part now, pictures in the text too. */
   forwardable: boolean;
+  /** An inline part's Content-ID (a picture the HTML shows by `cid:`). */
+  contentId?: string | null;
+}
+
+/** The engine's picture limits (`MAX_PICTURE_BYTES`, `MAX_PICTURES_IN_TEXT`). */
+const FAKE_MAX_PICTURE_BYTES = 10 * 1024 * 1024;
+const FAKE_MAX_PICTURES = 50;
+
+/**
+ * The engine's checks of a request's pictures in the text (`pictures`, and the kept ones
+ * by index from the saved copy, `keptField`: `keptPictures` or `draft.keptPictures`): the
+ * type from the bytes (PNG, JPEG, GIF or WebP), at most 10 MB each and 50 in all, a new
+ * Content-ID of 32 hex digits at `wemailit`, named by the HTML, never twice. Returns the
+ * parts as the saved copy lists them (inline, with their Content-ID), or the problems.
+ */
+function fakePictures(
+  body: Record<string, unknown>,
+  html: string | null,
+  saved: FakeAttachment[] | null,
+  keptField: string,
+  keptValue: unknown,
+): {
+  problems: FieldProblem[];
+  parts: FakeAttachment[];
+  bytes: number;
+  tooLarge: boolean;
+  invalid: boolean;
+} {
+  const problems: FieldProblem[] = [];
+  const parts: FakeAttachment[] = [];
+  let bytes = 0;
+  let tooLarge = false;
+  const list: unknown = body.pictures;
+  const kept: unknown = keptValue;
+  if ((list !== undefined && !Array.isArray(list)) || (kept !== undefined && !Array.isArray(kept)))
+    return { problems, parts, bytes, tooLarge, invalid: true };
+  const given: unknown[] = Array.isArray(list) ? list : [];
+  const keptList: unknown[] = Array.isArray(kept) ? kept : [];
+  if (given.length + keptList.length === 0)
+    return { problems, parts, bytes, tooLarge, invalid: false };
+  const add = (field: string, code: string, message: string) => {
+    problems.push({ field, code, message });
+  };
+  // The engine's order: the count first, answered with 413 like the other limits.
+  if (given.length + keptList.length > FAKE_MAX_PICTURES) {
+    add("pictures", "too_many", "A message can have at most 50 pictures in the text.");
+    return { problems, parts, bytes, tooLarge: true, invalid: false };
+  }
+  if (html === null) add("pictures", "not_allowed", "Pictures in the text need the HTML part.");
+  const seen = new Set<string>();
+  for (const [i, k] of keptList.entries()) {
+    const index = isObject(k) && Number.isInteger(k.index) ? (k.index as number) : -1;
+    const part = saved?.find((f) => f.index === index && f.inline && f.contentId);
+    if (!part?.contentId) {
+      add(
+        `${keptField}[${String(i)}]`,
+        "kept_file_missing",
+        "This picture of the saved draft could not be found. Add it again, or remove it.",
+      );
+      continue;
+    }
+    if (seen.has(part.contentId))
+      add(`${keptField}[${String(i)}]`, "duplicate", "This picture is listed twice.");
+    seen.add(part.contentId);
+    bytes += part.size;
+    parts.push({ ...part });
+  }
+  for (const [i, p] of given.entries()) {
+    const field = `pictures[${String(i)}]`;
+    if (!isObject(p)) return { problems, parts, bytes, tooLarge, invalid: true };
+    const contentId = typeof p.contentId === "string" ? p.contentId : "";
+    const b64 = typeof p.contentBase64 === "string" ? p.contentBase64 : "";
+    if (!/^[0-9a-f]{32}@wemailit$/.test(contentId)) {
+      add(
+        `${field}.contentId`,
+        "invalid",
+        "Use 32 lowercase hexadecimal characters, then @wemailit.",
+      );
+      continue;
+    }
+    if (seen.has(contentId)) add(field, "duplicate", "This picture is listed twice.");
+    seen.add(contentId);
+    const filename = typeof p.filename === "string" ? p.filename.trim() : "";
+    // eslint-disable-next-line no-control-regex
+    const hasControl = /[\u0000-\u001f\u007f]/.test(filename);
+    if (filename === "" || Array.from(filename).length > 255 || hasControl)
+      add(`${field}.filename`, "invalid", "Use a file name of 1 to 255 characters.");
+    if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(b64)) {
+      add(`${field}.contentBase64`, "invalid", "The picture is not valid base64.");
+      continue;
+    }
+    const size = (b64.length / 4) * 3 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+    if (size > FAKE_MAX_PICTURE_BYTES) {
+      tooLarge = true;
+      add(
+        field,
+        "too_large",
+        "Each picture in the text can be at most 10485760 bytes. Make it smaller, or attach it as a file.",
+      );
+      continue;
+    }
+    const head = Uint8Array.from(atob(b64.slice(0, 64)), (c) => c.charCodeAt(0));
+    const type = sniffPictureType(head);
+    if (!type) {
+      add(
+        field,
+        "not_allowed",
+        "Only PNG, JPEG, GIF and WebP pictures can be put in the text. Attach this one as a file instead.",
+      );
+      continue;
+    }
+    if (html !== null && !html.includes(`cid:${contentId}`))
+      add(field, "not_in_text", "This picture is not in the text of the message.");
+    bytes += size;
+    parts.push({
+      index: 0,
+      filename: filename === "" ? null : filename,
+      contentType: type,
+      size,
+      inline: true,
+      forwardable: true,
+      contentId,
+    });
+  }
+  return { problems, parts, bytes, tooLarge, invalid: false };
 }
 
 /** Sieve's `:matches` (`*`, `?`, `\` escapes) as a whole-text pattern, ignoring case. */

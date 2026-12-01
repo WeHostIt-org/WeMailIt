@@ -1871,6 +1871,7 @@ function attachmentsOf(value: unknown): MailAttachmentWire[] {
             size: a.size,
             inline: a.inline === true,
             forwardable: a.forwardable === true,
+            contentId: a.inline === true ? (str(a.contentId) ?? null) : null,
           },
         ]
       : [],

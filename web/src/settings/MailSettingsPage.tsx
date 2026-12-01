@@ -11,6 +11,7 @@ import type { SyncChoice, SyncSettingsWire } from "../api/types.ts";
 import { useContactsClient } from "../contacts/contactsClient.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { ForgetRecentCard } from "./ForgetRecentCard.tsx";
+import { PictureSettingsCard } from "./PictureSettingsCard.tsx";
 import { choiceLabel, type SyncSettingsClient } from "./syncSettings.ts";
 import { TrustedSendersCard } from "./TrustedSendersCard.tsx";
 
@@ -222,6 +223,7 @@ export function MailSettingsPage({ client, app, onSaved }: MailSettingsPageProps
             )}
           </div>
         </section>
+        <PictureSettingsCard />
         {client.senders && <TrustedSendersCard client={client.senders} app={app} />}
         {contacts && <ForgetRecentCard client={contacts} app={app} />}
       </div>

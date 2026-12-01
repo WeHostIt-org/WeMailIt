@@ -328,6 +328,9 @@ export class TauriMailExchange implements MailExchange {
                   messageId: linkId(request.draft.messageId),
                   draftId: request.draft.draftId,
                   keptAttachments: request.draft.keptAttachments,
+                  ...(request.draft.keptPictures
+                    ? { keptPictures: request.draft.keptPictures }
+                    : {}),
                 },
               }
             : {}),

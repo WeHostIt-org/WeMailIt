@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 
-import type { SendRequestWire } from "../api/types.ts";
+import type { PictureInputWire, SendRequestWire } from "../api/types.ts";
 import { clock, fileBadge } from "../mail/format.ts";
 import { useContactsClient } from "../contacts/contactsClient.ts";
 import { useMailSource } from "../mail/mailSourceContext.ts";
@@ -51,16 +51,31 @@ import {
 } from "./DraftParts.tsx";
 import {
   draftLink,
+  forwardIncluded,
+  forwardOffer,
   hostOf,
   messageBlocks,
   missingFiles,
   missingFilesText,
+  pictureInputs,
+  picturePlan,
   sentDraft,
+  toggleForward,
+  widthOf,
   wireAddress,
   wireSubject,
 } from "./draftRequest.ts";
 import { runCommand } from "./editingEngine.ts";
 import { Editor, type EditorHandle, FormatToolbar } from "./Editor.tsx";
+import {
+  DescriptionDialog,
+  DropTargets,
+  LargePhotoDialog,
+  PictureBar,
+  PictureList,
+  PictureNoteBar,
+} from "./PictureParts.tsx";
+import { useComposerPictures } from "./composerPictures.ts";
 import { normaliseText, toHtml, toText, withoutFormatting } from "./editorModel.ts";
 import {
   type AttachedFile,
@@ -129,9 +144,7 @@ function forwardProblem(
       const m = /^forwardAttachments\[(\d+)\]$/.exec(problem.field);
       const index = m ? request.forwardAttachments?.[Number(m[1])] : undefined;
       const file =
-        index === undefined
-          ? undefined
-          : current.context?.body?.attachments.find((a) => a.id === String(index));
+        index === undefined ? undefined : forwardOffer(current).find((a) => a.id === String(index));
       const what = file
         ? `${safeFileName(file.fileName)} is no longer available from the original.`
         : "An attachment of the original is no longer available.";
@@ -365,6 +378,39 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Files to attach (the picking, the Attach drop target, pictures sent as files). */
+  const attachFiles = useCallback(
+    (files: File[]) => {
+      if (files.length === 0) return;
+      change((d) => ({
+        ...d,
+        files: [...d.files, ...files.map((file) => ({ id: `f${String(nextFileId++)}`, file }))],
+      }));
+    },
+    [change],
+  );
+  /** A change the person did not make (a picture of a draft opened from Drafts loaded). */
+  const quiet = useCallback(
+    (fn: (d: Draft) => Draft) => {
+      update(draftKey, fn);
+    },
+    [update, draftKey],
+  );
+  const pics = useComposerPictures({
+    draft,
+    editor,
+    change,
+    quiet,
+    addFiles: attachFiles,
+    client: compose.client,
+    busy:
+      !draft ||
+      draft.status !== "editing" ||
+      draft.opened?.editable === false ||
+      draft.choosing === true,
+  });
+  const pictureInput = useRef<HTMLInputElement>(null);
+
   // A draft closed with Save Draft while offline is kept on this device, out of sight.
   if (!draft || draft.parked) return null;
 
@@ -381,18 +427,20 @@ export function Composer({
   const limits = compose.limits.status === "ready" ? compose.limits.limits : null;
   const blocks = messageBlocks(draft, now);
   const text = normaliseText(toText(blocks));
-  const html = draft.format === "rich" ? toHtml(blocks) : null;
-  const textBytes = utf8Bytes(draft.subject) + utf8Bytes(text) + (html ? utf8Bytes(html) : 0);
+  const html = draft.format === "rich" ? toHtml(blocks, widthOf(draft)) : null;
+  // The pictures in the text count in the message's size (decision 13).
+  const pictureBytes = html === null ? 0 : picturePlan(draft, blocks).bytes;
+  const textBytes =
+    utf8Bytes(draft.subject) + utf8Bytes(text) + (html ? utf8Bytes(html) : 0) + pictureBytes;
   // A forward sends the original's attachments along (ticked by default); the server
   // takes them from the original, so they count here but are never uploaded.
   const forwarding = draft.kind === "reply" && draft.mode === "forward";
-  // Only attachments the server can name by number (its attachment index) are offered.
-  const origAttachments = (draft.context?.body?.attachments ?? []).filter((a) =>
-    /^\d{1,9}$/.test(a.id),
-  );
+  // Only attachments the server can name by number (its attachment index) are offered;
+  // the pictures of the original's text too, as files (decision 17).
+  const origAttachments = forwardOffer(draft);
   const forwardedFiles: ForwardedFile[] = forwarding
     ? origAttachments
-        .filter((a) => !draft.forwardLeftOut.includes(a.id))
+        .filter((a) => forwardIncluded(draft, a.id))
         .map((a) => ({ id: a.id, name: safeFileName(a.fileName), size: a.sizeBytes }))
     : [];
   const check = limits ? checkAttachments(draft.files, textBytes, limits, forwardedFiles) : null;
@@ -424,25 +472,17 @@ export function Composer({
 
   const addFiles = (files: File[]) => {
     if (busy || files.length === 0) return;
-    change((d) => ({
-      ...d,
-      files: [...d.files, ...files.map((file) => ({ id: `f${String(nextFileId++)}`, file }))],
-    }));
+    attachFiles(files);
   };
 
   const removeFile = (file: AttachedFile) => {
     change((d) => ({ ...d, files: d.files.filter((f) => f.id !== file.id) }));
   };
 
-  /** Ticks or unticks one of the original's attachments. */
+  /** Ticks or unticks one of the original's attachments (or pictures, decision 17). */
   const toggleForwarded = (attachmentId: string) => {
     if (busy) return;
-    change((d) => ({
-      ...d,
-      forwardLeftOut: d.forwardLeftOut.includes(attachmentId)
-        ? d.forwardLeftOut.filter((x) => x !== attachmentId)
-        : [...d.forwardLeftOut, attachmentId],
-    }));
+    change((d) => toggleForward(d, attachmentId));
   };
 
   const close = () => {
@@ -494,6 +534,11 @@ export function Composer({
 
   const setFormat = (format: "rich" | "plain") => {
     if (format === draft.format) return;
+    // Plain text cannot show pictures: asked first (decision 16).
+    if (format === "plain" && pics.inText.length > 0) {
+      pics.askPlain();
+      return;
+    }
     if (format === "plain") editor.current?.replace(withoutFormatting(draft.body));
     change((d) => ({ ...d, format }));
   };
@@ -722,7 +767,18 @@ export function Composer({
       return;
     }
     let attachments: SendRequestWire["attachments"];
+    // The text's pictures: those in the saved copy are taken from it by index, the rest
+    // go with their bytes (decision 18: the server sends them as multipart/related).
+    const sentPictures =
+      html === null
+        ? { kept: [], upload: [], ids: [], bytes: 0 }
+        : picturePlan(
+            { ...current, server: { ...current.server, ...(server ?? {}), savedCopyId } },
+            blocks,
+          );
+    let pictures: PictureInputWire[];
     try {
+      pictures = await pictureInputs(sentPictures.upload);
       attachments = await Promise.all(
         current.files.map(async (f) => ({
           filename: fileNameOf(f.file),
@@ -737,7 +793,7 @@ export function Composer({
         banner: {
           kind: "failed",
           message:
-            "An attached file could not be read. Remove it and attach it again. Nothing was sent.",
+            "An attached file or a picture could not be read. Remove it and add it again. Nothing was sent.",
         },
       }));
       return;
@@ -758,6 +814,7 @@ export function Composer({
       ...(forwarding && current.context && forwardedFiles.length > 0
         ? { forwardAttachments: forwardedFiles.map((f) => Number(f.id)) }
         : {}),
+      ...(pictures.length > 0 ? { pictures } : {}),
       // The saved draft, and the files only it holds (a draft opened from Drafts).
       ...(savedCopyId !== null
         ? {
@@ -765,6 +822,7 @@ export function Composer({
               savedCopyId,
               server?.draftId ?? null,
               keptRemote.map((f) => f.index),
+              sentPictures.kept,
             ),
           }
         : {}),
@@ -809,6 +867,7 @@ export function Composer({
     .join(" ");
   const ctx = draft.context;
   const quoteName = ctx ? `${ctx.target.from.name}, ${clock(ctx.target.date)}` : "";
+  const chosenPicture = pics.inText.find((p) => p.id === pics.chosen) ?? null;
   /** Over-the-limit problems: shown with the attached files, or with the original's. */
   const attachErrorBlock = (
     <div className="att-error" id={`${id}-atterr`} ref={attachError} role="alert">
@@ -900,6 +959,18 @@ export function Composer({
         addFiles(Array.from(e.dataTransfer.files));
       }}
     >
+      {dragging > 0 && draft.format === "rich" && !busy && (
+        <DropTargets
+          onText={(files) => {
+            setDragging(0);
+            pics.addPictureFiles(files);
+          }}
+          onAttach={(files) => {
+            setDragging(0);
+            addFiles(files);
+          }}
+        />
+      )}
       {phone ? (
         <header className="appbar cmp-appbar">
           <button
@@ -1407,6 +1478,9 @@ export function Composer({
             runCommand(command);
             change((d) => d);
           }}
+          onInsertPicture={() => {
+            pictureInput.current?.click();
+          }}
         />
       )}
 
@@ -1414,6 +1488,68 @@ export function Composer({
         <span className="visually-hidden" id={`${id}-bodylbl`}>
           Message Body
         </span>
+        {pics.note && (
+          <PictureNoteBar
+            note={pics.note}
+            onUndo={pics.undoRemove}
+            onClose={() => {
+              pics.setNote(null);
+            }}
+          />
+        )}
+        {check?.overTotal && pics.inText.length > 0 && !busy && (
+          <div className="callout bad pic-note" role="alert">
+            <Icon name="alert" />
+            <div>
+              <strong>Message Over The Limit</strong>
+              <p>
+                The pictures in the text count towards the {sizeLabel(limits?.maxMessageBytes ?? 0)}{" "}
+                a message can be. Make them smaller, or remove some. Send is off until it fits.
+              </p>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={pics.working}
+              onClick={() => {
+                void pics.makeAllSmaller();
+              }}
+            >
+              {pics.working ? "Making Them Smaller…" : "Make All Pictures Smaller"}
+            </button>
+          </div>
+        )}
+        {draft.format === "rich" && !busy && (
+          <PictureList
+            pictures={pics.inText}
+            chosen={pics.chosen}
+            onChoose={(picture) => {
+              editor.current?.choosePicture(picture);
+            }}
+          />
+        )}
+        {chosenPicture && !busy && (
+          <PictureBar
+            picture={chosenPicture}
+            loaded={draft.pictures.some((p) => p.id === chosenPicture.id && p.blob !== null)}
+            onSize={(size) => {
+              pics.setSize(chosenPicture.id, size);
+            }}
+            onDescribe={() => {
+              pics.setDescribing(chosenPicture);
+            }}
+            onAttach={() => {
+              pics.attachInstead(chosenPicture.id);
+            }}
+            onRemove={() => {
+              pics.remove(chosenPicture.id);
+            }}
+            onDone={() => {
+              editor.current?.choosePicture(null);
+              editor.current?.focus();
+            }}
+          />
+        )}
         <Editor
           // A new draft in this composer (Use The Other Copy) starts a new editor.
           key={draft.uid}
@@ -1431,6 +1567,12 @@ export function Composer({
             setDialog("link");
           }}
           onFiles={addFiles}
+          pictures={pics.editorPictures}
+          onPictureFiles={pics.addPictureFiles}
+          onLeftOut={(count) => {
+            pics.setNote({ kind: "leftOut", count });
+          }}
+          onPictureSelect={pics.setChosen}
         />
 
         {draft.kind === "reply" && ctx && (
@@ -1611,7 +1753,7 @@ export function Composer({
                           ? `${id}-of${String(i)}-name ${id}-of${String(i)}-big`
                           : `${id}-of${String(i)}-name`
                       }
-                      checked={!draft.forwardLeftOut.includes(a.id)}
+                      checked={forwardIncluded(draft, a.id)}
                       onChange={() => {
                         toggleForwarded(a.id);
                       }}
@@ -1657,6 +1799,9 @@ export function Composer({
             runCommand(command);
             change((d) => d);
           }}
+          onInsertPicture={() => {
+            pictureInput.current?.click();
+          }}
         />
       )}
 
@@ -1672,6 +1817,71 @@ export function Composer({
           e.target.value = "";
         }}
       />
+      <input
+        ref={pictureInput}
+        type="file"
+        accept="image/png,image/jpeg,image/gif,image/webp"
+        multiple
+        hidden
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          pics.addPictureFiles(Array.from(e.target.files ?? []));
+          e.target.value = "";
+        }}
+      />
+      {pics.waiting.length > 0 && (
+        <LargePhotoDialog waiting={pics.waiting} onAnswer={pics.answerLarge} />
+      )}
+      {pics.describing && (
+        <DescriptionDialog
+          picture={pics.describing}
+          onSave={(alt) => {
+            const p = pics.describing;
+            pics.setDescribing(null);
+            if (p) pics.setDescription(p.id, alt);
+            editor.current?.focus();
+          }}
+          onCancel={() => {
+            pics.setDescribing(null);
+            editor.current?.focus();
+          }}
+        />
+      )}
+      {pics.plainAsked && (
+        <ConfirmDialog
+          title="Switch To Plain Text?"
+          sheet={phone}
+          text={`Plain text cannot show pictures. ${
+            pics.inText.length === 1
+              ? "The picture becomes an attachment"
+              : `The ${String(pics.inText.length)} pictures become attachments`
+          }, and ${pics.inText.length === 1 ? "its description stays" : "their descriptions stay"} in the text. Formatting is removed too.`}
+          onCancel={() => {
+            pics.answerPlain(false);
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-ghost"
+            data-autofocus
+            onClick={() => {
+              pics.answerPlain(false);
+            }}
+          >
+            Keep Formatting
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              pics.answerPlain(true);
+            }}
+          >
+            Switch To Plain Text
+          </button>
+        </ConfirmDialog>
+      )}
       {phone && quoteWait}
 
       <footer className="cmp-actions">

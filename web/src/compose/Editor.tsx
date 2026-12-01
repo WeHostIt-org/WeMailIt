@@ -34,9 +34,13 @@ import {
   blocksFromDom,
   blocksFromHtml,
   blocksFromText,
+  type PictureBlock,
+  type PictureSrc,
+  picturesIn,
   renderBlocks,
   renderInline,
 } from "./editorModel.ts";
+import type { PictureSize } from "./inlinePictures.ts";
 
 export interface EditorHandle {
   focus: () => void;
@@ -46,6 +50,24 @@ export interface EditorHandle {
   selectedText: () => string;
   /** Replaces the content (switching to Plain Text). */
   replace: (blocks: Block[]) => void;
+  /** Puts pictures in the text, each on its own line, after the line being written. */
+  insertPictures: (blocks: PictureBlock[]) => void;
+  /** Changes a picture's size or description (every place it is in the text). */
+  updatePicture: (id: string, change: { size?: PictureSize; alt?: string }) => void;
+  /** Takes a picture out of the text; Ctrl+Z (or `undoRemove`) puts it back. */
+  removePicture: (id: string) => void;
+  /** Puts the picture taken out last back where it was; false when there is none. */
+  undoRemove: () => boolean;
+  /** Shows the pictures loaded since (a draft opened from Drafts). */
+  refreshPictures: () => void;
+  /** Chooses a picture (its bar is shown), or none. */
+  choosePicture: (id: string | null) => void;
+}
+
+/** The draft's pictures as the editor reads and shows them (stable; reads the latest). */
+export interface EditorPictures {
+  known: (id: string) => boolean;
+  src: PictureSrc;
 }
 
 interface EditorProps {
@@ -59,6 +81,21 @@ interface EditorProps {
   onLinkRequest: () => void;
   /** Files dropped onto the body. */
   onFiles: (files: File[]) => void;
+  pictures: EditorPictures;
+  /** Pictures pasted as files (a screenshot): put in the text (decision 7). */
+  onPictureFiles: (files: File[]) => void;
+  /** Pasted content held pictures from the internet; they were left out (decision 15). */
+  onLeftOut: (count: number) => void;
+  /** A picture in the text was chosen (null: none is); its bar is shown. */
+  onPictureSelect: (id: string | null) => void;
+}
+
+/** The editor's pictures named `id` (compared as text, never built into a selector). */
+function picturesNamed(root: HTMLElement, id: string): HTMLImageElement[] {
+  return Array.from(root.querySelectorAll("img[data-picture]")).filter(
+    (img): img is HTMLImageElement =>
+      img instanceof HTMLImageElement && img.getAttribute("data-picture") === id,
+  );
 }
 
 /** Inserts sanitised content at the current selection inside `root`. */
@@ -88,26 +125,95 @@ function insertAtSelection(root: HTMLElement, blocks: Block[]): void {
 }
 
 export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
-  { id, labelId, initial, format, disabled, onChange, onLinkRequest, onFiles },
+  {
+    id,
+    labelId,
+    initial,
+    format,
+    disabled,
+    onChange,
+    onLinkRequest,
+    onFiles,
+    pictures,
+    onPictureFiles,
+    onLeftOut,
+    onPictureSelect,
+  },
   ref,
 ) {
   const el = useRef<HTMLDivElement>(null);
   const saved = useRef<Range | null>(null);
   const initialRef = useRef(initial);
+  const picturesRef = useRef(pictures);
+  useLayoutEffect(() => {
+    picturesRef.current = pictures;
+  }, [pictures]);
+  /** The chosen picture (its bar is shown). */
+  const chosen = useRef<string | null>(null);
+  /** The picture taken out last, and where it was. */
+  const removed = useRef<{ nodes: { node: Node; parent: Node; next: Node | null }[] } | null>(null);
 
   // The content is set once from the draft; afterwards the browser owns the DOM and the
   // draft follows it through `onChange`.
   useLayoutEffect(() => {
     const root = el.current;
     if (!root) return;
-    root.replaceChildren(renderBlocks(document, initialRef.current));
+    root.replaceChildren(renderBlocks(document, initialRef.current, picturesRef.current.src));
     // Where unsupported, the browser's default separator is read the same way.
     exec("defaultParagraphSeparator", "div");
   }, []);
 
   const changed = useCallback(() => {
-    if (el.current) onChange(blocksFromDom(el.current));
+    if (el.current) onChange(blocksFromDom(el.current, { known: picturesRef.current.known }));
   }, [onChange]);
+
+  const choose = useCallback(
+    (picture: string | null) => {
+      const root = el.current;
+      chosen.current = picture;
+      if (root)
+        for (const img of Array.from(root.querySelectorAll("img[data-picture]")))
+          img.classList.toggle(
+            "pic--chosen",
+            picture !== null && img.getAttribute("data-picture") === picture,
+          );
+      onPictureSelect(picture);
+    },
+    [onPictureSelect],
+  );
+
+  /** Takes every place of a picture out of the text; `putBack` puts them back. */
+  const takeOut = useCallback(
+    (picture: string) => {
+      const root = el.current;
+      if (!root) return;
+      const nodes = picturesNamed(root, picture).flatMap((img) => {
+        const line = img.closest(".pic-line") ?? img;
+        const parent = line.parentNode;
+        return parent ? [{ node: line, parent, next: line.nextSibling }] : [];
+      });
+      for (const n of nodes) n.parent.removeChild(n.node);
+      removed.current = nodes.length > 0 ? { nodes } : null;
+      choose(null);
+      changed();
+      root.focus();
+    },
+    [changed, choose],
+  );
+
+  const putBack = useCallback((): boolean => {
+    const last = removed.current;
+    const root = el.current;
+    if (!last || !root) return false;
+    removed.current = null;
+    for (const n of [...last.nodes].reverse()) {
+      const parent = root.contains(n.parent) ? n.parent : root;
+      const next = n.next && n.next.parentNode === parent ? n.next : null;
+      parent.insertBefore(n.node, next);
+    }
+    changed();
+    return true;
+  }, [changed]);
 
   const remember = useCallback(() => {
     const selection = window.getSelection();
@@ -168,11 +274,64 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
         changed();
       },
       replace: (blocks) => {
-        el.current?.replaceChildren(renderBlocks(document, blocks));
+        el.current?.replaceChildren(renderBlocks(document, blocks, picturesRef.current.src));
+        choose(null);
         changed();
       },
+      insertPictures: (blocks) => {
+        const root = el.current;
+        if (!root || blocks.length === 0) return;
+        const range = saved.current;
+        // After the line being written (a picture is a line of its own), else at the end.
+        let line: Node | null =
+          range && root.contains(range.commonAncestorContainer) ? range.startContainer : null;
+        while (line && line.parentNode !== root) line = line.parentNode;
+        const fragment = renderBlocks(document, blocks, picturesRef.current.src);
+        const next = document.createElement("div");
+        next.appendChild(document.createElement("br"));
+        fragment.appendChild(next);
+        root.insertBefore(fragment, line ? line.nextSibling : null);
+        // Writing goes on below the pictures.
+        const selection = window.getSelection();
+        if (selection) {
+          const after = document.createRange();
+          after.setStart(next, 0);
+          after.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(after);
+          saved.current = after.cloneRange();
+        }
+        changed();
+      },
+      updatePicture: (picture, change) => {
+        const root = el.current;
+        if (!root) return;
+        for (const img of picturesNamed(root, picture)) {
+          if (change.size) {
+            for (const s of ["small", "medium", "large", "original"])
+              img.classList.remove(`pic--${s}`);
+            img.classList.add(`pic--${change.size}`);
+          }
+          if (change.alt !== undefined) img.setAttribute("alt", change.alt);
+        }
+        changed();
+      },
+      removePicture: takeOut,
+      undoRemove: putBack,
+      choosePicture: choose,
+      refreshPictures: () => {
+        const root = el.current;
+        if (!root) return;
+        for (const img of Array.from(root.querySelectorAll("img[data-picture]"))) {
+          const url = picturesRef.current.src(img.getAttribute("data-picture") ?? "");
+          if (url?.startsWith("data:image/") && img.getAttribute("src") !== url) {
+            img.setAttribute("src", url);
+            img.classList.remove("pic--loading");
+          }
+        }
+      },
     }),
-    [changed],
+    [changed, choose, takeOut, putBack],
   );
 
   const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
@@ -180,9 +339,22 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
     if (disabled || !el.current) return;
     const html = e.clipboardData.getData("text/html");
     const text = e.clipboardData.getData("text/plain");
+    // A picture copied as a file (a screenshot) goes in the text; files that are not
+    // pictures are attached (the composer decides, by their bytes).
+    const files = Array.from(e.clipboardData.files);
+    if (files.length > 0 && html === "" && text === "") {
+      remember();
+      if (format === "rich") onPictureFiles(files);
+      else onFiles(files);
+      return;
+    }
     const blocks = format === "rich" && html ? blocksFromHtml(html) : blocksFromText(text);
     insertAtSelection(el.current, blocks);
     changed();
+    // Pictures in pasted content come from the internet (or another program): never
+    // fetched, left out, and the composer says so.
+    const left = format === "rich" && html ? picturesIn(html) : 0;
+    if (left > 0) onLeftOut(left);
   };
 
   const onDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -204,6 +376,25 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const mod = e.ctrlKey || e.metaKey;
+    const picture = chosen.current;
+    if (picture !== null && !mod && (e.key === "Delete" || e.key === "Backspace")) {
+      // Delete or Backspace with a picture chosen takes it out (Ctrl+Z puts it back).
+      e.preventDefault();
+      takeOut(picture);
+      return;
+    }
+    if (picture !== null && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      choose(null);
+      return;
+    }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z" && removed.current) {
+      // Ctrl+Z right after a picture was taken out puts it back; otherwise the browser's.
+      e.preventDefault();
+      putBack();
+      return;
+    }
     if (!mod || e.altKey) return;
     const key = e.key.toLowerCase();
     if (key === "k" && !e.shiftKey) {
@@ -254,6 +445,14 @@ export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
       onPaste={onPaste}
       onDrop={onDrop}
       onKeyDown={onKeyDown}
+      onClick={(e) => {
+        // A click on a picture chooses it (its bar is shown); anywhere else lets it go.
+        const target = e.target;
+        const picture =
+          target instanceof HTMLImageElement ? target.getAttribute("data-picture") : null;
+        if (picture !== null) choose(picture);
+        else if (chosen.current !== null) choose(null);
+      }}
       onBeforeInput={(e) => {
         // Formatting commands from the keyboard or the OS do nothing in plain text.
         const type = e.nativeEvent.inputType;
@@ -314,12 +513,15 @@ export function FormatToolbar({
   disabled,
   onFormat,
   onCommand,
+  onInsertPicture,
   phone = false,
 }: {
   format: "rich" | "plain";
   disabled: boolean;
   onFormat: (format: "rich" | "plain") => void;
   onCommand: (command: Command | "link") => void;
+  /** Insert Picture: the file picker for pictures in the text (decision 7). */
+  onInsertPicture?: () => void;
   phone?: boolean;
 }) {
   const [pressed, setPressed] = useState({ bold: false, italic: false, underline: false });
@@ -386,6 +588,23 @@ export function FormatToolbar({
           </button>
         </span>
       ))}
+      {onInsertPicture && (
+        <span className="fmt-item">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Insert Picture"
+            title="Insert Picture: PNG, JPEG, GIF or WebP, up to 10 MB each. You can also paste or drag pictures into the text."
+            disabled={off}
+            onMouseDown={(e) => {
+              e.preventDefault();
+            }}
+            onClick={onInsertPicture}
+          >
+            <Icon name="image" />
+          </button>
+        </span>
+      )}
       {!phone && (
         <div className="fmt-more-wrap" ref={moreRef}>
           <button
