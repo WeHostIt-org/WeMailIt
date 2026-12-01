@@ -323,11 +323,7 @@ async fn first_start_creates_the_data_directory_and_key() {
         keys.origin(),
         wemailit_server::crypto::KeyOrigin::Generated(_)
     ));
-    let state = wemailit_server::AppState::open(
-        wemailit_server::ServerOptions::new(&dir, tmp.database()),
-        keys,
-    )
-    .unwrap();
+    let state = wemailit_server::AppState::open(tmp.options_at(&dir), keys).unwrap();
     drop(state);
     // The server's own data lives in PostgreSQL, not in a file here.
     assert!(!dir.join("server.db").exists());
@@ -358,10 +354,7 @@ async fn first_start_creates_the_data_directory_and_key() {
 async fn secrets_survive_restart_and_key_mismatch_refuses_to_start() {
     let s = TestServer::new();
     s.set_up().await;
-    let dir = {
-        let TestServer { dir, .. } = s;
-        dir
-    };
+    let dir = s.into_dir();
     // Restart with the same generated key: fine, setup stays complete.
     let s = TestServer::builder().dir(dir).build();
     assert!(
@@ -372,14 +365,11 @@ async fn secrets_survive_restart_and_key_mismatch_refuses_to_start() {
         s.client().get("/api/v1/setup/status").await.json()["setupRequired"],
         false
     );
-    let dir = {
-        let TestServer { dir, .. } = s;
-        dir
-    };
+    let dir = s.into_dir();
     // A different key cannot decrypt the stored secrets: refuse to start.
     let other = wemailit_server::crypto::MasterKey::from_bytes(&[9; 32]).unwrap();
     let err = wemailit_server::AppState::open(
-        wemailit_server::ServerOptions::new(dir.path(), dir.database()),
+        dir.options(),
         wemailit_server::crypto::Keyring::new(other),
     )
     .unwrap_err()
@@ -397,11 +387,7 @@ async fn secrets_survive_restart_and_key_mismatch_refuses_to_start() {
         wemailit_server::crypto::MasterKey::from_base64(&text).unwrap()
     ]);
     let new_id = rotated.current_id().to_owned();
-    let state = wemailit_server::AppState::open(
-        wemailit_server::ServerOptions::new(dir.path(), dir.database()),
-        rotated,
-    )
-    .unwrap();
+    let state = wemailit_server::AppState::open(dir.options(), rotated).unwrap();
     let ids = state
         .db()
         .call(|c| wemailit_server::store::secret_key_ids(c))
@@ -414,9 +400,5 @@ async fn secrets_survive_restart_and_key_mismatch_refuses_to_start() {
     let alone = wemailit_server::crypto::Keyring::new(
         wemailit_server::crypto::MasterKey::from_bytes(&[9; 32]).unwrap(),
     );
-    assert!(wemailit_server::AppState::open(
-        wemailit_server::ServerOptions::new(dir.path(), dir.database()),
-        alone
-    )
-    .is_ok());
+    assert!(wemailit_server::AppState::open(dir.options(), alone).is_ok());
 }

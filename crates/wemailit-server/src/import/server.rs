@@ -31,13 +31,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use wemailit_sql::{params, Conn, PgConfig};
+use wemailit_sql::{Conn, PgConfig};
 
 use super::{
     check_record_names, check_source, check_structure, check_value_sizes, copy_file_set,
     copy_table, ensure_import_log, finish_renames, import_record, imported_name, open_copy,
-    quick_check, record_import, regular_file_at, reset_sequences, sweep_scratch, utc_stamp,
-    verify_table, Column as C, ImportRecord, Limits, RenameOutcome, Scratch, Table, SIDE_SUFFIXES,
+    quick_check, record_import, regular_file_at, reset_sequences, sweep_scratch_in, utc_stamp,
+    verify_table, Column as C, ImportRecord, Limits, RenameOutcome, Scratch, ScratchName, Table,
+    SCRATCH_DIR, SIDE_SUFFIXES,
 };
 use crate::legacy_sqlite::{self, DB_FILE_NAME};
 use crate::store::{self, Db};
@@ -546,7 +547,7 @@ pub fn import_at_start(
     if !present && !sides {
         // Nobody imports without the file: a copy left in the scratch
         // directory (a crash, a removal that failed) can go.
-        sweep(data_dir);
+        sweep(data_dir, &schema);
         return Ok(Outcome::NoOldFile);
     }
     store::off_runtime(|| {
@@ -556,12 +557,15 @@ pub fn import_at_start(
             .with_idle_in_transaction_timeout(Some(store::IDLE_IN_TRANSACTION_TIMEOUT));
         let conn = Conn::connect(&config).context("cannot connect to the server database")?;
         store::check_encoding(&conn)?;
+        // The session holding the import lock sits idle while SQLite works:
+        // a timeout for idle sessions on the role or database must not end it.
+        conn.batch("SET idle_session_timeout = 0")?;
         // One importer per schema until its rename is done: held by this
         // session, released when the connection closes (also on a crash).
         // A server finding it taken waits for as long as the import takes.
         store::wait_for_import_lock(&conn, &schema, options.lock_wait_log)?;
         // Under the lock, nobody else is importing: left-over copies can go.
-        sweep(data_dir);
+        sweep(data_dir, &schema);
         let in_use = store::has_version_table(&conn, &schema)? && store::schema_version(&conn)? > 0;
         if in_use {
             return match import_record(&conn, DB_FILE_NAME)? {
@@ -602,10 +606,16 @@ pub fn import_at_start(
     })
 }
 
-/// Removes left-over scratch copies ([`sweep_scratch`]); a failure is a
+/// The scratch directories of the import into `schema`: `import-tmp-server-
+/// <schema>-<run>` (and `import-tmp`, the fixed name of earlier versions).
+pub fn scratch_name(schema: &str) -> ScratchName {
+    ScratchName::new(SCRATCH_DIR, "import-tmp-server", schema)
+}
+
+/// Removes left-over scratch copies ([`sweep_scratch_in`]); a failure is a
 /// warning at every start until the copy is gone.
-fn sweep(data_dir: &Path) {
-    if let Err(e) = sweep_scratch(data_dir, DB_FILE_NAME) {
+fn sweep(data_dir: &Path, schema: &str) {
+    if let Err(e) = sweep_scratch_in(data_dir, &scratch_name(schema), DB_FILE_NAME) {
         tracing::warn!("{e:#}");
     }
 }
@@ -679,6 +689,7 @@ fn rename(data_dir: &Path, record: &ImportRecord) -> Result<RenameOutcome> {
 }
 
 /// The import itself, holding the import lock.
+#[allow(clippy::too_many_lines)] // the steps in their order, each checked
 fn import(
     conn: &Conn,
     data_dir: &Path,
@@ -697,8 +708,13 @@ fn import(
         "importing the old server database into PostgreSQL; the server starts when this is done"
     );
     let limits = &options.limits;
-    let mut scratch = Scratch::create(data_dir, DB_FILE_NAME)?;
+    let mut scratch = Scratch::create_in(data_dir, &scratch_name(schema), DB_FILE_NAME)?;
     let copied = copy_file_set(data_dir, DB_FILE_NAME, &mut scratch, limits)?;
+    // The import lock is a session lock on `conn`, idle while SQLite works:
+    // checked after each long step and before the transaction.
+    let key = store::import_lock_key(schema)?;
+    let alive = || super::check_lock_held(conn, key, "the old server database");
+    alive()?;
     let renamed_to = imported_name(DB_FILE_NAME, now);
     let record = {
         // Nothing in the file runs before `check_structure`: triggers and
@@ -709,12 +725,16 @@ fn import(
         let reference = legacy_sqlite::schema_at(legacy_version)?;
         let unknown = check_structure(&src, &reference)?;
         quick_check(&src)?;
+        alive()?;
         legacy_sqlite::migrate(&mut src)
             .context("cannot bring the old database to the last SQLite version")?;
+        alive()?;
         check_source(&src, TABLES)?;
         check_value_sizes(&src, TABLES, limits.value_bytes)?;
+        super::check_id_range(&src, TABLES)?;
         // Only plain tables are read from here on, bounded by the file size.
         budget.disarm();
+        alive()?;
         if unknown > 0 {
             tracing::warn!(
                 unknown,
@@ -738,18 +758,17 @@ fn import(
         );
         let counts = copy_baseline(&src, &tx, options)?;
         let known = store::known_version()?;
-        for (i, parts) in PG_MIGRATIONS.iter().enumerate().skip(1) {
-            for part in *parts {
-                tx.batch(part)
-                    .with_context(|| format!("server database migration {} failed", i + 1))?;
-            }
-        }
-        for version in 1..=known {
-            tx.execute(
-                "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
-                params![version, now],
-            )?;
-        }
+        // The baseline is in; the later migrations as the server's own
+        // migration runs them (`store::migrate`, the same step).
+        let reached = wemailit_sql::apply_after_baseline(&tx, PG_MIGRATIONS, now).map_err(
+            |(version, e)| {
+                anyhow::Error::new(e).context(format!("server database migration {version} failed"))
+            },
+        )?;
+        anyhow::ensure!(
+            reached == i64::from(known),
+            "the server database's migrations end at {reached}, not {known}"
+        );
         let record = ImportRecord {
             source: DB_FILE_NAME.to_owned(),
             source_bytes: copied.bytes,

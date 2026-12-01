@@ -11,7 +11,8 @@ Requirements: Docker with Compose v2 (BuildKit is on by default).
 `compose.yaml` runs two containers: `wemailit` (the server and web UI) and `db`
 (PostgreSQL 18, `postgres:18-alpine`), which holds WeMailIt's data. Upgrading an
 installation that still keeps its data in `server.db` and `mail.db`? Follow
-[Upgrading To PostgreSQL](#upgrading-to-postgresql) instead.
+[Upgrading A Docker Install To PostgreSQL](#upgrading-a-docker-install-to-postgresql)
+instead.
 
 First make two random passwords, each in a file of its own under `secrets/`, once:
 `db_password` (WeMailIt's database role) and `pg_admin_password` (PostgreSQL's
@@ -276,8 +277,8 @@ Set these environment variables in `compose.yaml`:
 |---|---|---|
 | `WEMAILIT_BIND` | `0.0.0.0:8080` | Address and port inside the container |
 | `WEMAILIT_WEB_DIR` | `/usr/share/wemailit/web` | Location of the built web UI |
-| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Generated master key, the mail database (`mail.db`) until the mail engine moves to PostgreSQL, and renamed old files after an upgrade (a volume) |
-| `WEMAILIT_DATABASE_URL`, `WEMAILIT_DATABASE_PASSWORD_FILE`, `WEMAILIT_DATABASE_SCHEMA` | unset (required), unset, `server` | The PostgreSQL 18 database. `compose.yaml` sets the first two for its `db` service. See [Database](#database). |
+| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Generated master key, and the old `server.db` and `mail.db` of an earlier version until they are imported (a volume) |
+| `WEMAILIT_DATABASE_URL`, `WEMAILIT_DATABASE_PASSWORD_FILE`, `WEMAILIT_DATABASE_SCHEMA`, `WEMAILIT_DATABASE_MAIL_SCHEMA` | unset (required), unset, `server`, `mail` | The PostgreSQL 18 database. `compose.yaml` sets the first two for its `db` service. See [Database](#database). |
 | `WEMAILIT_SECRET_KEY`, `WEMAILIT_SECRET_KEY_FILE` | unset (a key is generated in the data directory) | Master key for stored secrets |
 | `WEMAILIT_PUBLIC_URL` | unset | Public address, e.g. `https://webmail.example.com`. Needed for Single Sign-On: its redirect URL is made from it. |
 | `WEMAILIT_TRUSTED_PROXIES` | unset; `compose.yaml` sets `10.252.57.1` | Reverse proxy addresses whose `X-Forwarded-For` is believed. Required with an `https://` public URL. See [Reverse Proxy Layouts](#reverse-proxy-layouts). |
@@ -292,9 +293,22 @@ All sign-in and key variables, including key changes, are described in
 
 The server keeps its own data (people, sessions, sign-in settings, stored secrets, the
 audit log) in PostgreSQL 18, in the schema `server`. The mail engine's data (each
-person's synced mail) moves into the same database, schema `mail`, with the same
-settings; until the version that does this, it stays in `mail.db` in the data volume.
-PostgreSQL is the only database engine of the server: there is no SQLite fallback.
+person's mailboxes, synced mail, cached messages, contacts and calendars) is in the
+same database, in the schema `mail`: same server, same role, same password and TLS
+settings, over connections of its own. The two schemas are always different; the
+server refuses to start when both are set to the same name. Only one WeMailIt server
+may use a mail schema at a time: a second one is refused at start ("only one server
+may use it at a time"). PostgreSQL is the only database engine of the server: there
+is no SQLite fallback.
+
+**An old `mail.db`.** Earlier versions kept the mail in `mail.db` in the data volume.
+When the data volume holds `mail.db` and the schema `mail` is still empty, the server
+imports it at start, after `server.db`, before it serves anything (see
+[The Old Mail Store](#the-old-mail-store-maildb)). When the schema `mail` already holds
+a mail store that was not imported from it (this version has run before without the
+file), the server starts and logs one warning that the file is ignored. It still holds
+cached mail: keep it where only the server's administrators can read it, and remove it
+yourself once you no longer need it.
 
 **With the shipped `compose.yaml`** there is nothing to set up beyond the two password
 files (see [Web Client (Docker)](#web-client-docker)):
@@ -308,8 +322,8 @@ files (see [Web Client (Docker)](#web-client-docker)):
   needs it day to day. WeMailIt connects as `wemailit`, an ordinary role (not a
   superuser, cannot create roles or databases) with the password from
   `secrets/db_password`. It owns the database `wemailit` and nothing else: that lets
-  it create its schemas there (`server`, and `mail` once the mail engine has moved)
-  and own everything in them, which is all the server needs.
+  it create its schemas there (`server` and `mail`) and own everything in them, which
+  is all the server needs.
 - **The init script.** `scripts/postgres-init/10-wemailit.sh`, mounted read-only into
   the `db` container's `/docker-entrypoint-initdb.d`, creates the role `wemailit` and
   the database `wemailit` (UTF-8, built-in `C.UTF-8` locale, no access for other roles).
@@ -410,6 +424,7 @@ database:
 | `WEMAILIT_DATABASE_PASSWORD_FILE` | A file holding the database password (a Docker or Compose secret). Preferred: a password inside the URL is accepted but warned about. |
 | `WEMAILIT_DATABASE_PASSWORD` | The password itself, when no file is used. |
 | `WEMAILIT_DATABASE_SCHEMA` | The schema for the server's data, default `server`. Not `public` or `information_schema`. |
+| `WEMAILIT_DATABASE_MAIL_SCHEMA` | The schema for the mail engine's data, default `mail`, in the same database with the same settings. The same rules as above, and never the same name as `WEMAILIT_DATABASE_SCHEMA`. |
 
 For example:
 
@@ -519,15 +534,25 @@ Every row is read back and compared before anything is kept. It takes seconds.
 
 **Before you upgrade, stop the old server** and back up the data volume. The import
 copies `server.db` (with its `-journal` and `-wal` files) and refuses a file that
-changes while it is being read, but it cannot tell an old server that is running and
-idle.
+changes while it is being read, but **it cannot tell an old server that is still
+running and idle: such a server keeps writing to the old file after the import, and
+those changes never reach PostgreSQL.** (Asking SQLite whether another program holds
+the file would mean opening the original for writing, which the import never does.)
 
-The import reads only a copy, in `import-tmp` inside the data directory (made new by
-each import; owner-only on Linux, on Windows it has the data directory's permissions).
-The copy is removed when the import ends, and again at every start if a crash left it;
+The import reads only a copy, in a directory of its own inside the data directory
+(`import-tmp-server-<schema>-<random>`, made new by each run; owner-only on Linux; on
+Windows it has the data directory's permissions, so make sure only administrators can
+read the data directory). Before copying, it checks that the data directory has room
+for twice the old files plus 64 MiB (the copy and SQLite's work on it) and otherwise
+refuses with the amount needed; on Windows the free space is not checked first, and a
+full disk fails the import cleanly. The copy is removed when the import ends, and again
+at every start if a crash left it (also one an earlier version left in `import-tmp`);
 if it cannot be removed, every start warns until you delete it. Other servers starting
 on the same schema meanwhile wait (the log says `another WeMailIt server is importing`
-every 30 seconds) and then start on the imported data.
+every 30 seconds) and then start on the imported data. If the connection that holds
+this wait's lock is lost while the file is copied and checked (a firewall or a pooler
+closing idle connections), the import stops before it writes anything, says so, and the
+next start tries again.
 
 `server.db` and its side files must be plain files. A link, a directory or a file with
 a second name (a hard link) at that name stops the start, even after an import: move it
@@ -539,10 +564,13 @@ away, or put the file itself there.
 /var/lib/wemailit/server.db.imported-20261130T120000Z
 ```
 
-(the time is the import's, in UTC; `-journal`, `-wal` or `-shm` files next to it are
-renamed the same way, for example `server.db.imported-20261130T120000Z-journal`). A
+(the time is when that start began, in UTC, so `server.db` and `mail.db` imported in one
+start carry the same time; `-journal`, `-wal` or `-shm` files next to it are renamed
+the same way, for example `server.db.imported-20261130T120000Z-journal`). A
 file is never replaced: if the new name is taken by another file, both are left as they
-are and the log says so. The start-up log names the renamed file at every start, and
+are and the log says so. Where the file system has no hard links (FAT, exFAT, some
+network shares), the file is renamed in place after checking that the new name is free.
+The start-up log names the renamed file at every start, and
 from 30 days after the import on warns that it is still there: it holds password
 hashes, sealed mailbox passwords and authenticator secrets. Once the new version has run
 well, delete it (with its side files) yourself, or move it where only administrators
@@ -557,7 +585,9 @@ or go back to the previous version until then. A damaged file (text with a NUL
 character, a broken reference) needs a backup; a file from a newer WeMailIt needs that
 newer WeMailIt. A file that is not what an old WeMailIt server made (views, extra
 triggers, virtual tables, values above 16 MiB, more than 1 GiB in all) or that keeps
-SQLite busy for more than 2 minutes is refused as damaged or crafted. If the connection
+SQLite busy for more than 2 minutes is refused as damaged or crafted (on a very slow
+disk, raise that time with `WEMAILIT_IMPORT_SQLITE_MINUTES`, see
+[Both Files, Or One](#both-files-or-one)). If the connection
 to PostgreSQL is lost during the final commit, the message says the import may or may
 not have been saved: start again, and the server finishes it or imports anew.
 
@@ -566,23 +596,52 @@ rename the old file and **each side file that is there** back, together. A `-jou
 file is SQLite's record of a change the old server had not finished; without it next to
 `server.db`, SQLite cannot undo that change and the old server may open a damaged file.
 A `-wal` file holds changes not yet written into `server.db`; without it they are lost.
-The `-shm` file is only an index SQLite makes again: delete it. With the time of your
-import in place of the example's:
+The `-shm` file is only an index SQLite makes again: delete it. Rename the files of
+**one** import only: if files of two imports of the same file are there (two times),
+a side file of one next to the other's main file would make SQLite apply a foreign
+journal. The commands below take your file and the time of its import, stop without
+renaming anything when a file of another import is there or when a name they would
+use is taken, and never replace a file (`mv -n` and `Rename-Item` refuse to; the
+check after `mv -n` says so if it did not move):
 
 ```sh
 cd /var/lib/wemailit
-mv server.db.imported-20261130T120000Z server.db
-[ -e server.db.imported-20261130T120000Z-journal ] && mv server.db.imported-20261130T120000Z-journal server.db-journal
-[ -e server.db.imported-20261130T120000Z-wal ] && mv server.db.imported-20261130T120000Z-wal server.db-wal
-rm -f server.db.imported-20261130T120000Z-shm
+x=server.db t=20261130T120000Z   # your file, and the time in its imported name
+(
+  for f in "$x".imported-*; do
+    case "$f" in "$x.imported-$t"*|"$x.imported-*") ;; *) echo "$f is from another import: move it away first; nothing was renamed"; exit 1 ;; esac
+  done
+  for s in '' -journal -wal -shm; do
+    if [ -e "$x$s" ]; then echo "$x$s exists: move it away first; nothing was renamed"; exit 1; fi
+  done
+  for s in '' -journal -wal; do
+    f="$x.imported-$t$s"
+    if [ -e "$f" ]; then
+      mv -n -- "$f" "$x$s"
+      if [ -e "$f" ]; then echo "could not rename $f"; exit 1; fi
+    fi
+  done
+  rm -f -- "$x.imported-$t-shm"
+  ls -l "$x"*
+)
 ```
 
 ```powershell
 Set-Location C:\ProgramData\WeMailIt   # your data directory
-Rename-Item server.db.imported-20261130T120000Z server.db
-if (Test-Path server.db.imported-20261130T120000Z-journal) { Rename-Item server.db.imported-20261130T120000Z-journal server.db-journal }
-if (Test-Path server.db.imported-20261130T120000Z-wal) { Rename-Item server.db.imported-20261130T120000Z-wal server.db-wal }
-Remove-Item server.db.imported-20261130T120000Z-shm -ErrorAction SilentlyContinue
+$x = 'server.db'; $t = '20261130T120000Z'   # your file, and the time in its imported name
+& {
+  $other = @(Get-ChildItem -Name -Filter "$x.imported-*" | Where-Object { -not $_.StartsWith("$x.imported-$t") })
+  if ($other.Count) { throw "$($other -join ', ') is from another import: move it away first; nothing was renamed" }
+  foreach ($s in '', '-journal', '-wal', '-shm') {
+    if (Test-Path -LiteralPath "$x$s") { throw "$x$s exists: move it away first; nothing was renamed" }
+  }
+  foreach ($s in '', '-journal', '-wal') {
+    $f = "$x.imported-$t$s"
+    if (Test-Path -LiteralPath $f) { Rename-Item -LiteralPath $f -NewName "$x$s" -ErrorAction Stop }
+  }
+  Remove-Item -LiteralPath "$x.imported-$t-shm" -ErrorAction SilentlyContinue
+  Get-ChildItem -Filter "$x*"
+}
 ```
 
 Then start the previous version. It never used PostgreSQL. Changes made since the import
@@ -605,7 +664,144 @@ If the schema already holds server data that was not imported (you started the n
 version on an empty data directory first), a `server.db` put there later is ignored
 with a warning.
 
-#### Mail Limits
+##### The Old Mail Store (`mail.db`)
+
+The mail engine of earlier versions kept each person's mail accounts, folders, synced
+mail, cached messages, saved drafts, contacts, calendars, reminders and Recently Deleted
+in `mail.db`, in the same data directory. When this version starts and finds `mail.db`
+there while the schema `mail` holds no mail store yet, it carries all of it over,
+before the mail engine opens and before it serves anything. It runs right after the
+import of `server.db`, so one start can import both. The start-up log says
+`importing the old mail store into PostgreSQL`, one line per table with its row count,
+`wrote the search index of the imported mail`, then
+`imported the old mail store into PostgreSQL and checked every row`. Every row is read
+back and compared before anything is kept. Nothing is downloaded from the mail server
+again, and the ids stay, so links and open pages keep working.
+
+**How long, and how much room.** `mail.db` holds cached messages, so it can be large.
+The import copies the file once, reads the copy and writes everything into PostgreSQL:
+seconds for a small store, minutes for gigabytes. At least every 30 seconds the log says
+what it is doing (`still importing the old mail store`, with the step, the table and the
+rows so far; never a value), so a long start never looks hung. **Room on two disks:**
+the data directory needs about twice the size of `mail.db` and its `-wal` file plus
+64 MiB for as long as the import runs (the copy, and SQLite's work on it; checked before
+the copy on Linux, refused with the amount needed), and **the disk of the PostgreSQL
+database needs about as much again** for the imported mail and its search index. The
+import holds one batch of rows (a few MiB, or one large message) in memory at a time.
+
+**What changes on the way**, exactly as the PostgreSQL store itself writes new data:
+
+- the search index is not copied (it is SQLite's own); every message's search document
+  is written anew from the stored mail, so search finds the same messages;
+- a NUL character (U+0000), which PostgreSQL cannot store, becomes U+FFFD (the mark
+  for a damaged character), in plain text and inside the stored JSON;
+- a `Message-ID` or a reference longer than 2000 bytes is cut to its first 2000 bytes
+  (as the store does with new mail; such ids are never real);
+- each calendar's and address book's item count and size are counted again from its
+  items.
+
+Everything said above for `server.db` holds for `mail.db` too: stop the old server
+first (**an old server still running and idle cannot be detected**); the import reads
+only a copy, here in `import-tmp-mail-<schema>-<random>` inside the data directory;
+`mail.db` and its side files must be plain files (checked before the `server.db`
+import, so a link there stops the start before anything is imported); other servers
+starting on
+the same schema wait; afterwards the old file is renamed to
+`mail.db.imported-<UTC time>` with its side files and never deleted, and the start-up
+log names it at every start and warns from 30 days after the import on. It holds cached
+mail of every mailbox: once the new version has run well, delete it (with its side
+files), or move it where only administrators can read it.
+
+The limits are generous, for stores of any real size, and bounded, so a damaged or
+crafted file cannot keep the server busy for ever: a file of up to 256 GiB, one value
+of up to 256 MiB for a cached message (16 MiB for a message's search text or a calendar
+event, 4 MiB for a subject or an address list, 1 MiB for any other text), ids up to
+2^62, and SQLite's checks and
+the old file's own upgrade steps may take 10 minutes plus 1 minute per GiB of the file,
+at most 6 hours. A file beyond them, or one that is not what an old WeMailIt made
+(views, triggers or virtual tables other than its own search index, the index's tables
+not exactly as SQLite made them, or a `-journal` file naming another file for SQLite to
+delete), is refused as damaged or crafted. The search index itself is never read.
+(On a very slow disk, raise the 10 minutes with `WEMAILIT_IMPORT_SQLITE_MINUTES`, see
+[Both Files, Or One](#both-files-or-one).)
+
+One more refusal is not damage: a folder path, a calendar's or address book's address
+(`href`), a contact's email address or name, or another indexed value longer than
+2000 bytes. PostgreSQL keeps such a
+value in an index entry, which holds about 2700 bytes at most, so it cannot be stored;
+earlier versions kept addresses of calendar and address book items up to 4096 bytes and
+folder paths of any length. This version leaves such folders and items out on both
+back ends. The import names the table, the column and the row (never the value) and
+nothing is imported. To go on, with WeMailIt stopped and on a backup copy of
+`mail.db`, delete that row with the `sqlite3` tool, for example
+`sqlite3 mail.db "PRAGMA foreign_keys = ON; DELETE FROM folders WHERE rowid = 2"`
+(what belongs to it goes too; what the mail server still has comes back at the next
+sync), then start again; or move `mail.db` away to start without what it holds.
+
+**If the import fails**, nothing is changed in the mail store: the schema `mail` stays
+empty and `mail.db` keeps its name and contents. The import of `server.db`, if it ran
+in the same start, is kept. The server refuses to start with a message saying why (a
+table, column and row number, never a value): it does not start without its mail,
+because it would show empty mailboxes and lose what only the file holds (saved drafts
+that were not sent, Recently Deleted, dismissed reminders). Fix the cause and start
+again. To go back to the previous version until then, first give an old `server.db`
+that this start imported its name back (see **Going back** above): the previous version
+needs both files.
+
+**Going back** after a successful import: stop WeMailIt, then rename `mail.db` and each
+side file that is there back, together, with the commands under **Going back** above
+for `server.db`, with `x=mail.db` (PowerShell: `$x = 'mail.db'`) and the time in its
+imported name. Going back to a version without PostgreSQL needs both files back, so
+run them for both.
+
+What changed in the mail store since the import exists only in PostgreSQL. Mail,
+contacts and calendars live on the mail server, so the previous version syncs them
+again; what WeMailIt alone kept (drafts not yet saved on the mail server, Recently
+Deleted, dismissed reminders, sent messages kept here) since the import is not in the
+old file.
+
+To start this version again after going back, choose one of the two copies first:
+
+- **keep the mail store in PostgreSQL**: move `mail.db` (and its side files) out of
+  the data directory; or
+- **use the file**: empty the mail schema (`DROP SCHEMA mail CASCADE;` as the database
+  owner, after a backup); it also holds the record of the import, so the server then
+  imports the file again.
+
+If you do neither, the server refuses to start with a message naming both, and changes
+nothing. The same happens when a different `mail.db` (a restored backup) is put there
+after an import.
+
+##### Both Files, Or One
+
+An earlier version always had both `server.db` and `mail.db`, and the first start
+imports both. **When only one of them is in the data directory** and the stores of
+both are still empty, the server refuses to start before either import and changes
+nothing: importing one alone would set the other store up empty, and the missing file
+could then never be imported (a store in use ignores an old file). The message names
+the missing file. Copy it (with any `-journal`, `-wal` and `-shm` file beside it) into
+the data directory and start again.
+
+If the old installation really had no such file, say so with
+`WEMAILIT_IMPORT_WITHOUT`, set to the file that does not exist:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WEMAILIT_IMPORT_WITHOUT` | unset | `mail.db` or `server.db`: that old file really does not exist, so the other is imported alone. Refused when the named file is there. |
+| `WEMAILIT_IMPORT_SQLITE_MINUTES` | unset | The base of SQLite's time budget for opening and checking an old file, in minutes (1–1440), for both imports. Unset: 2 for `server.db`, 10 plus 1 per GiB (at most 6 hours) for `mail.db`. Raise it only for a slow disk; it bounds what a damaged file can make the server do. |
+
+- `WEMAILIT_IMPORT_WITHOUT=mail.db` with only `server.db`: the server's data is
+  imported and the mail store starts empty; every mailbox syncs again.
+- `WEMAILIT_IMPORT_WITHOUT=server.db` with only `mail.db`: the mail is imported, but
+  there are no people. The log says so in a warning
+  (`WEMAILIT_IMPORT_WITHOUT=server.db: importing the old mail.db alone. There is no old
+  server.db, so WeMailIt has no people: First Time Setup will be offered`), and the
+  setup code follows in the log as on any first start. The imported mail belongs to no
+  one until people are set up again.
+
+Once a store is in use (imported, or set up by an earlier start), the check no longer
+applies, and the variable can be removed. A second start after a failed `mail.db`
+import, with `server.db` already imported, is not refused.
 
 The server syncs each person's mail with the mail server (see [Mail sync](mail-sync.md)).
 These limits protect the server from heavy use and from misbehaving mail servers; the
@@ -715,11 +911,11 @@ WeMailIt's data is in two places:
 
 - **The database** (volume `wemailit-db` with the shipped `compose.yaml`): people,
   settings, encrypted secrets including mailbox passwords, the audit log (schema
-  `server`) and, once the mail engine has moved, each person's synced mail (schema
-  `mail`).
+  `server`) and each person's synced mail, contacts and calendars (schema `mail`).
 - **The data volume** (`wemailit-data`, mounted at `/var/lib/wemailit`): the master key
-  `secret.key` unless you configured one, `mail.db` until the mail engine has moved,
-  and after an upgrade the old SQLite files, renamed to `*.imported-<time>`.
+  `secret.key` unless you configured one, an old `server.db` or `mail.db` of an
+  earlier version until it is imported, and after an upgrade the old SQLite files,
+  renamed to `*.imported-<time>`.
 
 The `wemailit` container runs as an unprivileged user (UID 10001) with a read-only
 filesystem and has a built-in health check (`wemailit-server --healthcheck`); the data
@@ -764,10 +960,10 @@ if ($LASTEXITCODE -eq 0) { "saved backup\wemailit-db-$stamp.dump" } else { 'THE 
 docker compose exec -T db rm -f /tmp/wemailit.dump
 ```
 
-**Back up the data volume** (the key, and `mail.db` until the mail engine has moved).
+**Back up the data volume** (the key, and any old SQLite files).
 `--volumes-from` uses whatever volume the `wemailit` container has, whatever the
-Compose project is called. Stop the server for it while it still uses `mail.db` (the
-image has no `sqlite3` for a snapshot of a running database):
+Compose project is called. The server no longer writes to the volume except a new key
+file, but stopping it for the copy keeps the steps the same for every version:
 
 Linux:
 
@@ -823,19 +1019,13 @@ the `wemailit-db` volume and its backups like the server.
 `docker volume rm` delete the database or the data volume for good. `docker compose
 down` (without `-v`) keeps them.
 
-#### Upgrading To PostgreSQL
+#### Upgrading A Docker Install To PostgreSQL
 
 Earlier versions kept the server's data in `server.db` and the mail in `mail.db`, in
-the data volume. The version with the automatic import will bring them into the
-database by itself at its first start.
-
-> **Depends on the automatic import.** The import arrives in its own step. A version
-> without it **refuses to start** while the data volume holds `server.db` and the
-> database is empty ("This version cannot import it: keep running the previous
-> version"): nothing is changed, and you go back to the previous image as in step 8.
-> Upgrade with the release that names the import in its release notes. The import
-> of `mail.db` likewise needs the mail engine's move to PostgreSQL; until then
-> `mail.db` stays where it is and keeps being used.
+the data volume. This version imports both by itself at its first start (see
+[Upgrading To PostgreSQL](#upgrading-to-postgresql),
+[The Old Mail Store](#the-old-mail-store-maildb) and
+[Both Files, Or One](#both-files-or-one) under Database).
 
 Try it on a copy of your data first if you can (a second Compose project with a copy
 of the volume and **its own image name**, so it does not replace the image your server
@@ -889,8 +1079,11 @@ for Windows PowerShell; in Git Bash run `export MSYS_NO_PATHCONV=1` first.
    docker run --rm --volumes-from "${c}:ro" -v "${PWD}\backup:/backup" alpine sh -c 'tar czf /backup/wemailit-data-before-postgres.tar.gz -C /var/lib/wemailit . && tar tzvf /backup/wemailit-data-before-postgres.tar.gz'
    ```
 
-   The listing must show `server.db` and `secret.key` (and `mail.db`); **stop here if it
-   does not.** The archive holds `secret.key` and every stored secret: keep it private.
+   The listing must show `server.db`, `mail.db` and `secret.key`; **stop here if it
+   does not.** (With only one of the two databases the new version refuses to start
+   unless you state that the other really does not exist: see
+   [Both Files, Or One](#both-files-or-one).) The archive holds `secret.key` and every
+   stored secret: keep it private.
 
 3. **Get the new version** (`git pull`, or the new release's tag). If you changed
    `compose.yaml`, `git pull` refuses to overwrite it. Either move your changes into a
@@ -917,18 +1110,28 @@ for Windows PowerShell; in Git Bash run `export MSYS_NO_PATHCONV=1` first.
    `db` starts first and creates an empty database; `wemailit` starts when it is
    ready. On this first start the server, before it listens:
 
-   - copies `server.db` (and `mail.db`, once supported) into its schemas, table by
-     table, logging its progress, and checks the row counts against the files;
-   - commits only when everything matches. If anything fails, the database stays empty,
-     the files stay untouched, no setup code is issued, and the server stops with the
-     reason; the next start tries again from scratch;
-   - after the commit, renames each file to `server.db.imported-<unix time>` (and
-     `mail.db.imported-<unix time>`, with their `-wal` and `-shm` files), and logs the
-     new names. **They are never deleted by WeMailIt.**
+   - checks that both files are there (or refuses before importing anything, see step
+     2);
+   - copies `server.db` into the schema `server`, then `mail.db` into the schema
+     `mail`, table by table, logging its progress, and checks every row against the
+     files;
+   - commits each only when everything matches. If anything fails, that schema stays
+     empty, its file stays untouched, no setup code is issued, and the server stops
+     with the reason; the next start tries again from scratch (a `server.db` imported
+     before a failed `mail.db` import stays imported and renamed);
+   - after each commit, renames the file to `<name>.imported-<UTC time>`, with the time
+     this start began, the same for both files, for example
+     `server.db.imported-20261130T120000Z` and `mail.db.imported-20261130T120000Z`
+     (with their `-journal`, `-wal` and `-shm` files, as
+     `server.db.imported-20261130T120000Z-wal` and so on), and logs the new names.
+     **They are never deleted by WeMailIt.**
 
-   A large `mail.db` can take minutes. The health check gives it 5 minutes before
-   failures count; if `docker compose ps` shows `unhealthy` while the log still shows
-   progress, wait. If the import fails, the container is restarted
+   A large `mail.db` can take minutes; the log says what it does at least every 30
+   seconds. The health check gives it 5 minutes before failures count; if
+   `docker compose ps` shows `unhealthy` while the log still shows progress, wait. The
+   data volume needs free space of about twice the size of `mail.db` plus 64 MiB (the
+   import refuses with the amount needed otherwise), and **the database volume needs
+   about as much again** for the imported mail. If the import fails, the container is restarted
    (`restart: unless-stopped`) and the import starts again from scratch: when the log
    shows the same failure a second time, run `docker compose stop wemailit`, keep the
    log, and go back (step 8) until it is fixed.
@@ -949,50 +1152,119 @@ for Windows PowerShell; in Git Bash run `export MSYS_NO_PATHCONV=1` first.
    does, stop and see step 8.
 
 7. **Back up the database** (see [Data And Backups](#data-and-backups)). Once you are
-   satisfied, delete the renamed files yourself: they still hold password hashes and
-   encrypted mailbox passwords.
+   satisfied, delete the renamed files yourself: they still hold password hashes,
+   encrypted mailbox passwords and cached mail of every mailbox.
 
 8. **Going back.** If the new version does not work for you, go back to the previous
    image with the untouched old files. What was changed in WeMailIt since the upgrade
-   (new sessions, settings, drafts saved on the server) is not in them. The commands
-   rename each `X.imported-<time>` back to `X` and stop, without renaming anything,
-   if an `X` already exists; then they put your old `compose.yaml` (with your
-   settings) and the image from step 1 back, keeping the new `compose.yaml` as
-   `compose.yaml.postgres`.
+   (new sessions, settings, drafts saved on the server) is not in them.
 
-   Linux:
+   The script below renames, for `server.db` and for `mail.db`, the files of **one**
+   import back: `X.imported-<time>` to `X`, `X.imported-<time>-journal` to
+   `X-journal` and `X.imported-<time>-wal` to `X-wal` (SQLite needs both next to the
+   file: a `-journal` undoes a change the old server had not finished, a `-wal` holds
+   changes not yet in the file), and deletes `X.imported-<time>-shm` (only an index
+   SQLite makes again). It first checks everything and stops, renaming nothing, when
+   files of two imports of the same file are there (two times: move one set away
+   first, or a side file of one could land next to the other's main file), when a
+   name it would use is taken, or when a name is not one WeMailIt makes. It never
+   replaces a file (`mv -n`, and a check that the file really moved). Then the
+   commands put your old `compose.yaml` (with your settings) and the image from step
+   1 back, keeping the new `compose.yaml` as `compose.yaml.postgres`. The script runs
+   in a small Alpine container that mounts the data volume; it is the same in both
+   shells.
+
+   Linux (the script is between the single quotes):
 
    ```sh
    docker compose stop wemailit db
-   docker run --rm --volumes-from "$(docker compose ps -aq wemailit)" alpine sh -c \
-     'cd /var/lib/wemailit && ls *.imported-* > /dev/null && for f in *.imported-*; do t=${f%.imported-*}; if [ -e $t ]; then echo exists: $t; exit 1; fi; done && for f in *.imported-*; do mv $f ${f%.imported-*}; done && ls -l'
-   cp compose.yaml compose.yaml.postgres
-   cp compose.yaml.before-postgres compose.yaml
-   docker image tag wemailit-web:before-postgres wemailit-web:local
-   docker compose up -d --no-build wemailit
+   docker run --rm --volumes-from "$(docker compose ps -aq wemailit)" alpine sh -c '
+   cd /var/lib/wemailit || exit 1
+   for x in server.db mail.db; do
+     one=
+     for f in $x.imported-*; do
+       [ -e $f ] || continue
+       r=${f#$x.imported-}; s=${r#????????T??????Z}; t=${r%$s}
+       case x$s in x|x-journal|x-wal|x-shm) ;; *) echo $f is not a name WeMailIt makes. Nothing was renamed.; exit 1 ;; esac
+       [ x$t = x ] && { echo $f is not a name WeMailIt makes. Nothing was renamed.; exit 1; }
+       if [ x$one = x ]; then one=$t; elif [ $one != $t ]; then echo $x has files of two imports, $one and $t: move one set away first. Nothing was renamed.; exit 1; fi
+     done
+     [ x$one = x ] && continue
+     for s in -main -journal -wal -shm; do
+       s=${s#-main}
+       if [ -e $x$s ]; then echo $x$s exists: move it away first. Nothing was renamed.; exit 1; fi
+     done
+   done
+   for x in server.db mail.db; do
+     for f in $x.imported-*; do
+       [ -e $f ] || continue
+       r=${f#$x.imported-}; s=${r#????????T??????Z}
+       if [ x$s = x-shm ]; then rm -f -- $f; else mv -n -- $f $x$s; if [ -e $f ]; then echo could not rename $f; exit 1; fi; fi
+     done
+   done
+   ls -l' && {
+     cp compose.yaml compose.yaml.postgres
+     cp compose.yaml.before-postgres compose.yaml
+     docker image tag wemailit-web:before-postgres wemailit-web:local
+     docker compose up -d --no-build wemailit
+   }
    ```
 
-   Windows PowerShell:
+   Windows PowerShell (the script in a here-string; Windows line ends are taken out
+   before it goes to the container):
 
    ```powershell
    docker compose stop wemailit db
    $c = docker compose ps -aq wemailit
-   docker run --rm --volumes-from $c alpine sh -c 'cd /var/lib/wemailit && ls *.imported-* > /dev/null && for f in *.imported-*; do t=${f%.imported-*}; if [ -e $t ]; then echo exists: $t; exit 1; fi; done && for f in *.imported-*; do mv $f ${f%.imported-*}; done && ls -l'
-   Copy-Item compose.yaml compose.yaml.postgres
-   Copy-Item -Force compose.yaml.before-postgres compose.yaml
-   docker image tag wemailit-web:before-postgres wemailit-web:local
-   docker compose up -d --no-build wemailit
+   $script = @'
+   cd /var/lib/wemailit || exit 1
+   for x in server.db mail.db; do
+     one=
+     for f in $x.imported-*; do
+       [ -e $f ] || continue
+       r=${f#$x.imported-}; s=${r#????????T??????Z}; t=${r%$s}
+       case x$s in x|x-journal|x-wal|x-shm) ;; *) echo $f is not a name WeMailIt makes. Nothing was renamed.; exit 1 ;; esac
+       [ x$t = x ] && { echo $f is not a name WeMailIt makes. Nothing was renamed.; exit 1; }
+       if [ x$one = x ]; then one=$t; elif [ $one != $t ]; then echo $x has files of two imports, $one and $t: move one set away first. Nothing was renamed.; exit 1; fi
+     done
+     [ x$one = x ] && continue
+     for s in -main -journal -wal -shm; do
+       s=${s#-main}
+       if [ -e $x$s ]; then echo $x$s exists: move it away first. Nothing was renamed.; exit 1; fi
+     done
+   done
+   for x in server.db mail.db; do
+     for f in $x.imported-*; do
+       [ -e $f ] || continue
+       r=${f#$x.imported-}; s=${r#????????T??????Z}
+       if [ x$s = x-shm ]; then rm -f -- $f; else mv -n -- $f $x$s; if [ -e $f ]; then echo could not rename $f; exit 1; fi; fi
+     done
+   done
+   ls -l
+   '@ -replace "`r", ''
+   docker run --rm --volumes-from $c alpine sh -c $script
+   if ($LASTEXITCODE -eq 0) {
+     Copy-Item compose.yaml compose.yaml.postgres
+     Copy-Item -Force compose.yaml.before-postgres compose.yaml
+     docker image tag wemailit-web:before-postgres wemailit-web:local
+     docker compose up -d --no-build wemailit
+   }
    ```
 
-   Check that the listing shows `server.db` (and `mail.db`) again and no
+   If the script stopped, it says why and renamed nothing; fix that and run the step
+   again. Otherwise check that the listing shows `server.db` and `mail.db` again and no
    `*.imported-*` file. The `image tag` line puts the image from step 1 back under the
    name the old `compose.yaml` uses, and `--no-build` keeps Compose from building the
    new source. The stopped `db` container and its volume stay as they are (Compose may
    call the container an orphan; leave it). If the renamed files are missing, restore
    the archive from step 2 into the volume instead.
 
-   **Before upgrading again**, the database must be empty, or the new version ignores
-   the old files (the import runs only into an empty database, and only once).
+   **Before upgrading again**, empty the database with the commands below. Otherwise
+   the new version does not import the files again: the schemas hold the record of
+   the first import, so an unchanged file is quietly renamed again and the server
+   runs on what PostgreSQL holds from the first import, and a file that changed since
+   (the previous version ran on it) stops the start with a message naming both ways
+   out.
 
    > **Warning: the commands below delete everything WeMailIt stored in PostgreSQL.**
    > Run them only after going back with step 8, and never on a WeMailIt you are
