@@ -1670,6 +1670,80 @@ only raster pictures to the window, shapes, the order of checks and the rate lim
 state, the viewer's keyboard and focus, Save All, the phone, the Settings card, the
 parsers and the desktop commands).
 
+### Pictures In The Text (Writing)
+
+The writing half of `design/mockups/pictures-in-mail.html` (decisions 7–18). No table or
+store change: a picture travels like an attachment, uploaded once and then kept from the
+saved draft by index.
+
+**Wire.** `SaveDraftRequest` and `SendRequest` take `pictures` (new pictures:
+`{contentId, filename, contentBase64, keepDetails?}`) and `keptPictures` (on a save; on a
+send it is `draft.keptPictures`): `{index, keepDetails?}`, an index of the saved copy's
+parts. A new picture's Content-ID is made by the client: 32 lowercase hex digits from
+`crypto.getRandomValues` and `@wemailit` (`CONTENT_ID_DOMAIN`); anything else is refused
+(`invalid`). A kept picture keeps the Content-ID it has in the saved copy (printable, no
+`<>"`, at most 250 characters, else refused). Every picture must be named by the HTML as
+`cid:` (`not_in_text`) and needs an HTML part. The save answer lists every part of the
+new copy, pictures first, with `contentId` for inline parts (`MailAttachment.contentId`,
+also in the reading body for inline parts); the web client finds its pictures in it by
+the Content-IDs it sent (`splitSaved`). Refusals name the place: `pictures[i]`,
+`keptPictures[i]` / `draft.keptPictures[i]`, or `pictures` for more than 50 or no HTML;
+codes `not_allowed` (not PNG/JPEG/GIF/WebP by its bytes), `too_large` (413: over 10 MiB,
+16,384 px a side or 100 megapixels by the header), `details_not_removed`, `not_in_text`,
+`invalid`, `duplicate`, `kept_file_missing`, `too_many`. Desktop commands
+(`mail_save_draft`, `mail_send`) take the same fields and answer the same way.
+`MailLimits` gains `maxPictureBytes` and `maxPictures`.
+
+**Engine** (`compose/pictures.rs`, `compose/picture_details.rs`): `Draft::pictures`
+(`OutgoingPicture`) and `Draft::kept_pictures` (`KeptPicture`). `prepare_pictures` runs on
+the blocking pool (never an async thread): it checks the type by the bytes, the size and
+the header's dimensions (no decoder runs at all), then `remove_details` unless
+`keep_details`. Removing details walks the container and copies the image data byte for
+byte, so nothing is re-encoded (see the module comment for what each format loses: JPEG
+keeps only the orientation in a minimal Exif; PNG keeps an allow-list of chunks; WebP
+drops `EXIF` and `XMP ` and fixes the `VP8X` flags; GIF drops comments and application
+extensions other than looping and ICC). A walk is bounded (`MAX_STEPS`); anything that
+cannot be walked to the end refuses the picture (`Error::PictureRefused`, answered with
+`picture_refusal` / `picture_answer`, `MailError::picture`). `build` writes
+`multipart/mixed` → `multipart/alternative` (text, `multipart/related` (HTML, pictures with
+`Content-ID` and `Content-Disposition: inline`)) → attachments. Kept pictures are read from
+the saved copy (`mime::kept_pictures`, `engine/drafts.rs` `sent_draft_files`) and pass the
+same checks. The pictures count in the message limit. `forwardable` is now true for every
+part (decision 17).
+
+**Web** (`compose/inlinePictures.ts`, `compose/composerPictures.ts`,
+`compose/PictureParts.tsx`, `editorModel.ts` `PictureBlock`): a picture is a block of the
+editor model, shown in the editor as a non-editable `div.pic-line` with a `data:` URL made
+from its bytes (the page's CSP allows only `data:` pictures) and sent as
+`<img src="cid:…" alt="…" width="…" style="max-width:100%;height:auto">` (Small 200,
+Medium 400, Large 640 CSS pixels, never wider than the picture; Original has no width).
+Pasted HTML never brings a picture in (`blocksFromHtml` keeps an `<img>` only when its
+`cid:` is one of the draft's own pictures; `picturesIn` counts the rest for the note).
+`checkPictureFile` sniffs the type and reads the size from the header before anything
+decodes it. Make It Smaller (`makeSmaller`, `createImageBitmap` with a resize and a
+canvas) is the only re-encode: JPEG and WebP at quality 0.9, PNG lossless, GIF never; it
+keeps no details, and a picture made smaller gets a new Content-ID. `picturePlan` keeps a
+saved picture by index and uploads the others; `savePlan` and the send use it. A draft
+opened from Drafts gets its pictures back (`openedDraft`) and loads them with
+`client.picture`. The device's choices (`wemailit.pictures` in `localStorage`: large
+photos ask / smaller / original, and Remove Location And Camera Details) are in Settings →
+Mail (`settings/PictureSettingsCard.tsx`). The reading body lists pictures the text shows
+in `pictureFiles` (not with the files); a forward offers them after the files, those under
+50 KB unticked (`Draft.forwardPicked`). The fake API checks pictures like the engine
+(`fakePictures`).
+
+**Tests.** Engine: `compose/pictures_tests.rs` (every format's details removed, a GPS
+JPEG, cut and malformed pictures refused, limits, Content-IDs, MIME structure) and
+`pictures_writing_tests.rs` (fake IMAP/SMTP: uploaded once and kept by index, the GPS
+JPEG gone from the saved draft and the sent message, refusals by place). Server:
+`tests/draft_pictures.rs` (only one's own drafts, CSRF, limits and types, nothing stored
+or sent on a refusal) and `api/drafts.rs` unit tests. Desktop: `contract_tests.rs`. Web:
+`compose/inlinePictures.test.ts`, `compose/draftPictures.test.ts`,
+`compose/composerPictures.test.tsx` (Insert Picture, paste, drop targets, sizes,
+description, remove with Undo and Delete, Attach As File Instead, the large-photo
+question, Plain Text, autosave then keep by index, no double send) and the contract in
+`api/contract.test.ts`.
+
 ### Trying Setup And Sign-In Without A Server
 
 To work on those screens without running `wemailit-server`, run Vite against the

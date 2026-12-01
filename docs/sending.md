@@ -22,6 +22,17 @@ sends with the same engine on your computer.
 - **Writes standard messages**: plain text, optionally with an HTML version, and any
   number of attachments. Subjects, names and file names in any language work, and
   messages display correctly in other mail programs.
+- **Sends pictures in the text inside the message.** The HTML version and its pictures
+  travel together as `multipart/related`; each picture has a random Content-ID
+  (`<32 hex digits>@wemailit`) that the HTML names with `cid:`, so nothing is loaded
+  from the internet when the message is read. Before a picture is saved or sent, the
+  engine removes its location and camera details without changing the picture: in JPEG
+  the Exif (keeping only the orientation), XMP, IPTC, MPF, comments and anything after
+  the end of the image; in PNG every text, `eXIf` and time chunk (only the chunks that
+  draw the picture, and its colour and size information, are kept); in WebP the `EXIF`
+  and `XMP` chunks; in GIF comments and application data except the animation's
+  repeat count. A picture the engine cannot read safely is refused rather than sent with
+  its details. See [Pictures In The Text](mail-window.md#pictures-in-the-text).
 - **Keeps Bcc private.** Blind-copy recipients get the message but do not appear in
   it. Your own copy in _Sent_ lists them, so you can see who you sent it to.
 - **Threads replies.** A reply carries the information that lets your and your
@@ -35,11 +46,11 @@ sends with the same engine on your computer.
   files are listed in the composer under **Include Attachments From The Original**,
   all ticked. Untick any you do not want to send. The server takes the ticked files
   from its stored copy of the original (or from your mail server), so they are never
-  downloaded to your browser and uploaded again. Only one kind of part is left out:
-  an inline part with a Content-ID, which is an image the original's HTML shows by
-  `cid:`. It is not listed and not sent. A file sent inline without a Content-ID
-  (some phones and Apple Mail send photos and PDFs that way) is listed and sent like
-  any other attached file. Each forwarded file keeps its name, cleaned the same way
+  downloaded to your browser and uploaded again. The pictures the original's text shows
+  (inline parts with a Content-ID) are listed after its files and sent as files too;
+  those under 50 KB (logos, signatures) start unticked. A file sent inline without a
+  Content-ID (some phones and Apple Mail send photos and PDFs that way) is listed and
+  sent like any other attached file. Each forwarded file keeps its name, cleaned the same way
   as a name offered for saving (see **Attachment names** in
   [Your Mail in the Web Client](mail-window.md#your-mail-in-the-web-client)):
   control characters, direction-changing and other invisible characters, and path
@@ -311,6 +322,8 @@ store, to logs or to error messages.
   you try again yourself.
 - Encryption and signatures (PGP, S/MIME).
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
-- Inline images referenced from the HTML (`cid:` images); images can be attached as
-  files.
+- Pictures inside lists or quotes of a message you write: a picture is always its own
+  line in the text.
+- Choosing pictures in the text with the keyboard inside the text itself: the **N
+  pictures in the text** list is the keyboard's way to a picture.
 - Read receipts and delivery status notifications.
