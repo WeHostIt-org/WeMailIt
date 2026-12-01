@@ -23,7 +23,12 @@ export function contactsClient(client: MailClient | null | undefined): ContactsC
     !client.copyContact ||
     !client.deletedContacts ||
     !client.restoreContacts ||
-    !client.exportContacts
+    !client.exportContacts ||
+    !client.createList ||
+    !client.updateList ||
+    !client.undoListChange ||
+    !client.copyList ||
+    !client.contactLists
   )
     return null;
   return {
@@ -44,6 +49,11 @@ export function contactsClient(client: MailClient | null | undefined): ContactsC
     deletedContacts: client.deletedContacts.bind(client),
     restoreContacts: client.restoreContacts.bind(client),
     exportContacts: client.exportContacts.bind(client),
+    createList: client.createList.bind(client),
+    updateList: client.updateList.bind(client),
+    undoListChange: client.undoListChange.bind(client),
+    copyList: client.copyList.bind(client),
+    contactLists: client.contactLists.bind(client),
   };
 }
 

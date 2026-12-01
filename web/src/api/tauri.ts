@@ -46,6 +46,8 @@ import {
   type ContactFieldsWire,
   type ContactQueryWire,
   type ContactsExportTarget,
+  type ListChangeWire,
+  type ListMemberRequestWire,
   type ChooseDraftCopyRequestWire,
   type DraftsFolderRequestWire,
   type EventRangeRequest,
@@ -125,6 +127,12 @@ function id(value: string): number {
 
 function ids(values: string[] | undefined): number[] | undefined {
   return values?.map(id);
+}
+
+/** A list member as the commands take it (the contact's id as a number). */
+function memberArg(m: ListMemberRequestWire): Record<string, unknown> {
+  if ("contactId" in m) return { contactId: id(m.contactId) };
+  return m.name === undefined ? { address: m.address } : { address: m.address, name: m.name };
 }
 
 /**
@@ -541,6 +549,43 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_contacts_export", () => ({
       request: "ids" in request ? { ids: request.ids.map(id) } : { bookId: id(request.bookId) },
     }));
+  }
+
+  createList(
+    bookId: string,
+    request: { name: string; members: ListMemberRequestWire[] },
+  ): Promise<Reply> {
+    return this.call("mail_list_create", () => ({
+      bookId: id(bookId),
+      request: { name: request.name, members: request.members.map(memberArg) },
+    }));
+  }
+
+  updateList(listId: string, request: ListChangeWire): Promise<Reply> {
+    return this.call("mail_list_update", () => {
+      const out: Record<string, unknown> = {};
+      if (request.revision !== undefined && request.revision !== null)
+        out.revision = request.revision;
+      if (request.name !== undefined && request.name !== null) out.name = request.name;
+      if (request.add !== undefined) out.add = request.add.map(memberArg);
+      if (request.remove !== undefined) out.remove = request.remove;
+      return { listId: id(listId), request: out };
+    });
+  }
+
+  undoListChange(undoId: string): Promise<Reply> {
+    return this.call("mail_list_undo", () => ({ changeId: id(undoId) }));
+  }
+
+  copyList(listId: string, request: { bookId: string }): Promise<Reply> {
+    return this.call("mail_list_copy", () => ({
+      listId: id(listId),
+      request: { bookId: id(request.bookId) },
+    }));
+  }
+
+  contactLists(contactId: string): Promise<Reply> {
+    return this.call("mail_contact_lists", () => ({ contactId: id(contactId) }));
   }
 
   calendars(): Promise<Reply> {

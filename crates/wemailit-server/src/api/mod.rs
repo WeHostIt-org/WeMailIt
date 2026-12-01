@@ -48,6 +48,7 @@ pub mod calendar;
 pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
+pub mod contacts_lists;
 pub mod contacts_write;
 pub mod devices;
 pub mod download;
@@ -889,6 +890,32 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/contacts/export",
             contacts_write::export_contacts,
         )
+        // Contact lists (see `contacts_lists`): made and changed in the
+        // writable address books on the mail server.
+        .mail(
+            Method::POST,
+            "/mail/address-books/{bookId}/lists",
+            contacts_lists::create_list,
+        )
+        .mail(
+            Method::PUT,
+            "/mail/lists/{listId}",
+            contacts_lists::update_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/lists/{listId}/copy",
+            contacts_lists::copy_list,
+        )
+        .mail(
+            Method::POST,
+            "/mail/list-changes/{changeId}/undo",
+            contacts_lists::undo_list_change,
+        )
+        .mail_read(
+            "/mail/contacts/{contactId}/lists",
+            contacts_lists::contact_lists,
+        )
         // Calendars, round one (see `calendar`): read-only calendars found
         // and synced through the DAV base, answered from the range index.
         .mail_read("/mail/calendars", calendar::calendars)
@@ -1447,6 +1474,11 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts_write::deleted_contacts,
         contacts_write::restore_contacts,
         contacts_write::export_contacts,
+        contacts_lists::create_list,
+        contacts_lists::update_list,
+        contacts_lists::copy_list,
+        contacts_lists::undo_list_change,
+        contacts_lists::contact_lists,
         calendar::calendars,
         calendar::start_sync,
         calendar::sync_status,

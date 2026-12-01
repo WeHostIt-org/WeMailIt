@@ -1,7 +1,7 @@
-// The fake server's contacts (rounds one to three): address books, the contacts sync,
+// The fake server's contacts (rounds one to four): address books, the contacts sync,
 // searching, completion with Recently Written To, the sender check, changes, and lists
-// (read-only, used as recipients), with the server's wire shapes, checks and codes (a
-// subset). Every person's contacts and
+// (used as recipients; made, changed, undone, copied and deleted), with the server's wire
+// shapes, checks and codes (a subset). Every person's contacts and
 // recents are their own, as on the server; another person's id is a 404.
 //
 // The people below are fictional (example.test).
@@ -306,7 +306,29 @@ interface ContactsOf {
   deleted: DeletedCopy[];
   /** Saved on the mail server but not kept here (`kept: false`): the next sync brings them. */
   pending: FakeCard[];
+  /** Lists as they were before a change, for Undo (two minutes). */
+  undos: ListUndo[];
 }
+
+/** A list kept for Undo: its name and members before the change, and the version it made. */
+interface ListUndo {
+  id: string;
+  cardId: string;
+  name: string;
+  members: FakeMember[];
+  /** The version the change made: Undo writes only over it. */
+  made: number;
+  at: number;
+}
+
+/** The server's list limits (`contacts::lists`). */
+export const LIST_LIMITS = {
+  members: 1000,
+  add: 500,
+  remove: 1000,
+  nameChars: 255,
+  undoSeconds: 120,
+} as const;
 
 const idleSync = (): ContactsSyncWire => ({
   state: "idle",
@@ -403,6 +425,7 @@ export class FakeContacts {
         recent: [],
         deleted: [],
         pending: [],
+        undos: [],
       };
       this.people.set(owner, found);
     }
@@ -563,8 +586,11 @@ export class FakeContacts {
     const isContacts =
       (parts[0] === "address-books" && parts.length === 1) ||
       (parts[0] === "address-books" && parts.length === 3 && parts[2] === "contacts") ||
+      (parts[0] === "address-books" && parts.length === 3 && parts[2] === "lists") ||
       (parts[0] === "accounts" && parts[2] === "contacts" && parts[3] === "sync") ||
-      parts[0] === "contacts";
+      parts[0] === "contacts" ||
+      parts[0] === "lists" ||
+      parts[0] === "list-changes";
     if (!isContacts) return null;
     if (this.forbidden)
       return err(403, "forbidden", "Single sign-on sessions cannot open mail yet.");
@@ -624,6 +650,16 @@ export class FakeContacts {
     if (path === "POST contacts/delete") return this.remove(of, body);
     if (path === "POST contacts/deleted/restore") return this.restore(of, body);
     if (path === "POST contacts/export") return this.exportCards(of, body);
+    if (method === "POST" && parts[0] === "address-books" && parts[2] === "lists")
+      return this.createList(of, parts[1] ?? "", body);
+    if (method === "PUT" && parts[0] === "lists" && parts.length === 2)
+      return this.updateList(of, parts[1] ?? "", body);
+    if (method === "POST" && parts[0] === "lists" && parts.length === 3 && parts[2] === "copy")
+      return this.copyList(of, parts[1] ?? "", body);
+    if (method === "POST" && parts[0] === "list-changes" && parts[2] === "undo")
+      return this.undoList(of, parts[1] ?? "");
+    if (method === "GET" && parts[0] === "contacts" && parts.length === 3 && parts[2] === "lists")
+      return this.listsOfContact(of, parts[1] ?? "");
     if (method === "POST" && parts[0] === "address-books" && parts.length === 3)
       return this.create(of, parts[1] ?? "", body);
     if (method === "POST" && parts[0] === "contacts" && parts.length === 3 && parts[2] === "copy")
@@ -641,13 +677,13 @@ export class FakeContacts {
   /** `ContactView` with the version and whether WeMailIt may change the card. */
   private contactView(of: ContactsOf, c: FakeCard) {
     const book = of.books.find((b) => b.id === c.bookId);
-    const notEditable = isList(c)
-      ? "list"
-      : book?.readOnly
-        ? "read_only_book"
-        : c.card.version !== "3.0" && c.card.version !== "4.0"
-          ? "old_version"
-          : null;
+    const notEditable = book?.readOnly
+      ? "read_only_book"
+      : c.card.version !== "3.0" && c.card.version !== "4.0"
+        ? "old_version"
+        : null;
+    // A list has no fields: Edit List changes it by member keys.
+    const person = notEditable === null && !isList(c);
     return {
       summary: this.summary(of, c, "first_name"),
       bookName: book?.name ?? "",
@@ -657,8 +693,8 @@ export class FakeContacts {
       editable: notEditable === null,
       notEditable,
       // The editor's values as the server reads them from the stored card.
-      fields: notEditable === null ? fieldsOfFakeCard(c.card) : null,
-      lockedFields: notEditable === null ? lockedOf(c.card) : [],
+      fields: person ? fieldsOfFakeCard(c.card) : null,
+      lockedFields: person ? lockedOf(c.card) : [],
       list: isList(c) ? this.listOf(of, c).list : null,
     };
   }
@@ -686,15 +722,16 @@ export class FakeContacts {
     const inBook = of.cards.filter((p) => p.bookId === list.bookId);
     for (const m of read) {
       if ("address" in m) {
-        const key = addressKey(m.address);
+        const wanted = addressKey(m.address);
         const people = inBook.filter(
-          (p) => !isList(p) && p.card.emails.some((e) => addressKey(e.address) === key),
+          (p) => !isList(p) && p.card.emails.some((e) => addressKey(e.address) === wanted),
         );
         const person = people.length === 1 ? people[0] : undefined;
+        const key = FakeContacts.memberKey(m);
         out.members.push(
           person
-            ? { contactId: person.id, name: person.card.formattedName, address: m.address }
-            : { contactId: null, name: "", address: m.address },
+            ? { contactId: person.id, name: person.card.formattedName, address: m.address, key }
+            : { contactId: null, name: "", address: m.address, key },
         );
       } else if ("uid" in m) {
         const named = inBook.filter((p) => p.uid === m.uid);
@@ -706,10 +743,18 @@ export class FakeContacts {
             contactId: found.id,
             name: found.card.formattedName,
             address: found.card.emails[0]?.address ?? null,
+            key: FakeContacts.memberKey(m),
           });
       } else out.notFound += 1;
     }
     return { list: out, read: read.length };
+  }
+
+  /** A member's key, as the engine names it (`c:<uid>` or `a:<address>`). */
+  private static memberKey(m: FakeMember): string | null {
+    if ("uid" in m) return `c:${m.uid.toLowerCase()}`;
+    if ("address" in m) return `a:${addressKey(m.address)}`;
+    return null;
   }
 
   private static etag(c: FakeCard): string {
@@ -743,11 +788,13 @@ export class FakeContacts {
       return err(422, "validation_failed", "Some values need attention.", { fields: problems });
     const down = this.unreachable();
     if (down) return down;
+    const newId = this.nextId(of);
     const c: FakeCard = {
-      id: this.nextId(of),
+      id: newId,
       bookId,
       card: cardOf(fieldsIn, card({ formattedName: "" })),
       version: 1,
+      uid: `uid-${newId}`,
     };
     of.cards.push(c);
     this.recount(of);
@@ -855,15 +902,289 @@ export class FakeContacts {
     if (isList(c) || book.readOnly) return refused();
     const down = this.unreachable();
     if (down) return down;
+    const copyId = this.nextId(of);
     const copy: FakeCard = {
-      id: this.nextId(of),
+      id: copyId,
       bookId: book.id,
       card: { ...c.card },
       version: 1,
+      uid: `uid-${copyId}`,
     };
     of.cards.push(copy);
     this.recount(of);
     return this.savedAnswer(of, copy, false);
+  }
+
+  /** A `ListSaveView` of a saved list (`undoId` for a change). */
+  private listSaved(of: ContactsOf, c: FakeCard, undoId: string | null): Answer {
+    return ok({ outcome: "saved", contact: this.contactView(of, c), kept: true, undoId });
+  }
+
+  /**
+   * The members to add as the engine takes them, looked up in book `bookId`: field problems
+   * for those that cannot be (another book's contact, a list, a bad address); a contact that
+   * is not the person's is a 404.
+   */
+  private membersToAdd(
+    of: ContactsOf,
+    bookId: string,
+    raw: unknown,
+  ): { members: FakeMember[] } | Answer {
+    if (raw === undefined) return { members: [] };
+    if (!Array.isArray(raw)) return err(400, "invalid_body", "The request body is not valid.");
+    if (raw.length > LIST_LIMITS.add)
+      return fields("add", "too_many", `Add up to ${String(LIST_LIMITS.add)} members at once.`);
+    const members: FakeMember[] = [];
+    const problems: { field: string; code: string; message: string }[] = [];
+    for (const [i, m] of raw.entries()) {
+      const field = `add.${String(i)}`;
+      if (!isObject(m) || Object.keys(m).some((k) => !["contactId", "address", "name"].includes(k)))
+        return err(400, "invalid_body", "The request body is not valid.");
+      if (typeof m.contactId === "string" && m.address === undefined && m.name === undefined) {
+        const c = of.cards.find((x) => x.id === m.contactId);
+        if (!c) return err(404, "not_found", "Not found.");
+        if (c.bookId !== bookId)
+          problems.push({
+            field,
+            code: "other_book",
+            message: "Only contacts of the list's own address book can be members.",
+          });
+        else if (isList(c))
+          problems.push({ field, code: "list", message: "A list cannot be put inside a list." });
+        else if (c.uid === undefined)
+          problems.push({
+            field,
+            code: "not_member",
+            message: "This contact cannot be put in this list.",
+          });
+        else members.push({ uid: c.uid });
+      } else if (
+        typeof m.address === "string" &&
+        m.contactId === undefined &&
+        (m.name === undefined || typeof m.name === "string")
+      ) {
+        if (!isEmail(m.address.trim()))
+          problems.push({
+            field: `${field}.address`,
+            code: "email",
+            message: "Enter a whole email address, such as name@example.com.",
+          });
+        else members.push({ address: m.address.trim() });
+      } else problems.push({ field, code: "invalid", message: "Give a contact or an address." });
+    }
+    if (problems.length > 0)
+      return err(422, "validation_failed", "Some values need attention.", { fields: problems });
+    return { members };
+  }
+
+  private static nameProblem(
+    name: string,
+  ): { field: string; code: string; message: string } | null {
+    if (name.trim() === "")
+      return { field: "name", code: "required", message: "Give the list a name." };
+    // Characters as the engine counts them (Unicode scalar values).
+    if (Array.from(name).length > LIST_LIMITS.nameChars)
+      return { field: "name", code: "too_long", message: "Use at most 255 characters." };
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001f\u007f]/.test(name))
+      return {
+        field: "name",
+        code: "control_characters",
+        message: "Use letters, numbers and punctuation only.",
+      };
+    return null;
+  }
+
+  private createList(of: ContactsOf, bookId: string, body: unknown): Answer {
+    const book = of.books.find((b) => b.id === bookId);
+    if (!book) return err(404, "not_found", "Not found.");
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => k !== "name" && k !== "members") ||
+      typeof body.name !== "string"
+    )
+      return err(400, "invalid_body", "The request body is not valid.");
+    const added = this.membersToAdd(of, bookId, body.members);
+    if ("status" in added) return added;
+    if (book.readOnly) return refused();
+    const problem = FakeContacts.nameProblem(body.name);
+    if (problem)
+      return err(422, "validation_failed", "Some values need attention.", { fields: [problem] });
+    const down = this.unreachable();
+    if (down) return down;
+    const id = `l${String(100 + of.cards.length + of.deleted.length)}`;
+    const seen = new Set<string>();
+    const c: FakeCard = {
+      id,
+      bookId,
+      card: card({ formattedName: body.name.trim(), version: "4.0" }),
+      version: 1,
+      uid: `uid-${id}`,
+      members: added.members.filter((m) => {
+        const key = FakeContacts.memberKey(m) ?? "";
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }),
+    };
+    of.cards.push(c);
+    this.recount(of);
+    return this.listSaved(of, c, null);
+  }
+
+  private updateList(of: ContactsOf, id: string, body: unknown): Answer {
+    const c = of.cards.find((x) => x.id === id);
+    if (!c || !isList(c)) return err(404, "not_found", "Not found.");
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => !["revision", "name", "add", "remove"].includes(k)) ||
+      (body.revision !== undefined &&
+        body.revision !== null &&
+        typeof body.revision !== "string") ||
+      (body.name !== undefined && body.name !== null && typeof body.name !== "string") ||
+      (body.remove !== undefined &&
+        (!Array.isArray(body.remove) || !body.remove.every((k) => typeof k === "string")))
+    )
+      return err(400, "invalid_body", "The request body is not valid.");
+    const remove: string[] = body.remove ?? [];
+    if (remove.length > LIST_LIMITS.remove)
+      return fields("remove", "too_many", "Remove up to 1000 members at once.");
+    const added = this.membersToAdd(of, c.bookId, body.add);
+    if ("status" in added) return added;
+    const book = of.books.find((b) => b.id === c.bookId);
+    if (book?.readOnly ?? true) return refused();
+    const name = typeof body.name === "string" ? body.name : null;
+    const revision = typeof body.revision === "string" ? body.revision : null;
+    if (name !== null) {
+      const problem = FakeContacts.nameProblem(name);
+      if (problem)
+        return err(422, "validation_failed", "Some values need attention.", { fields: [problem] });
+      if (revision === null)
+        return fields("revision", "required", "Open the list again, then save.");
+    }
+    const down = this.unreachable();
+    if (down) return down;
+    if (this.goneNext) {
+      this.goneNext = false;
+      of.cards = of.cards.filter((x) => x.id !== c.id);
+      this.recount(of);
+      return ok({ outcome: "gone", contact: null, kept: false, undoId: null });
+    }
+    if (this.changeOnServerNext) {
+      this.changeOnServerNext = false;
+      c.version = (c.version ?? 1) + 1;
+      return ok({
+        outcome: "changed",
+        contact: this.contactView(of, c),
+        kept: false,
+        undoId: null,
+      });
+    }
+    if (revision !== null && revision !== FakeContacts.etag(c))
+      return ok({
+        outcome: "changed",
+        contact: this.contactView(of, c),
+        kept: false,
+        undoId: null,
+      });
+    const before = c.members ?? [];
+    const removing = new Set(remove);
+    const keys = new Set(before.map((m) => FakeContacts.memberKey(m)));
+    const toAdd = added.members.filter((m) => {
+      const key = FakeContacts.memberKey(m) ?? "";
+      if (removing.delete(key)) return false;
+      if (keys.has(key)) return false;
+      keys.add(key);
+      return true;
+    });
+    const kept = before.filter((m) => !removing.has(FakeContacts.memberKey(m) ?? ""));
+    const renamed = name !== null && name.trim() !== c.card.formattedName;
+    if (toAdd.length === 0 && kept.length === before.length && !renamed)
+      return this.listSaved(of, c, null);
+    if ((toAdd.length > 0 || kept.length !== before.length) && before.length > LIST_LIMITS.members)
+      return fields("members", "too_many", "A list past 1,000 members can only be renamed.");
+    if (toAdd.length > 0 && kept.length + toAdd.length > LIST_LIMITS.members)
+      return fields("add", "too_many", "A list can hold up to 1000 members.");
+    const undo: ListUndo = {
+      id: `u${String(of.undos.length + 1)}-${String(this.clock())}`,
+      cardId: c.id,
+      name: c.card.formattedName,
+      members: before,
+      made: (c.version ?? 1) + 1,
+      at: this.clock(),
+    };
+    c.members = [...kept, ...toAdd];
+    if (renamed) c.card = { ...c.card, formattedName: name.trim() };
+    c.version = undo.made;
+    of.undos.push(undo);
+    this.recount(of);
+    return this.listSaved(of, c, undo.id);
+  }
+
+  private undoList(of: ContactsOf, undoId: string): Answer {
+    const since = this.clock() - LIST_LIMITS.undoSeconds;
+    of.undos = of.undos.filter((u) => u.at >= since);
+    const u = of.undos.find((x) => x.id === undoId);
+    if (!u) return err(404, "not_found", "Not found.");
+    const down = this.unreachable();
+    if (down) return down;
+    of.undos = of.undos.filter((x) => x.id !== undoId);
+    const c = of.cards.find((x) => x.id === u.cardId);
+    if (!c) return ok({ outcome: "gone", contact: null, kept: false, undoId: null });
+    if ((c.version ?? 1) !== u.made)
+      return ok({
+        outcome: "changed",
+        contact: this.contactView(of, c),
+        kept: false,
+        undoId: null,
+      });
+    c.members = u.members;
+    c.card = { ...c.card, formattedName: u.name };
+    c.version = u.made + 1;
+    this.recount(of);
+    return this.listSaved(of, c, null);
+  }
+
+  private copyList(of: ContactsOf, id: string, body: unknown): Answer {
+    const c = of.cards.find((x) => x.id === id);
+    if (!c || !isList(c)) return err(404, "not_found", "Not found.");
+    if (!isObject(body) || typeof body.bookId !== "string" || Object.keys(body).length !== 1)
+      return err(400, "invalid_body", "The request body is not valid.");
+    const book = of.books.find((b) => b.id === body.bookId);
+    if (!book) return err(404, "not_found", "Not found.");
+    if (book.readOnly) return refused();
+    const down = this.unreachable();
+    if (down) return down;
+    const members: FakeMember[] = this.listOf(of, c)
+      .list.members.filter((m) => m.address !== null)
+      .map((m) => ({ address: m.address ?? "" }));
+    const newId = `l${String(100 + of.cards.length + of.deleted.length)}`;
+    const copy: FakeCard = {
+      id: newId,
+      bookId: book.id,
+      card: card({ formattedName: c.card.formattedName || "List", version: "4.0" }),
+      version: 1,
+      uid: `uid-${newId}`,
+      members,
+    };
+    of.cards.push(copy);
+    this.recount(of);
+    return this.listSaved(of, copy, null);
+  }
+
+  private listsOfContact(of: ContactsOf, id: string): Answer {
+    const c = of.cards.find((x) => x.id === id);
+    if (!c) return err(404, "not_found", "Not found.");
+    if (isList(c)) return ok({ lists: [] });
+    const lists = of.cards
+      .filter((l) => isList(l) && l.bookId === c.bookId)
+      .map((l) => ({ l, key: fold(l.card.formattedName) }))
+      .sort((a, b) => a.key.localeCompare(b.key) || a.l.id.localeCompare(b.l.id))
+      .map(({ l }) => {
+        const member = this.listOf(of, l).list.members.find((m) => m.contactId === c.id);
+        return { list: this.summary(of, l, "first_name"), memberKey: member?.key ?? null };
+      });
+    return ok({ lists });
   }
 
   private ids(body: unknown, max: number): string[] | Answer {
@@ -886,7 +1207,6 @@ export class FakeContacts {
     const found = ids.map((id) => of.cards.find((c) => c.id === id));
     if (found.some((c) => c === undefined)) return err(404, "not_found", "Not found.");
     const cards = found as FakeCard[];
-    if (cards.some(isList)) return refused();
     if (cards.some((c) => of.books.find((b) => b.id === c.bookId)?.readOnly ?? true))
       return refused();
     const down = this.unreachable();
@@ -936,6 +1256,7 @@ export class FakeContacts {
           bookName: book?.name ?? "",
           account: book?.accountId ?? "",
           deletedAt: d.deletedAt,
+          list: isList(d.card),
         };
       }),
     });

@@ -18,14 +18,15 @@ use std::ops::ControlFlow;
 use wemailit_sql::{params, params_from_iter, Conn, OptionalExt, Row, Value};
 
 use super::{SqlResult, Store};
+use crate::contacts::lists::{LIST_UNDO_SECS, MAX_LIST_UNDO_PER_ACCOUNT};
 use crate::contacts::vcard::MAX_MEMBERS;
 use crate::contacts::vcard::{file_key, is_vlist, CardMember, Label, LabelKind};
 use crate::contacts::{
     address_key, book_name, letter_of, query_words, words_start, AddressBook, Completion,
     CompletionContact, CompletionList, ContactList, ContactPage, ContactShow, ContactSort,
-    ContactSummary, IndexRow, ListMember, NameClash, RecentAddress, Recipient, Recipients,
-    SavedSender, SenderMatch, SenderQuery, MAX_CLASH_ADDRESSES, MAX_COMPLETIONS, MAX_RECENT,
-    MAX_RECIPIENT_MEMBER_ROWS, RECIPIENTS_TIMEOUT,
+    ContactSummary, IndexRow, ListMember, ListMembership, NameClash, RecentAddress, Recipient,
+    Recipients, SavedSender, SenderMatch, SenderQuery, MAX_CLASH_ADDRESSES, MAX_COMPLETIONS,
+    MAX_RECENT, MAX_RECIPIENT_MEMBER_ROWS, RECIPIENTS_TIMEOUT,
 };
 use crate::error::{Error, Result};
 use crate::model::{AccountId, DavCollectionId, DavItemId};
@@ -69,7 +70,7 @@ pub(crate) struct WritableContact {
     /// As listed (for Recently Deleted).
     pub name: String,
     pub email: Option<String>,
-    /// A list: never changed, copied or deleted (read-only in this version).
+    /// A list: changed with the list operations only (never as a contact).
     pub list: bool,
 }
 
@@ -111,6 +112,26 @@ pub(crate) struct DeletedCopy {
     pub href: String,
     pub raw: Vec<u8>,
 }
+
+/// A list as it was before a change, kept for Undo.
+#[derive(Debug, Clone)]
+pub(crate) struct ListUndo {
+    pub id: i64,
+    pub account: AccountId,
+    pub host: String,
+    pub book: DavCollectionId,
+    pub href: String,
+    pub raw: Vec<u8>,
+    /// The version the change made: Undo writes only over it.
+    pub etag: String,
+}
+
+/// Most lists of one address book offered for a contact
+/// (`Store::contact_lists`).
+pub(crate) const MAX_BOOK_LISTS: i64 = 1_000;
+
+/// Most member rows looked at to find a contact's lists.
+const MAX_MEMBERSHIP_ROWS: i64 = 200_000;
 
 /// How many keys one statement looks up at most (one bound parameter each,
 /// far under SQLite's 32,766 and PostgreSQL's 65,535): lookups of many keys
@@ -217,10 +238,29 @@ fn member_columns(member: &CardMember) -> (Option<&str>, Option<&str>, Option<&s
 }
 
 /// A list member as far as its card tells, in list order; a plain address
-/// still to be matched to a person of the book (`Store::list_members`).
+/// (with its member key) still to be matched to a person of the book
+/// (`Store::list_members`).
 enum Entry {
     Member(ListMember),
-    Address(String),
+    Address(String, Option<String>),
+}
+
+/// The member key ([`CardMember::key`]) of a stored member row: the same the
+/// card's line has, so a list change can name it.
+fn row_key(m: &MemberRow) -> Option<String> {
+    let member = match (&m.uid, &m.saved_name) {
+        (Some(uid), _) => CardMember::Card(uid.clone()),
+        (None, Some(name)) => CardMember::Reference {
+            file: m.file.clone(),
+            address: m.address.clone(),
+            name: name.clone(),
+        },
+        (None, None) => match &m.address {
+            Some(a) => CardMember::Address(a.clone()),
+            None => CardMember::Unusable,
+        },
+    };
+    member.key()
 }
 
 /// A contact or list named as recipients: its book, whether it is a list,
@@ -1095,6 +1135,7 @@ impl Store {
                 (None, Some(file)) => by_file.get(file.as_str()),
                 (None, None) => None,
             };
+            let key = row_key(&m);
             match card {
                 Some(c) if c.list => out.nested = out.nested.saturating_add(1),
                 Some(c) if c.readable || m.uid.is_some() => {
@@ -1102,6 +1143,7 @@ impl Store {
                         contact: Some(c.id),
                         name: c.name.clone(),
                         address: c.email.clone(),
+                        key,
                     }));
                 }
                 // A SOGo member whose card is gone or unreadable: what the
@@ -1111,11 +1153,12 @@ impl Store {
                         contact: None,
                         name: m.saved_name.unwrap_or_default(),
                         address: Some(address),
+                        key,
                     })),
                     None => out.not_found = out.not_found.saturating_add(1),
                 },
                 _ => match (&m.uid, m.address) {
-                    (None, Some(address)) => entries.push(Entry::Address(address)),
+                    (None, Some(address)) => entries.push(Entry::Address(address, key)),
                     _ => out.not_found = out.not_found.saturating_add(1),
                 },
             }
@@ -1123,7 +1166,7 @@ impl Store {
         let addresses: Vec<String> = entries
             .iter()
             .filter_map(|e| match e {
-                Entry::Address(a) => Some(a.clone()),
+                Entry::Address(a, _) => Some(a.clone()),
                 Entry::Member(_) => None,
             })
             .collect();
@@ -1132,16 +1175,18 @@ impl Store {
             .into_iter()
             .map(|e| match e {
                 Entry::Member(member) => member,
-                Entry::Address(address) => match people.get(&address_key(&address)) {
+                Entry::Address(address, key) => match people.get(&address_key(&address)) {
                     Some((id, name)) => ListMember {
                         contact: Some(*id),
                         name: name.clone(),
                         address: Some(address),
+                        key,
                     },
                     None => ListMember {
                         contact: None,
                         name: String::new(),
                         address: Some(address),
+                        key,
                     },
                 },
             })
@@ -1442,8 +1487,8 @@ impl Store {
         }
         let copy: i64 = tx.query_row(
             "INSERT INTO contact_deleted (account_id, host, collection_id, book_name, href, name, \
-                 email, raw, size, deleted_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
+                 email, raw, size, deleted_at, is_list) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) RETURNING id",
             params![
                 c.account.0,
                 c.host,
@@ -1454,7 +1499,8 @@ impl Store {
                 c.email,
                 raw,
                 size,
-                at
+                at,
+                c.list
             ],
             |r| r.get(0),
         )?;
@@ -1506,7 +1552,8 @@ impl Store {
         let clause = visible_clause("d", visible, &mut values);
         let sql = format!(
             "SELECT d.id, d.name, d.email, d.collection_id, d.book_name, d.account_id, \
-                 d.deleted_at FROM contact_deleted d JOIN accounts a ON a.id = d.account_id \
+                 d.deleted_at, d.is_list FROM contact_deleted d \
+             JOIN accounts a ON a.id = d.account_id \
              WHERE a.owner = ? AND {clause} ORDER BY d.deleted_at DESC, d.id DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
@@ -1519,6 +1566,7 @@ impl Store {
                 book_name: r.get(4)?,
                 account: AccountId(r.get(5)?),
                 deleted_at: r.get(6)?,
+                list: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<SqlResult<_>>()?)
@@ -1566,6 +1614,219 @@ impl Store {
             params![id, account.0],
         )?;
         Ok(())
+    }
+
+    /// Keeps list `c`'s card as stored now (before a change that made
+    /// version `etag` on the server) for Undo, at `at`. Rows older than
+    /// [`LIST_UNDO_SECS`] go first, and the account keeps at most
+    /// [`MAX_LIST_UNDO_PER_ACCOUNT`]. `None` when the list's book is no
+    /// longer current here.
+    pub(crate) fn keep_list_undo(
+        &mut self,
+        owner: &OwnerId,
+        c: &WritableContact,
+        etag: &str,
+        at: i64,
+    ) -> Result<Option<i64>> {
+        let tx = super::sql::write_tx(&self.conn)?;
+        if !super::dav::collection_is_current(&tx, owner, c.account, c.book, &c.host)? {
+            return Ok(None);
+        }
+        tx.execute(
+            "DELETE FROM contact_list_undo WHERE made_at < ?1",
+            [at - LIST_UNDO_SECS],
+        )?;
+        let id: i64 = tx.query_row(
+            "INSERT INTO contact_list_undo (account_id, host, collection_id, href, raw, etag, \
+                 made_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+            params![c.account.0, c.host, c.book.0, c.href, c.raw, etag, at],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "DELETE FROM contact_list_undo WHERE account_id = ?1 AND id NOT IN ( \
+                 SELECT id FROM contact_list_undo WHERE account_id = ?1 \
+                 ORDER BY id DESC LIMIT ?2)",
+            params![c.account.0, MAX_LIST_UNDO_PER_ACCOUNT],
+        )?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    /// Undo `id` of `owner` in the `visible` accounts, if it is still kept
+    /// at `now`.
+    pub(crate) fn list_undo(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        id: i64,
+        now: i64,
+    ) -> Result<Option<ListUndo>> {
+        let mut values: Vec<Value> = vec![
+            Value::Integer(id),
+            Value::Text(owner.as_str().to_owned()),
+            Value::Integer(now - LIST_UNDO_SECS),
+        ];
+        let clause = visible_clause("u", visible, &mut values);
+        let sql = format!(
+            "SELECT u.id, u.account_id, u.host, u.collection_id, u.href, u.raw, u.etag \
+             FROM contact_list_undo u JOIN accounts a ON a.id = u.account_id \
+             WHERE u.id = ? AND a.owner = ? AND u.made_at >= ? AND {clause}"
+        );
+        Ok(self
+            .conn
+            .query_row(&sql, params_from_iter(values.iter()), |r| {
+                Ok(ListUndo {
+                    id: r.get(0)?,
+                    account: AccountId(r.get(1)?),
+                    host: r.get(2)?,
+                    book: DavCollectionId(r.get(3)?),
+                    href: r.get(4)?,
+                    raw: r.get(5)?,
+                    etag: r.get(6)?,
+                })
+            })
+            .optional()?)
+    }
+
+    /// Drops Undo `id` of account `account` (used, or no longer possible),
+    /// and every row past its time at `now`.
+    pub(crate) fn remove_list_undo(&mut self, account: AccountId, id: i64, now: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM contact_list_undo WHERE (id = ?1 AND account_id = ?2) OR made_at < ?3",
+            params![id, account.0, now - LIST_UNDO_SECS],
+        )?;
+        Ok(())
+    }
+
+    /// Drops every Undo of the list at `href` of account `account` (the
+    /// list was deleted), and every row past its time at `now`.
+    pub(crate) fn forget_list_undo(
+        &mut self,
+        account: AccountId,
+        href: &str,
+        now: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM contact_list_undo WHERE (account_id = ?1 AND href = ?2) OR made_at < ?3",
+            params![account.0, href, now - LIST_UNDO_SECS],
+        )?;
+        Ok(())
+    }
+
+    /// The lists of the address book of contact `id` (of `owner`, in the
+    /// `visible` accounts), in name order (at most [`MAX_BOOK_LISTS`]), each
+    /// with the contact's member key when the contact is in it: by its `UID`
+    /// (vCard lists), its file name (SOGo lists), or an address of its that
+    /// no other person of the book has (a plain address member). `None`
+    /// when the contact is not the owner's; empty for a list.
+    pub(crate) fn contact_lists(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        id: DavItemId,
+    ) -> Result<Option<Vec<ListMembership>>> {
+        type Me = (i64, Option<String>, Option<String>, bool);
+        let mut values: Vec<Value> =
+            vec![Value::Integer(id.0), Value::Text(owner.as_str().to_owned())];
+        let clause = visible_clause("c", visible, &mut values);
+        let sql = format!(
+            "SELECT i.collection_id, i.uid_key, i.file_key, i.is_group FROM contact_index i \
+             JOIN dav_collections c ON c.id = i.collection_id \
+             JOIN accounts a ON a.id = i.account_id \
+             WHERE i.item_id = ? AND a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 \
+                 AND {clause}"
+        );
+        let me: Option<Me> = self
+            .conn
+            .query_row(&sql, params_from_iter(values.iter()), |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?;
+        let Some((book, uid, file, is_list)) = me else {
+            return Ok(None);
+        };
+        if is_list {
+            return Ok(Some(Vec::new()));
+        }
+        let book = DavCollectionId(book);
+        let mut lists: Vec<ListMembership> = {
+            let sql = format!(
+                "SELECT {SUMMARY} FROM contact_index i \
+                 JOIN dav_collections c ON c.id = i.collection_id \
+                 WHERE i.collection_id = ?1 AND i.is_group = 1 \
+                 ORDER BY i.sort_first, i.item_id LIMIT ?2"
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![book.0, MAX_BOOK_LISTS], |r| {
+                Ok(ListMembership {
+                    list: summary_row(r, ContactSort::FirstName)?,
+                    key: None,
+                })
+            })?;
+            rows.collect::<SqlResult<_>>()?
+        };
+        if lists.is_empty() {
+            return Ok(Some(lists));
+        }
+        // The member rows that may name it: by UID, by file name, or a
+        // plain address (matched below).
+        let rows: Vec<(i64, MemberRow)> = {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT m.item_id, m.uid_key, m.address, m.file_key, m.name \
+                 FROM contact_members m JOIN contact_index l ON l.item_id = m.item_id \
+                 WHERE l.collection_id = ?1 AND l.is_group = 1 \
+                     AND (m.uid_key = ?2 OR (m.uid_key IS NULL AND m.file_key = ?3) \
+                          OR (m.uid_key IS NULL AND m.file_key IS NULL AND m.address IS NOT NULL)) \
+                 ORDER BY m.item_id, m.position LIMIT ?4",
+            )?;
+            stmt.query_map(params![book.0, uid, file, MAX_MEMBERSHIP_ROWS], |r| {
+                Ok((
+                    r.get(0)?,
+                    MemberRow {
+                        uid: r.get(1)?,
+                        address: r.get(2)?,
+                        file: r.get(3)?,
+                        saved_name: r.get(4)?,
+                    },
+                ))
+            })?
+            .collect::<SqlResult<_>>()?
+        };
+        // Its addresses that no other person of the book has.
+        let mine: HashSet<String> = {
+            let addresses: Vec<String> = self
+                .conn
+                .prepare_cached("SELECT address_key FROM contact_emails WHERE item_id = ?1")?
+                .query_map([id.0], |r| r.get(0))?
+                .collect::<SqlResult<_>>()?;
+            let people = self.people_with_addresses(book, &addresses)?;
+            addresses
+                .into_iter()
+                .filter(|a| people.get(a).is_some_and(|(who, _)| *who == id))
+                .collect()
+        };
+        for (list, m) in rows {
+            // A plain address member, a vCard `mailto:` or a SOGo line with
+            // an address and no file (with or without a saved name), is the
+            // contact's when the address is its alone in the book.
+            let named = match (&m.uid, &m.file) {
+                (Some(u), _) => uid.as_deref() == Some(u.as_str()),
+                (None, Some(f)) => file.as_deref() == Some(f.as_str()),
+                (None, None) => m
+                    .address
+                    .as_deref()
+                    .is_some_and(|a| mine.contains(&address_key(a))),
+            };
+            if !named {
+                continue;
+            }
+            if let Some(entry) = lists.iter_mut().find(|l| l.list.id.0 == list) {
+                if entry.key.is_none() {
+                    entry.key = row_key(&m);
+                }
+            }
+        }
+        Ok(Some(lists))
     }
 
     /// The export of `ids` (contacts and lists of `owner` in the `visible`

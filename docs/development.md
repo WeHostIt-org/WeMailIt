@@ -2084,6 +2084,11 @@ for one route of the server and returns that route's result shape:
 | `mail_contacts_deleted` | `{}` | `DeletedContactsView` | `GET /mail/contacts/deleted` |
 | `mail_contacts_restore` | `{request: ContactIdsRequest}` | `RestoreResultsView` | `POST /mail/contacts/deleted/restore` |
 | `mail_contacts_export` | `{request: ExportRequest}` | `{saved, count}` (the app's Save dialog writes the file) | `POST /mail/contacts/export` |
+| `mail_list_create` | `{bookId, request: CreateListRequest}` | `ListSaveView` | `POST /mail/address-books/{id}/lists` |
+| `mail_list_update` | `{listId, request: UpdateListRequest}` | `ListSaveView` | `PUT /mail/lists/{id}` |
+| `mail_list_copy` | `{listId, request: CopyListRequest}` | `ListSaveView` | `POST /mail/lists/{id}/copy` |
+| `mail_list_undo` | `{changeId}` | `ListSaveView` | `POST /mail/list-changes/{id}/undo` |
+| `mail_contact_lists` | `{contactId}` | `ContactListsView` | `GET /mail/contacts/{id}/lists` |
 | `mail_calendars` | `{}` | `CalendarsView` | `GET /mail/calendars` |
 | `mail_calendar_sync` | `{accountId}` | `CalendarSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/calendars/sync` |
 | `mail_calendar_sync_status` | `{accountId}` | `CalendarSyncView` | `GET /mail/accounts/{id}/calendars/sync` |
@@ -5598,6 +5603,102 @@ deleted and restored contacts, Recently Deleted and export. Lists are round thre
   `tests/contacts_write.rs` (flow and audit, a second person's ids before any body,
   CSRF, the rate window). Desktop: the contract tests. `FakeContacts` gains `items`
   and `writes`.
+
+### Changing Contact Lists (B1–B7)
+
+Decisions B1–B7 of `design/mockups/contact-lists-and-merge.html` (merging, B8–B17, is
+not built). Server and desktop offer the same operations.
+
+- **The format of a new list is decided in one place**:
+  `contacts::lists::new_list_format(book_href)` (`crates/wemailit-core/src/contacts/lists.rs`).
+  A book under `/SOGo/dav/` gets SOGo's own list (`BEGIN:VLIST`, `CARD;EMAIL=…;FN=…:<file>`
+  lines, file `<uid>.vlf`, content type `text/x-vlist; charset=utf-8`); every other book
+  gets a vCard 4 group (`KIND:group`, `MEMBER:urn:uuid:<uid>` or `MEMBER:mailto:<address>`,
+  `<uid>.vcf`). An existing list keeps its format: vCard 4 groups, Apple's
+  `X-ADDRESSBOOKSERVER-KIND`/`-MEMBER` form and SOGo lists are all changed in place.
+- **A change is a diff** (`update_list`): an optional new name (needs the `revision` read,
+  so a rename never lands on a version not seen), members to add (`{contactId}` of the
+  list's own book, a person, or `{address, name?}`) and member **keys** to remove. Every
+  member of `ListMemberView` carries its key: `c:<uid>`, `a:<address>`, `f:<file>` (SOGo
+  card reference) or `r:<address>` (a SOGo plain address), lower-cased; a member that
+  cannot be named (a SOGo file name with a space) has no key and cannot be removed here.
+  Adding one already in the list is skipped. The writer (`lists::apply_change`) changes
+  only the member and name lines it must; every other line stays byte for byte. Validation
+  answers `422 validation_failed` with fields `name`, `add.N` (`other_book`, `list`,
+  `not_member`), `add.N.address`, `add`, `remove`, `revision`; a read-only book or a list
+  WeMailIt cannot change is `422 mail_action_refused`.
+- **Limits (B5)**: at most 500 added per request (`MAX_ADD_MEMBERS`), 1,000 members per
+  list (`MAX_LIST_MEMBERS`), 1,000 removed per request (`MAX_REMOVE_MEMBERS`), names of at
+  most 255 characters, 5,000 lines per list card (`MAX_LIST_LINES`); a list past 1,000
+  members can only be renamed. Request bodies at most 1 MiB (copy 4 KiB).
+- **Writes** use the contact writes' rules: the DAV claim, `If-None-Match: *` for a new
+  list or a copy, `If-Match: <stored ETag>` for a change; a stale `revision` or a `412` is
+  `changed` with the newer list; the list is fetched again and stored after the write.
+- **Undo (B7)**: a saved change keeps the list as it was in `contact_list_undo`
+  (SQLite migration 23, PostgreSQL step 2) for `LIST_UNDO_SECS` = 120 s, at most 50 per
+  account, for its owner only; `undo_list_change` writes it back with `If-Match` of the
+  version the change made, so it never writes over a later change (`changed`), and works
+  once. That version is the `ETag` the server answered the change's `PUT` with: no
+  `ETag`, or a list fetched again that is already another version (a change landed in
+  between), and no undo id is given. Rows past their time go whenever one is kept or
+  used, and a deleted list's rows go with it. The web shows Undo for 10 s
+  (`listEdit.LIST_UNDO_MS`, waiting while hovered or focused); the server keeps it longer
+  so a slow click still works. New lists and copies have no undo id. A future import of
+  an old `mail.db` into PostgreSQL must carry `contact_deleted.is_list`;
+  `contact_list_undo` rows may be dropped (they last two minutes).
+- **A SOGo server that refuses SOGo's list format** (`403`, `415` or `422` on the `PUT` of
+  the new `.vlf`, `DavSession::put_format`) gets the same list as a vCard 4 group
+  (`.vcf`) in the same book, in the same DAV session (`put_new_card`).
+- **No duplicate lines**: a member whose address is named by a line already (a
+  `mailto:` member, a SOGo `CARD;EMAIL=`) is skipped, and `contact_lists` finds a
+  person's SOGo plain-address member (with or without a saved name) by an address only
+  they have in the book. A member's `UID` is written exactly as its card has it
+  (escaped), and a SOGo file name with `/` or `%` once decoded names no member, so every
+  member written reads back with the key that removes it.
+- **Delete (B6)** goes through `delete_contacts`: lists are allowed now and their copy
+  under Recently Deleted is marked `is_list` (migration 23); Restore writes it back with
+  the same bytes, so the same members.
+- **Copy List To My Contacts (B4)**: `copy_list(list, book)` writes a new vCard 4 or SOGo
+  list (by the target book's format) whose members are the source members' addresses;
+  the web says how many were left out (no address, not found, nested, past 1,000).
+  Delete List is offered for any list of a writable book whose version is known, also
+  one WeMailIt does not change line by line.
+- **The lists of a person** (`contact_lists`): every list of the person's book, with the
+  person's member key or null; for the card's Lists section and Add To List's ticks.
+- **Routes** (`api/contacts_lists.rs`, counted in `mail_contacts_write` first, then the
+  path id, then the body; a foreign id is the same `404` before any body is read). Audit:
+  `mail.list_created` (`count`, `members`, or `copied`), `mail.list_changed` (the counts
+  of the change, or `undone`), and deleting lists is `mail.list_deleted` (`count`; a
+  request with people and lists records `mail.contact_deleted` for the people too);
+  account, sign-in method and book only, never a name or an address.
+
+  | Route | Body / result |
+  |---|---|
+  | `POST /mail/address-books/{bookId}/lists` | `{name, members}` → `ListSaveView` |
+  | `PUT /mail/lists/{listId}` | `{revision?, name?, add?, remove?}` → `ListSaveView` |
+  | `POST /mail/list-changes/{changeId}/undo` | → `ListSaveView` |
+  | `POST /mail/lists/{listId}/copy` | `{bookId}` → `ListSaveView` |
+  | `GET /mail/contacts/{contactId}/lists` | `ContactListsView` |
+
+  `ListSaveView` is `{outcome: saved | changed | gone, contact, kept, undoId}`.
+- **Desktop commands** (`commands/contacts_lists.rs`): `mail_list_create`,
+  `mail_list_update`, `mail_list_copy`, `mail_list_undo`, `mail_contact_lists`, with
+  numeric ids, in the server's order of checks; arguments at most 1 MiB.
+- **Web**: `contacts/ListEditor.tsx` (New List and Edit List, Add A Member as a combobox,
+  the conflict and error notes), `listEdit.ts` (limits, typed addresses, texts),
+  `AddToListDialog.tsx` (a sheet on a phone), `ListCard.tsx` (Edit List, the read-only
+  reason, Copy List To My Contacts, Delete List…), the Lists section in `ContactCard.tsx`,
+  and `ContactsView.tsx` (New List, Add To List on the card menu and the choose bar,
+  Delete on lists, the 10 s Undo note, the list mark in Recently Deleted). Add As A New
+  Contact saves the contact first (the existing create route), then adds it as a member.
+- **Tests.** Engine: `contacts/lists_tests.rs`, the fake-DAV tests in
+  `dav/contacts_lists_write_tests.rs` (VLIST and vCard writes and headers, validation,
+  limits, Apple lines kept, undo byte for byte and once, conflicts, read-only refused,
+  delete and restore, copy, the lists of a person), the store test
+  `list_undo_is_kept_briefly_for_its_owner_only` on both back ends. Server:
+  `tests/contacts_lists_write.rs` (the flow and audit, a second person's ids, CSRF and the
+  rate window). Desktop: the contract tests. Web: `ContactsListEdit.test.tsx`, and the
+  contract tests check the fake against `api/openapi.json`.
 - **Not tried against a real SOGo server.** Contact writing (create, line-by-line
   change, conflict, delete, restore, copy) has only been tested against the
   SOGo-shaped fake DAV server (`dav/fake.rs`), not a real SOGo (Mailcow) server:

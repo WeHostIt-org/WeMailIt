@@ -335,7 +335,9 @@ describe("contract with api/openapi.json", () => {
     // only the person's own Recently Written To. Contacts round two writes address books:
     // create, change, delete (with a copy kept first), copy and restore; export is a POST
     // only so its ids travel in the body. Contacts round three: recipients is a POST only so
-    // its ids travel in the body; it changes nothing.
+    // its ids travel in the body; it changes nothing. Contacts round four writes lists:
+    // create, change (line by line), undo a change, and copy; a list is deleted with the
+    // contacts' delete (a copy kept first).
     // Calendar (round one): the calendar sync changes only WeMailIt's own copy, and
     // show/hide is WeMailIt's own choice. Calendar round two writes events: create,
     // change, delete (with a copy kept first) and restore; the settings and a reminder's
@@ -360,6 +362,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/accounts/{accountId}/send",
       "POST /mail/accounts/{accountId}/sync",
       "POST /mail/address-books/{bookId}/contacts",
+      "POST /mail/address-books/{bookId}/lists",
       "POST /mail/calendars/deleted/restore",
       "POST /mail/calendars/events/{eventId}/answer",
       "POST /mail/calendars/events/{eventId}/delete",
@@ -378,6 +381,8 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/folders/{folderId}/flags",
       "POST /mail/folders/{folderId}/move",
       "POST /mail/folders/{folderId}/sync",
+      "POST /mail/list-changes/{changeId}/undo",
+      "POST /mail/lists/{listId}/copy",
       "POST /mail/messages/{messageId}/draft/choose",
       "POST /mail/messages/{messageId}/draft/save-to-sent",
       "POST /mail/messages/{messageId}/images",
@@ -391,6 +396,7 @@ describe("contract with api/openapi.json", () => {
       "PUT /mail/calendar-settings",
       "PUT /mail/calendars/events/{eventId}",
       "PUT /mail/contacts/{contactId}",
+      "PUT /mail/lists/{listId}",
       "PUT /mail/sync-settings",
     ]);
   });
@@ -2200,14 +2206,29 @@ describe("contract with api/openapi.json", () => {
     expect(people?.items.every((c) => !c.list && c.members === 0)).toBe(true);
     const all = await mail.queryContacts?.({});
     expect(all?.total).toBe((lists?.total ?? 0) + (people?.total ?? 0));
-    // A list's card: read-only, its members from its own book.
+    // A list's card: changed with Edit List (no fields), its members from its own book.
     const team = await mail.contact?.("l1");
-    expect(team).toMatchObject({ editable: false, notEditable: "list", fields: null });
+    expect(team).toMatchObject({ editable: true, notEditable: null, fields: null });
     expect(team?.list).toEqual({
       members: [
-        { contactId: "c1", name: "Mira Okafor", address: "mira@okafor.example.test" },
-        { contactId: "c2", name: "Daniel Berg", address: "daniel@berg.example.test" },
-        { contactId: null, name: "", address: "studio@okafor.example.test" },
+        {
+          contactId: "c1",
+          name: "Mira Okafor",
+          address: "mira@okafor.example.test",
+          key: "c:mira-okafor",
+        },
+        {
+          contactId: "c2",
+          name: "Daniel Berg",
+          address: "daniel@berg.example.test",
+          key: "c:daniel-berg",
+        },
+        {
+          contactId: null,
+          name: "",
+          address: "studio@okafor.example.test",
+          key: "a:studio@okafor.example.test",
+        },
       ],
       notFound: 1,
       nested: 0,
@@ -2238,13 +2259,85 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.contactRecipients?.(["l1", "not-mine"])).rejects.toMatchObject({
       status: 404,
     });
-    // Lists are never changed, copied or deleted.
-    await expect(mail.deleteContacts?.(["c2", "l1"])).rejects.toMatchObject({
+    // A list is never copied as a contact (Copy List does that).
+    await expect(mail.copyContact?.("l1", "b1")).rejects.toMatchObject({ status: 422 });
+    expect((await mail.queryContacts?.({ show: "lists" }))?.total).toBe(2);
+    expectContract(fake);
+  });
+
+  it("contacts round four: lists made, changed, undone, copied and deleted match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    fake.contacts.withLists = true;
+    await mail.syncContacts?.("a1");
+    // A new list: a contact of the book and a plain address with a name.
+    const made = await mail.createList?.("b1", "Crew", [
+      { contactId: "c1" },
+      { address: "guest@example.test", name: "Guest" },
+    ]);
+    expect(made).toMatchObject({ outcome: "saved", kept: true, undoId: null });
+    if (made?.outcome !== "saved") throw new Error("not saved");
+    expect(made.contact.summary).toMatchObject({ name: "Crew", list: true, members: 2 });
+    expect(made.contact.editable).toBe(true);
+    // Field problems, a read-only book, another person's book.
+    await expect(mail.createList?.("b1", " ", [])).rejects.toMatchObject({
+      status: 422,
+      code: "validation_failed",
+    });
+    await expect(mail.createList?.("b1", "X", [{ contactId: "c6" }])).rejects.toMatchObject({
+      status: 422,
+      fields: [{ field: "add.0", code: "other_book" }],
+    });
+    await expect(mail.createList?.("b2", "X", [])).rejects.toMatchObject({
       status: 422,
       code: "mail_action_refused",
     });
-    await expect(mail.copyContact?.("l1", "b1")).rejects.toMatchObject({ status: 422 });
-    expect((await mail.queryContacts?.({ show: "lists" }))?.total).toBe(2);
+    await expect(mail.createList?.("not-mine", "X", [])).rejects.toMatchObject({ status: 404 });
+    // Edit List: rename, add, take out by key; then undo it.
+    const crew = made.contact;
+    const key = crew.list?.members[0]?.key ?? "";
+    const changed = await mail.updateList?.(crew.summary.id, {
+      revision: crew.revision ?? "",
+      name: "Close Crew",
+      add: [{ contactId: "c2" }],
+      remove: [key],
+    });
+    expect(changed).toMatchObject({ outcome: "saved", undoId: expect.any(String) as string });
+    if (changed?.outcome !== "saved") throw new Error("not saved");
+    expect(changed.contact.summary.name).toBe("Close Crew");
+    expect(changed.contact.list?.members.map((m) => m.name)).toEqual(["", "Daniel Berg"]);
+    // An old revision: nothing written.
+    const stale = await mail.updateList?.(crew.summary.id, {
+      revision: crew.revision ?? "",
+      name: "Kin",
+    });
+    expect(stale?.outcome).toBe("changed");
+    const undone = await mail.undoListChange?.(changed.undoId ?? "");
+    expect(undone).toMatchObject({ outcome: "saved", contact: { summary: { name: "Crew" } } });
+    await expect(mail.undoListChange?.(changed.undoId ?? "")).rejects.toMatchObject({
+      status: 404,
+    });
+    // The lists of a contact, with its member key.
+    const ofMira = await mail.contactLists?.("c1");
+    expect(ofMira?.map((l) => [l.list.name, l.memberKey])).toEqual([
+      ["Book Club", "c:mira-okafor"],
+      ["Crew", "c:mira-okafor"],
+      ["Design Team", "c:mira-okafor"],
+    ]);
+    // Copy List To My Contacts, then Delete List to Recently Deleted and Restore.
+    const copied = await mail.copyList?.("l1", "b1");
+    expect(copied).toMatchObject({
+      outcome: "saved",
+      contact: { summary: { name: "Design Team" } },
+    });
+    await expect(mail.copyList?.("l1", "b2")).rejects.toMatchObject({ status: 422 });
+    const deleted = await mail.deleteContacts?.([crew.summary.id]);
+    expect(deleted?.[0]).toMatchObject({ outcome: "deleted" });
+    const kept = await mail.deletedContacts?.({ byItself: true });
+    expect(kept?.[0]).toMatchObject({ name: "Crew", list: true });
+    const restored = await mail.restoreContacts?.([kept?.[0]?.id ?? ""]);
+    expect(restored?.[0]).toMatchObject({ outcome: "restored" });
     expectContract(fake);
   });
 
@@ -2286,7 +2379,14 @@ describe("contract with api/openapi.json", () => {
     );
     fake.contacts.addList(owner, "Inner", [{ uid: "mira-okafor" }], "inner-1");
     expect((await mail.contact?.(outer))?.list).toEqual({
-      members: [{ contactId: "c1", name: "Mira Okafor", address: "MIRA@okafor.example.test" }],
+      members: [
+        {
+          contactId: "c1",
+          name: "Mira Okafor",
+          address: "MIRA@okafor.example.test",
+          key: "a:mira@okafor.example.test",
+        },
+      ],
       notFound: 0,
       nested: 2,
       more: 0,

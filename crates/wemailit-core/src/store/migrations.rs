@@ -841,6 +841,30 @@ CREATE TABLE image_senders (
     UNIQUE (account_id, address_key)
 );
 ",
+    // 24: writing contact lists (`crate::contacts::lists`, round four). A
+    //    Recently Deleted copy knows whether it is a list (`is_list`, shown
+    //    with a list mark). `contact_list_undo` keeps, for a short while
+    //    (`LIST_UNDO_SECS`), the card of a list as it was before a change
+    //    WeMailIt saved, with the version the change made (`etag`): Undo
+    //    writes it back only over that version. At most
+    //    `MAX_LIST_UNDO_PER_ACCOUNT` rows per account (the oldest dropped);
+    //    removed with the account and when the account points at another
+    //    mail host.
+    r"
+ALTER TABLE contact_deleted ADD COLUMN is_list INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE contact_list_undo (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    collection_id INTEGER NOT NULL,
+    href          TEXT    NOT NULL,
+    raw           BLOB    NOT NULL,
+    etag          TEXT    NOT NULL,
+    made_at       INTEGER NOT NULL
+);
+CREATE INDEX contact_list_undo_account ON contact_list_undo (account_id, made_at);
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

@@ -1,5 +1,6 @@
 //! Contacts round three against the DAV fake: lists shown, searched,
-//! completed and used as recipients, read-only.
+//! completed and used as recipients. Changing a list is tested in
+//! `contacts_lists_write_tests`.
 
 use std::fmt::Write as _;
 
@@ -146,10 +147,8 @@ async fn a_list_card_shows_its_members_from_its_own_book_only() {
         .await
         .unwrap();
     assert!(review.summary.list);
-    assert_eq!(
-        review.editable,
-        Err(crate::contacts::edit::NotEditable::List)
-    );
+    // A list of a writable book is changed with Edit List, not the fields.
+    assert_eq!(review.editable, Ok(()));
     assert!(review.fields.is_none());
     let list = review.list.unwrap();
     assert_eq!(
@@ -159,16 +158,19 @@ async fn a_list_card_shows_its_members_from_its_own_book_only() {
                 contact: Some(mira),
                 name: "Mira Okafor".into(),
                 address: Some("mira@okafor.example".into()),
+                key: Some("c:mira-1".into()),
             },
             ListMember {
                 contact: Some(ben),
                 name: "Ben Castillo".into(),
                 address: None,
+                key: Some("c:ben-1".into()),
             },
             ListMember {
                 contact: None,
                 name: String::new(),
                 address: Some("guest@example.net".into()),
+                key: Some("a:guest@example.net".into()),
             },
         ]
     );
@@ -262,8 +264,9 @@ async fn lists_and_people_become_recipients_each_address_once() {
     );
 }
 
+/// The contact edits never write a list (Edit List and Copy List do).
 #[tokio::test]
-async fn lists_are_never_changed_copied_or_deleted() {
+async fn lists_are_never_changed_or_copied_as_contacts() {
     let env = env(DavState::default()).await;
     let b = books(&env).await;
     let review = find(&env, "review").await;
@@ -284,15 +287,6 @@ async fn lists_are_never_changed_copied_or_deleted() {
     refused(
         env.handle
             .copy_contact(review, b.personal)
-            .await
-            .map(drop)
-            .map_err(|e| code(&e)),
-    );
-    let mira = find(&env, "mira").await;
-    // One list among several: nothing is deleted.
-    refused(
-        env.handle
-            .delete_contacts(vec![mira, review])
             .await
             .map(drop)
             .map_err(|e| code(&e)),
@@ -425,7 +419,7 @@ async fn sogo_lists_are_read_and_used_like_other_lists() {
     assert!(card.summary.list);
     // Seven members: the same file name twice (case aside) is one.
     assert_eq!(card.summary.members, 7);
-    assert_eq!(card.editable, Err(crate::contacts::edit::NotEditable::List));
+    assert_eq!(card.editable, Ok(()));
     let read = card.card.as_ref().expect("a SOGo list is read");
     assert_eq!(read.formatted_name, "Board");
     assert_eq!(read.note, "The board, all of it");
@@ -437,23 +431,27 @@ async fn sogo_lists_are_read_and_used_like_other_lists() {
                 contact: Some(mira),
                 name: "Mira Okafor".into(),
                 address: Some("mira@okafor.example".into()),
+                key: Some("f:5e4d-mira.vcf".into()),
             },
             // The card is there: its (missing) address, not the saved one.
             ListMember {
                 contact: Some(ben),
                 name: "Ben Castillo".into(),
                 address: None,
+                key: Some("f:ben.vcf".into()),
             },
             // Gone, and unreadable: what the list saved, as plain addresses.
             ListMember {
                 contact: None,
                 name: "Gone Person".into(),
                 address: Some("gone@example.org".into()),
+                key: Some("f:5e4d-gone.vcf".into()),
             },
             ListMember {
                 contact: None,
                 name: "Broken Card".into(),
                 address: Some("broken@example.org".into()),
+                key: Some("f:broken.vcf".into()),
             },
         ]
     );
@@ -498,25 +496,19 @@ async fn sogo_lists_are_read_and_used_like_other_lists() {
     assert_eq!(crew_list.members.len(), 1);
     assert_eq!((crew_list.nested, crew_list.not_found), (1, 1));
 
-    // Read-only like any list.
+    // Never copied as a contact (Copy List does that).
     env.dav.clear_log();
-    let refused = |r: Result<(), ErrorCode>| assert_eq!(r.unwrap_err(), ErrorCode::Refused);
-    refused(
-        env.handle
-            .delete_contacts(vec![board])
-            .await
-            .map(drop)
-            .map_err(|e| code(&e)),
-    );
     let book = env.handle.address_books().await.unwrap()[0].books[0].id;
-    refused(
+    assert_eq!(
         env.handle
             .copy_contact(board, book)
             .await
             .map(drop)
-            .map_err(|e| code(&e)),
+            .map_err(|e| code(&e))
+            .unwrap_err(),
+        ErrorCode::Refused
     );
-    assert!(env.dav.log().iter().all(|l| l.method != "DELETE"));
+    assert!(env.dav.log().iter().all(|l| l.method != "PUT"));
 
     // A `.vcf` export holds vCards only: the SOGo list is left out and
     // counted; the vCard list stays.
@@ -642,11 +634,13 @@ async fn a_member_named_by_two_cards_is_not_found_and_mailto_finds_the_contact()
                 contact: Some(mira),
                 name: "Mira Okafor".into(),
                 address: Some("MIRA@okafor.example".into()),
+                key: Some("a:mira@okafor.example".into()),
             },
             ListMember {
                 contact: None,
                 name: String::new(),
                 address: Some("stranger@example.org".into()),
+                key: Some("a:stranger@example.org".into()),
             },
         ]
     );

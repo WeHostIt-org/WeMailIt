@@ -344,13 +344,13 @@ pub struct ContactSummaryView {
     pub company: String,
     /// Its address book is read-only on the server.
     pub read_only: bool,
-    /// A contact list, not a person (read-only in this version).
+    /// A contact list, not a person.
     pub list: bool,
     /// A list's members (0 for a person).
     pub members: u32,
 }
 
-fn summary_view(s: ContactSummary) -> ContactSummaryView {
+pub(super) fn summary_view(s: ContactSummary) -> ContactSummaryView {
     ContactSummaryView {
         id: s.id.0.to_string(),
         book_id: s.book.0.to_string(),
@@ -377,6 +377,9 @@ pub struct ListMemberView {
     pub name: String,
     /// The address used; `null` when none.
     pub address: Option<String>,
+    /// The member's key: name it in `remove` of `mail_list_update` to take
+    /// the member out.
+    pub key: Option<String>,
 }
 
 /// The server's `ListView`.
@@ -402,6 +405,7 @@ fn list_view(l: ContactList) -> ListView {
                 contact_id: m.contact.map(|id| id.0.to_string()),
                 name: m.name,
                 address: m.address,
+                key: m.key,
             })
             .collect(),
         not_found: l.not_found,

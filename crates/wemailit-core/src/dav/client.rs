@@ -897,20 +897,46 @@ impl DavSession {
         content_type: &'static str,
         condition: Condition,
     ) -> Result<WriteOutcome> {
-        let response = self
-            .send(DavRequest {
-                method: "PUT",
-                url,
-                depth: None,
-                body: Some(body),
-                content_type: Some(content_type),
-                accept: "*/*",
-                condition: Some(condition),
-                schedule_reply: None,
-                cap: super::MAX_SMALL_BYTES,
-            })
-            .await?;
+        let response = self.send_put(url, body, content_type, condition).await?;
         write_outcome("PUT", &response)
+    }
+
+    /// [`Self::put`] of a new item in a format the server may not take:
+    /// `Err(status)` when it answers `403`, `415` or `422` (the format
+    /// refused), so the caller can write it in another format.
+    pub(crate) async fn put_format(
+        &mut self,
+        url: url::Url,
+        body: Vec<u8>,
+        content_type: &'static str,
+        condition: Condition,
+    ) -> Result<std::result::Result<WriteOutcome, u16>> {
+        let response = self.send_put(url, body, content_type, condition).await?;
+        if matches!(response.status, 403 | 415 | 422) {
+            return Ok(Err(response.status));
+        }
+        write_outcome("PUT", &response).map(Ok)
+    }
+
+    async fn send_put(
+        &mut self,
+        url: url::Url,
+        body: Vec<u8>,
+        content_type: &'static str,
+        condition: Condition,
+    ) -> Result<DavResponse> {
+        self.send(DavRequest {
+            method: "PUT",
+            url,
+            depth: None,
+            body: Some(body),
+            content_type: Some(content_type),
+            accept: "*/*",
+            condition: Some(condition),
+            schedule_reply: None,
+            cap: super::MAX_SMALL_BYTES,
+        })
+        .await
     }
 
     /// Deletes `url` if its `ETag` is still `etag` (for the rounds that

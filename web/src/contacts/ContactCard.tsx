@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
-import type { ContactCardWire, ContactWire } from "../api/types.ts";
+import type { ContactCardWire, ContactListEntryWire, ContactWire } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Sheet } from "../ui/Sheet.tsx";
 import {
@@ -43,6 +43,8 @@ interface ContactCardProps {
   onBack?: (() => void) | undefined;
   /** Round two: changing the card. Left out, the card offers no changes. */
   actions?: CardActions | undefined;
+  /** The lists the contact is in. Left out, no Lists section. */
+  lists?: CardLists | undefined;
 }
 
 /** What the card offers beyond reading it (round two). */
@@ -55,6 +57,20 @@ export interface CardActions {
   onCopyToMine: (() => void) | null;
   copyBusy: boolean;
   onExport: () => void;
+  /** Add To List… (B6); null: not offered (a read-only book). */
+  onAddToList?: (() => void) | null;
+}
+
+/** The card's Lists section (B6): the lists of its book the contact is in. */
+export interface CardLists {
+  /** null while loading. */
+  entries: ContactListEntryWire[] | null;
+  error: string | null;
+  onOpen: (listId: string) => void;
+  /** Remove From This List; null: not offered (a read-only book). */
+  onRemove: ((entry: ContactListEntryWire) => void) | null;
+  busy: boolean;
+  blocked: string | null;
 }
 
 /** Why WeMailIt does not change a card whose book is writable. */
@@ -135,6 +151,7 @@ export function ContactCard({
   onCopy,
   onBack,
   actions,
+  lists,
 }: ContactCardProps) {
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -182,6 +199,16 @@ export function ContactCard({
                 onSelect: () => {
                   onCopy(firstAddress, "Email Address");
                 },
+              },
+            ]
+          : []),
+        ...(actions.onAddToList && !notKept
+          ? [
+              {
+                icon: "list" as const,
+                label: "Add To List…",
+                disabled: actions.blocked,
+                onSelect: actions.onAddToList,
               },
             ]
           : []),
@@ -381,6 +408,8 @@ export function ContactCard({
           </p>
         )}
 
+        {lists && <ListsSection lists={lists} name={name} />}
+
         {card && card.unknownCount > 0 && (
           <div className="c-kept" role="note">
             <Icon name="info" size="sm" />
@@ -434,6 +463,113 @@ export function ContactCard({
         />
       )}
     </article>
+  );
+}
+
+/** "In Team and Board": the lists of the book the contact is in, each with Remove. */
+function ListsSection({ lists, name }: { lists: CardLists; name: string }) {
+  const id = useId();
+  const mine = (lists.entries ?? []).filter((e) => e.memberKey !== null);
+  const root = useRef<HTMLElement | null>(null);
+  /** After Remove: the list taken out and its place, so the focus goes to the next one. */
+  const removing = useRef<{ listId: string; at: number } | null>(null);
+  const [removedAny, setRemovedAny] = useState(false);
+  const mineIds = mine.map((e) => e.list.id).join("\n");
+  useEffect(() => {
+    const r = removing.current;
+    if (!r || mineIds.split("\n").includes(r.listId)) return;
+    removing.current = null;
+    const buttons = Array.from(
+      root.current?.querySelectorAll<HTMLElement>("[data-list-remove]") ?? [],
+    );
+    const next = buttons[Math.min(r.at, buttons.length - 1)];
+    if (next) next.focus();
+    else root.current?.querySelector<HTMLElement>("h3")?.focus();
+  }, [mineIds]);
+  if (lists.entries !== null && mine.length === 0 && !lists.error && !removedAny) return null;
+  const whyOff =
+    lists.onRemove && lists.blocked !== null
+      ? lists.blocked === "Needs A Connection"
+        ? "Removing from a list needs a connection to the mail server."
+        : lists.blocked
+      : null;
+  const names = mine.map((e) => e.list.name || "No Name");
+  const sentence =
+    names.length <= 1
+      ? `In ${names[0] ?? ""}.`
+      : `In ${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}.`;
+  return (
+    <section className="c-sec" aria-labelledby={id} ref={root}>
+      <h3 className="c-sec-head" id={id} tabIndex={-1}>
+        Lists
+      </h3>
+      {lists.entries !== null && mine.length === 0 && !lists.error && (
+        <p className="c-help">Not in any list of this address book now.</p>
+      )}
+      {lists.entries === null && !lists.error && (
+        <p className="c-help" role="status">
+          Loading The Lists…
+        </p>
+      )}
+      {lists.error && (
+        <p className="c-help" role="alert">
+          {lists.error}
+        </p>
+      )}
+      {mine.length > 0 && (
+        <>
+          <p className="c-lists-line">{sentence}</p>
+          <ul className="c-members" aria-label={`Lists ${name} Is In`}>
+            {mine.map((e, at) => {
+              const listName = e.list.name || "No Name";
+              return (
+                <li key={e.list.id} className="c-member">
+                  <span className="avatar c-avatar c-list-avatar c-member-pic" aria-hidden="true">
+                    <Icon name="list" size="sm" />
+                  </span>
+                  <button
+                    type="button"
+                    className="link-btn c-member-main"
+                    onClick={() => {
+                      lists.onOpen(e.list.id);
+                    }}
+                  >
+                    <span className="c-member-name">{listName}</span>
+                    <span className="c-member-sub">
+                      {plural(e.list.members, "Member", "Members")}
+                    </span>
+                  </button>
+                  {lists.onRemove ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost c-member-remove"
+                      data-list-remove=""
+                      disabled={lists.busy || lists.blocked !== null}
+                      aria-describedby={whyOff ? `${id}-why` : undefined}
+                      aria-label={`Remove ${name} From ${listName}`}
+                      onClick={() => {
+                        removing.current = { listId: e.list.id, at };
+                        setRemovedAny(true);
+                        lists.onRemove?.(e);
+                      }}
+                    >
+                      Remove
+                    </button>
+                  ) : (
+                    <span />
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {whyOff && (
+            <p className="c-help" id={`${id}-why`}>
+              {whyOff}
+            </p>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 

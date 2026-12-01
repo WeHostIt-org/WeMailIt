@@ -140,6 +140,58 @@ impl CardMember {
             Self::Unusable => format!("u:{}", cut_chars(value.trim(), MAX_TEXT_CHARS)),
         }
     }
+
+    /// The key by which a list editor names this member (the same as two
+    /// equal members share): `c:<uid>`, `a:<address>`, `f:<file name>` or
+    /// `r:<address>`; `None` for a member found nowhere.
+    pub fn key(&self) -> Option<String> {
+        match self {
+            Self::Unusable => None,
+            other => Some(other.same_key("")),
+        }
+    }
+}
+
+/// The key ([`CardMember::key`]) of a list member line: `MEMBER` or
+/// `X-ADDRESSBOOKSERVER-MEMBER` of a vCard list, `CARD` of a SOGo list
+/// (`vlist`); `None` for another line. A member found nowhere has a key of
+/// its own (`u:`), so it is never taken for another.
+pub(crate) fn member_line_key(line: &Line<'_>, vlist: bool) -> Option<String> {
+    let m = if vlist {
+        if line.name != "CARD" {
+            return None;
+        }
+        reference(line)
+    } else {
+        if !matches!(line.name.as_str(), "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER") {
+            return None;
+        }
+        member(line.value)
+    };
+    Some(m.same_key(line.value))
+}
+
+/// The email address a member line names, if any: a `mailto:` member, or a
+/// SOGo `CARD` line's `EMAIL` (lower case, for comparing).
+pub(crate) fn member_line_address(line: &Line<'_>, vlist: bool) -> Option<String> {
+    let m = if vlist {
+        if line.name != "CARD" {
+            return None;
+        }
+        reference(line)
+    } else {
+        if !matches!(line.name.as_str(), "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER") {
+            return None;
+        }
+        member(line.value)
+    };
+    match m {
+        CardMember::Address(a)
+        | CardMember::Reference {
+            address: Some(a), ..
+        } => Some(a.trim().to_lowercase()),
+        _ => None,
+    }
 }
 
 /// Keeps a list's members: each once (also past the cap, so the count holds
