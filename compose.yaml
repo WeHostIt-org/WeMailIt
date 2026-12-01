@@ -15,7 +15,7 @@
 # reverse proxy in front of it before exposing it beyond this machine: exposing
 # WeMailIt directly to the internet is not supported (see docs/install.md).
 # Upgrading an existing installation that still has server.db and mail.db in
-# its data volume: follow "Upgrading To PostgreSQL" in docs/install.md, and
+# its data volume: follow "Upgrading A Docker Install To PostgreSQL" in docs/install.md, and
 # back up the volume first.
 services:
   wemailit:

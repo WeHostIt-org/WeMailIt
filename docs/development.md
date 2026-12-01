@@ -4714,8 +4714,8 @@ and returns at once, without connecting. Otherwise, on a plain thread:
    operations, 16 function arguments, no attached database, `LIKE` pattern 100,
    trigger depth 1, no worker threads); `temp_store = MEMORY` (no temporary file
    outside the owner-only directory), `mmap_size = 0`, `cell_size_check = ON`; and a
-   progress handler that interrupts SQLite once `Limits::sqlite_time` (2 minutes) is
-   spent. The budget covers opening (a hot journal or WAL is applied to the copy
+   progress handler that interrupts SQLite once `Limits::sqlite_time` (2 minutes;
+   `WEMAILIT_IMPORT_SQLITE_MINUTES` sets it) is spent. The budget covers opening (a hot journal or WAL is applied to the copy
    here), the structure check, `quick_check`, the old migrations and the column and
    size checks; it is turned off for reading the rows, when only plain tables are
    left and the time is bounded by the file size.
@@ -4937,8 +4937,10 @@ migrations with 4 reduced to adding `message_bodies.search_text` and 5 to nothin
 (`the_import_migrations_match_the_engines_without_search` proves they make the same
 tables, columns and indexes from every version). In PostgreSQL every message's
 search document is written by `mail_import::rebuild_search` (the store's own
-`refresh_search`, from `search::tsvector_text`) in rounds of 500 messages by id,
-inside the import's transaction, after all rows are in; the count of documents must
+`refresh_search`, from `search::tsvector_text`) in rounds by id, each ending at 500
+messages or at 32 MiB of the text a document is made from (subject, address lists,
+preview, body text; at least one message), whichever comes first, inside the
+import's transaction, after all rows are in; the count of documents must
 equal the count of messages.
 
 **What changes on the way** (each as the PostgreSQL store writes it; the digest is
@@ -4965,12 +4967,31 @@ high-water marks (`AUTOINCREMENT` tables). `config_json`, `report_json`,
 them as `jsonb` and writes them from its own values. Not handled, as the store would
 not handle them either: two references of one message that are equal after the cut
 stay two rows (`message_refs` has no unique key); a NUL cleaning that makes two
-unique keys equal is refused with the table and row; an indexed text that is not a
-`Key` and longer than an index takes (only crafted) makes `CREATE INDEX` fail and the
-import roll back without naming a row.
+unique keys equal is refused with the table and row.
 
-**Large files.** Every table is read in `rowid` order and written in batches (at most
-200 rows or 8 MiB), so memory stays bounded whatever the size; the digest needs no
+**Indexed text that is not cut.** A PostgreSQL B-tree entry holds at most about 2,700
+bytes on 8 KiB pages (`index row size exceeds btree maximum`), less the key's other
+columns; a value that does not compress fails above it. The text columns that are a
+whole key and are not `Key` (`mail_import::INDEXED_TEXT_COLUMNS`, 22 of them;
+`the_indexed_text_columns_are_listed` checks the list against the PostgreSQL schema)
+are not crafted when long: an older engine kept DAV hrefs up to 4,096 bytes and folder
+paths of any length. Most of the list is short by the engine's own rules (owner ids,
+kinds, `meta.key`, `send_keys.key`, 32-character event keys, contact uid and file keys
+of at most 255 characters, draft and message ids). The long ones are limited now to
+`MAX_INDEXED_TEXT_BYTES` (2,000) on both back ends: `dav::MAX_HREF_BYTES` is 2,000,
+checked on the href and on the resolved path (`dav_collections.href_key`,
+`dav_items.href_key`), a longer `folders.path` is left out of the folder list, a
+longer `address_key` is left out of `contact_emails` and `recent_recipients`
+(`image_senders` takes at most 320 bytes already), and `contacts::name_key` is cut at
+2,000 bytes on both the stored and the compared side (`contact_index.name_key`). The
+import refuses an older row
+with such a value before the load (`import::mail::check_indexed_text`), naming the
+table, column and `rowid` and the way on (delete that row from a backup copy with
+`sqlite3`, foreign keys on, or move `mail.db` away).
+
+**Large files.** Every table is read in `rowid` order and written in batches (a batch
+ends at 200 rows, or with the row that takes it to 8 MiB or past it, so one batch is
+at most 8 MiB plus one row), so memory stays bounded whatever the size; the digest needs no
 sort on either side. A heartbeat thread logs `still importing the old mail store`
 with the step, the table and the rows so far (never a value) at least every 30 s,
 also while PostgreSQL runs one long statement. One info line per table gives its rows
@@ -4981,6 +5002,26 @@ value of at most 256 MiB (`mail_import::MAX_VALUE_BYTES`, the IMAP response limi
 the largest body the engine can have cached); SQLite's checks and the old migrations
 10 minutes plus 1 minute per GiB of the file, at most 6 hours (`sqlite_time`; the
 reading of plain tables after the checks is bounded by the file's size instead).
+`WEMAILIT_IMPORT_SQLITE_MINUTES` (1 to 1440, `import::StartOptions::sqlite_minutes`)
+replaces the base of both imports' budgets (here the 10 minutes; the per-GiB part
+stays, and the cap is then the larger of 6 hours and that base); unset keeps the
+defaults.
+
+**Both files, or one** (`import::check_old_files`, `import/start.rs`, called in
+`AppState::open` after the `mail.db` path check and before the `server.db` import):
+when exactly one of `server.db` and `mail.db` is in the data directory, its own store
+is not in use (so it would be imported) and the other file's store is not in use
+either, the start is refused before either import commits, changing nothing, with a
+message naming the missing file and what to do: importing one alone would set the
+other store up empty and the missing file could never be imported. It connects only
+in that case. `WEMAILIT_IMPORT_WITHOUT` (`mail.db` or `server.db`,
+`import::StartOptions::without`, parsed in `config.rs`) states that the named file
+really does not exist; it is refused when that file is there. With only `mail.db` and
+the opt-out, a warning says there are no people and First Time Setup will be offered
+(the setup code then follows in the log as on any first start). Tests in
+`tests/mail_import.rs`: only `server.db`, only `mail.db` (no setup code), neither,
+both (`both_old_files_are_imported_in_one_start`), each opt-out, and the opt-out
+naming a file that is there.
 
 **Crash table** (as for `server.db`, in the mail schema):
 
@@ -5020,7 +5061,29 @@ the schema emptied, the server restarted. In both, every folder, conversation, b
 search (accents, phrases), contact, list, calendar and the draft read the same.
 Vacation Reply is not in the store (it is the mail server's Sieve script). No
 fixture value and no mailbox password may appear in a log or an error, and the
-import's own lines carry no address, subject, body, contact or event text.
+import's own lines carry no address, subject, body, contact or event text. Some
+values the store writes are also spelled out by hand in
+`every_row_arrives_as_the_postgresql_store_writes_it` (U+FFFD in text and JSON, the
+cut of a key at a character boundary), so the check does not rest only on the
+import's own cleaning functions. Also: a lost connection (the session ended by the
+server) and a lost lock before the load, a schema set up meanwhile (its own message,
+without "the schema is still empty"), an indexed text too long for PostgreSQL (named
+by table, column and row), the mail import's own rename branches (new name taken,
+changed record, a rename that fails and the next start that finishes it), a side file
+whose new name is taken (`TargetTaken`, warned with both paths), and "without
+connecting" checked against an address where nothing listens. In the core:
+`the_later_migrations_only_make_things` (an allow-list of statement kinds: `CREATE
+TABLE`, `CREATE [UNIQUE] INDEX`, `ALTER TABLE … ADD COLUMN` with one action; nothing
+the baseline names), `the_later_steps_match_by_content` (each SQLite migration from 23
+on adds exactly the tables, columns and named indexes its PostgreSQL migration adds)
+and `the_indexed_text_columns_are_listed`.
+
+**Renames that stay undone.** `finish_renames` looks at sizes first: a file at the
+old name whose size differs from the recorded `source_bytes` is another file
+(`DifferentFile`) without being read, and a new name held by a file of another size
+or modification time is taken (`TargetTaken`) without reading either; only a file
+that could be the imported one is hashed. A side file whose new name is taken stays,
+with a warning naming both paths, and the outcome is `TargetTaken`.
 
 ### People And Devices
 
