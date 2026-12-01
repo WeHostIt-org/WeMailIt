@@ -246,6 +246,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         200,
     ),
     (
+        "mail_calendar_search",
+        "post",
+        "/mail/calendars/search",
+        200,
+    ),
+    (
         "mail_calendar_event_editor",
         "get",
         "/mail/calendars/events/{eventId}/editor",
@@ -1841,6 +1847,54 @@ fn calendar_results() -> Vec<(&'static str, u16, Value, bool)> {
                 }),
                 full,
             ),
+            (
+                "mail_calendar_search",
+                200,
+                to_value(cal::EventSearchView {
+                    from: 1_700_000_000,
+                    to: 1_763_000_000,
+                    now: 1_731_000_000,
+                    time_zone: "Europe/Berlin".into(),
+                    results: vec![cal::EventSearchHitView {
+                        occurrence: cal::OccurrenceView {
+                            key: "12@1700003600".into(),
+                            event_id: "12".into(),
+                            calendar_id: "7".into(),
+                            account_id: "1".into(),
+                            summary: "Design Review".into(),
+                            location: "Room 2".into(),
+                            start: 1_700_003_600,
+                            end: 1_700_005_400,
+                            all_day: full,
+                            start_date: full.then(|| "2023-11-14".into()),
+                            end_date: full.then(|| "2023-11-15".into()),
+                            time_zone: full.then(|| "Europe/Berlin".into()),
+                            status: cal::EventStatusName::Confirmed,
+                            free: full,
+                            repeats: full,
+                            changed: full,
+                            rule_unsupported: full,
+                            read_only: full,
+                            my_answer: full.then_some(cal::PartStatName::Accepted),
+                            declined: full,
+                        },
+                        upcoming: full,
+                        matched: if full {
+                            vec![
+                                cal::SearchFieldName::Title,
+                                cal::SearchFieldName::Place,
+                                cal::SearchFieldName::Notes,
+                                cal::SearchFieldName::People,
+                            ]
+                        } else {
+                            vec![cal::SearchFieldName::Notes]
+                        },
+                        excerpt: full.then(|| "…the annual review…".into()),
+                    }],
+                    truncated: full,
+                }),
+                full,
+            ),
         ]);
     }
     for outcome in [
@@ -1892,6 +1946,16 @@ fn calendar_arguments() -> Vec<(&'static str, Value)> {
         (
             "mail_calendar_event",
             to_value(cal::EventArgs { event_id: 12 }),
+        ),
+        (
+            "mail_calendar_search",
+            to_value(cal::SearchArgs {
+                request: cal::SearchRequest {
+                    q: Some("review".into()),
+                    time_zone: Some("Europe/Berlin".into()),
+                    show_declined: true,
+                },
+            }),
         ),
     ]
 }
@@ -3591,6 +3655,7 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_list_update" => {
             serde_json::from_value::<cl::UpdateListRequest>(args["request"].clone()).map(drop)
         }
+        "mail_calendar_search" => serde_json::from_value::<cal::SearchArgs>(args.clone()).map(drop),
         "mail_calendar_event_delete" => {
             serde_json::from_value::<cwr::DeleteEventRequest>(args["request"].clone()).map(drop)
         }
@@ -3690,6 +3755,7 @@ fn the_smallest_arguments_match_too() {
             json!({ "bookId": 4, "request": { "name": "Crew" } }),
         ),
         ("mail_list_update", json!({ "listId": 30, "request": {} })),
+        ("mail_calendar_search", json!({ "request": {} })),
         (
             "mail_calendar_event_delete",
             json!({ "eventId": 12, "request": { "revision": "e" } }),

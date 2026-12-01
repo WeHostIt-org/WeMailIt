@@ -462,6 +462,126 @@ async fn requests_are_validated_and_need_the_csrf_token() {
     c.csrf = token;
 }
 
+const SEARCH: &str = "/api/v1/mail/calendars/search";
+
+#[tokio::test]
+async fn events_are_searched_in_the_shown_calendars_only_for_their_owner() {
+    let calendars = ada_calendars().await;
+    let (_fakes, s) = mailfake::start_with_contacts(&calendars).await;
+    let (mut c, account) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    let (mut b, b_account) = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    sync(&mut c, &account).await;
+    sync(&mut b, &b_account).await;
+    let asked = calendars.requests();
+
+    // The title, the people and the notes; the words in the body only.
+    let r = c
+        .post(SEARCH, &json!({ "q": "board", "timeZone": "UTC" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let found = r.json();
+    assert_eq!(found["timeZone"], "UTC");
+    let now = found["now"].as_i64().unwrap();
+    assert_eq!(found["from"].as_i64().unwrap(), now - 731 * 86_400);
+    assert_eq!(found["to"].as_i64().unwrap(), now + 731 * 86_400);
+    assert_eq!(found["truncated"], false);
+    let results = found["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{found}");
+    assert_eq!(results[0]["upcoming"], false, "January 2025 is past");
+    assert_eq!(results[0]["matched"], json!(["title", "place"]));
+    let r = c
+        .post(SEARCH, &json!({ "q": "mira", "timeZone": "UTC" }))
+        .await
+        .json();
+    assert_eq!(r["results"][0]["matched"], json!(["people"]), "{r}");
+    assert_eq!(r["results"][0]["excerpt"], "Mira <mira@example.com>");
+    let r = c
+        .post(SEARCH, &json!({ "q": "agenda", "timeZone": "UTC" }))
+        .await
+        .json();
+    assert_eq!(r["results"][0]["matched"], json!(["notes"]), "{r}");
+    // A repeating event shows once; the hidden Team calendar is not searched.
+    let r = c
+        .post(
+            SEARCH,
+            &json!({ "q": "stand-up", "timeZone": "Europe/Berlin" }),
+        )
+        .await
+        .json();
+    let standups = r["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|h| h["occurrence"]["summary"] == "Stand-up")
+        .count();
+    assert_eq!(standups, 1, "{r}");
+    let r = c
+        .post(SEARCH, &json!({ "q": "team day", "timeZone": "UTC" }))
+        .await
+        .json();
+    assert_eq!(r["results"], json!([]), "{r}");
+    assert_eq!(
+        calendars.requests(),
+        asked,
+        "searching asks the DAV server nothing"
+    );
+
+    // Bea finds none of Ada's events.
+    let r = b
+        .post(SEARCH, &json!({ "q": "board", "timeZone": "UTC" }))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["results"], json!([]));
+
+    search_refusals(&mut c).await;
+}
+
+/// Refused searches: no words, too many, a bad zone; a body that cannot be
+/// read; no CSRF token.
+async fn search_refusals(c: &mut Client<'_>) {
+    for (body, field) in [
+        (json!({ "timeZone": "UTC" }), "q"),
+        (json!({ "q": "  ", "timeZone": "UTC" }), "q"),
+        (json!({ "q": "x".repeat(201), "timeZone": "UTC" }), "q"),
+        (
+            json!({ "q": "a b c d e f g h i j k", "timeZone": "UTC" }),
+            "q",
+        ),
+        (json!({ "q": "board" }), "timeZone"),
+        (
+            json!({ "q": "board", "timeZone": "Mars/Olympus" }),
+            "timeZone",
+        ),
+    ] {
+        let r = c.post(SEARCH, &body).await;
+        assert_eq!(
+            r.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{body}: {}",
+            r.body
+        );
+        assert!(
+            r.field_errors().iter().any(|f| f == field),
+            "{body}: {}",
+            r.body
+        );
+        assert!(!r.body.contains("Olympus"));
+    }
+    for body in [
+        json!({ "q": "board", "timeZone": "UTC", "extra": 1 }),
+        json!([]),
+    ] {
+        let r = c.post(SEARCH, &body).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{body}: {}", r.body);
+    }
+    let token = c.csrf.take();
+    let r = c
+        .post(SEARCH, &json!({ "q": "board", "timeZone": "UTC" }))
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    c.csrf = token;
+}
+
 #[tokio::test]
 async fn calendar_requests_are_rate_limited_per_person() {
     let calendars = ada_calendars().await;

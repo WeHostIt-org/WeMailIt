@@ -264,6 +264,7 @@ pub fn run() -> ExitCode {
             commands::mail_calendar_set_shown,
             commands::mail_calendar_events,
             commands::mail_calendar_event,
+            commands::mail_calendar_search,
             commands::mail_calendar_event_editor,
             commands::mail_calendar_event_create,
             commands::mail_calendar_event_update,

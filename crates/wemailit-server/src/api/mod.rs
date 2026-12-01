@@ -1116,6 +1116,8 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .mail_read("/mail/calendars/events", calendar::events)
         .mail_read("/mail/calendars/events/{eventId}", calendar::event)
+        // Searching events: a POST only so its words travel in the body.
+        .mail(Method::POST, "/mail/calendars/search", calendar::search)
         // Calendars, round two (see `calendar_write`): events written to the
         // calendars on the mail server, only the writable ones.
         .mail_read(
@@ -1706,6 +1708,7 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         calendar::set_shown,
         calendar::events,
         calendar::event,
+        calendar::search,
         calendar_write::event_editor,
         calendar_write::create_event,
         calendar_write::update_event,

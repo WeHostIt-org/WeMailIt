@@ -35,6 +35,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
+use wemailit_core::calendar::search::{
+    EventSearch, SearchField, SearchResults, MAX_SEARCH_CHARS, MAX_SEARCH_WORDS,
+};
 use wemailit_core::calendar::{
     AccountCalendars, Calendar, CalendarList, CalendarOutcome, CalendarSync, CalendarSyncState,
     EventDetails, EventQuery, EventRange, EventStatus, Frequency, MeetingRole, Occurrence,
@@ -446,6 +449,148 @@ fn range_view(range: EventRange, from: i64, to: i64, time_zone: String) -> Event
         occurrences: range.occurrences.into_iter().map(occurrence_view).collect(),
         truncated: range.truncated,
     }
+}
+
+/// `POST /mail/calendars/search`.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EventSearchRequest {
+    /// What to look for: plain words, never query syntax (at most 200
+    /// characters and 10 words). Every word must be found as a whole word,
+    /// the last one also as the start of a longer word; case and accents
+    /// are ignored.
+    pub q: Option<String>,
+    /// The viewer's IANA time zone (`Europe/Berlin`): floating and all-day
+    /// events are placed in it.
+    pub time_zone: Option<String>,
+    /// Also the meetings you declined (default `false`): they come with
+    /// `declined`.
+    #[serde(default)]
+    pub show_declined: bool,
+}
+
+/// Where a search result matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchFieldName {
+    /// The title.
+    Title,
+    /// The place.
+    Place,
+    /// The notes.
+    Notes,
+    /// The organizer or an attendee (name or address).
+    People,
+}
+
+/// One event found by a search.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EventSearchHitView {
+    /// The occurrence shown: a repeating event's next one (or, with none
+    /// ahead, its latest one); a day changed on its own, its own. Open it as
+    /// an occurrence of a range (`key`, `eventId`).
+    pub occurrence: OccurrenceView,
+    /// Not ended yet at `now`.
+    pub upcoming: bool,
+    /// Where the words were found, in the order title, place, notes,
+    /// people.
+    pub matched: Vec<SearchFieldName>,
+    /// When the title did not match: a short piece of the notes, or the
+    /// person (`Name <address>`), where a word was found. Show as text only.
+    pub excerpt: Option<String>,
+}
+
+/// What a search of events found.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EventSearchView {
+    /// Start of the window searched: two years back (Unix seconds).
+    pub from: i64,
+    /// End of the window searched: two years ahead (Unix seconds).
+    pub to: i64,
+    /// When upcoming and past were told apart (Unix seconds).
+    pub now: i64,
+    /// The zone asked for.
+    pub time_zone: String,
+    /// Upcoming ones first (soonest first), then past ones (newest first);
+    /// each event once. At most 100 of each.
+    pub results: Vec<EventSearchHitView>,
+    /// Some were left out (more than 100 of a kind, or the search read as
+    /// much as it may): add words to narrow it.
+    pub truncated: bool,
+}
+
+fn search_view(found: SearchResults, time_zone: String) -> EventSearchView {
+    EventSearchView {
+        from: found.from,
+        to: found.to,
+        now: found.now,
+        time_zone,
+        results: found
+            .hits
+            .into_iter()
+            .map(|h| EventSearchHitView {
+                occurrence: occurrence_view(h.occurrence),
+                upcoming: h.upcoming,
+                matched: h
+                    .matched
+                    .into_iter()
+                    .map(|f| match f {
+                        SearchField::Title => SearchFieldName::Title,
+                        SearchField::Place => SearchFieldName::Place,
+                        SearchField::Notes => SearchFieldName::Notes,
+                        SearchField::People => SearchFieldName::People,
+                    })
+                    .collect(),
+                excerpt: h.excerpt,
+            })
+            .collect(),
+        truncated: found.truncated,
+    }
+}
+
+/// Checks a search of events (the same checks as the desktop's
+/// `mail_calendar_search`): `q` given, not blank and at most 200
+/// characters; `timeZone` a known IANA zone. The word count is checked by
+/// the engine (`too_long` too).
+pub fn check_search(
+    q: Option<&str>,
+    zone: Option<&str>,
+    show_declined: bool,
+) -> Result<EventSearch, Vec<(&'static str, &'static str, String)>> {
+    let mut e = Vec::new();
+    match q {
+        Some(t) if !t.trim().is_empty() => {
+            if t.chars().count() > MAX_SEARCH_CHARS {
+                e.push(("q", "too_long", search_too_long()));
+            }
+        }
+        _ => e.push(("q", "required", "Enter something to search for.".to_owned())),
+    }
+    let zone_ok = zone.is_some_and(wemailit_core::calendar::known_zone);
+    match zone {
+        None => e.push(("timeZone", "required", "Give an IANA time zone.".to_owned())),
+        Some(_) if !zone_ok => e.push((
+            "timeZone",
+            "invalid",
+            "Use an IANA time zone such as Europe/Berlin.".to_owned(),
+        )),
+        Some(_) => {}
+    }
+    match (q, zone) {
+        (Some(q), Some(z)) if e.is_empty() => Ok(EventSearch {
+            text: q.to_owned(),
+            time_zone: z.to_owned(),
+            show_declined,
+        }),
+        _ => Err(e),
+    }
+}
+
+/// The message of a search text over the limits.
+pub fn search_too_long() -> String {
+    format!("Use at most {MAX_SEARCH_CHARS} characters and {MAX_SEARCH_WORDS} words.")
 }
 
 /// An attendee's answer.
@@ -1043,6 +1188,69 @@ pub async fn events(
         .await
         .map_err(|e| mail_error(&e))?;
     Ok(Json(range_view(range, from, to, zone)))
+}
+
+/// Searches the events of the shown calendars in WeMailIt's copy, from two
+/// years back to two years ahead (nothing is asked of the mail server):
+/// titles, places, notes, and the organizer's and attendees' names and
+/// addresses. Hidden calendars are not searched (they are not downloaded);
+/// show one to search it. A repeating event is found once, at its next
+/// occurrence (a day changed on its own by its own text, at its own time).
+/// Bounded: at most 100 upcoming and 100 past results, and a bounded amount
+/// of reading and time (`truncated`); a search takes one of the person's two
+/// events-query turns.
+///
+/// The words travel in the body, so they are not part of the URL that a
+/// reverse proxy logs; WeMailIt never logs or audits them. A `POST` that
+/// changes nothing (it needs the CSRF token like every `POST`).
+#[utoipa::path(
+    post,
+    path = "/mail/calendars/search",
+    operation_id = "search_calendar_events",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    request_body = EventSearchRequest,
+    responses(
+        (status = 200, description = "The events found", body = EventSearchView),
+        (status = 400, description = "`invalid_body` (also for unknown fields)", body = ApiError),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`: the body is not `application/json`", body = ApiError),
+        (status = 422, description = "`validation_failed`: `q` missing or blank (`required`), over 200 characters or 10 words (`too_long`); `timeZone` missing or unknown", body = ApiError),
+        (status = 429, description = "`rate_limited` (300 calendar requests a minute, or 2 of the person's ranges or searches, or too many on the server, are being read already)", body = ApiError),
+    )
+)]
+pub async fn search(
+    mail: MailAccess,
+    headers: HeaderMap,
+    body: Bytes,
+) -> ApiResult<Json<EventSearchView>> {
+    mail.count_calendar(false)?;
+    require_json(&headers)?;
+    let request: EventSearchRequest = parse_json(&body)?;
+    let validation = |list: Vec<(&'static str, &'static str, String)>| {
+        let mut errors = crate::settings::Errors::default();
+        for (field, code, message) in list {
+            errors.add(field, code, message);
+        }
+        AppError::validation(errors.into_vec())
+    };
+    let search = check_search(
+        request.q.as_deref(),
+        request.time_zone.as_deref(),
+        request.show_declined,
+    )
+    .map_err(validation)?;
+    let zone = search.time_zone.clone();
+    let found = match mail.mail().search_calendar_events(search).await {
+        Ok(found) => found,
+        // The zone was checked: only the words can be over the limits.
+        Err(e) if e.code == wemailit_core::ErrorCode::InvalidInput => {
+            return Err(validation(vec![("q", "too_long", search_too_long())]));
+        }
+        Err(e) => return Err(mail_error(&e)),
+    };
+    Ok(Json(search_view(found, zone)))
 }
 
 /// One event (a series or one changed occurrence) with its details, from

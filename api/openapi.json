@@ -10972,6 +10972,104 @@
         ]
       }
     },
+    "/mail/calendars/search": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Searches the events of the shown calendars in WeMailIt's copy, from two\nyears back to two years ahead (nothing is asked of the mail server):\ntitles, places, notes, and the organizer's and attendees' names and\naddresses. Hidden calendars are not searched (they are not downloaded);\nshow one to search it. A repeating event is found once, at its next\noccurrence (a day changed on its own by its own text, at its own time).\nBounded: at most 100 upcoming and 100 past results, and a bounded amount\nof reading and time (`truncated`); a search takes one of the person's two\nevents-query turns.",
+        "description": "The words travel in the body, so they are not part of the URL that a\nreverse proxy logs; WeMailIt never logs or audits them. A `POST` that\nchanges nothing (it needs the CSRF token like every `POST`).",
+        "operationId": "search_calendar_events",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The events found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventSearchView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `q` missing or blank (`required`), over 200 characters or 10 words (`too_long`); `timeZone` missing or unknown",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 calendar requests a minute, or 2 of the person's ranges or searches, or too many on the server, are being read already)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars/transfers": {
       "get": {
         "tags": [
@@ -21865,6 +21963,108 @@
           }
         }
       },
+      "EventSearchHitView": {
+        "type": "object",
+        "description": "One event found by a search.",
+        "required": [
+          "occurrence",
+          "upcoming",
+          "matched"
+        ],
+        "properties": {
+          "excerpt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the title did not match: a short piece of the notes, or the\nperson (`Name <address>`), where a word was found. Show as text only."
+          },
+          "matched": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SearchFieldName"
+            },
+            "description": "Where the words were found, in the order title, place, notes,\npeople."
+          },
+          "occurrence": {
+            "$ref": "#/components/schemas/OccurrenceView",
+            "description": "The occurrence shown: a repeating event's next one (or, with none\nahead, its latest one); a day changed on its own, its own. Open it as\nan occurrence of a range (`key`, `eventId`)."
+          },
+          "upcoming": {
+            "type": "boolean",
+            "description": "Not ended yet at `now`."
+          }
+        }
+      },
+      "EventSearchRequest": {
+        "type": "object",
+        "description": "`POST /mail/calendars/search`.",
+        "properties": {
+          "q": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What to look for: plain words, never query syntax (at most 200\ncharacters and 10 words). Every word must be found as a whole word,\nthe last one also as the start of a longer word; case and accents\nare ignored."
+          },
+          "showDeclined": {
+            "type": "boolean",
+            "description": "Also the meetings you declined (default `false`): they come with\n`declined`."
+          },
+          "timeZone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The viewer's IANA time zone (`Europe/Berlin`): floating and all-day\nevents are placed in it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EventSearchView": {
+        "type": "object",
+        "description": "What a search of events found.",
+        "required": [
+          "from",
+          "to",
+          "now",
+          "timeZone",
+          "results",
+          "truncated"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Start of the window searched: two years back (Unix seconds)."
+          },
+          "now": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When upcoming and past were told apart (Unix seconds)."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventSearchHitView"
+            },
+            "description": "Upcoming ones first (soonest first), then past ones (newest first);\neach event once. At most 100 of each."
+          },
+          "timeZone": {
+            "type": "string",
+            "description": "The zone asked for."
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64",
+            "description": "End of the window searched: two years ahead (Unix seconds)."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Some were left out (more than 100 of a kind, or the search read as\nmuch as it may): add words to narrow it."
+          }
+        }
+      },
       "EventStatusName": {
         "type": "string",
         "description": "Confirmed, tentative or cancelled.",
@@ -28123,6 +28323,16 @@
             "description": "The copy in Sent, when it is stored here already."
           }
         }
+      },
+      "SearchFieldName": {
+        "type": "string",
+        "description": "Where a search result matched.",
+        "enum": [
+          "title",
+          "place",
+          "notes",
+          "people"
+        ]
       },
       "SearchPageView": {
         "type": "object",
