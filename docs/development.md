@@ -1114,8 +1114,9 @@ the helper; the helper is the backstop, not a replacement.
   spinning worker whose parent was killed is gone within its CPU limit plus a margin.
   The start-up self-check and the real-sized messages at the minimum memory run on
   every platform. The built image is started with the `compose.yaml` settings
-  (read-only filesystem, no capabilities) by the pipeline's `images` and `release` jobs
-  (`scripts/smoke-image.sh`), which check that it starts and is healthy; they do not run
+  (read-only filesystem, no capabilities, a `postgres:18-alpine` database on an internal
+  network) by the pipeline's `images` and `release` jobs (`scripts/smoke-image.sh`),
+  which check that it starts, is healthy and created its schema; they do not run
   these containment tests inside it.
 
 **Sanitiser** (`wemailit-core/src/html.rs`, ammonia 4 on html5ever, an HTML5 parser):
@@ -3911,6 +3912,19 @@ At start the server warns when the password is inside the URL, and when
 `sslmode=disable` is used towards a host that is neither loopback nor a
 single-label name (a Compose service such as `db`): plain text is meant for a
 private container network only.
+
+`compose.yaml` runs the database as the `db` service (`postgres:18-alpine`, volume
+`wemailit-db` at `/var/lib/postgresql`, the PostgreSQL 18 image layout) on an
+internal network. Its superuser is `postgres` (password in the Compose secret
+`secrets/pg_admin_password`); `scripts/postgres-init/10-wemailit.sh`, run by the image
+only on an empty volume, creates the ordinary role `wemailit` (password from
+`secrets/db_password`, the same file the server reads) owning the database
+`wemailit`, which is all the server needs: as the database owner it may create its
+schemas, and advisory locks and its session settings need no privilege. The server
+gets `WEMAILIT_DATABASE_URL=postgres://wemailit@db:5432/wemailit?sslmode=disable`.
+`scripts/smoke-image.sh` sets up the same and checks the role is not a superuser.
+Install, upgrade, backup and external-database steps are in
+[Install: Database](install.md#database).
 
 `reset-two-step` uses the same variables. It never creates or migrates the schema
 (it refuses one at another version) and waits for a running server's write lock

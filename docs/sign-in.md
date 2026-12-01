@@ -183,7 +183,7 @@ A recovery session cannot change any of this (see [Recovery Sign-In](#recovery-s
 
 ### Stored Mailbox Passwords
 
-Mailbox passwords are stored in the `mail_secrets` table of `server.db`, one row per
+Mailbox passwords are stored in the `mail_secrets` table of the server's database, one row per
 person, mail account and kind of password:
 
 - Encrypted with the master key (AES-256-GCM). The associated data names the owner,
@@ -1073,36 +1073,39 @@ set up again.
 
 ## Data and Backups
 
+The server's own data is in PostgreSQL (schema `server`): setup state, users, password
+hashes, session hashes, single sign-on identity links (provider, issuer, client id,
+subject), settings, encrypted secrets (including mailbox passwords) and the audit log.
+See [Install: Database](install.md#database).
+
 The data directory contains:
 
 | File | Contents |
 |---|---|
-| `server.db` (plus `server.db-journal` while writing) | SQLite database: setup state, users, password hashes, session hashes, single sign-on identity links (provider, issuer, client id, subject), settings, encrypted secrets (including mailbox passwords), audit log |
-| `mail.db` (plus its `-wal` and `-shm` files while running) | The mail engine's database: each person's mail accounts, folders, message headers and cached message text. No passwords. |
+| `mail.db` (plus its `-wal` and `-shm` files while running) | The mail engine's database: each person's mail accounts, folders, message headers and cached message text. No passwords. It moves into PostgreSQL (schema `mail`) with the mail engine's move. |
 | `secret.key` | The generated master key, if you did not configure one |
+| `*.imported-<time>` | After an upgrade from a version without PostgreSQL: the old `server.db` (and later `mail.db`), renamed once imported. Never deleted by WeMailIt; they still hold password hashes and encrypted secrets, so delete them yourself once satisfied. |
 | `.gitignore` | Created with a new data directory so it is never committed by accident |
 
 **Back up the database and the key together.** The database alone is useless for the
 encrypted secrets, and anyone with both can decrypt them, so keep backups as private
 as the server. If you configure the key through `WEMAILIT_SECRET_KEY[_FILE]`, back up
-that key separately.
+that key separately. The commands (`pg_dump` of the database, a copy of the data
+volume) are in [Install: Data And Backups](install.md#data-and-backups).
 
-To back up, either stop the server and copy the directory, or copy a consistent
-snapshot while it runs:
-
-```sh
-sqlite3 /var/lib/wemailit/server.db ".backup '/backup/server.db'"
-sqlite3 /var/lib/wemailit/mail.db ".backup '/backup/mail.db'"
-```
+Copy `mail.db` while the server is stopped: a copy of a running SQLite database can be
+inconsistent, and the container image has no `sqlite3` to take a snapshot. The Docker
+commands are in [Install: Data And Backups](install.md#data-and-backups).
 
 `mail.db` holds people's mail, so protect its backups like the mail server's. It can
 be left out of a backup: after a restore without it, people press Sync to fetch their
 mail again, but mailboxes added automatically are then missing until each person signs
-in with their Mail Account again. Restore `server.db` and `mail.db` from the same time
-when you can.
+in with their Mail Account again. Restore the database and `mail.db` from the same
+time when you can.
 
-With Docker Compose the data lives in the named volume `wemailit-data`. The container's
-filesystem is otherwise read-only.
+With Docker Compose the database lives in the named volume `wemailit-db` and the data
+directory in `wemailit-data`. The WeMailIt container's filesystem is otherwise
+read-only.
 
 ## Known Limitations
 
@@ -1135,7 +1138,7 @@ filesystem is otherwise read-only.
   then those closest to expiring.
 - **Someone who can write to the database can roll back a secret.** Secrets are
   encrypted and tied to their name, but not to a version. Someone with write access to
-  `server.db` but without the key can replace a secret with an older encrypted value
+  the server's database but without the key can replace a secret with an older encrypted value
   of the same secret (for example from a backup). The server cannot tell. Protect the
   database as carefully as the key.
 - **A key passed as an environment variable stays in the process environment.** With

@@ -419,7 +419,14 @@ desktop:windows:
 
 # Checks that the server image builds and starts with the compose.yaml
 # settings (scripts/smoke-image.sh). Branches only: the release job builds
-# the published image.
+# the published image. The server needs PostgreSQL to start: the script runs
+# postgres:18-alpine beside it inside this job's Docker-in-Docker daemon, on
+# an internal network of their own, set up by
+# scripts/postgres-init/10-wemailit.sh with random passwords, both copied
+# into Docker volumes (not bind mounts: the daemon cannot see this job's
+# files). It is
+# not a GitLab service because the image under test runs inside the dind
+# daemon, which a job service cannot be reached from by name.
 images:
   extends: .docker
   # Uses no other job's artifacts.

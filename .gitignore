@@ -36,3 +36,9 @@ web/.pnpm-store/
 
 # Server data directory (database, master key)
 /data/
+
+# Compose secrets (the database password files; see compose.yaml) and
+# backups made as docs/install.md describes (they hold the master key and
+# sealed secrets)
+/secrets/
+/backup/
