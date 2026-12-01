@@ -21,6 +21,8 @@ mod calendar_write;
 mod contacts;
 mod dav;
 mod drafts;
+#[cfg(feature = "postgres")]
+pub mod import_desc;
 mod migrations;
 #[cfg(feature = "postgres")]
 mod pg;
