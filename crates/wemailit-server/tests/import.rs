@@ -630,8 +630,74 @@ fn renamed_path(dir: &Path) -> PathBuf {
 }
 
 fn run(dir: &TempDir, fault: Option<Fault>) -> anyhow::Result<Outcome> {
+    run_with(
+        dir,
+        &ImportOptions {
+            fault,
+            ..ImportOptions::default()
+        },
+    )
+}
+
+fn run_with(dir: &TempDir, options: &ImportOptions) -> anyhow::Result<Outcome> {
     logs();
-    import_at_start(dir.path(), &dir.database(), NOW, &ImportOptions { fault })
+    import_at_start(dir.path(), &dir.database(), NOW, options)
+}
+
+/// Settings for this test's schema at a port where nothing listens: an
+/// import that connects fails, so `Ok` proves it did not connect.
+fn unreachable(dir: &TempDir) -> wemailit_sql::PgConfig {
+    let schema = dir.database().schema().unwrap().to_owned();
+    wemailit_sql::PgConfig::new("127.0.0.1", 1, "wemailit", "wemailit")
+        .with_schema(&schema)
+        .with_connect_timeout(std::time::Duration::from_secs(5))
+}
+
+/// The import lock of this test's schema (the key `store` uses).
+fn import_lock(dir: &TempDir) -> i64 {
+    let schema = dir.database().schema().unwrap().to_owned();
+    wemailit_sql::lock_key(&format!("wemailit.server.import/{schema}"))
+}
+
+/// Holds the import lock of `dir`'s schema on a connection of its own until
+/// the returned connection is dropped or [`unlock`] is called.
+fn hold_import_lock(dir: &TempDir) -> wemailit_sql::Conn {
+    let conn = wemailit_sql::Conn::connect(&dir.database()).unwrap();
+    let got: bool = conn
+        .query_row(
+            "SELECT pg_try_advisory_lock(?1)",
+            wemailit_sql::params![import_lock(dir)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(got);
+    conn
+}
+
+fn unlock(conn: &wemailit_sql::Conn, dir: &TempDir) {
+    let released: bool = conn
+        .query_row(
+            "SELECT pg_advisory_unlock(?1)",
+            wemailit_sql::params![import_lock(dir)],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(released);
+}
+
+/// Nobody holds the import lock (a refused import released it).
+fn assert_lock_free(dir: &TempDir) {
+    let conn = hold_import_lock(dir);
+    unlock(&conn, dir);
+}
+
+/// Log lines that contain `needle` (this test's path or schema, so lines of
+/// other tests in the binary do not count).
+fn log_lines_with(needle: &str, text: &str) -> usize {
+    log_text()
+        .lines()
+        .filter(|l| l.contains(needle) && l.contains(text))
+        .count()
 }
 
 fn sequence_last(dir: &TempDir, table: &str, column: &str) -> Option<i64> {
@@ -690,6 +756,47 @@ fn the_table_list_matches_both_schemas() {
         found.sort();
         described.sort();
         assert_eq!(described, found, "columns of {}", table.name);
+
+        // Every old table is STRICT: the declared type is exact, and so is
+        // the primary key, which is the read order.
+        let mut stmt = conn
+            .prepare("SELECT name, type, pk FROM pragma_table_info(?1) ORDER BY cid")
+            .unwrap();
+        let info: Vec<(String, String, i64)> = stmt
+            .query_map([table.name], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for (name, ty, _) in &info {
+            let column = table.columns.iter().find(|c| c.name == *name).unwrap();
+            let want = match column.kind {
+                Kind::Int | Kind::Bool => "INTEGER",
+                Kind::Text => "TEXT",
+                Kind::Blob => "BLOB",
+            };
+            assert_eq!(ty, want, "SQLite type of {}.{name}", table.name);
+        }
+        let mut pk: Vec<(i64, String)> = info
+            .iter()
+            .filter(|(_, _, pk)| *pk > 0)
+            .map(|(n, _, pk)| (*pk, n.clone()))
+            .collect();
+        pk.sort();
+        let pk: Vec<&str> = pk.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(pk, table.key, "SQLite primary key of {}", table.name);
+        let sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table.name],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            sql.contains("AUTOINCREMENT"),
+            table.autoincrement,
+            "AUTOINCREMENT of {}",
+            table.name
+        );
     }
 
     let Some(db) = wemailit_sql::testing::TestDb::or_skip("import_table_list") else {
@@ -752,6 +859,18 @@ fn the_table_list_matches_both_schemas() {
             // the server's own lists).
             let described: Vec<String> = table.key.iter().map(|k| (*k).to_owned()).collect();
             assert_eq!(described, key, "key of {}", table.name);
+            // `replaces_on`: exactly the tables the baseline gives a default row.
+            let rows: i64 = c
+                .query_row(&format!("SELECT count(*) FROM {}", table.name), (), |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(
+                rows > 0,
+                table.replaces_on.is_some(),
+                "default row of {}",
+                table.name
+            );
         }
     });
 }
@@ -875,8 +994,17 @@ fn every_row_of_the_latest_schema_arrives_identical() {
     });
 
     // A second start finds no old file (it was renamed) and does nothing,
-    // without connecting.
-    assert_eq!(run(&dir, None).unwrap(), Outcome::NoOldFile);
+    // without connecting (nothing listens where `unreachable` points).
+    assert_eq!(
+        import_at_start(
+            dir.path(),
+            &unreachable(&dir),
+            NOW,
+            &ImportOptions::default()
+        )
+        .unwrap(),
+        Outcome::NoOldFile
+    );
     assert_no_values(None);
 }
 
@@ -1067,7 +1195,8 @@ fn a_crash_after_the_commit_is_finished_by_the_next_start() {
     );
     assert!(new_shm.exists() && !shm.exists());
 
-    // A different file put at the old name later is left alone.
+    // A different file put at the old name later: the start is refused and
+    // the file left alone (see `a_changed_old_file_after_an_import_stops_the_start`).
     let other = TempDir::new();
     fixture_v3(other.path());
     std::fs::copy(
@@ -1075,31 +1204,107 @@ fn a_crash_after_the_commit_is_finished_by_the_next_start() {
         dir.path().join(DB_FILE_NAME),
     )
     .unwrap();
-    assert_eq!(
+    let copied = file_bytes(&dir.path().join(DB_FILE_NAME));
+    let e = format!("{:#}", run(&dir, None).unwrap_err());
+    assert!(e.contains("different file"), "{e}");
+    assert_eq!(file_bytes(&dir.path().join(DB_FILE_NAME)), copied);
+    assert_no_values(Some(&e));
+}
+
+/// Going back to the previous version after an import, using it, then
+/// starting this version again without emptying the schema: the schema holds
+/// the first import, `server.db` has changed since. The server refuses to
+/// start and names both ways out, never choosing one silently.
+#[test]
+fn a_changed_old_file_after_an_import_stops_the_start() {
+    let dir = TempDir::new();
+    latest_fixture(dir.path());
+    assert!(matches!(
         run(&dir, None).unwrap(),
-        Outcome::AlreadyImported(RenameOutcome::DifferentFile)
-    );
-    assert!(dir.path().join(DB_FILE_NAME).exists());
-    assert_no_values(None);
+        Outcome::Imported { renamed: true, .. }
+    ));
+    // Going back (docs/install.md): the renamed file under its old name,
+    // and the previous version changes a row.
+    std::fs::rename(renamed_path(dir.path()), dir.path().join(DB_FILE_NAME)).unwrap();
+    {
+        let conn = Connection::open(dir.path().join(DB_FILE_NAME)).unwrap();
+        conn.execute(
+            // A plain value: the fixture holds 64-bit extremes, so `+ 1`
+            // could overflow to REAL, which the STRICT table refuses.
+            "UPDATE users SET updated_at = 1234567 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+    }
+    let changed = file_bytes(&dir.path().join(DB_FILE_NAME));
+    let rows_before: i64 = dir.sql(|c| {
+        c.query_row("SELECT count(*) FROM users", (), |r| r.get(0))
+            .unwrap()
+    });
+
+    let e = format!("{:#}", run(&dir, None).unwrap_err());
+    for want in [
+        "different file",
+        "does not choose",
+        "To keep the data in PostgreSQL: move server.db",
+        "To use the file instead: empty the server's database schema",
+        "Going Back",
+    ] {
+        assert!(e.contains(want), "{want:?} not in: {e}");
+    }
+    assert!(!e.contains("Nothing was changed"), "{e}");
+    assert_eq!(file_bytes(&dir.path().join(DB_FILE_NAME)), changed);
+    assert!(!renamed_path(dir.path()).exists());
+    let rows_after: i64 = dir.sql(|c| {
+        c.query_row("SELECT count(*) FROM users", (), |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(rows_before, rows_after, "PostgreSQL was not changed");
+    assert_lock_free(&dir);
+    assert_no_values(Some(&e));
+
+    // Moving the file away (the first way out) lets the server start.
+    std::fs::rename(
+        dir.path().join(DB_FILE_NAME),
+        dir.path().join("server.db.kept"),
+    )
+    .unwrap();
+    assert_eq!(run(&dir, None).unwrap(), Outcome::NoOldFile);
 }
 
 /// Two servers starting at once on the same data directory and schema: one
-/// imports, the other waits and finds it done.
+/// imports, the other waits (saying so in the log) and finds it done. The
+/// test holds the import lock until both are waiting, so neither can find
+/// the file already renamed before it takes its turn.
 #[test]
 fn two_servers_starting_at_once_import_once() {
     let dir = TempDir::new();
     latest_fixture(dir.path());
     let expected = expected_rows(dir.path());
     logs();
+    let schema = dir.database().schema().unwrap().to_owned();
+    let waiting = || log_lines_with(&schema, "waiting for it to finish");
+    let before = waiting();
+    let held = hold_import_lock(&dir);
+    let options = ImportOptions {
+        lock_wait_log: std::time::Duration::from_millis(300),
+        ..ImportOptions::default()
+    };
     let outcomes: Vec<Outcome> = std::thread::scope(|s| {
         let handles: Vec<_> = (0..2)
-            .map(|_| {
-                s.spawn(|| {
-                    import_at_start(dir.path(), &dir.database(), NOW, &ImportOptions::default())
-                        .unwrap()
-                })
-            })
+            .map(|_| s.spawn(|| run_with(&dir, &options).unwrap()))
             .collect();
+        // Both wait for the lock, and say so, while the test holds it.
+        let started = std::time::Instant::now();
+        while waiting() < before + 2 {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(30),
+                "the servers did not wait"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(handles.iter().all(|h| !h.is_finished()));
+        unlock(&held, &dir);
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     let imported = outcomes
@@ -1126,9 +1331,11 @@ fn a_schema_in_use_ignores_an_old_file() {
     let s = TestServer::new();
     latest_fixture(s.dir.path());
     let original = file_bytes(&s.dir.path().join(DB_FILE_NAME));
+    let path = s.dir.path().join(DB_FILE_NAME).display().to_string();
+    let before = log_lines_with(&path, "ignores it");
     assert_eq!(run(&s.dir, None).unwrap(), Outcome::Ignored);
     assert_eq!(file_bytes(&s.dir.path().join(DB_FILE_NAME)), original);
-    assert!(log_text().contains("ignores it"));
+    assert_eq!(log_lines_with(&path, "ignores it"), before + 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1228,7 +1435,7 @@ fn hostile_or_damaged_files_are_refused() {
             )
             .unwrap();
         },
-        &["no table mail_sync_choices"],
+        &["holds a view (mail_sync_choices)"],
     );
     refused(
         |c| {
@@ -1420,9 +1627,15 @@ async fn the_server_starts_on_imported_data_and_people_sign_in() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
 
     // The reminder: information first, a warning after 30 days.
+    let renamed = renamed_path(new.dir.path()).display().to_string();
+    let warned = log_lines_with(&renamed, "days ago and is still kept");
     remind(new.state.db(), new.dir.path(), NOW + REMINDER_DAYS * 86_400);
+    assert_eq!(
+        log_lines_with(&renamed, "days ago and is still kept"),
+        warned + 1,
+        "no reminder warning for this file"
+    );
     let text = log_text();
-    assert!(text.contains("days ago and is still kept"), "{text}");
     for secret in [ADMIN_PASSWORD, USER_PASSWORD, key.as_str()] {
         assert!(!text.contains(secret), "a secret was logged");
     }
@@ -1440,7 +1653,13 @@ async fn the_server_starts_on_imported_data_and_people_sign_in() {
     let before = mentions();
     let TestServer { dir, .. } = new;
     assert_eq!(
-        import_at_start(dir.path(), &dir.database(), NOW, &ImportOptions::default()).unwrap(),
+        import_at_start(
+            dir.path(),
+            &unreachable(&dir),
+            NOW,
+            &ImportOptions::default()
+        )
+        .unwrap(),
         Outcome::NoOldFile
     );
     let restarted = TestServer::builder().dir(dir).build();
@@ -1449,7 +1668,8 @@ async fn the_server_starts_on_imported_data_and_people_sign_in() {
     assert_no_values(None);
 }
 
-/// No old file: nothing happens (the normal start).
+/// No old file: nothing happens (the normal start), without connecting. A
+/// side file alone with an empty schema: nothing to import.
 #[test]
 fn without_an_old_file_nothing_happens() {
     let dir = TempDir::new();
@@ -1457,5 +1677,657 @@ fn without_an_old_file_nothing_happens() {
     assert_eq!(relations(&dir), 0);
     let mut f = std::fs::File::create(dir.path().join("unrelated.db")).unwrap();
     f.write_all(b"x").unwrap();
+    assert_eq!(
+        import_at_start(
+            dir.path(),
+            &unreachable(&dir),
+            NOW,
+            &ImportOptions::default()
+        )
+        .unwrap(),
+        Outcome::NoOldFile
+    );
+    std::fs::write(dir.path().join(format!("{DB_FILE_NAME}-wal")), b"wal").unwrap();
     assert_eq!(run(&dir, None).unwrap(), Outcome::NoOldFile);
+    assert_eq!(relations(&dir), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Hostile files: nothing in the file runs, and nothing hangs the start
+// ---------------------------------------------------------------------------
+
+/// The time budget the hostile-file tests give SQLite.
+const BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Builds an old file at schema `version` (filled when it is the latest),
+/// lets `damage` change it, and expects the import to be refused within the
+/// budget plus a margin, with `want` in the error, nothing changed and the
+/// import lock released.
+fn refused_in_time(version: usize, damage: impl FnOnce(&Connection), want: &[&str]) -> String {
+    let dir = TempDir::new();
+    {
+        let conn = legacy_at(&dir.path().join(DB_FILE_NAME), version);
+        if version == MIGRATIONS.len() {
+            fill_latest(&conn);
+        }
+        damage(&conn);
+    }
+    let original = file_bytes(&dir.path().join(DB_FILE_NAME));
+    let options = ImportOptions {
+        limits: wemailit_server::import::Limits {
+            sqlite_time: BUDGET,
+            ..wemailit_server::import::Limits::default()
+        },
+        ..ImportOptions::default()
+    };
+    let started = std::time::Instant::now();
+    let e = format!("{:#}", run_with(&dir, &options).unwrap_err());
+    let took = started.elapsed();
+    assert!(
+        took < BUDGET + std::time::Duration::from_secs(30),
+        "refused only after {took:?}: {e}"
+    );
+    for w in want {
+        assert!(e.contains(w), "{w:?} not in: {e}");
+    }
+    assert!(e.contains("Nothing was changed"), "{e}");
+    assert_untouched(&dir, &original);
+    assert_lock_free(&dir);
+    assert!(!dir.path().join("import-tmp").exists());
+    assert_no_values(Some(&e));
+    e
+}
+
+/// The SQL of a statement that never ends.
+const ENDLESS: &str =
+    "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT count(*) FROM c";
+
+/// `users` as a view whose query never ends (it is read by migration 8):
+/// refused as a view before anything reads it.
+#[test]
+fn a_view_in_place_of_a_table_is_refused() {
+    refused_in_time(
+        7,
+        |c| {
+            c.execute_batch(&format!(
+                "PRAGMA writable_schema = ON;
+                 DELETE FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = 'users';
+                 UPDATE sqlite_master
+                    SET type = 'view', rootpage = 0,
+                        sql = 'CREATE VIEW users AS SELECT x AS id FROM ({})'
+                  WHERE name = 'users';
+                 PRAGMA writable_schema = OFF;",
+                ENDLESS.replace('\'', "''")
+            ))
+            .unwrap();
+        },
+        &["holds a view (users)"],
+    );
+}
+
+/// A trigger the old server never made, one whose body was changed to a
+/// query that never ends, and such a trigger on a table the old migrations
+/// update (schema 3: migration 4 updates `users`): all refused before any
+/// migration runs.
+#[test]
+fn unknown_or_changed_triggers_are_refused() {
+    refused_in_time(
+        MIGRATIONS.len(),
+        |c| {
+            c.execute_batch(
+                "CREATE TRIGGER extra AFTER INSERT ON audit_log BEGIN DELETE FROM sessions; END;",
+            )
+            .unwrap();
+        },
+        &["a trigger WeMailIt never made"],
+    );
+    refused_in_time(
+        MIGRATIONS.len(),
+        |c| {
+            c.execute_batch(&format!(
+                "DROP TRIGGER mail_secrets_user_disabled;
+                 CREATE TRIGGER mail_secrets_user_disabled AFTER UPDATE OF disabled ON users
+                 BEGIN {ENDLESS}; END;"
+            ))
+            .unwrap();
+        },
+        &["trigger mail_secrets_user_disabled", "differs"],
+    );
+    refused_in_time(
+        3,
+        |c| {
+            c.execute_batch(&format!(
+                "INSERT INTO users (id, public_id, email, name, role, created_at, updated_at)
+                 VALUES (2, 'u2', 'mbx@example.com', '', 'user', 2, 2);
+                 CREATE TRIGGER \"{MARK} loop\" AFTER UPDATE ON users BEGIN {ENDLESS}; END;"
+            ))
+            .unwrap();
+        },
+        &["a trigger WeMailIt never made"],
+    );
+}
+
+/// A virtual table (FTS5) in place of one of the old tables, with the
+/// right column names: refused before its module ever runs.
+#[test]
+fn a_virtual_table_is_refused() {
+    refused_in_time(
+        MIGRATIONS.len(),
+        |c| {
+            c.execute_batch(
+                "DROP TABLE mail_sync_choices;
+                 CREATE VIRTUAL TABLE mail_sync_choices USING fts5(user_id, choice, updated_at);",
+            )
+            .unwrap();
+        },
+        &["virtual table (mail_sync_choices)"],
+    );
+}
+
+/// A table whose CHECK makes every row slow (it passes the structure check:
+/// a CHECK cannot hold a subquery, but it can be expensive), with enough
+/// rows that checking and migrating it would take hours (schema 3:
+/// migration 4 updates every person without a password): SQLite is
+/// interrupted once the time budget is spent.
+#[test]
+fn an_endless_query_is_stopped_by_the_time_budget() {
+    let dir = TempDir::new();
+    {
+        let conn = legacy_at(&dir.path().join(DB_FILE_NAME), 3);
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+             INSERT INTO users (id, public_id, email, name, role, created_at, updated_at)
+             SELECT i, 'u' || i, i || '@example.com', '', 'user', 1, 1 FROM n;",
+        )
+        .unwrap();
+        conn.execute_batch(
+            "PRAGMA writable_schema = ON;
+             UPDATE sqlite_master
+                SET sql = replace(sql, 'updated_at INTEGER NOT NULL',
+                    'updated_at INTEGER NOT NULL CHECK (length(printf(''%.*c'', 3000000, ''x'')) > 0)')
+              WHERE name = 'users';
+             PRAGMA writable_schema = OFF;",
+        )
+        .unwrap();
+    }
+    let options = ImportOptions {
+        limits: wemailit_server::import::Limits {
+            sqlite_time: BUDGET,
+            ..wemailit_server::import::Limits::default()
+        },
+        ..ImportOptions::default()
+    };
+    let started = std::time::Instant::now();
+    let e = format!("{:#}", run_with(&dir, &options).unwrap_err());
+    let took = started.elapsed();
+    assert!(e.contains("the time allowed"), "{e}");
+    assert!(e.contains("Nothing was changed"), "{e}");
+    assert!(
+        took < BUDGET + std::time::Duration::from_secs(30),
+        "stopped only after {took:?}"
+    );
+    assert!(took >= BUDGET, "stopped before the budget: {took:?}");
+    assert_eq!(relations(&dir), 0);
+    assert_lock_free(&dir);
+}
+
+/// SQLite's message for a failed constraint quotes the constraint's name
+/// from the file; the import's error never does (only the class and code).
+#[test]
+fn sqlite_messages_from_the_file_are_not_shown() {
+    let dir = TempDir::new();
+    {
+        // Schema 7, one provider and a person single sign-on created after
+        // it, linked nowhere: migration 8 adds a history row for them.
+        let conn = legacy_at(&dir.path().join(DB_FILE_NAME), 7);
+        conn.execute_batch(
+            "INSERT INTO users (id, public_id, email, name, role, created_at, updated_at, origin)
+             VALUES (4, 'u4', 'sso@example.com', 'S', 'user', 300, 2, 'single_sign_on');
+             INSERT INTO sso_providers (id, public_id, slug, position, provider_type, button_name,
+                                        issuer, client_id, scopes, email_claim, new_people,
+                                        require_verified_email, created_at, updated_at)
+             VALUES (3, 'p3', 'kc', 0, 'keycloak', 'KC', 'https://kc.example.com/', 'c', 'openid',
+                     'email', 'automatic', 1, 200, 250);",
+        )
+        .unwrap();
+        // The file's CHECK on that table, named with a value, refuses it.
+        conn.execute_batch(&format!(
+            "PRAGMA writable_schema = ON;
+             UPDATE sqlite_master
+                SET sql = replace(sql, 'unlinked_at INTEGER,',
+                    'unlinked_at INTEGER CONSTRAINT \"{MARK} name\" CHECK (unlinked_at IS NULL),')
+              WHERE name = 'sso_link_history';
+             PRAGMA writable_schema = OFF;"
+        ))
+        .unwrap();
+    }
+    // SQLite itself names the constraint (this is what must not show).
+    {
+        let copy = dir.path().join("probe.db");
+        std::fs::copy(dir.path().join(DB_FILE_NAME), &copy).unwrap();
+        let conn = Connection::open(&copy).unwrap();
+        let raw = conn
+            .execute(
+                "INSERT INTO sso_link_history (user_id, provider_id, unlinked_at) VALUES (4, 'p3', 1)",
+                [],
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(raw.contains(MARK), "SQLite's own message: {raw}");
+        drop(conn);
+        std::fs::remove_file(&copy).unwrap();
+    }
+    let original = file_bytes(&dir.path().join(DB_FILE_NAME));
+    let e = format!("{:#}", run(&dir, None).unwrap_err());
+    assert!(e.contains("a constraint of the old database failed"), "{e}");
+    assert!(e.contains("migration 8"), "{e}");
+    assert_untouched(&dir, &original);
+    assert_no_values(Some(&e));
+}
+
+/// A value larger than allowed is refused with its table, column and row
+/// before any row is read (also one larger than SQLite's own limit on the
+/// copy); a file larger than allowed is refused before it is copied.
+#[test]
+fn values_and_files_larger_than_allowed_are_refused() {
+    let dir = TempDir::new();
+    let rowid = {
+        let conn = legacy_at(&dir.path().join(DB_FILE_NAME), MIGRATIONS.len());
+        fill_latest(&conn);
+        conn.execute(
+            "INSERT INTO encrypted_secrets (name, key_id, algorithm, nonce, ciphertext, updated_at)
+             VALUES ('big', 'k', 'a', x'00', zeroblob(2000000), 1)",
+            [],
+        )
+        .unwrap();
+        conn.last_insert_rowid()
+    };
+    let original = file_bytes(&dir.path().join(DB_FILE_NAME));
+    let options = ImportOptions {
+        limits: wemailit_server::import::Limits {
+            value_bytes: 600_000,
+            ..wemailit_server::import::Limits::default()
+        },
+        ..ImportOptions::default()
+    };
+    let e = format!("{:#}", run_with(&dir, &options).unwrap_err());
+    for want in [
+        "table encrypted_secrets",
+        &format!("row {rowid} (SQLite rowid)"),
+        "column ciphertext",
+        "2000000 bytes",
+    ] {
+        assert!(e.contains(want), "{want:?} not in: {e}");
+    }
+    assert_untouched(&dir, &original);
+    assert_no_values(Some(&e));
+
+    let options = ImportOptions {
+        limits: wemailit_server::import::Limits {
+            file_bytes: 100_000,
+            ..wemailit_server::import::Limits::default()
+        },
+        ..ImportOptions::default()
+    };
+    let e = format!("{:#}", run_with(&dir, &options).unwrap_err());
+    assert!(e.contains("more than the 100000 bytes"), "{e}");
+    assert_untouched(&dir, &original);
+    assert!(!dir.path().join("import-tmp").exists());
+}
+
+/// A file with a second name (a hard link) is refused: the other name could
+/// be another program's database.
+#[test]
+fn a_hard_linked_old_file_is_refused() {
+    let dir = TempDir::new();
+    let other = dir.path().join("elsewhere.db");
+    {
+        let conn = legacy_at(&other, MIGRATIONS.len());
+        fill_latest(&conn);
+    }
+    std::fs::hard_link(&other, dir.path().join(DB_FILE_NAME)).unwrap();
+    let e = format!("{:#}", run(&dir, None).unwrap_err());
+    assert!(e.contains("2 names (hard links)"), "{e}");
+    assert!(e.contains("Nothing was changed"), "{e}");
+    assert_eq!(relations(&dir), 0);
+}
+
+/// A link at the old name is refused, also when it is swapped in after the
+/// first look (the file is opened without following links).
+#[cfg(unix)]
+#[test]
+fn a_linked_old_file_is_refused() {
+    let dir = TempDir::new();
+    let other = dir.path().join("elsewhere.db");
+    {
+        let conn = legacy_at(&other, MIGRATIONS.len());
+        fill_latest(&conn);
+    }
+    std::os::unix::fs::symlink(&other, dir.path().join(DB_FILE_NAME)).unwrap();
+    let e = format!("{:#}", run(&dir, None).unwrap_err());
+    assert!(e.contains("not a regular file"), "{e}");
+    assert_eq!(relations(&dir), 0);
+}
+
+/// A scratch directory that holds other files is not used (it is made new
+/// by each import, so nobody else made it or can write in it).
+#[test]
+fn a_scratch_directory_with_other_files_is_not_used() {
+    let dir = TempDir::new();
+    latest_fixture(dir.path());
+    let scratch = dir.path().join("import-tmp");
+    std::fs::create_dir(&scratch).unwrap();
+    std::fs::write(scratch.join("someone-elses.txt"), b"x").unwrap();
+    let e = format!("{:#}", run(&dir, None).unwrap_err());
+    assert!(e.contains("holds files that are not the import's"), "{e}");
+    assert_eq!(relations(&dir), 0);
+    std::fs::remove_file(scratch.join("someone-elses.txt")).unwrap();
+    assert!(matches!(
+        run(&dir, None).unwrap(),
+        Outcome::Imported { renamed: true, .. }
+    ));
+}
+
+/// Copies of an old file left in the scratch directory (a crash after the
+/// commit, a removal that failed) go at the next start, whatever path the
+/// start takes; when removing fails, every start warns. Only the scratch
+/// directory is touched.
+#[test]
+fn left_over_scratch_copies_are_removed_at_every_start() {
+    let leave = |dir: &Path| {
+        let scratch = dir.join("import-tmp");
+        std::fs::create_dir_all(&scratch).unwrap();
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            std::fs::write(scratch.join(format!("{DB_FILE_NAME}{suffix}")), b"copy").unwrap();
+        }
+    };
+    // No old file at all.
+    let dir = TempDir::new();
+    leave(dir.path());
+    assert_eq!(run(&dir, None).unwrap(), Outcome::NoOldFile);
+    assert!(!dir.path().join("import-tmp").exists());
+
+    // After an import whose rename is still to be done, and after it.
+    latest_fixture(dir.path());
+    let original = file_bytes(&dir.path().join(DB_FILE_NAME));
+    assert!(matches!(
+        run(&dir, Some(Fault::StopAfterCommit)).unwrap(),
+        Outcome::Imported { renamed: false, .. }
+    ));
+    leave(dir.path());
+    assert_eq!(
+        run(&dir, None).unwrap(),
+        Outcome::AlreadyImported(RenameOutcome::Renamed)
+    );
+    assert!(!dir.path().join("import-tmp").exists());
+    assert_eq!(file_bytes(&renamed_path(dir.path())), original);
+    leave(dir.path());
+    assert_eq!(run(&dir, None).unwrap(), Outcome::NoOldFile);
+    assert!(!dir.path().join("import-tmp").exists());
+    assert_eq!(file_bytes(&renamed_path(dir.path())), original);
+
+    // A copy that cannot be removed: a warning at each start, then removed.
+    leave(dir.path());
+    let stuck = dir.path().join("import-tmp").join(DB_FILE_NAME);
+    let shown = stuck.display().to_string();
+    let warned = || log_lines_with(&shown, "Delete it by hand");
+    let before = warned();
+    {
+        let _hold = hold_open(&stuck);
+        assert_eq!(run(&dir, None).unwrap(), Outcome::NoOldFile);
+        assert_eq!(run(&dir, None).unwrap(), Outcome::NoOldFile);
+        assert_eq!(warned(), before + 2, "no warning at each start");
+    }
+    assert_eq!(run(&dir, None).unwrap(), Outcome::NoOldFile);
+    assert!(!dir.path().join("import-tmp").exists());
+}
+
+/// While it lives, a file cannot be removed.
+#[cfg(windows)]
+struct Held(#[allow(dead_code)] std::fs::File);
+
+/// Keeps `path` from being removed while the guard lives.
+#[cfg(windows)]
+fn hold_open(path: &Path) -> Held {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    // No sharing: Windows refuses to delete a file open this way.
+    Held(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap(),
+    )
+}
+
+/// While it lives, the files in a directory cannot be removed.
+#[cfg(unix)]
+struct Held(PathBuf);
+
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+/// Keeps `path` from being removed while the guard lives: its directory
+/// without write permission (unless the tests run as root).
+#[cfg(unix)]
+fn hold_open(path: &Path) -> Held {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = path.parent().unwrap().to_owned();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    Held(dir)
+}
+
+/// The rename never replaces a file: a different file at the new name is
+/// left alone (`TargetTaken`); the same bytes there (a crash between the
+/// two steps of the rename) only lose the old name.
+#[test]
+fn the_rename_never_replaces_a_file() {
+    let dir = TempDir::new();
+    latest_fixture(dir.path());
+    let original = file_bytes(&dir.path().join(DB_FILE_NAME));
+    assert!(matches!(
+        run(&dir, Some(Fault::StopAfterCommit)).unwrap(),
+        Outcome::Imported { renamed: false, .. }
+    ));
+    std::fs::write(renamed_path(dir.path()), b"someone else's file").unwrap();
+    assert_eq!(
+        run(&dir, None).unwrap(),
+        Outcome::AlreadyImported(RenameOutcome::TargetTaken)
+    );
+    assert_eq!(
+        file_bytes(&renamed_path(dir.path())),
+        b"someone else's file"
+    );
+    assert_eq!(file_bytes(&dir.path().join(DB_FILE_NAME)), original);
+
+    // The first step of the rename done (a second name), not the second.
+    std::fs::remove_file(renamed_path(dir.path())).unwrap();
+    std::fs::hard_link(dir.path().join(DB_FILE_NAME), renamed_path(dir.path())).unwrap();
+    assert_eq!(
+        run(&dir, None).unwrap(),
+        Outcome::AlreadyImported(RenameOutcome::Renamed)
+    );
+    assert!(!dir.path().join(DB_FILE_NAME).exists());
+    assert_eq!(file_bytes(&renamed_path(dir.path())), original);
+}
+
+/// An import record whose names were changed in the database is never
+/// joined to the data directory: nothing is moved, the start goes on.
+#[test]
+fn a_changed_import_record_moves_nothing() {
+    let dir = TempDir::new();
+    latest_fixture(dir.path());
+    let original = file_bytes(&dir.path().join(DB_FILE_NAME));
+    assert!(matches!(
+        run(&dir, Some(Fault::StopAfterCommit)).unwrap(),
+        Outcome::Imported { renamed: false, .. }
+    ));
+    dir.sql(|c| {
+        c.execute("UPDATE import_log SET renamed_to = '../escaped.db'", ())
+            .unwrap();
+    });
+    assert_eq!(
+        run(&dir, None).unwrap(),
+        Outcome::AlreadyImported(RenameOutcome::Failed)
+    );
+    assert_eq!(file_bytes(&dir.path().join(DB_FILE_NAME)), original);
+    assert!(!dir.path().parent().unwrap().join("escaped.db").exists());
+    assert!(log_text().contains("names files WeMailIt never uses"));
+}
+
+/// The old server's default journal mode: a crash in the middle of a
+/// transaction leaves a hot rollback journal next to a main file that
+/// already holds part of the change. The copy is rolled back by SQLite, so
+/// the half-done change does not arrive, and the journal is renamed with the
+/// file (going back needs it).
+#[test]
+fn a_hot_rollback_journal_is_rolled_back_on_the_copy() {
+    let dir = TempDir::new();
+    let staging = dir.path().join("staging");
+    std::fs::create_dir(&staging).unwrap();
+    let staged = staging.join(DB_FILE_NAME);
+    let conn = legacy_at(&staged, MIGRATIONS.len());
+    fill_latest(&conn);
+    conn.execute_batch("PRAGMA cache_size = 10;").unwrap();
+    let committed: i64 = conn
+        .query_row("SELECT count(*) FROM audit_log", [], |r| r.get(0))
+        .unwrap();
+    // A large transaction: SQLite must write changed pages into the main
+    // file before the commit (its cache is small), keeping the originals in
+    // the journal.
+    conn.execute_batch(
+        "BEGIN;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+         INSERT INTO audit_log (at, actor, action, details)
+         SELECT i, 'half-done', 'x', printf('%.300c', 'y') FROM n;",
+    )
+    .unwrap();
+    // The files as a crash at this moment leaves them.
+    for suffix in ["", "-journal"] {
+        std::fs::copy(
+            staging.join(format!("{DB_FILE_NAME}{suffix}")),
+            dir.path().join(format!("{DB_FILE_NAME}{suffix}")),
+        )
+        .unwrap();
+    }
+    conn.execute_batch("ROLLBACK;").unwrap();
+    drop(conn);
+    let main = file_bytes(&dir.path().join(DB_FILE_NAME));
+    let journal = file_bytes(&dir.path().join(format!("{DB_FILE_NAME}-journal")));
+    assert!(!journal.is_empty(), "the journal must be hot");
+    assert_ne!(
+        main,
+        file_bytes(&staged),
+        "the main file must hold part of the change"
+    );
+    let expected = expected_rows(&staging);
+    std::fs::remove_dir_all(&staging).unwrap();
+
+    let Outcome::Imported { renamed, .. } = run(&dir, None).unwrap() else {
+        panic!("not imported");
+    };
+    assert!(renamed);
+    let rows: i64 = dir.sql(|c| {
+        c.query_row("SELECT count(*) FROM audit_log", (), |r| r.get(0))
+            .unwrap()
+    });
+    assert_eq!(rows, committed, "the half-done change did not arrive");
+    assert_same(&expected, &dir, &[]);
+    let new = renamed_path(dir.path());
+    assert_eq!(file_bytes(&new), main, "the main file is unchanged");
+    assert_eq!(
+        file_bytes(&PathBuf::from(format!("{}-journal", new.display()))),
+        journal,
+        "the journal moved with it, unchanged"
+    );
+    assert!(!dir.path().join(format!("{DB_FILE_NAME}-journal")).exists());
+    assert_no_values(None);
+}
+
+/// Every old schema version, 0 (a file the old server made but never set
+/// up: zero bytes) to the last, is migrated and imported; version 1 shows
+/// migration 2's change (a recovery session gets the method `recovery`).
+#[test]
+fn every_old_schema_version_is_imported() {
+    for version in 0..=MIGRATIONS.len() {
+        let dir = TempDir::new();
+        {
+            let conn = legacy_at(&dir.path().join(DB_FILE_NAME), version);
+            if version >= 1 {
+                conn.execute_batch(
+                    "INSERT INTO users (id, public_id, email, name, role, created_at, updated_at)
+                     VALUES (1, 'u1', 'ada@example.com', 'Ada', 'administrator', 1, 1);
+                     INSERT INTO password_credentials (user_id, phc, changed_at)
+                     VALUES (1, 'phc', 1);
+                     INSERT INTO sessions (token_hash, user_id, kind, created_at, last_seen_at,
+                                           idle_timeout, expires_at)
+                     VALUES (x'01', 1, 'recovery', 1, 1, 60, 9999999999);",
+                )
+                .unwrap();
+            }
+            if version >= 5 {
+                // The server gave every session an id from schema 5 on.
+                conn.execute_batch("UPDATE sessions SET public_id = 's1';")
+                    .unwrap();
+            }
+        }
+        if version == 0 {
+            assert_eq!(file_bytes(&dir.path().join(DB_FILE_NAME)).len(), 0);
+        }
+        let Outcome::Imported { record, renamed } = run(&dir, None).unwrap() else {
+            panic!("version {version} not imported");
+        };
+        assert!(renamed, "version {version}");
+        assert_eq!(record.legacy_version, i64::try_from(version).unwrap());
+        let (users, sessions): (i64, i64) = dir.sql(|c| {
+            c.query_row(
+                "SELECT (SELECT count(*) FROM users), (SELECT count(*) FROM sessions)",
+                (),
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        });
+        let want = i64::from(version >= 1);
+        assert_eq!((users, sessions), (want, want), "version {version}");
+        if version >= 1 {
+            let method: String = dir.sql(|c| {
+                c.query_row("SELECT method FROM sessions", (), |r| r.get(0))
+                    .unwrap()
+            });
+            let want = if version == 1 {
+                "recovery"
+            } else {
+                "local_accounts"
+            };
+            assert_eq!(method, want, "version {version}");
+        }
+    }
+}
+
+/// A server setting up a schema that is not in use yet waits while another
+/// server imports into it, then finds the imported data (it never makes an
+/// empty schema next to an old file being imported).
+#[test]
+fn setting_up_a_fresh_schema_waits_for_an_import() {
+    let dir = TempDir::new();
+    logs();
+    let held = hold_import_lock(&dir);
+    std::thread::scope(|s| {
+        let opening = s.spawn(|| store::Db::open(&dir.database()).map(|_| ()));
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(
+            !opening.is_finished(),
+            "the schema was set up during an import"
+        );
+        assert_eq!(relations(&dir), 0);
+        unlock(&held, &dir);
+        opening.join().unwrap().unwrap();
+    });
+    assert!(relations(&dir) > 0);
+    assert_lock_free(&dir);
 }

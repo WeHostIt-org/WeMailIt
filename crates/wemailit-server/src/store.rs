@@ -215,6 +215,7 @@ impl Db {
         let config = server_config(config);
         let conn = off_runtime(|| -> Result<Conn> {
             let conn = connect(&config, audit_limits)?;
+            check_encoding(&conn)?;
             // Servers starting at once take turns for the migration.
             conn.set_lock_timeout(Some(wemailit_sql::DEFAULT_LOCK_TIMEOUT))?;
             migrate(&conn, &schema)?;
@@ -383,6 +384,23 @@ pub(crate) fn known_version() -> Result<i32> {
     Ok(i32::try_from(PG_MIGRATIONS.len())?)
 }
 
+/// Refuses a database whose encoding is not UTF-8: the server stores
+/// names, addresses and settings in every language, and PostgreSQL would
+/// refuse such text row by row with a conversion error.
+///
+/// # Errors
+///
+/// Another encoding (the message says what to do), or database errors.
+pub(crate) fn check_encoding(conn: &Conn) -> Result<()> {
+    let encoding: String = conn.query_row("SHOW server_encoding", [], |r| r.get(0))?;
+    anyhow::ensure!(
+        encoding.eq_ignore_ascii_case("UTF8"),
+        "the PostgreSQL database uses the {encoding} encoding; WeMailIt needs UTF8. Create the \
+         database with ENCODING 'UTF8' (see docs/install.md) and point WEMAILIT_DATABASE_URL at it"
+    );
+    Ok(())
+}
+
 /// The schema version (0 when the version table is empty).
 pub(crate) fn schema_version(conn: &Conn) -> Result<i32> {
     Ok(conn.query_row(
@@ -488,7 +506,81 @@ pub(crate) fn prepare_schema(tx: &Conn, schema: &str) -> Result<()> {
 /// otherwise create `server` first, or tables that look like the server's, and
 /// read or drop what the server stores there. The schema name is checked
 /// before it is put into the SQL.
+///
+/// A schema not in use yet is set up only while holding the import lock
+/// ([`wait_for_import_lock`]): a server importing an old `server.db` into it
+/// holds that lock until its import is done, so this server waits and then
+/// finds the imported data, instead of making an empty schema next to an old
+/// file being imported (and offering First Time Setup).
 fn migrate(conn: &Conn, schema: &str) -> Result<()> {
+    let fresh = !(has_version_table(conn, schema)? && schema_version(conn)? > 0);
+    if !fresh {
+        return migrate_locked(conn, schema);
+    }
+    wait_for_import_lock(conn, schema, IMPORT_WAIT_LOG)?;
+    migrate_locked(conn, schema)?;
+    release_import_lock(conn, schema)
+}
+
+/// How often a server waiting for another's import says so in the log.
+pub(crate) const IMPORT_WAIT_LOG: Duration = Duration::from_secs(30);
+
+/// The session advisory key of the import of an old `server.db` into
+/// `schema` ([`crate::import::server`]), after checking the name.
+pub(crate) fn import_lock_key(schema: &str) -> Result<i64> {
+    check_schema_name(schema)?;
+    Ok(wemailit_sql::lock_key(&format!(
+        "wemailit.server.import/{schema}"
+    )))
+}
+
+/// Takes the import lock of `schema` for this session (released by
+/// [`release_import_lock`] or when the connection closes, also on a crash),
+/// waiting as long as another server holds it: an import of a large old file
+/// can take minutes, and giving up would leave this server unable to start.
+/// While waiting, an info line every `log_every` says why.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) fn wait_for_import_lock(conn: &Conn, schema: &str, log_every: Duration) -> Result<()> {
+    let key = import_lock_key(schema)?;
+    let mut logged: Option<Instant> = None;
+    loop {
+        let got: bool = conn
+            .query_row("SELECT pg_try_advisory_lock(?1)", params![key], |r| {
+                r.get(0)
+            })
+            .context("cannot take the import lock of the server database")?;
+        if got {
+            return Ok(());
+        }
+        if logged.is_none_or(|at| at.elapsed() >= log_every) {
+            tracing::info!(
+                schema,
+                "another WeMailIt server is importing an old server database into this \
+                 database schema; waiting for it to finish"
+            );
+            logged = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Releases what [`wait_for_import_lock`] took.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) fn release_import_lock(conn: &Conn, schema: &str) -> Result<()> {
+    let key = import_lock_key(schema)?;
+    conn.query_row("SELECT pg_advisory_unlock(?1)", params![key], |r| {
+        r.get::<bool>(0)
+    })?;
+    Ok(())
+}
+
+fn migrate_locked(conn: &Conn, schema: &str) -> Result<()> {
     let lock = migrate_lock_key(schema)?;
     let known = known_version()?;
     loop {

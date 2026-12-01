@@ -234,9 +234,12 @@ impl AppState {
     pub fn open(options: ServerOptions, keys: Keyring) -> Result<Self> {
         create_data_dir(&options.data_dir)?;
         let now = options.clock.now();
-        // Before anything else touches the schema: an old `server.db` is
-        // imported, or the server refuses to start (never a fresh setup next
-        // to data that is not imported).
+        // Before anything else touches the schema: an old `server.db` next
+        // to an empty schema is imported, or the server refuses to start
+        // (never a fresh setup next to data that is not imported). A schema
+        // already in use without an import of the file keeps its data and the
+        // file is ignored with a warning; one holding an import of another
+        // state of the file refuses to start (the operator chooses).
         import::server::import_at_start(
             &options.data_dir,
             &options.database,

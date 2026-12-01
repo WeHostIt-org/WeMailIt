@@ -199,7 +199,13 @@ CREATE SCHEMA server AUTHORIZATION wemailit;
 
 The server refuses a schema, or tables in it, that belong to another role. Do not put a
 connection pooler in transaction mode between WeMailIt and PostgreSQL: the server relies
-on settings of its own session.
+on settings of its own session, and on session locks that keep two servers from
+importing the same old file or setting up the same schema at once (see
+[Upgrading To PostgreSQL](#upgrading-to-postgresql)). Connect directly, or through a
+pooler in session mode.
+
+Create the database with the `UTF8` encoding (the default of most installations). The
+server refuses to start on a database with another encoding.
 
 #### Upgrading To PostgreSQL
 
@@ -212,7 +218,21 @@ settings, stored mail passwords and the audit log. The start-up log says
 count, then `imported the old server database into PostgreSQL and checked every row`.
 Every row is read back and compared before anything is kept. It takes seconds.
 
-Before you upgrade, stop the old server and back up the data volume.
+**Before you upgrade, stop the old server** and back up the data volume. The import
+copies `server.db` (with its `-journal` and `-wal` files) and refuses a file that
+changes while it is being read, but it cannot tell an old server that is running and
+idle.
+
+The import reads only a copy, in `import-tmp` inside the data directory (made new by
+each import; owner-only on Linux, on Windows it has the data directory's permissions).
+The copy is removed when the import ends, and again at every start if a crash left it;
+if it cannot be removed, every start warns until you delete it. Other servers starting
+on the same schema meanwhile wait (the log says `another WeMailIt server is importing`
+every 30 seconds) and then start on the imported data.
+
+`server.db` and its side files must be plain files. A link, a directory or a file with
+a second name (a hard link) at that name stops the start, even after an import: move it
+away, or put the file itself there.
 
 **Afterwards**, the old file is renamed in the same directory, never deleted:
 
@@ -221,26 +241,66 @@ Before you upgrade, stop the old server and back up the data volume.
 ```
 
 (the time is the import's, in UTC; `-journal`, `-wal` or `-shm` files next to it are
-renamed the same way). The start-up log names it at every start, and from 30 days
-after the import on warns that it is still there: it holds password hashes, sealed
-mailbox passwords and authenticator secrets. Once the new version has run well, delete
-it yourself, or move it where only administrators can read it.
+renamed the same way, for example `server.db.imported-20261130T120000Z-journal`). A
+file is never replaced: if the new name is taken by another file, both are left as they
+are and the log says so. The start-up log names the renamed file at every start, and
+from 30 days after the import on warns that it is still there: it holds password
+hashes, sealed mailbox passwords and authenticator secrets. Once the new version has run
+well, delete it (with its side files) yourself, or move it where only administrators
+can read it. On Linux it is made owner-only; on Windows it keeps the data directory's
+permissions, so make sure only administrators can read that directory.
 
 **If the import fails**, nothing is changed: the schema stays empty, `server.db` keeps
 its name and contents, and the server refuses to start with a message saying why (a
 table, column and row number, never a value). It does not start empty, because that
 would offer First Time Setup to whoever opens it first. Fix the cause and start again,
 or go back to the previous version until then. A damaged file (text with a NUL
-character, a broken reference, a file newer than this version) needs the previous
-version, or a backup.
+character, a broken reference) needs a backup; a file from a newer WeMailIt needs that
+newer WeMailIt. A file that is not what an old WeMailIt server made (views, extra
+triggers, virtual tables, values above 16 MiB, more than 1 GiB in all) or that keeps
+SQLite busy for more than 2 minutes is refused as damaged or crafted. If the connection
+to PostgreSQL is lost during the final commit, the message says the import may or may
+not have been saved: start again, and the server finishes it or imports anew.
 
-**Going back** to the previous version after a successful import: stop WeMailIt, rename
-`server.db.imported-...` (and its side files, if any) back to `server.db`, and start
-the previous version. It never used PostgreSQL. Changes made since the import (new
-people, sign-ins, settings) exist only in PostgreSQL and are not in the old file. To
-import again later, empty the schema first (`DROP SCHEMA server CASCADE;` as the
-database owner, after a backup): the server imports only into a schema without server
-data, and never twice.
+**Going back** to the previous version after a successful import: stop WeMailIt, then
+rename the old file and **each side file that is there** back, together. A `-journal`
+file is SQLite's record of a change the old server had not finished; without it next to
+`server.db`, SQLite cannot undo that change and the old server may open a damaged file.
+A `-wal` file holds changes not yet written into `server.db`; without it they are lost.
+The `-shm` file is only an index SQLite makes again: delete it. With the time of your
+import in place of the example's:
+
+```sh
+cd /var/lib/wemailit
+mv server.db.imported-20261130T120000Z server.db
+[ -e server.db.imported-20261130T120000Z-journal ] && mv server.db.imported-20261130T120000Z-journal server.db-journal
+[ -e server.db.imported-20261130T120000Z-wal ] && mv server.db.imported-20261130T120000Z-wal server.db-wal
+rm -f server.db.imported-20261130T120000Z-shm
+```
+
+```powershell
+Set-Location C:\ProgramData\WeMailIt   # your data directory
+Rename-Item server.db.imported-20261130T120000Z server.db
+if (Test-Path server.db.imported-20261130T120000Z-journal) { Rename-Item server.db.imported-20261130T120000Z-journal server.db-journal }
+if (Test-Path server.db.imported-20261130T120000Z-wal) { Rename-Item server.db.imported-20261130T120000Z-wal server.db-wal }
+Remove-Item server.db.imported-20261130T120000Z-shm -ErrorAction SilentlyContinue
+```
+
+Then start the previous version. It never used PostgreSQL. Changes made since the import
+(new people, sign-ins, settings) exist only in PostgreSQL and are not in the old file.
+
+To start this version again after going back, choose one of the two copies of your
+data first, because both have changed since the import:
+
+- **keep the data in PostgreSQL**: move `server.db` (and its side files) out of the
+  data directory; or
+- **use the file**: empty the schema (`DROP SCHEMA server CASCADE;` as the database
+  owner, after a backup); the server then imports the file again.
+
+If you do neither, the server refuses to start with a message naming both: it imports
+only into a schema without server data, never twice, and never picks one copy for you.
+The same happens when a different `server.db` (a restored backup) is put there after an
+import.
 
 If the schema already holds server data that was not imported (you started the new
 version on an empty data directory first), a `server.db` put there later is ignored

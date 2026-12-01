@@ -43,6 +43,15 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 utoipa.workspace = true
 
+# Opening an old server.db for the import without following links: O_NOFOLLOW
+# and O_NONBLOCK on Unix (libc's constants only), the file's identity and link
+# count from its handle on Windows. Both already in the lockfile.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+
 # The HTML mail worker's memory limit where the operating system gives none
 # (everything but Linux, which uses setrlimit): a capped global allocator, see
 # src/main.rs and wemailit_core::html_worker.

@@ -28,14 +28,16 @@
 //! the earlier behaviour: the file is ignored with a warning.
 
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use wemailit_sql::{params, Conn, PgConfig};
 
 use super::{
-    check_source, copy_file_set, copy_table, ensure_import_log, finish_renames, import_record,
-    imported_name, open_copy, record_import, regular_file_at, reset_sequences, verify_table,
-    Column as C, ImportRecord, RenameOutcome, Scratch, Table, SIDE_SUFFIXES,
+    check_record_names, check_source, check_structure, check_value_sizes, copy_file_set,
+    copy_table, ensure_import_log, finish_renames, import_record, imported_name, open_copy,
+    quick_check, record_import, regular_file_at, reset_sequences, sweep_scratch, utc_stamp,
+    verify_table, Column as C, ImportRecord, Limits, RenameOutcome, Scratch, Table, SIDE_SUFFIXES,
 };
 use crate::legacy_sqlite::{self, DB_FILE_NAME};
 use crate::store::{self, Db};
@@ -463,11 +465,36 @@ pub enum Fault {
 }
 
 /// Options of [`import_at_start`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ImportOptions {
     /// Tests only: stop at this point (see [`Fault`]).
     #[doc(hidden)]
     pub fault: Option<Fault>,
+    /// Bounds on what the old file may make the import do.
+    pub limits: Limits,
+    /// How often a server waiting for another server's import says so.
+    pub lock_wait_log: Duration,
+}
+
+impl Default for ImportOptions {
+    fn default() -> Self {
+        Self {
+            fault: None,
+            limits: Limits::default(),
+            lock_wait_log: store::IMPORT_WAIT_LOG,
+        }
+    }
+}
+
+/// The import's own failure at the commit, when the connection was lost:
+/// PostgreSQL may or may not have saved it.
+#[derive(Debug)]
+struct CommitUnknown;
+
+impl std::fmt::Display for CommitUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the connection was lost during the commit of the import")
+    }
 }
 
 /// What [`import_at_start`] found and did.
@@ -517,6 +544,9 @@ pub fn import_at_start(
         sides |= regular_file_at(&data_dir.join(format!("{DB_FILE_NAME}{suffix}")))?;
     }
     if !present && !sides {
+        // Nobody imports without the file: a copy left in the scratch
+        // directory (a crash, a removal that failed) can go.
+        sweep(data_dir);
         return Ok(Outcome::NoOldFile);
     }
     store::off_runtime(|| {
@@ -525,43 +555,59 @@ pub fn import_at_start(
             .with_lock_timeout(Some(wemailit_sql::DEFAULT_LOCK_TIMEOUT))
             .with_idle_in_transaction_timeout(Some(store::IDLE_IN_TRANSACTION_TIMEOUT));
         let conn = Conn::connect(&config).context("cannot connect to the server database")?;
+        store::check_encoding(&conn)?;
         // One importer per schema until its rename is done: held by this
         // session, released when the connection closes (also on a crash).
-        let key = wemailit_sql::lock_key(&format!("wemailit.server.import/{schema}"));
-        conn.query_row(
-            "SELECT 1 FROM (SELECT pg_advisory_lock(?1)) AS locked",
-            params![key],
-            |r| r.get::<i64>(0),
-        )
-        .context("cannot take the import lock of the server database")?;
+        // A server finding it taken waits for as long as the import takes.
+        store::wait_for_import_lock(&conn, &schema, options.lock_wait_log)?;
+        // Under the lock, nobody else is importing: left-over copies can go.
+        sweep(data_dir);
         let in_use = store::has_version_table(&conn, &schema)? && store::schema_version(&conn)? > 0;
         if in_use {
-            return Ok(match import_record(&conn, DB_FILE_NAME)? {
-                Some(record) => Outcome::AlreadyImported(rename(data_dir, &record)),
-                None => {
-                    if present {
-                        warn_ignored(&path);
-                        Outcome::Ignored
-                    } else {
-                        Outcome::NoOldFile
-                    }
-                }
-            });
+            return match import_record(&conn, DB_FILE_NAME)? {
+                Some(record) => rename(data_dir, &record).map(Outcome::AlreadyImported),
+                None => Ok(if present {
+                    warn_ignored(&path);
+                    Outcome::Ignored
+                } else {
+                    Outcome::NoOldFile
+                }),
+            };
         }
         if !present {
             return Ok(Outcome::NoOldFile);
         }
-        import(&conn, data_dir, &schema, now, options).with_context(|| {
-            format!(
-                "cannot import the old server database {} into PostgreSQL (schema \"{schema}\"). \
-                 Nothing was changed: the old file is untouched and the schema is still empty. \
-                 The server does not start without its data (it would offer First Time Setup \
-                 next to it); fix the cause below and start again, or keep running the previous \
-                 version (see docs/install.md, Upgrading To PostgreSQL)",
-                path.display()
-            )
+        import(&conn, data_dir, &schema, now, options).map_err(|e| {
+            if e.downcast_ref::<Committed>().is_some() {
+                e
+            } else if e.downcast_ref::<CommitUnknown>().is_some() {
+                e.context(format!(
+                    "the import of the old server database {} into PostgreSQL (schema \
+                     \"{schema}\") may or may not have been saved: the connection was lost \
+                     during its commit. The old file is untouched. Start again to find out: the \
+                     server then finishes that import, or imports the file anew",
+                    path.display()
+                ))
+            } else {
+                e.context(format!(
+                    "cannot import the old server database {} into PostgreSQL (schema \
+                     \"{schema}\"). Nothing was changed: the old file is untouched and the schema \
+                     is still empty. The server does not start without its data (it would offer \
+                     First Time Setup next to it); fix the cause below and start again, or keep \
+                     running the previous version (see docs/install.md, Upgrading To PostgreSQL)",
+                    path.display()
+                ))
+            }
         })
     })
+}
+
+/// Removes left-over scratch copies ([`sweep_scratch`]); a failure is a
+/// warning at every start until the copy is gone.
+fn sweep(data_dir: &Path) {
+    if let Err(e) = sweep_scratch(data_dir, DB_FILE_NAME) {
+        tracing::warn!("{e:#}");
+    }
 }
 
 fn warn_ignored(path: &Path) {
@@ -575,27 +621,49 @@ fn warn_ignored(path: &Path) {
 }
 
 /// Finishes (or checks) the rename after an import, logging what happened;
-/// a failure is logged and retried at the next start.
-fn rename(data_dir: &Path, record: &ImportRecord) -> RenameOutcome {
+/// a failed rename is logged and retried at the next start.
+///
+/// # Errors
+///
+/// A different `server.db` at the old name: the schema holds an import of
+/// another state of the file (the previous version ran on it again, or a
+/// backup was put back). The server does not choose between them; the
+/// message gives both ways out.
+fn rename(data_dir: &Path, record: &ImportRecord) -> Result<RenameOutcome> {
+    if check_record_names(record, DB_FILE_NAME).is_err() {
+        // Never joined to the data directory (see `check_record_names`).
+        tracing::warn!(
+            "the import record of the old server database names files WeMailIt never uses (it \
+             was changed); the server leaves the files in the data directory as they are"
+        );
+        return Ok(RenameOutcome::Failed);
+    }
     let new = data_dir.join(&record.renamed_to);
-    match finish_renames(data_dir, record) {
+    Ok(match finish_renames(data_dir, DB_FILE_NAME, record) {
         Ok(RenameOutcome::Renamed) => {
             tracing::info!(
                 file = %new.display(),
-                "the imported old server database now has its new name; WeMailIt never \
-                 deletes it (see docs/install.md, Upgrading To PostgreSQL)"
+                "the imported old server database now has its new name"
             );
             RenameOutcome::Renamed
         }
-        Ok(RenameOutcome::DifferentFile) => {
-            warn_ignored(&data_dir.join(DB_FILE_NAME));
-            RenameOutcome::DifferentFile
-        }
+        Ok(RenameOutcome::DifferentFile) => anyhow::bail!(
+            "the server database (PostgreSQL) holds an import of {old} made at {at} (UTC), but \
+             the {old} now in the data directory {dir} is a different file: it changed after \
+             that import (an older WeMailIt server ran on it again, or a backup was put back). \
+             WeMailIt does not choose between them. To keep the data in PostgreSQL: move {old} \
+             (with its -journal and -wal files, if any) out of the data directory, then start \
+             again. To use the file instead: empty the server's database schema as \
+             docs/install.md describes (Going Back), then start again; the file is imported anew",
+            old = DB_FILE_NAME,
+            at = utc_stamp(record.finished_at),
+            dir = data_dir.display()
+        ),
         Ok(RenameOutcome::TargetTaken) => {
             tracing::warn!(
                 file = %new.display(),
                 "the imported old server database is still under its old name, and its new \
-                 name is taken; this server ignores it. Move one of them away"
+                 name is taken by another file; this server ignores it. Move one of them away"
             );
             RenameOutcome::TargetTaken
         }
@@ -607,7 +675,7 @@ fn rename(data_dir: &Path, record: &ImportRecord) -> RenameOutcome {
             );
             RenameOutcome::Failed
         }
-    }
+    })
 }
 
 /// The import itself, holding the import lock.
@@ -628,15 +696,25 @@ fn import(
         schema,
         "importing the old server database into PostgreSQL; the server starts when this is done"
     );
+    let limits = &options.limits;
     let mut scratch = Scratch::create(data_dir, DB_FILE_NAME)?;
-    let copied = copy_file_set(data_dir, DB_FILE_NAME, &mut scratch)?;
+    let copied = copy_file_set(data_dir, DB_FILE_NAME, &mut scratch, limits)?;
     let renamed_to = imported_name(DB_FILE_NAME, now);
     let record = {
-        let mut src = open_copy(&copied.path)?;
+        // Nothing in the file runs before `check_structure`: triggers and
+        // views are off from the start, and SQLite's work until the rows are
+        // read is bounded by the time budget.
+        let (mut src, budget) = open_copy(&copied.path, limits)?;
         let legacy_version = legacy_sqlite::user_version(&src)?;
+        let reference = legacy_sqlite::schema_at(legacy_version)?;
+        let unknown = check_structure(&src, &reference)?;
+        quick_check(&src)?;
         legacy_sqlite::migrate(&mut src)
             .context("cannot bring the old database to the last SQLite version")?;
-        let unknown = check_source(&src, TABLES)?;
+        check_source(&src, TABLES)?;
+        check_value_sizes(&src, TABLES, limits.value_bytes)?;
+        // Only plain tables are read from here on, bounded by the file size.
+        budget.disarm();
         if unknown > 0 {
             tracing::warn!(
                 unknown,
@@ -647,12 +725,17 @@ fn import(
 
         let tx = conn.write_immediate(store::migrate_lock_key(schema)?)?;
         store::prepare_schema(&tx, schema)?;
-        if store::schema_version(&tx)? > 0 {
-            // Another server set the schema up meanwhile (not through this lock).
-            drop(tx);
-            warn_ignored(&path);
-            return Ok(Outcome::Ignored);
-        }
+        // Servers that set a schema up hold the import lock while they do
+        // (`store::migrate`), so this means a server that does not: refuse
+        // rather than start next to data that was not imported.
+        anyhow::ensure!(
+            store::schema_version(&tx)? == 0,
+            "another program set the server database schema \"{schema}\" up while this server \
+             was importing {}; the file was not imported. Stop the other server, empty the \
+             schema (see docs/install.md, Going Back) and start again, or move the file away \
+             to keep what is in the schema",
+            path.display()
+        );
         let counts = copy_baseline(&src, &tx, options)?;
         let known = store::known_version()?;
         for (i, parts) in PG_MIGRATIONS.iter().enumerate().skip(1) {
@@ -681,10 +764,19 @@ fn import(
         if options.fault == Some(Fault::FailBeforeCommit) {
             anyhow::bail!("test fault before the commit");
         }
-        tx.commit().context("cannot commit the import")?;
+        if let Err(e) = tx.commit() {
+            // A lost connection leaves the commit's outcome unknown; any
+            // other failure rolled it back.
+            return Err(if e.is_connection_lost() {
+                anyhow::Error::new(e).context(CommitUnknown)
+            } else {
+                anyhow::Error::new(e).context("cannot commit the import")
+            });
+        }
         record
     };
     if let Err(e) = scratch.clean() {
+        // The next start tries again (`sweep`).
         tracing::warn!("{e:#}");
     }
     let rows: u64 = record_rows(&record);
@@ -699,8 +791,20 @@ fn import(
             renamed: false,
         });
     }
-    let renamed = rename(data_dir, &record) == RenameOutcome::Renamed;
+    let renamed =
+        rename(data_dir, &record).map_err(|e| e.context(Committed))? == RenameOutcome::Renamed;
     Ok(Outcome::Imported { record, renamed })
+}
+
+/// Context of a failure after the import's commit: the data is in
+/// PostgreSQL, so "nothing was changed" must not be said.
+#[derive(Debug)]
+struct Committed;
+
+impl std::fmt::Display for Committed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the old server database was imported into PostgreSQL and saved")
+    }
 }
 
 /// Creates the baseline tables, copies every table of the old database into
@@ -760,6 +864,13 @@ pub fn remind(db: &Db, data_dir: &Path, now: i64) {
             return;
         }
     };
+    if check_record_names(&record, DB_FILE_NAME).is_err() {
+        tracing::warn!(
+            "the import record of the old server database names files WeMailIt never uses (it \
+             was changed); no reminder about the renamed file"
+        );
+        return;
+    }
     let file = data_dir.join(&record.renamed_to);
     if !matches!(regular_file_at(&file), Ok(true)) {
         return;
