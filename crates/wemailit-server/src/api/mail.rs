@@ -1024,6 +1024,19 @@ mod access {
                     state.clock().now(),
                 )
                 .map_err(|r| AppError::rate_limited(r.0))?;
+            self.download_slot()
+        }
+
+        /// A download slot without a rate count (the caller counted the
+        /// request already, e.g. with [`Self::count_pictures`]): counts it as
+        /// running and takes a server-wide download permit.
+        ///
+        /// # Errors
+        ///
+        /// `429 mail_busy` as [`Self::begin_download`].
+        pub fn download_slot(&self) -> Result<DownloadSlot, AppError> {
+            let state = &self.ctx.state;
+            let user_id = self.ctx.user_id;
             {
                 let mut map = state
                     .downloading()
@@ -1178,6 +1191,28 @@ mod access {
             state
                 .throttle()
                 .hit(Scope::MailImages, &self.ctx.user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Takes a pictures request (a list, a picture, Save All, a trusted
+        /// sender change) from the person's rate limit (`mail_pictures`).
+        /// Called first thing, so every request counts.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_pictures(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_pictures;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailPictures,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 

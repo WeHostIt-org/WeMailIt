@@ -1144,7 +1144,7 @@ fn image_source(context: &Context, counts: &mut Counts, value: &str) -> Option<S
 
 /// The Content-ID a `cid:` URL names (RFC 2392: percent-encoded, no angle
 /// brackets).
-fn content_id_of(value: &str) -> Option<String> {
+pub(crate) fn content_id_of(value: &str) -> Option<String> {
     let rest = value.trim();
     let rest = rest
         .get(4..)

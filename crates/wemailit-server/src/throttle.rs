@@ -147,6 +147,13 @@ pub struct Policies {
     /// signed-in user. Each load may make up to 50 requests to other sites,
     /// so this is lower than the other mail limits.
     pub mail_images: WindowLimit,
+    /// Pictures sent inside messages: `GET /mail/messages/{messageId}/pictures`
+    /// and its pictures and Save All ZIP, and the always-load senders
+    /// (`/mail/trusted-senders`, `POST .../trusted-sender`), per signed-in
+    /// user. A message's tiles each fetch their picture, so this is higher
+    /// than the attachment downloads; the pictures and the ZIP also take a
+    /// download slot.
+    pub mail_pictures: WindowLimit,
     /// Reading and saving filter rules (`/mail/accounts/{accountId}/filters`)
     /// and saving the vacation reply (`PUT /mail/accounts/{accountId}/vacation`)
     /// per signed-in user. Each request signs in to the mail server's filter
@@ -311,6 +318,7 @@ impl Default for Policies {
                 window: 10 * 60,
             },
             mail_images: WindowLimit::per_minute(30),
+            mail_pictures: WindowLimit::per_minute(300),
             mail_filters: WindowLimit::per_minute(30),
             mail_vacation_read: WindowLimit::per_minute(60),
             mail_filter_apply: WindowLimit::per_minute(20),
@@ -396,6 +404,9 @@ pub enum Scope {
     MailDraftsRead,
     /// Load Images requests per signed-in user.
     MailImages,
+    /// Pictures sent inside messages (lists, pictures, Save All) and
+    /// Always Load From This Sender changes per signed-in user.
+    MailPictures,
     /// Filter reads and saves, and vacation reply saves, per signed-in user.
     MailFilters,
     /// Vacation reply reads per signed-in user.

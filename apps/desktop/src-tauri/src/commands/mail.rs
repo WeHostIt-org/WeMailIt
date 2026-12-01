@@ -53,6 +53,7 @@ use super::accounts::{AccountStatus, ServerConfirm};
 use super::attachments::SaveDialog;
 use super::error::{action_error, mail_error, CommandError, ErrorCode};
 use super::limits::{InFlight, InFlightGuard, Policy, Window};
+use super::pictures::FolderDialog;
 use super::send::{link_not_found, prepare, send_error, Prepared};
 use super::sent_copies::{Recorded, Registry};
 use super::wire::{
@@ -132,6 +133,10 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_open_draft",
     "mail_choose_draft_copy",
     "mail_save_draft_to_sent",
+    "mail_pictures",
+    "mail_trust_sender",
+    "mail_trusted_senders",
+    "mail_remove_trusted_sender",
 ];
 
 /// Most ids of each kind in one action (the server's `MAX_ACTION_IDS`); the
@@ -163,6 +168,9 @@ struct Inner {
     in_flight: InFlight,
     /// The Save dialog of `mail_save_attachment` ([`MailHost::set_save_dialog`]).
     save_dialog: OnceLock<Arc<dyn SaveDialog>>,
+    /// The folder choice of `mail_save_pictures`
+    /// ([`MailHost::set_folder_dialog`]).
+    folder_dialog: OnceLock<Arc<dyn FolderDialog>>,
     /// The confirmation of a new mail server in Server Settings
     /// ([`MailHost::set_server_confirm`]).
     server_confirm: OnceLock<Arc<dyn ServerConfirm>>,
@@ -191,6 +199,7 @@ struct State {
     checks: Window,
     downloads: Window,
     image_loads: Window,
+    pictures: Window,
     filters: Window,
     vacation_reads: Window,
     filter_apply: Window,
@@ -305,6 +314,7 @@ impl MailHost {
                 sent_copies: Mutex::new(Registry::default()),
                 in_flight: InFlight::default(),
                 save_dialog: OnceLock::new(),
+                folder_dialog: OnceLock::new(),
                 server_confirm: OnceLock::new(),
                 background: Mutex::new(None),
                 sync_slots: SyncSlots::new(),
@@ -424,6 +434,26 @@ impl MailHost {
     /// Counts one Load Images request, before anything is looked at.
     pub(super) fn hit_load_images(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.image_loads, |p| p.image_loads)
+    }
+
+    /// Counts one pictures request, before anything is looked at.
+    pub(super) fn hit_pictures(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.pictures, |p| p.pictures)
+    }
+
+    /// Sets the folder choice `mail_save_pictures` asks (the native one in
+    /// the app, a stand-in in tests). Only the first call counts; without
+    /// one, Save All fails with `internal`.
+    pub fn set_folder_dialog(&self, dialog: Arc<dyn FolderDialog>) {
+        let _ = self.inner.folder_dialog.set(dialog);
+    }
+
+    pub(super) fn folder_dialog(&self) -> Result<Arc<dyn FolderDialog>, CommandError> {
+        self.inner
+            .folder_dialog
+            .get()
+            .cloned()
+            .ok_or_else(CommandError::internal)
     }
 
     /// Counts one filter request (`mail_filters`, `mail_save_filters`) or
@@ -759,6 +789,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::drafts::DRAFTS_COMMANDS.contains(&name) => {
             super::drafts::dispatch(host, name, args).await
+        }
+        name if super::pictures::PICTURES_COMMANDS.contains(&name) => {
+            super::pictures::dispatch(host, name, args).await
         }
         _ => Err(CommandError::not_found()),
     }

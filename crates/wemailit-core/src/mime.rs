@@ -187,7 +187,7 @@ fn take_parts(
 }
 
 /// The lower-case `type/subtype` of a part (`application/octet-stream` without one).
-fn content_type_of(part: &MessagePart<'_>) -> String {
+pub(crate) fn content_type_of(part: &MessagePart<'_>) -> String {
     part.content_type().map_or_else(
         || "application/octet-stream".to_owned(),
         |ct| match ct.subtype() {
@@ -416,7 +416,7 @@ pub(crate) struct DraftContent {
 const MAX_DRAFT_ADDRESSES: usize = 500;
 
 /// The header block of a complete message (up to the first empty line).
-fn header_block(raw: &[u8]) -> &[u8] {
+pub(crate) fn header_block(raw: &[u8]) -> &[u8] {
     let end = raw
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -500,7 +500,7 @@ pub(crate) fn parse_draft(raw: &[u8]) -> Result<DraftContent> {
 }
 
 /// The unfolded values of every `name:` field (lower case) in a header block.
-fn header_values(header: &[u8], name: &str) -> Vec<String> {
+pub(crate) fn header_values(header: &[u8], name: &str) -> Vec<String> {
     let text = String::from_utf8_lossy(header);
     let mut out: Vec<String> = Vec::new();
     let mut current: Option<String> = None;

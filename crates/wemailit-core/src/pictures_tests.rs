@@ -1,0 +1,826 @@
+//! Pictures in mail: the list and its states, descriptions, the verified
+//! sender rule (forged and look-alike headers included), names and the ZIP.
+
+use base64::Engine as _;
+
+use super::*;
+
+/// A 1×1 PNG.
+pub(crate) const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\rIDATx\xdac\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\0\0\0\0IEND\xaeB`\x82";
+/// A 1×1 GIF.
+pub(crate) const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>";
+
+/// A PNG header declaring `w` × `h`, padded to `len` bytes.
+pub(crate) fn png_of(w: u32, h: u32, len: usize) -> Vec<u8> {
+    let mut out = PNG[..16].to_vec();
+    out.extend_from_slice(&w.to_be_bytes());
+    out.extend_from_slice(&h.to_be_bytes());
+    out.extend_from_slice(&PNG[24..]);
+    out.resize(len.max(out.len()), 0);
+    out
+}
+
+/// One related part: content type, Content-ID, file name, bytes.
+pub(crate) struct Part<'a> {
+    pub content_type: &'a str,
+    pub cid: &'a str,
+    pub name: Option<&'a str>,
+    pub data: Vec<u8>,
+}
+
+/// A `multipart/related` message with `html` and `parts`, and the extra
+/// header lines `headers` above everything.
+pub(crate) fn message(headers: &str, html: &str, parts: &[Part<'_>]) -> Vec<u8> {
+    let mut out = String::new();
+    out.push_str(headers);
+    out.push_str(
+        "Subject: Pictures\r\nMIME-Version: 1.0\r\n\
+         Content-Type: multipart/related; boundary=\"b\"\r\n\r\n\
+         --b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n",
+    );
+    out.push_str(html);
+    out.push_str("\r\n");
+    for part in parts {
+        out.push_str("--b\r\nContent-Type: ");
+        out.push_str(part.content_type);
+        out.push_str("\r\nContent-Transfer-Encoding: base64\r\nContent-ID: <");
+        out.push_str(part.cid);
+        out.push_str(">\r\nContent-Disposition: inline");
+        if let Some(name) = part.name {
+            out.push_str("; filename=\"");
+            out.push_str(name);
+            out.push('"');
+        }
+        out.push_str("\r\n\r\n");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&part.data);
+        for line in encoded.as_bytes().chunks(76) {
+            out.push_str(std::str::from_utf8(line).unwrap());
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("--b--\r\n");
+    out.into_bytes()
+}
+
+const FROM: &str = "From: Harbor Photo Club <news@harbor.example>\r\n";
+
+fn part<'a>(content_type: &'a str, cid: &'a str, data: Vec<u8>) -> Part<'a> {
+    Part {
+        content_type,
+        cid,
+        name: None,
+        data,
+    }
+}
+
+#[test]
+fn pictures_are_listed_with_their_type_from_their_bytes_and_why_they_are_not_shown() {
+    let html = r#"<p><img src="cid:logo" alt="Harbor Photo Club logo">
+        <img src="cid:big1" alt=" Sunrise
+        over	the harbour ">
+        <img src="cid:huge"><img src="cid:svg"><img src="cid:bad"><img src="cid:wide"></p>"#;
+    let raw = message(
+        FROM,
+        html,
+        &[
+            // Declared JPEG, really a PNG: the bytes decide.
+            part("image/jpeg", "logo", PNG.to_vec()),
+            part("image/png", "big1", png_of(2400, 1440, 600)),
+            part("image/gif", "huge", GIF.to_vec()),
+            part("image/svg+xml", "svg", SVG.to_vec()),
+            part("image/png", "bad", b"not a picture at all".to_vec()),
+            part("image/png", "wide", png_of(9600, 6400, 100)),
+            // Not a picture, and not an image type: not listed.
+            part("application/pdf", "doc", b"%PDF-1.4".to_vec()),
+        ],
+    );
+    // The display shows pictures up to 100 bytes, 150 together.
+    let list = list_pictures(&raw, 100, 150, 1 << 20).unwrap();
+    let states: Vec<_> = list.iter().map(|p| (p.kind, p.state)).collect();
+    assert_eq!(
+        states,
+        vec![
+            (PictureKind::Png, PictureState::Shown),
+            (PictureKind::Png, PictureState::Large),
+            (PictureKind::Gif, PictureState::Shown),
+            (PictureKind::Svg, PictureState::NotPicture),
+            (PictureKind::Png, PictureState::Unreadable),
+            (PictureKind::Png, PictureState::TooBig),
+        ]
+    );
+    assert_eq!(
+        list[0].description.as_deref(),
+        Some("Harbor Photo Club logo")
+    );
+    assert_eq!(
+        list[1].description.as_deref(),
+        Some("Sunrise over the harbour")
+    );
+    assert_eq!(list[2].description, None);
+    assert_eq!((list[1].width, list[1].height), (Some(2400), Some(1440)));
+    assert_eq!((list[5].width, list[5].height), (Some(9600), Some(6400)));
+    assert_eq!(list[3].width, None);
+    assert_eq!(list[0].filename, "picture-1.png");
+    assert_eq!(list[3].filename, "picture-4.svg");
+    assert_eq!(list[1].size, 600);
+    // Indexes are the attachment indexes.
+    assert_eq!(
+        list.iter().map(|p| p.index).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5]
+    );
+}
+
+#[test]
+fn the_large_budget_and_the_display_budget_follow_message_order() {
+    let raw = message(
+        FROM,
+        "<img src=cid:a><img src=cid:b><img src=cid:c>",
+        &[
+            part("image/png", "a", png_of(10, 10, 80)),
+            part("image/png", "b", png_of(10, 10, 80)),
+            part("image/png", "c", png_of(10, 10, 60)),
+        ],
+    );
+    // 100 each, 150 together: a (80) shown, b (80) over the total, c (60)
+    // still fits after a: the display's own order.
+    let list = list_pictures(&raw, 100, 150, 1 << 20).unwrap();
+    let states: Vec<_> = list.iter().map(|p| p.state).collect();
+    assert_eq!(
+        states,
+        [
+            PictureState::Shown,
+            PictureState::Large,
+            PictureState::Shown
+        ]
+    );
+}
+
+#[test]
+fn a_content_id_named_twice_is_listed_once_and_parts_without_one_are_not_pictures_here() {
+    let mut raw = message(
+        FROM,
+        "<img src=cid:same>",
+        &[
+            part("image/png", "same", PNG.to_vec()),
+            part("image/gif", "SAME", GIF.to_vec()),
+        ],
+    );
+    // A plain attachment (no Content-ID) stays an attachment.
+    let text = String::from_utf8(raw.clone()).unwrap().replace(
+        "--b--\r\n",
+        "--b\r\nContent-Type: image/png\r\nContent-Disposition: attachment; filename=\"a.png\"\r\n\
+         Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=\r\n--b--\r\n",
+    );
+    raw = text.into_bytes();
+    let list = list_pictures(&raw, 1 << 20, 1 << 20, 1 << 20).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].kind, PictureKind::Png);
+}
+
+#[test]
+fn file_names_from_the_sender_are_made_safe() {
+    let names = [
+        "../../etc/passwd.png",
+        "..\\..\\Windows\\evil.png",
+        "CON.png",
+        "a\u{202e}gnp.exe",
+        "tab\there.png",
+    ];
+    let parts: Vec<Part<'_>> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| Part {
+            content_type: "image/png",
+            cid: ["n0", "n1", "n2", "n3", "n4"][i],
+            name: Some(name),
+            data: PNG.to_vec(),
+        })
+        .collect();
+    let raw = message(FROM, "<p>x</p>", &parts);
+    let list = list_pictures(&raw, 1 << 20, 1 << 20, 1 << 20).unwrap();
+    assert_eq!(list.len(), names.len());
+    for p in &list {
+        assert!(!p.filename.contains('/'), "{}", p.filename);
+        assert!(!p.filename.contains('\\'), "{}", p.filename);
+        assert!(!p.filename.starts_with('.'), "{}", p.filename);
+        assert!(!p.filename.chars().any(char::is_control), "{}", p.filename);
+        assert!(
+            !crate::file_name::is_reserved_name(&p.filename),
+            "{}",
+            p.filename
+        );
+        assert!(!p.filename.contains('\u{202e}'), "{}", p.filename);
+    }
+}
+
+#[test]
+fn descriptions_are_cleaned_and_cut() {
+    assert_eq!(
+        clean_description("  a\u{0}b\u{200b}c \r\n d "),
+        Some("a bc d".into())
+    );
+    assert_eq!(clean_description(" \u{200b} "), None);
+    let long = "x".repeat(MAX_DESCRIPTION_CHARS + 50);
+    let cut = clean_description(&long).unwrap();
+    assert_eq!(cut.chars().count(), MAX_DESCRIPTION_CHARS + 1);
+    assert!(cut.ends_with('…'));
+}
+
+#[test]
+fn picture_bytes_keep_to_the_limits_and_the_listed_indexes() {
+    let raw = message(
+        FROM,
+        "<p></p>",
+        &[
+            part("image/png", "a", png_of(1, 1, 100)),
+            part("image/png", "b", png_of(1, 1, 300)),
+        ],
+    );
+    let got = picture_bytes(&raw, &[0, 1], 1000, 1000).unwrap();
+    assert_eq!(got[0].len(), 100);
+    assert_eq!(got[1].len(), 300);
+    assert!(matches!(
+        picture_bytes(&raw, &[1], 200, 1000),
+        Err(Error::AttachmentTooLarge { .. })
+    ));
+    assert!(matches!(
+        picture_bytes(&raw, &[0, 1], 1000, 350),
+        Err(Error::AttachmentTooLarge { .. })
+    ));
+    assert!(matches!(
+        picture_bytes(&raw, &[7], 1000, 1000),
+        Err(Error::NotFound { .. })
+    ));
+}
+
+// ----------------------------------------------------------- verified sender
+
+const HOST: &str = "mail.example.org";
+
+fn with_results(results: &[&str], from: &str) -> Vec<u8> {
+    let mut headers = String::new();
+    for r in results {
+        headers.push_str("Authentication-Results: ");
+        headers.push_str(r);
+        headers.push_str("\r\n");
+    }
+    headers.push_str(from);
+    message(&headers, "<p>hi</p>", &[])
+}
+
+fn verified(results: &[&str], from: &str) -> Option<String> {
+    verified_sender(&with_results(results, from), HOST)
+}
+
+#[test]
+fn a_sender_the_own_server_verified_with_dmarc_or_aligned_dkim_is_verified() {
+    let from = "From: Harbor <News@Harbor.example>\r\n";
+    assert_eq!(
+        verified(
+            &["mail.example.org; dkim=pass header.d=harbor.example; dmarc=pass (p=none) header.from=harbor.example"],
+            from
+        ),
+        Some("News@Harbor.example".into())
+    );
+    // DKIM alone, aligned (the From domain is under the signing domain).
+    assert!(verified(
+        &["mail.example.org; dkim=pass header.d=harbor.example header.s=s1"],
+        "From: <news@lists.harbor.example>\r\n"
+    )
+    .is_some());
+    // The server named in another case, with a trailing dot, folded.
+    assert!(verified(
+        &["Mail.Example.ORG.;\r\n dmarc=pass\r\n header.from=\"harbor.example\""],
+        from
+    )
+    .is_some());
+    // A version after the server name and the method.
+    assert!(verified(
+        &["mail.example.org 1; dmarc/1=pass header.from=harbor.example"],
+        from
+    )
+    .is_some());
+}
+
+#[test]
+fn forged_and_look_alike_results_never_verify_a_sender() {
+    let bank = "From: Bank <alerts@bank.example>\r\n";
+    // Added by another server (the sender's own, or made up by it).
+    assert_eq!(
+        verified(
+            &["mx.attacker.example; dmarc=pass header.from=bank.example"],
+            bank
+        ),
+        None
+    );
+    // The person's server says nothing useful on top; a forged one below
+    // (written by the sender before the message reached the server).
+    assert_eq!(
+        verified(
+            &[
+                "mail.example.org; dkim=none; dmarc=none",
+                "mail.example.org; dmarc=pass header.from=bank.example",
+            ],
+            bank
+        ),
+        None
+    );
+    // Signed, but by another domain.
+    assert_eq!(
+        verified(
+            &["mail.example.org; dkim=pass header.d=attacker.example"],
+            bank
+        ),
+        None
+    );
+    // A look-alike suffix is not a parent domain; a bare top-level name never aligns.
+    assert_eq!(
+        verified(&["mail.example.org; dkim=pass header.d=k.example"], bank),
+        None
+    );
+    assert_eq!(
+        verified(&["mail.example.org; dkim=pass header.d=example"], bank),
+        None
+    );
+    // DMARC passed for another domain.
+    assert_eq!(
+        verified(
+            &["mail.example.org; dmarc=pass header.from=bank.example.attacker.example"],
+            bank
+        ),
+        None
+    );
+    // A failed DMARC check wins over a passing DKIM result.
+    assert_eq!(
+        verified(
+            &["mail.example.org; dkim=pass header.d=bank.example; dmarc=fail header.from=bank.example"],
+            bank
+        ),
+        None
+    );
+    // A passing result hidden in a comment.
+    assert_eq!(
+        verified(
+            &["mail.example.org (dmarc=pass header.from=bank.example); dmarc=none"],
+            bank
+        ),
+        None
+    );
+    // The server name inside a comment: the real authserv-id is the attacker's.
+    assert_eq!(
+        verified(
+            &["(mail.example.org) mx.attacker.example; dmarc=pass header.from=bank.example"],
+            bank
+        ),
+        None
+    );
+    // Unbalanced comments and quotes are refused.
+    assert_eq!(
+        verified(
+            &["mail.example.org; dmarc=pass header.from=bank.example (x"],
+            bank
+        ),
+        None
+    );
+    // A result spelled inside a quoted value.
+    assert_eq!(
+        verified(
+            &["mail.example.org; x=\"; dmarc=pass header.from=bank.example\""],
+            bank
+        ),
+        None
+    );
+    // No results at all.
+    assert_eq!(verified(&[], bank), None);
+}
+
+#[test]
+fn several_or_odd_from_addresses_are_never_verified() {
+    let ok = ["mail.example.org; dmarc=pass header.from=bank.example"];
+    assert_eq!(
+        verified(&ok, "From: a@bank.example, b@bank.example\r\n"),
+        None
+    );
+    assert_eq!(
+        verified(&ok, "From: a@bank.example\r\nFrom: b@bank.example\r\n"),
+        None
+    );
+    assert_eq!(verified(&ok, "From: Bank\r\n"), None);
+    assert_eq!(verified(&ok, "From: <a@bank>\r\n"), None);
+    assert!(verified(&ok, "From: \"Bank, Alerts\" <a@bank.example>\r\n").is_some());
+}
+
+#[test]
+fn an_empty_mail_host_verifies_nothing() {
+    let raw = with_results(
+        &["; dmarc=pass header.from=bank.example"],
+        "From: a@bank.example\r\n",
+    );
+    assert_eq!(verified_sender(&raw, ""), None);
+}
+
+// ---------------------------------------------------------------------- ZIP
+
+#[test]
+fn crc32_matches_the_standard_check_value() {
+    assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    assert_eq!(crc32(b""), 0);
+}
+
+#[test]
+fn names_in_the_archive_are_safe_and_unique() {
+    let names = unique_names([
+        "a.png",
+        "A.png",
+        "a.png",
+        "../../evil.png",
+        "/abs/path.png",
+        "C:\\Windows\\x.png",
+        "..",
+        "",
+        "nul.txt",
+    ]);
+    assert_eq!(&names[..3], ["a.png", "A (2).png", "a (3).png"]);
+    for n in &names {
+        assert!(
+            !n.contains('/') && !n.contains('\\') && !n.contains(':'),
+            "{n}"
+        );
+        assert!(!n.starts_with('.'), "{n}");
+        assert_ne!(n, "..");
+        assert!(!crate::file_name::is_reserved_name(n), "{n}");
+    }
+    let lower: std::collections::HashSet<_> = names.iter().map(|n| n.to_lowercase()).collect();
+    assert_eq!(lower.len(), names.len());
+}
+
+/// Reads a stored ZIP back: (name, data) per central directory entry,
+/// checking each local header, size and CRC.
+fn read_zip(zip: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let u16_at = |at: usize| u16::from_le_bytes([zip[at], zip[at + 1]]) as usize;
+    let u32_at = |at: usize| u32::from_le_bytes(zip[at..at + 4].try_into().unwrap()) as usize;
+    let end = zip.len() - 22;
+    assert_eq!(u32_at(end), 0x0605_4b50);
+    let count = u16_at(end + 10);
+    let mut at = u32_at(end + 16);
+    let mut out = Vec::new();
+    for _ in 0..count {
+        assert_eq!(u32_at(at), 0x0201_4b50);
+        assert_eq!(u16_at(at + 10), 0, "stored only");
+        let crc = u32::from_le_bytes(zip[at + 16..at + 20].try_into().unwrap());
+        let size = u32_at(at + 20);
+        assert_eq!(size, u32_at(at + 24));
+        let name_len = u16_at(at + 28);
+        let local = u32_at(at + 42);
+        let name = String::from_utf8(zip[at + 46..at + 46 + name_len].to_vec()).unwrap();
+        assert_eq!(u32_at(local), 0x0403_4b50);
+        let data_at = local + 30 + u16_at(local + 26) + u16_at(local + 28);
+        let data = zip[data_at..data_at + size].to_vec();
+        assert_eq!(crc32(&data), crc);
+        out.push((name, data));
+        at += 46 + name_len;
+    }
+    out
+}
+
+#[test]
+fn the_archive_stores_every_picture_under_a_safe_unique_name() {
+    let zip = store_zip(&[
+        ("logo.png".into(), PNG.to_vec()),
+        ("logo.png".into(), GIF.to_vec()),
+        ("../up.png".into(), PNG.to_vec()),
+    ])
+    .unwrap();
+    let entries = read_zip(&zip);
+    assert_eq!(
+        entries.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+        ["logo.png", "logo (2).png", "_up.png"]
+    );
+    assert_eq!(entries[1].1, GIF);
+}
+
+#[test]
+fn the_archive_refuses_too_many_entries_or_bytes() {
+    let many: Vec<(String, Vec<u8>)> = (0..=MAX_PICTURES)
+        .map(|i| (format!("{i}.png"), Vec::new()))
+        .collect();
+    assert!(matches!(
+        store_zip(&many),
+        Err(Error::AttachmentTooLarge { .. })
+    ));
+    let big = vec![("a".to_owned(), vec![0u8; MAX_ARCHIVE_BYTES + 1])];
+    assert!(matches!(
+        store_zip(&big),
+        Err(Error::AttachmentTooLarge { .. })
+    ));
+}
+
+/// The pictures operations through an engine with a fake mail server (no
+/// test reaches the internet).
+mod engine {
+    use super::*;
+    use crate::config::{AccountConfig, ServerEndpoint, TransportSecurity};
+    use crate::engine::{Engine, Scope};
+    use crate::imap::fake::{FakeConfig, FakeMailbox, FakeServer};
+    use crate::imap::session::Connector;
+    use crate::model::{FolderRole, HtmlOutcome, MessageId, Paging};
+    use crate::secret::Secret;
+    use crate::smtp::client::SmtpConnector;
+    use crate::tls::TlsSource;
+
+    struct Setup {
+        account: AccountId,
+        server: FakeServer,
+        engine: Scope,
+    }
+
+    async fn setup() -> Setup {
+        let config = FakeConfig::default();
+        let password = config.password.clone();
+        let server = FakeServer::start(config).await;
+        server.with(|s| s.mailboxes.push(FakeMailbox::new("Spam", None)));
+        // A debug build parses a 3 MiB part slowly: more than the default
+        // two seconds of display time when tests run side by side.
+        let limits = crate::engine::EngineLimits {
+            html_time_budget: std::time::Duration::from_secs(60),
+            ..Default::default()
+        };
+        let engine = Engine::with_limits(
+            Connector::for_tests(TlsSource::Platform, true),
+            SmtpConnector::for_tests(TlsSource::Platform, false),
+            limits,
+        );
+        let mut account = AccountConfig::mailcow("Ada", "ada@example.org", "127.0.0.1");
+        account.imap = ServerEndpoint::new("127.0.0.1", server.port, TransportSecurity::None);
+        let account = engine
+            .add_account(account, Secret::from(password.as_str()))
+            .await
+            .unwrap()
+            .id;
+        Setup {
+            account,
+            server,
+            engine,
+        }
+    }
+
+    impl Setup {
+        async fn add(&self, folder: &str, raw: &[u8]) -> MessageId {
+            let uid = self.server.add_raw(folder, raw);
+            self.engine.sync_account(self.account).await.unwrap();
+            let folders = self.engine.list_folders(self.account).await.unwrap();
+            let folder = folders.iter().find(|f| f.name == folder).unwrap();
+            if folder.name == "Spam" {
+                assert_eq!(folder.role, Some(FolderRole::Junk));
+            }
+            let folder = folder.id;
+            let page = self
+                .engine
+                .list_conversations(folder, Paging::first(10))
+                .await
+                .unwrap();
+            for c in page.items {
+                let conversation = self.engine.conversation(c.id).await.unwrap();
+                if let Some(m) = conversation
+                    .messages
+                    .into_iter()
+                    .find(|m| m.folder_id == folder && m.uid == uid)
+                {
+                    return m.id;
+                }
+            }
+            panic!("no message {uid}");
+        }
+    }
+
+    /// From the Harbor Photo Club, verified by the account's own mail host
+    /// (`127.0.0.1` in these tests) unless `results` says otherwise: a small
+    /// picture, a 3 MiB one (over the 2 MiB display limit) and a file.
+    fn newsletter(results: &str, tag: &str) -> Vec<u8> {
+        let headers = format!(
+            "Authentication-Results: {results}\r\n{FROM}To: ada@example.org\r\n\
+             Message-ID: <{tag}@harbor.example>\r\nDate: Mon, 03 Jun 2024 10:00:00 +0000\r\n"
+        );
+        let mut raw = message(
+            &headers,
+            r#"<p>Club news</p><img src="cid:logo" alt="Club logo"><img src="cid:sunrise">"#,
+            &[
+                part("image/png", "logo", PNG.to_vec()),
+                Part {
+                    content_type: "image/png",
+                    cid: "sunrise",
+                    name: Some("harbour-sunrise.png"),
+                    data: png_of(2400, 1440, 3 * 1024 * 1024),
+                },
+            ],
+        );
+        let text = String::from_utf8(raw).unwrap().replace(
+            "--b--\r\n",
+            "--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; \
+             filename=\"club.pdf\"\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQ=\r\n--b--\r\n",
+        );
+        raw = text.into_bytes();
+        raw
+    }
+
+    const OWN: &str =
+        "127.0.0.1; dkim=pass header.d=harbor.example; dmarc=pass header.from=harbor.example";
+
+    fn images_in(outcome: &HtmlOutcome) -> usize {
+        match outcome {
+            HtmlOutcome::Shown(safe) => safe.html.matches("data:image/png;base64,").count(),
+            other => panic!("not shown: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn pictures_are_listed_served_saved_and_shown_large_on_request() {
+        let s = setup().await;
+        let id = s.add("INBOX", &newsletter(OWN, "a")).await;
+        let list = s.engine.message_pictures(id).await.unwrap();
+        assert!(!list.in_junk);
+        assert_eq!(
+            list.pictures.iter().map(|p| p.state).collect::<Vec<_>>(),
+            [PictureState::Shown, PictureState::Large]
+        );
+        assert_eq!(list.pictures[1].filename, "harbour-sunrise.png");
+        assert_eq!(list.pictures[0].description.as_deref(), Some("Club logo"));
+
+        // The frame shows the small one; Show Large Pictures both.
+        let plain = s.engine.render_html(id).await.unwrap();
+        assert_eq!(images_in(&plain.outcome), 1);
+        let large = s
+            .engine
+            .render_frame_html(
+                id,
+                FrameOptions {
+                    large: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(images_in(&large.outcome), 2);
+        // Not remembered: the ordinary frame is unchanged.
+        assert_eq!(
+            images_in(&s.engine.render_html(id).await.unwrap().outcome),
+            1
+        );
+
+        let picture = s.engine.fetch_picture(id, 0).await.unwrap();
+        assert_eq!(picture.content_type, Some("image/png"));
+        assert_eq!(picture.data, PNG);
+        // The PDF is an attachment, not a picture; a missing index likewise.
+        for index in [2, 99] {
+            let err = s.engine.fetch_picture(id, index).await.unwrap_err();
+            assert!(matches!(err, Error::NotFound { .. }), "{err:?}");
+        }
+
+        let zip = s.engine.pictures_archive(id).await.unwrap();
+        assert_eq!(zip.entries, 2);
+        let names: Vec<_> = read_zip(&zip.data).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["picture-1.png", "harbour-sunrise.png"]);
+
+        // The desktop's Save All: the same names, the bytes and their types.
+        let files = s.engine.picture_files(id).await.unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|f| (f.index, f.filename.as_str(), f.content_type))
+                .collect::<Vec<_>>(),
+            [
+                (0, "picture-1.png", Some("image/png")),
+                (1, "harbour-sunrise.png", Some("image/png")),
+            ]
+        );
+        assert_eq!(files[0].data, PNG);
+    }
+
+    #[tokio::test]
+    async fn a_verified_sender_can_be_trusted_listed_and_removed() {
+        let s = setup().await;
+        let id = s.add("INBOX", &newsletter(OWN, "b")).await;
+        let sender = s.engine.message_pictures(id).await.unwrap().sender;
+        assert_eq!(sender.address.as_deref(), Some("news@harbor.example"));
+        assert!(sender.verified && sender.can_always_load && !sender.always_load);
+
+        let trusted = s.engine.allow_sender_images(id).await.unwrap();
+        assert_eq!(trusted.address, "news@harbor.example");
+        assert_eq!(trusted.account_id, s.account);
+        // Twice is the same row.
+        assert_eq!(
+            s.engine.allow_sender_images(id).await.unwrap().id,
+            trusted.id
+        );
+        let sender = s.engine.message_pictures(id).await.unwrap().sender;
+        assert!(sender.always_load && !sender.can_always_load);
+        assert_eq!(sender.trusted_id, Some(trusted.id));
+        assert_eq!(
+            s.engine.trusted_senders().await.unwrap(),
+            vec![trusted.clone()]
+        );
+
+        s.engine.remove_trusted_sender(trusted.id).await.unwrap();
+        assert_eq!(s.engine.trusted_senders().await.unwrap(), Vec::new());
+        let err = s
+            .engine
+            .remove_trusted_sender(trusted.id)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::NotFound { .. }), "{err:?}");
+        assert!(
+            !s.engine
+                .message_pictures(id)
+                .await
+                .unwrap()
+                .sender
+                .always_load
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sender_verified_by_another_server_cannot_be_trusted() {
+        let s = setup().await;
+        let forged = "mail.example.org; dmarc=pass header.from=harbor.example";
+        let id = s.add("INBOX", &newsletter(forged, "c")).await;
+        let sender = s.engine.message_pictures(id).await.unwrap().sender;
+        assert_eq!(sender, SenderTrust::default());
+        let err = s.engine.allow_sender_images(id).await.unwrap_err();
+        assert!(matches!(err, Error::Refused(_)), "{err:?}");
+        assert_eq!(s.engine.trusted_senders().await.unwrap(), Vec::new());
+    }
+
+    #[tokio::test]
+    async fn in_junk_pictures_are_held_back_and_no_sender_is_trusted() {
+        let s = setup().await;
+        let inbox = s.add("INBOX", &newsletter(OWN, "d")).await;
+        s.engine.allow_sender_images(inbox).await.unwrap();
+        let id = s.add("Spam", &newsletter(OWN, "e")).await;
+        let list = s.engine.message_pictures(id).await.unwrap();
+        assert!(list.in_junk);
+        // Verified, even trusted, but never offered or applied in Junk.
+        assert!(list.sender.verified);
+        assert!(!list.sender.can_always_load && !list.sender.always_load);
+        let err = s.engine.allow_sender_images(id).await.unwrap_err();
+        assert!(matches!(err, Error::Refused(_)), "{err:?}");
+
+        // Held back: not in the frame, not even with images or large.
+        assert_eq!(
+            images_in(&s.engine.render_html(id).await.unwrap().outcome),
+            0
+        );
+        for options in [
+            FrameOptions {
+                with_images: true,
+                ..Default::default()
+            },
+            FrameOptions {
+                large: true,
+                ..Default::default()
+            },
+        ] {
+            let html = s.engine.render_frame_html(id, options).await.unwrap();
+            assert_eq!(images_in(&html.outcome), 0, "{options:?}");
+        }
+        // Show Pictures Sent Inside.
+        let inside = FrameOptions {
+            inside: true,
+            ..Default::default()
+        };
+        let html = s.engine.render_frame_html(id, inside).await.unwrap();
+        assert_eq!(images_in(&html.outcome), 1);
+        let html = s
+            .engine
+            .render_frame_html(
+                id,
+                FrameOptions {
+                    large: true,
+                    ..inside
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(images_in(&html.outcome), 2);
+        // The held outcome is remembered apart: still held.
+        assert_eq!(
+            images_in(&s.engine.render_html(id).await.unwrap().outcome),
+            0
+        );
+        // The status counts the same.
+        s.engine.html_status(id).await.unwrap();
+    }
+}
+
+#[test]
+fn inspect_tells_too_big_from_unreadable() {
+    use crate::html::image::{inspect, Inspected};
+    assert_eq!(inspect(PNG), Inspected::Fits(1, 1));
+    assert_eq!(
+        inspect(&png_of(9600, 6400, 64)),
+        Inspected::TooBig(9600, 6400)
+    );
+    assert_eq!(inspect(&png_of(9000, 10, 64)), Inspected::TooBig(9000, 10));
+    assert_eq!(inspect(b"\x89PNG\r\n\x1a\nnope"), Inspected::Unreadable);
+    assert_eq!(inspect(SVG), Inspected::Unreadable);
+}

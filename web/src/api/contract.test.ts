@@ -330,7 +330,10 @@ describe("contract with api/openapi.json", () => {
     // the same filter script as the filters; turning it off keeps its text. Drafts round
     // two: choosing a copy moves the copy not kept to Trash (never removed for good), and
     // Save To Sent removes the draft only once its copy is in Sent.
+    // Pictures in mail: Always Load From This Sender adds the sender to the person's own
+    // trusted senders, and Settings removes one; neither touches any mail.
     expect(mail.sort()).toEqual([
+      "DELETE /mail/trusted-senders/{senderId}",
       "POST /mail/accounts/{accountId}/calendars/sync",
       "POST /mail/accounts/{accountId}/contacts/sync",
       "POST /mail/accounts/{accountId}/drafts",
@@ -363,6 +366,7 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/messages/{messageId}/invitation/answer",
       "POST /mail/messages/{messageId}/invitation/remove",
       "POST /mail/messages/{messageId}/invitation/update",
+      "POST /mail/messages/{messageId}/trusted-sender",
       "POST /mail/search",
       "PUT /mail/accounts/{accountId}/filters",
       "PUT /mail/accounts/{accountId}/vacation",

@@ -66,6 +66,7 @@ mod contacts_write;
 mod dav;
 mod drafts;
 mod inbox_watch;
+mod pictures;
 pub use drafts::{
     ChoiceOutcome, DraftChoice, DraftChosen, DraftKeep, DraftNote, DraftRemoval, DraftSaved,
     DraftsFolder, DraftsFolderChoice, OldCopy, OpenedDraft, OpenedLink, OpenedLinkKind,
@@ -1966,6 +1967,51 @@ fn message_not_found(id: MessageId) -> Error {
     Error::NotFound {
         what: "message",
         id: id.0,
+    }
+}
+
+/// How a message's HTML is prepared for display ([`crate::pictures`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameMode {
+    /// Embedded pictures within [`EngineLimits::max_html_image_size`] and
+    /// [`EngineLimits::max_html_images_total`].
+    Normal,
+    /// No embedded picture at all (Junk, until Show Pictures Sent Inside).
+    Held,
+    /// Show Large Pictures: embedded pictures up to
+    /// [`crate::pictures::LARGE_PICTURE_BYTES`] each and
+    /// [`crate::pictures::LARGE_PICTURES_TOTAL`] together, with the worker's
+    /// memory grown to match (never remembered).
+    Large,
+}
+
+impl FrameMode {
+    /// The sanitiser's limits and the worker's memory for this mode.
+    pub(crate) fn limits(self, engine: &EngineLimits) -> (HtmlLimits, u64) {
+        let mut limits = engine.html_limits();
+        let mut memory = engine.html_worker_memory;
+        match self {
+            Self::Normal => {}
+            Self::Held => {
+                limits.max_image_bytes = 0;
+                limits.max_images_total = 0;
+            }
+            Self::Large => {
+                let before = limits.max_images_total;
+                limits.max_image_bytes = limits
+                    .max_image_bytes
+                    .max(crate::pictures::LARGE_PICTURE_BYTES);
+                limits.max_images_total = limits
+                    .max_images_total
+                    .max(crate::pictures::LARGE_PICTURES_TOTAL);
+                let more =
+                    (limits.max_images_total.saturating_sub(before) as u64).saturating_mul(10);
+                memory = memory
+                    .saturating_add(more)
+                    .min(EngineLimits::MAX_HTML_WORKER_MEMORY);
+            }
+        }
+        (limits, memory)
     }
 }
 
@@ -4470,7 +4516,14 @@ impl Scope {
     }
 
     pub(crate) async fn render_html(&self, id: MessageId) -> Result<MessageHtml> {
-        let outcome = match self.html_outcome(id, true).await? {
+        self.render_frame_html(id, crate::pictures::FrameOptions::default())
+            .await
+    }
+
+    /// The remembered (or new) outcome of message `id` as HTML, with its
+    /// embedded pictures held back when `held` (Junk).
+    async fn remembered_html(&self, id: MessageId, held: bool) -> Result<MessageHtml> {
+        let outcome = match self.html_outcome(id, true, held).await? {
             Remembered::Outcome(outcome) => outcome,
             // Only asked for when the HTML is not needed.
             Remembered::ShownNotKept { .. } => {
@@ -4509,7 +4562,8 @@ impl Scope {
         // No HTML, or HTML that is not shown: nothing to load. The message is
         // downloaded and sanitised before one of the engine's load slots is
         // taken, so a slow mail server never holds one.
-        let Remembered::Outcome(HtmlOutcome::Shown(blocked)) = self.html_outcome(id, true).await?
+        let Remembered::Outcome(HtmlOutcome::Shown(blocked)) =
+            self.html_outcome(id, true, false).await?
         else {
             return Ok(crate::remote_images::RemoteImagesReport::default());
         };
@@ -4640,7 +4694,10 @@ impl Scope {
             Loaded::Cached(raw) | Loaded::Downloaded(raw, _) => raw,
         };
         Ok(
-            match self.sanitise_now(raw, remote, Box::new(|_| {})).await? {
+            match self
+                .sanitise_now(raw, remote, Box::new(|_| {}), FrameMode::Normal)
+                .await?
+            {
                 HtmlOutcome::Shown(safe) => Some(Arc::new(safe)),
                 HtmlOutcome::NoHtml | HtmlOutcome::NotShown(_) => None,
             },
@@ -4648,22 +4705,34 @@ impl Scope {
     }
 
     pub(crate) async fn render_html_with_images(&self, id: MessageId) -> Result<MessageHtml> {
-        // The single owner-scoped lookup (also within a restricted scope).
-        let summary = self.message(id).await?;
-        // Never in Junk, also for pictures loaded before it was moved there.
-        if !self.is_junk(summary.folder_id).await? {
-            if let Some(safe) = self.inner().kept_loads.document(&self.owner, id) {
-                return Ok(MessageHtml {
-                    message_id: id,
-                    outcome: HtmlOutcome::Shown(safe.as_ref().clone()),
-                });
-            }
-        }
-        self.render_html(id).await
+        self.render_frame_html(
+            id,
+            crate::pictures::FrameOptions {
+                with_images: true,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// The document of the owner's kept Load Images of message `id` (never
+    /// for a message in Junk, also for pictures loaded before it was moved
+    /// there: the caller checks).
+    fn kept_document(&self, id: MessageId) -> Option<MessageHtml> {
+        self.inner()
+            .kept_loads
+            .document(&self.owner, id)
+            .map(|safe| MessageHtml {
+                message_id: id,
+                outcome: HtmlOutcome::Shown(safe.as_ref().clone()),
+            })
     }
 
     pub(crate) async fn html_status(&self, id: MessageId) -> Result<HtmlStatus> {
-        Ok(match self.html_outcome(id, false).await? {
+        // The single owner-scoped lookup (also within a restricted scope).
+        let summary = self.message(id).await?;
+        let held = self.is_junk(summary.folder_id).await?;
+        Ok(match self.html_outcome(id, false, held).await? {
             Remembered::Outcome(HtmlOutcome::NoHtml) => HtmlStatus::NoHtml,
             Remembered::Outcome(HtmlOutcome::NotShown(problem)) => HtmlStatus::NotShown(problem),
             Remembered::Outcome(HtmlOutcome::Shown(safe)) => HtmlStatus::Shown {
@@ -4682,8 +4751,10 @@ impl Scope {
 
     /// The outcome of sanitising message `id`: remembered ([`HtmlCache`]), or
     /// sanitised now within the owner's and the engine's display limits. With
-    /// `need_html`, never [`Remembered::ShownNotKept`].
-    async fn html_outcome(&self, id: MessageId, need_html: bool) -> Result<Remembered> {
+    /// `need_html`, never [`Remembered::ShownNotKept`]. With `held` (Junk),
+    /// the embedded pictures are held back ([`FrameMode::Held`]), and the
+    /// outcome is remembered apart from the ordinary one.
+    async fn html_outcome(&self, id: MessageId, need_html: bool, held: bool) -> Result<Remembered> {
         // Taken before the message is loaded: if entries are flushed after
         // this (an account removed), the outcome is not remembered.
         let epoch = self.inner().html_cache.epoch();
@@ -4694,7 +4765,7 @@ impl Scope {
         let cache = inner.html_cache.clone();
         let (raw, version) = blocking(move || {
             let version = cache.version(&raw);
-            Ok((raw, version))
+            Ok((raw, if held { version.held() } else { version }))
         })
         .await?;
         if let Some(found) = inner.html_cache.get(&self.owner, id, version) {
@@ -4710,8 +4781,13 @@ impl Scope {
             version,
             epoch,
         );
+        let mode = if held {
+            FrameMode::Held
+        } else {
+            FrameMode::Normal
+        };
         let outcome = self
-            .sanitise_now(raw, Vec::new(), Box::new(remember))
+            .sanitise_now(raw, Vec::new(), Box::new(remember), mode)
             .await?;
         Ok(Remembered::Outcome(outcome))
     }
@@ -4726,6 +4802,7 @@ impl Scope {
         raw: Vec<u8>,
         remote: Vec<(String, Vec<u8>)>,
         done: Box<dyn FnOnce(&HtmlOutcome) + Send + 'static>,
+        mode: FrameMode,
     ) -> Result<HtmlOutcome> {
         let inner = self.inner();
         let busy = |what: &str| Error::Busy(what.into());
@@ -4753,7 +4830,7 @@ impl Scope {
         .await
         .map_err(|_| busy("too many messages are being prepared for display"))?
         .map_err(|_| Error::Internal("display limiter closed".into()))?;
-        let limits = inner.limits.html_limits();
+        let (limits, memory) = mode.limits(&inner.limits);
         let budget = inner.limits.html_time_budget;
         let remember = done;
         // The work keeps its slots until it has really ended (with a worker
@@ -4772,7 +4849,6 @@ impl Scope {
                 budget + HTML_WAIT_GRACE,
             ),
             HtmlWorker::Process(command) => {
-                let memory = inner.limits.html_worker_memory;
                 (
                     tokio::spawn(async move {
                         let _permit = permit;
@@ -6234,6 +6310,87 @@ owner_operations! {
     ///
     /// As [`OwnerHandle::render_html`].
     RenderHtmlWithImages => fn render_html_with_images(id: MessageId) -> MessageHtml;
+
+    /// The message's frame as asked for ([`crate::pictures::FrameOptions`]):
+    /// [`OwnerHandle::render_html`] (or, `with_images`,
+    /// [`OwnerHandle::render_html_with_images`]), with the pictures sent
+    /// inside a message in Junk held back unless `inside` (Show Pictures
+    /// Sent Inside), and with `large` (Show Large Pictures) prepared again
+    /// with pictures up to [`crate::pictures::LARGE_PICTURE_BYTES`] each and
+    /// [`crate::pictures::LARGE_PICTURES_TOTAL`] together. Fetches nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::render_html`].
+    RenderFrameHtml => fn render_frame_html(id: MessageId, options: crate::pictures::FrameOptions) -> MessageHtml;
+
+    /// The pictures sent inside message `id` ([`crate::pictures`]): each
+    /// with its type from its bytes, size, dimensions, description and
+    /// whether it is shown; whether the message is in Junk; and whether
+    /// Always Load From This Sender is offered (a sender the person's own
+    /// receiving server verified, never in Junk) or already chosen.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::fetch_body`] (nothing is sanitised).
+    MessagePictures => fn message_pictures(id: MessageId) -> crate::pictures::PictureList;
+
+    /// The bytes of picture `index` (an [`crate::Attachment::index`] that
+    /// [`OwnerHandle::message_pictures`] lists) as it came, with its type
+    /// from its bytes (PNG, JPEG, GIF or WebP; `None` otherwise).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::fetch_body`] and for an
+    /// index that is not a listed picture; [`ErrorCode::TooLarge`] above
+    /// [`EngineLimits::max_attachment_download_size`].
+    FetchPicture => fn fetch_picture(id: MessageId, index: u32) -> crate::pictures::PictureContent;
+
+    /// Save All on the web: a ZIP that stores every listed picture of
+    /// message `id` (no compression), with safe, unique names.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::fetch_body`] and for a
+    /// message without pictures; [`ErrorCode::TooLarge`] past
+    /// [`crate::pictures::MAX_ARCHIVE_BYTES`].
+    PicturesArchive => fn pictures_archive(id: MessageId) -> crate::pictures::PicturesArchive;
+
+    /// Save All in the desktop app: every listed picture of message `id`, in
+    /// message order, with unique safe file names (the ZIP's entry names),
+    /// at most [`crate::pictures::MAX_ARCHIVE_BYTES`] together.
+    ///
+    /// # Errors
+    ///
+    /// As [`OwnerHandle::pictures_archive`].
+    PictureFiles => fn picture_files(id: MessageId) -> Vec<crate::pictures::PictureContent>;
+
+    /// Always Load From This Sender: adds the verified sender of message
+    /// `id` (the address is taken from the message, never from the caller)
+    /// to the senders whose remote images load by themselves, for the
+    /// message's account and its current mail host.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] as [`OwnerHandle::message`];
+    /// [`ErrorCode::Refused`] in Junk or when the sender is not verified.
+    AllowSenderImages => fn allow_sender_images(id: MessageId) -> crate::pictures::TrustedSender;
+
+    /// The senders whose remote images always load, of the accounts this
+    /// scope sees, newest first.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::Internal`] if the store fails.
+    TrustedSenders => fn trusted_senders() -> Vec<crate::pictures::TrustedSender>;
+
+    /// Stops loading images by themselves from sender `sender`
+    /// ([`crate::pictures::TrustedSender::id`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for a sender that is not one of this scope's.
+    RemoveTrustedSender => fn remove_trusted_sender(sender: i64) -> ();
 
     /// The filter rules of account `account`, read from its mail server's
     /// filter service (ManageSieve on the IMAP host, port 4190, STARTTLS) with

@@ -824,6 +824,23 @@ CREATE TABLE draft_sent_copies (
     PRIMARY KEY (account_id, draft_message_id, sent_message_id)
 );
 ",
+    // 23: pictures in mail. `image_senders`: the senders whose remote images
+    //    the person chose to always load, per account and the mail host it
+    //    pointed at when the sender was added (a row of an earlier host is
+    //    never used, and goes at the next change); `address_key` is the
+    //    exact address in lower case ([`crate::contacts::address_key`]),
+    //    `address` as it was shown. At most 1000 per account.
+    r"
+CREATE TABLE image_senders (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id  INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host        TEXT    NOT NULL,
+    address_key TEXT    NOT NULL,
+    address     TEXT    NOT NULL,
+    added_at    INTEGER NOT NULL,
+    UNIQUE (account_id, address_key)
+);
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

@@ -22,6 +22,7 @@ mod contacts;
 mod dav;
 mod drafts;
 mod migrations;
+mod pictures;
 
 pub(crate) use actions::{ActionTarget, Moved};
 pub(crate) use calendar::{RangeRow, RangeRows};

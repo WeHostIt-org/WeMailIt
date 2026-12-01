@@ -1,7 +1,19 @@
-import type { MailClient } from "../api/types.ts";
+import type { MailClient, TrustedSenderWire } from "../api/types.ts";
+
+/**
+ * The senders whose remote images load by themselves (Always Load From …), listed in
+ * Settings → Mail, each with Remove.
+ */
+export interface TrustedSendersClient {
+  trustedSenders(): Promise<TrustedSenderWire[]>;
+  removeTrustedSender(senderId: string): Promise<void>;
+}
 
 /** What Settings → Mail needs of the mail client. */
-export type SyncSettingsClient = Required<Pick<MailClient, "syncSettings" | "setSyncSettings">>;
+export type SyncSettingsClient = Required<Pick<MailClient, "syncSettings" | "setSyncSettings">> & {
+  /** The trusted senders; absent where the mail has none (sample data, older servers). */
+  senders?: TrustedSendersClient | undefined;
+};
 
 /** A mail client that has the sync settings, or null (no Settings → Mail page). */
 export function syncSettingsClient(
@@ -10,7 +22,13 @@ export function syncSettingsClient(
   if (!client?.syncSettings || !client.setSyncSettings) return null;
   const read = client.syncSettings.bind(client);
   const save = client.setSyncSettings.bind(client);
-  return { syncSettings: read, setSyncSettings: save };
+  const list = client.trustedSenders?.bind(client);
+  const remove = client.removeTrustedSender?.bind(client);
+  return {
+    syncSettings: read,
+    setSyncSettings: save,
+    ...(list && remove ? { senders: { trustedSenders: list, removeTrustedSender: remove } } : {}),
+  };
 }
 
 /** The words for one offered choice: "Every 5 Minutes", "Only When I Press Sync". */

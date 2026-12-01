@@ -81,6 +81,34 @@
   margin: var(--space-0);
 }
 
+/* Always Load Images From: one row per sender, Remove at its end. */
+.sender-list {
+  list-style: none;
+  margin: var(--space-0);
+  padding: var(--space-0);
+  display: grid;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.sender-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-5);
+  font-size: var(--font-size-sm);
+}
+
+.sender-row + .sender-row {
+  border-top: var(--border-width) solid var(--color-border);
+}
+
+.sender-address {
+  flex: 1;
+  min-width: var(--space-0);
+  overflow-wrap: anywhere;
+}
+
 /* Phone (under 720px): Settings keeps its top bar (Back To Mail) above the page, the
    page has the phone's side margins, and the choices are finger-sized rows. */
 .app.app--settings[data-layout="phone"] {

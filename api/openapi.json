@@ -9412,6 +9412,24 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "large",
+            "in": "query",
+            "description": "Show Large Pictures: the pictures sent inside the message up to\n15 MiB each and 40 MiB together (instead of 2 MiB and 5 MiB).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "inside",
+            "in": "query",
+            "description": "Show Pictures Sent Inside: in Junk, the pictures sent inside the\nmessage are held back unless this is `true`. Remote images are never\nloaded in Junk, whatever this says.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -9569,6 +9587,24 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "large",
+            "in": "query",
+            "description": "Show Large Pictures: the pictures sent inside the message up to\n15 MiB each and 40 MiB together (instead of 2 MiB and 5 MiB).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "inside",
+            "in": "query",
+            "description": "Show Pictures Sent Inside: in Junk, the pictures sent inside the\nmessage are held back unless this is `true`. Remote images are never\nloaded in Junk, whatever this says.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -10371,6 +10407,550 @@
         ]
       }
     },
+    "/mail/messages/{messageId}/picture-archive": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Save All on the web: every picture sent inside a message in one ZIP.",
+        "description": "The ZIP only stores (no compression), at most 256 entries and 40 MiB of\npictures, with safe, unique names. Always a download. `HEAD` answers `405`.",
+        "operationId": "picture_archive",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ZIP",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`attachment; filename=\"pictures.zip\"`"
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`nosniff`"
+              }
+            },
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "$ref": "#/components/schemas/PictureFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours, or it has no pictures",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "`HEAD` is not supported; empty body, `Allow: GET`"
+          },
+          "413": {
+            "description": "`message_too_large`: the pictures together are larger than 40 MiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/pictures": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The pictures sent inside a message.",
+        "description": "Each with its type from its own bytes, size, dimensions, the sender's\ndescription and whether it is shown; whether the message is in Junk; and\nwhether Always Load From This Sender is offered or already chosen. The\nmessage is not marked as read.",
+        "operationId": "pictures",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pictures",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PictureListView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`message_too_large`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (more than 300 picture requests of yours in a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/pictures/{index}": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "One picture sent inside a message, as it came.",
+        "description": "Always a download (`Content-Disposition: attachment`, sanitised name).\nThe content type comes from the picture's own bytes: `image/png`,\n`image/jpeg`, `image/gif` or `image/webp`; anything else (SVG included) is\n`application/octet-stream`. `HEAD` answers `405`.",
+        "operationId": "picture",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "index",
+            "in": "path",
+            "description": "The picture's `index` from `GET /mail/messages/{messageId}/pictures`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`no-store`"
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`attachment` with the sanitised file name"
+              },
+              "Content-Type": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`image/png`, `image/jpeg`, `image/gif` or `image/webp` by the bytes; otherwise `application/octet-stream`"
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "`nosniff`"
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/PictureFile"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours, or no such picture in it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "`HEAD` is not supported; empty body, `Allow: GET`"
+          },
+          "413": {
+            "description": "`message_too_large`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` or `mail_busy` (too many downloads at once)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/messages/{messageId}/trusted-sender": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Always Load From This Sender.",
+        "description": "Adds the sender of this message (the exact address, taken from the\nmessage) to the senders whose remote images load by themselves, for the\nmessage's account. Only for a sender the person's own receiving server\nverified, and never in Junk (`409`). Loading itself stays Load Images\n(`POST /mail/messages/{messageId}/images`).",
+        "operationId": "trust_sender",
+        "parameters": [
+          {
+            "name": "messageId",
+            "in": "path",
+            "description": "Message id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Added (or already there)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedSenderView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such message of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`conflict`: the message is in Junk, or its sender is not verified. Nothing was added",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`message_too_large`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mail_authentication_failed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/search": {
       "post": {
         "tags": [
@@ -10661,6 +11241,133 @@
         },
         "security": [
           {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/trusted-senders": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The senders whose remote images are always loaded (Settings → Mail).",
+        "operationId": "trusted_senders",
+        "responses": {
+          "200": {
+            "description": "The senders, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedSendersView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/trusted-senders/{senderId}": {
+      "delete": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Stops loading remote images by themselves from a sender. Nothing else\nchanges; the sender's messages open with images blocked again.",
+        "operationId": "remove_trusted_sender",
+        "parameters": [
+          {
+            "name": "senderId",
+            "in": "path",
+            "description": "The sender's `id`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such sender of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
             "session": []
           }
         ]
@@ -17963,6 +18670,133 @@
           "limited"
         ]
       },
+      "PictureFile": {
+        "type": "string",
+        "format": "binary",
+        "description": "The `OpenAPI` schema of a picture or ZIP: binary data (documentation only)."
+      },
+      "PictureKindView": {
+        "type": "string",
+        "description": "What a picture is, by its bytes.",
+        "enum": [
+          "png",
+          "jpeg",
+          "gif",
+          "webp",
+          "svg",
+          "other"
+        ]
+      },
+      "PictureListView": {
+        "type": "object",
+        "description": "The pictures sent inside a message.",
+        "required": [
+          "messageId",
+          "pictures",
+          "inJunk",
+          "sender"
+        ],
+        "properties": {
+          "inJunk": {
+            "type": "boolean",
+            "description": "The message is in Junk: the pictures are held back in the frame unless\nit is loaded with `?inside=true`, and no sender is trusted."
+          },
+          "messageId": {
+            "type": "string",
+            "description": "Message id."
+          },
+          "pictures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PictureView"
+            },
+            "description": "In message order, at most 256."
+          },
+          "sender": {
+            "$ref": "#/components/schemas/SenderTrustView",
+            "description": "What Always Load From This Sender can do."
+          }
+        }
+      },
+      "PictureStateView": {
+        "type": "string",
+        "description": "Whether a picture is shown in the message, and if not why.",
+        "enum": [
+          "shown",
+          "large",
+          "too_large",
+          "too_big",
+          "not_picture",
+          "unreadable"
+        ]
+      },
+      "PictureView": {
+        "type": "object",
+        "description": "One picture sent inside a message.",
+        "required": [
+          "index",
+          "filename",
+          "kind",
+          "label",
+          "size",
+          "state"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sender's description (`alt` text), cleaned; show it as text."
+          },
+          "filename": {
+            "type": "string",
+            "description": "A safe file name (the sender's, sanitised, or `picture-N.ext`)."
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Height from the picture's header, when it could be read.",
+            "minimum": 0
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its attachment index: `GET /mail/messages/{messageId}/pictures/{index}`.",
+            "minimum": 0
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PictureKindView",
+            "description": "What it is, by its bytes."
+          },
+          "label": {
+            "type": "string",
+            "description": "The type's short name, e.g. `PNG`."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size in bytes.",
+            "minimum": 0
+          },
+          "state": {
+            "$ref": "#/components/schemas/PictureStateView",
+            "description": "Whether it is shown, and if not why."
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Width from the picture's header, when it could be read.",
+            "minimum": 0
+          }
+        }
+      },
       "ProviderChangeEffects": {
         "type": "object",
         "description": "What saving a provider change would do. Nothing is saved.",
@@ -19409,6 +20243,43 @@
         },
         "additionalProperties": false
       },
+      "SenderTrustView": {
+        "type": "object",
+        "description": "What Always Load From This Sender can do for a message.",
+        "required": [
+          "verified",
+          "canAlwaysLoad",
+          "alwaysLoad"
+        ],
+        "properties": {
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exact address that would be (or is) trusted; only for a sender\nthe person's own receiving server verified."
+          },
+          "alwaysLoad": {
+            "type": "boolean",
+            "description": "The sender was added: load the remote images by themselves (Load\nImages) when the message opens. Never in Junk."
+          },
+          "canAlwaysLoad": {
+            "type": "boolean",
+            "description": "Always Load From This Sender may be offered (verified, not in Junk,\nnot added yet)."
+          },
+          "trustedId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The sender's id, for `DELETE /mail/trusted-senders/{senderId}`."
+          },
+          "verified": {
+            "type": "boolean",
+            "description": "The person's own receiving server verified the sender (DMARC, or an\naligned DKIM signature)."
+          }
+        }
+      },
       "SendersRequest": {
         "type": "object",
         "description": "The senders of a message list.",
@@ -20808,6 +21679,51 @@
           "thisBrowser": {
             "type": "boolean",
             "description": "This is the browser making the request."
+          }
+        }
+      },
+      "TrustedSenderView": {
+        "type": "object",
+        "description": "A sender whose remote images are always loaded.",
+        "required": [
+          "id",
+          "accountId",
+          "address",
+          "addedAt"
+        ],
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "description": "The account it was added for."
+          },
+          "addedAt": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix time it was added."
+          },
+          "address": {
+            "type": "string",
+            "description": "The exact address."
+          },
+          "id": {
+            "type": "string",
+            "description": "For `DELETE /mail/trusted-senders/{senderId}`."
+          }
+        }
+      },
+      "TrustedSendersView": {
+        "type": "object",
+        "description": "The senders whose remote images are always loaded.",
+        "required": [
+          "senders"
+        ],
+        "properties": {
+          "senders": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrustedSenderView"
+            },
+            "description": "Newest first."
           }
         }
       },
