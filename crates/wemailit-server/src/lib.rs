@@ -246,6 +246,7 @@ impl AppState {
     ///
     /// Fails if the data directory or database cannot be opened, or a stored secret was
     /// sealed with a key that is not in `keys`.
+    #[allow(clippy::too_many_lines)] // the start-up steps in their order
     pub fn open(options: ServerOptions, keys: Keyring) -> Result<Self> {
         create_data_dir(&options.data_dir)?;
         let mail_database = check_mail_store_before_start(&options)?;
@@ -264,6 +265,20 @@ impl AppState {
         )?;
         let db = Db::open_with(&options.database, options.audit_limits)?;
         import::server::remind(&db, &options.data_dir, now);
+        // Then the old mail store, before the engine opens (and would set up)
+        // its schema: an old `mail.db` next to an empty mail schema is
+        // imported, or the server refuses to start (the `server.db` import
+        // above stays committed either way). A mail schema in use without an
+        // import of the file keeps its mail and the file is ignored with a
+        // warning; one holding an import of another state of the file
+        // refuses to start.
+        import::mail::import_at_start(
+            &options.data_dir,
+            &mail_database,
+            now,
+            &import::mail::ImportOptions::default(),
+        )?;
+        import::mail::remind(&options.data_dir, now);
 
         db.call_sync(|conn| rotate_secrets(conn, &keys, now))?;
         // Inside the write lock: another process on the same schema must not
@@ -835,73 +850,17 @@ fn tighten_existing_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn tighten_existing_dir(_dir: &Path) {}
 
-/// The mail store's checks before anything else at start: its schema name, then
-/// an old `mail.db`. They come before the `server.db` import or anything else
-/// creates or migrates in the database, so a refusal leaves both the database
-/// and the files as they were. Returns the mail store's connection settings.
+/// The mail store's checks before anything else at start: its schema name
+/// (never the server's own). They come before the `server.db` import or
+/// anything else creates or migrates in the database, so a refusal leaves both
+/// the database and the files as they were. Returns the mail store's
+/// connection settings. The old `mail.db` is imported later, after the
+/// server's own data is open ([`import::mail`]).
 fn check_mail_store_before_start(options: &ServerOptions) -> Result<wemailit_sql::PgConfig> {
     if let Some(server_schema) = options.database.schema() {
         mail::check_mail_schema(&options.mail_schema, server_schema)?;
     }
-    let mail_database = options.mail_database();
-    refuse_unimported_mail_store(&options.data_dir, &mail_database)?;
-    Ok(mail_database)
-}
-
-/// Refuses to start on a data directory that still holds the engine's old
-/// SQLite mail store (`mail.db`) while the mail store's PostgreSQL schema is
-/// empty: starting would begin with no mailboxes, no cached mail, and none of
-/// the copies kept only there (sent copies kept for Undo, deleted contacts and
-/// events). The import of that file comes with a later version; until then such
-/// a server keeps running the version before this one. The file is only looked
-/// at (never opened, moved or changed). Once the schema holds a mail store, the
-/// file is noted with one warning.
-fn refuse_unimported_mail_store(
-    data_dir: &Path,
-    mail_database: &wemailit_sql::PgConfig,
-) -> Result<()> {
-    let old = data_dir.join(mail::MAIL_DB_FILE_NAME);
-    // Fails closed: a path that cannot be checked (permissions, a broken
-    // mount) may well hide the old file, so that refuses to start too.
-    let exists = std::fs::symlink_metadata(&old).map_or_else(
-        |e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Ok(false)
-            } else {
-                Err(anyhow::anyhow!(
-                    "cannot check whether the data directory holds an old mail store ({}): {}",
-                    old.display(),
-                    e.kind()
-                ))
-            }
-        },
-        |_| Ok(true),
-    )?;
-    if !exists {
-        return Ok(());
-    }
-    let schema = mail_database
-        .schema()
-        .unwrap_or(wemailit_core::DEFAULT_MAIL_SCHEMA);
-    if store::mail_schema_in_use(mail_database)? {
-        tracing::warn!(
-            file = %old.display(),
-            schema,
-            "an old mail store file is in the data directory; this server keeps mail in \
-             PostgreSQL and ignores it. It still holds cached mail of every mailbox: keep it \
-             where only the server's administrators can read it"
-        );
-        return Ok(());
-    }
-    anyhow::bail!(
-        "the data directory holds an old mail store ({}), and the PostgreSQL schema \
-         \"{schema}\" ({}) has no mail store yet. This version cannot import it yet (that \
-         comes in a later version); nothing was changed, and the file was left as it was. \
-         Keep running the previous version of WeMailIt for now: go back to its image or \
-         binary and start it with the same data directory",
-        old.display(),
-        crate::config::MAIL_SCHEMA_VAR
-    )
+    Ok(options.mail_database())
 }
 
 /// Re-seals authenticator secrets sealed with a previous key (inside the

@@ -1,6 +1,7 @@
 //! The mail engine's store in PostgreSQL: its own schema beside the server's,
-//! the refusal of an old `mail.db` that was not imported, one server per mail
-//! schema, and mail synced through the API landing in that schema.
+//! the refusal to start when an old `mail.db` cannot be imported (the import
+//! itself is tested in `mail_import.rs`), one server per mail schema, and mail
+//! synced through the API landing in that schema.
 
 mod common;
 
@@ -94,8 +95,14 @@ async fn the_mail_store_and_the_server_never_share_a_schema() {
     assert_eq!(tables_in(&dir, &server_schema), 0);
 }
 
+/// An old `mail.db` next to an empty mail schema is imported at start; one
+/// that cannot be imported (here: not a database) stops the start with a
+/// plain message, and nothing of the mail store changes: the file is left
+/// byte for byte with its name, nothing is left beside it, the mail schema
+/// stays empty. The server's own schema is set up (its part of the start
+/// came first and stays).
 #[tokio::test]
-async fn an_old_mail_db_with_an_empty_mail_schema_refuses_and_is_left_alone() {
+async fn an_old_mail_db_that_cannot_be_imported_refuses_and_is_left_alone() {
     let dir = TempDir::new();
     let file = dir.path().join("mail.db");
     std::fs::File::create(&file)
@@ -108,26 +115,28 @@ async fn an_old_mail_db_with_an_empty_mail_schema_refuses_and_is_left_alone() {
     let before: Vec<String> = names_in(&dir);
 
     let err = format!("{:#}", AppState::open(dir.options(), keys_now).unwrap_err());
-    assert!(err.contains("old mail store"), "{err}");
+    assert!(err.contains("cannot import the old mail store"), "{err}");
     assert!(err.contains(dir.mail_schema()), "{err}");
-    assert!(err.contains("later version"), "{err}");
+    assert!(
+        err.contains("Nothing was changed in the mail store"),
+        "{err}"
+    );
+    assert!(err.contains("the server's own data stays"), "{err}");
     assert!(err.contains("previous version"), "{err}");
-    assert!(err.contains("nothing was changed"), "{err}");
     assert_no_password(&err);
 
-    // The file, byte for byte, and nothing beside it (no journal, no rename).
+    // The file, byte for byte, and nothing beside it (no journal, no rename,
+    // no scratch copy).
     assert_eq!(std::fs::read(&file).unwrap(), OLD_MAIL_DB);
     assert_eq!(
         std::fs::metadata(&file).unwrap().modified().unwrap(),
         modified
     );
     assert_eq!(names_in(&dir), before);
-    // Neither schema was created or migrated.
     assert_eq!(tables_in(&dir, dir.mail_schema()), 0);
-    assert_eq!(
-        tables_in(&dir, dir.database().schema().unwrap()),
-        0,
-        "the server's schema was migrated before the refusal"
+    assert!(
+        tables_in(&dir, dir.database().schema().unwrap()) > 0,
+        "the server's own schema is set up before the mail store"
     );
 
     // Refused again at the next start: nothing was half done.
@@ -135,8 +144,14 @@ async fn an_old_mail_db_with_an_empty_mail_schema_refuses_and_is_left_alone() {
         "{:#}",
         AppState::open(dir.options(), keys(&dir)).unwrap_err()
     );
-    assert!(err.contains("old mail store"), "{err}");
+    assert!(err.contains("cannot import the old mail store"), "{err}");
     assert_eq!(std::fs::read(&file).unwrap(), OLD_MAIL_DB);
+    assert_eq!(tables_in(&dir, dir.mail_schema()), 0);
+
+    // Moved away, the server starts (on an empty mail store).
+    std::fs::rename(&file, dir.path().join("mail.db.kept")).unwrap();
+    let state = AppState::open(dir.options(), keys(&dir));
+    assert!(state.is_ok(), "{:#}", state.err().unwrap());
 }
 
 /// The file names in the data directory, sorted.

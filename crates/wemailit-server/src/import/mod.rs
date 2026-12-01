@@ -40,6 +40,7 @@
 //! secrets. SQLite's own messages are never shown either ([`sqlite`]): they
 //! can quote the file's schema (constraint names, CHECK expressions).
 
+pub mod mail;
 pub mod server;
 
 use std::fmt::Write as _;
@@ -99,7 +100,11 @@ pub enum Kind {
     Int,
     /// SQLite `INTEGER` 0 or 1, PostgreSQL `BOOLEAN`.
     Bool,
-    /// UTF-8 text without U+0000 in both.
+    /// SQLite `INTEGER` 0 or 1, PostgreSQL `SMALLINT` 0 or 1 (the mail
+    /// store's yes/no columns).
+    IntFlag,
+    /// UTF-8 text without U+0000 in both (see [`Fix`] for text that is
+    /// changed on the way).
     Text,
     /// SQLite `BLOB`, PostgreSQL `BYTEA`.
     Blob,
@@ -109,10 +114,49 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Self::Int => "an integer",
-            Self::Bool => "0 or 1",
+            Self::Bool | Self::IntFlag => "0 or 1",
             Self::Text => "text",
             Self::Blob => "bytes",
         }
+    }
+}
+
+/// How a text value from SQLite is changed before it goes into PostgreSQL:
+/// what the PostgreSQL store would have written for it (the mail store's
+/// rules, from `wemailit_core::mail_import`). The digest of [`copy_table`]
+/// is taken of the changed value, which [`verify_table`] reads back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fix {
+    /// Unchanged; text holding U+0000 is refused with its row.
+    Keep,
+    /// U+0000 replaced by U+FFFD.
+    Nul,
+    /// As [`Fix::Nul`], then `\u0000` escapes in JSON replaced too.
+    Json,
+    /// As [`Fix::Nul`], then cut to what a PostgreSQL index of the mail
+    /// store keeps.
+    Key,
+    /// A JSON list of keys: as [`Fix::Json`], then each key cut as
+    /// [`Fix::Key`].
+    KeyList,
+}
+
+impl Fix {
+    /// The changed text, or `None` when it stays as it is.
+    fn apply(self, text: &str) -> Option<String> {
+        use std::borrow::Cow;
+        use wemailit_core::mail_import as m;
+        let changed: Cow<'_, str> = match self {
+            Self::Keep => return None,
+            Self::Nul => m::clean_text(text),
+            Self::Json => m::clean_json(text),
+            Self::Key => match m::clean_text(text) {
+                Cow::Borrowed(t) => Cow::Borrowed(m::index_key(t)),
+                Cow::Owned(t) => Cow::Owned(m::index_key(&t).to_owned()),
+            },
+            Self::KeyList => m::index_key_list(text),
+        };
+        (changed != text).then(|| changed.into_owned())
     }
 }
 
@@ -126,43 +170,53 @@ pub struct Column {
     /// Filled from the SQLite row's `rowid` (a `seq` column that keeps the
     /// order the old code read by `rowid`), not from a SQLite column.
     pub from_rowid: bool,
+    /// How a text value is changed on the way ([`Fix::Keep`] for others).
+    pub fix: Fix,
 }
 
 impl Column {
-    /// An integer column.
-    pub const fn int(name: &'static str) -> Self {
+    const fn of(name: &'static str, kind: Kind) -> Self {
         Self {
             name,
-            kind: Kind::Int,
+            kind,
             from_rowid: false,
+            fix: Fix::Keep,
         }
+    }
+
+    /// An integer column.
+    pub const fn int(name: &'static str) -> Self {
+        Self::of(name, Kind::Int)
     }
 
     /// A flag: 0/1 in SQLite, `BOOLEAN` in PostgreSQL.
     pub const fn flag(name: &'static str) -> Self {
-        Self {
-            name,
-            kind: Kind::Bool,
-            from_rowid: false,
-        }
+        Self::of(name, Kind::Bool)
+    }
+
+    /// A flag: 0/1 in SQLite, `SMALLINT` 0/1 in PostgreSQL.
+    pub const fn int_flag(name: &'static str) -> Self {
+        Self::of(name, Kind::IntFlag)
     }
 
     /// A text column.
     pub const fn text(name: &'static str) -> Self {
+        Self::of(name, Kind::Text)
+    }
+
+    /// A text column changed on the way as `fix` says.
+    pub const fn text_fixed(name: &'static str, fix: Fix) -> Self {
         Self {
             name,
             kind: Kind::Text,
             from_rowid: false,
+            fix,
         }
     }
 
     /// A bytes column.
     pub const fn blob(name: &'static str) -> Self {
-        Self {
-            name,
-            kind: Kind::Blob,
-            from_rowid: false,
-        }
+        Self::of(name, Kind::Blob)
     }
 
     /// An integer column in PostgreSQL filled from the SQLite `rowid`.
@@ -171,6 +225,7 @@ impl Column {
             name,
             kind: Kind::Int,
             from_rowid: true,
+            fix: Fix::Keep,
         }
     }
 }
@@ -183,9 +238,11 @@ pub struct Table {
     pub name: &'static str,
     /// Every column, in PostgreSQL's order.
     pub columns: &'static [Column],
-    /// Columns that identify a row (the primary key): rows are read in this
-    /// order on both sides (bytes order for text and blobs), which the
-    /// digest of [`copy_table`] and [`verify_table`] depends on.
+    /// Columns that identify a row (the primary key; every column for a
+    /// table without one). Documentation and tests only: rows are read in
+    /// `rowid` order from SQLite and in any order from PostgreSQL, as the
+    /// digest of [`copy_table`] and [`verify_table`] does not depend on the
+    /// order (so no table is ever sorted in memory).
     pub key: &'static [&'static str],
     /// Identity columns whose sequences [`reset_sequences`] moves past the
     /// loaded values.
@@ -199,10 +256,6 @@ pub struct Table {
 }
 
 impl Table {
-    fn column(&self, name: &str) -> Option<&Column> {
-        self.columns.iter().find(|c| c.name == name)
-    }
-
     /// The columns read from SQLite (all but the `rowid` ones).
     fn sqlite_columns(&self) -> impl Iterator<Item = &Column> {
         self.columns.iter().filter(|c| !c.from_rowid)
@@ -221,30 +274,6 @@ fn ident(name: &str) -> Result<String> {
         && !name.as_bytes()[0].is_ascii_digit();
     anyhow::ensure!(ok, "invalid table or column name in the import description");
     Ok(format!("\"{name}\""))
-}
-
-/// The `ORDER BY` of a table's key, for SQLite (`sqlite: true`, byte order
-/// for text whatever collation the file declares) or PostgreSQL (`COLLATE
-/// "C"`, also byte order).
-fn order_by(table: &Table, sqlite: bool) -> Result<String> {
-    let mut parts = Vec::new();
-    for key in table.key {
-        let column = table
-            .column(key)
-            .ok_or_else(|| anyhow!("key column of {} is not described", table.name))?;
-        let name = if column.from_rowid && sqlite {
-            "rowid".to_owned()
-        } else {
-            ident(key)?
-        };
-        parts.push(match (column.kind, sqlite) {
-            (Kind::Text, true) => format!("{name} COLLATE BINARY"),
-            (Kind::Text, false) => format!("{name} COLLATE \"C\""),
-            _ => name,
-        });
-    }
-    anyhow::ensure!(!parts.is_empty(), "table {} has no key", table.name);
-    Ok(parts.join(", "))
 }
 
 /// A SQLite error from reading an old file, rendered as a class and SQLite's
@@ -313,7 +342,17 @@ fn scratch_names(file_name: &str) -> impl Iterator<Item = String> + '_ {
 /// When something is at `import-tmp` that is not a directory, or a copy
 /// cannot be removed: the message names each path and what it holds.
 pub fn sweep_scratch(data_dir: &Path, file_name: &str) -> Result<()> {
-    let dir = data_dir.join(SCRATCH_DIR);
+    sweep_scratch_in(data_dir, SCRATCH_DIR, file_name)
+}
+
+/// [`sweep_scratch`] for the scratch directory `scratch_dir` (a name in the
+/// data directory, defined in code).
+///
+/// # Errors
+///
+/// As [`sweep_scratch`].
+pub fn sweep_scratch_in(data_dir: &Path, scratch_dir: &str, file_name: &str) -> Result<()> {
+    let dir = data_dir.join(scratch_dir);
     match std::fs::symlink_metadata(&dir) {
         Ok(m) if m.is_dir() => {}
         Ok(_) => bail!(
@@ -337,12 +376,22 @@ pub fn sweep_scratch(data_dir: &Path, file_name: &str) -> Result<()> {
     let _ = std::fs::remove_dir(&dir);
     anyhow::ensure!(
         failed.is_empty(),
-        "cannot remove {}: a copy of an old server database made by an import, holding password \
-         hashes, sealed mail passwords and authenticator secrets. Delete it by hand (WeMailIt \
-         tries again at every start)",
-        failed.join(", ")
+        "cannot remove {}: a copy of an old WeMailIt database ({file_name}) made by an import, \
+         holding everything the old file holds ({}). Delete it by hand (WeMailIt tries again at \
+         every start)",
+        failed.join(", "),
+        held_by(file_name)
     );
     Ok(())
+}
+
+/// What an old file holds, for messages about its copies.
+fn held_by(file_name: &str) -> &'static str {
+    if file_name == "mail.db" {
+        "cached mail of every mailbox, contacts and calendars"
+    } else {
+        "password hashes, sealed mail passwords and authenticator secrets"
+    }
 }
 
 /// A private directory in the data directory holding copies of old files.
@@ -354,6 +403,7 @@ pub fn sweep_scratch(data_dir: &Path, file_name: &str) -> Result<()> {
 #[derive(Debug)]
 pub struct Scratch {
     dir: PathBuf,
+    dir_name: &'static str,
     file_name: String,
 }
 
@@ -366,8 +416,18 @@ impl Scratch {
     /// When a left-over copy cannot be removed, or the directory holds other
     /// files, or it cannot be made (someone made it again meanwhile).
     pub fn create(data_dir: &Path, file_name: &str) -> Result<Self> {
-        let dir = data_dir.join(SCRATCH_DIR);
-        sweep_scratch(data_dir, file_name)?;
+        Self::create_in(data_dir, SCRATCH_DIR, file_name)
+    }
+
+    /// [`Scratch::create`] in the scratch directory `scratch_dir` (a name in
+    /// the data directory, defined in code).
+    ///
+    /// # Errors
+    ///
+    /// As [`Scratch::create`].
+    pub fn create_in(data_dir: &Path, scratch_dir: &'static str, file_name: &str) -> Result<Self> {
+        let dir = data_dir.join(scratch_dir);
+        sweep_scratch_in(data_dir, scratch_dir, file_name)?;
         match std::fs::symlink_metadata(&dir) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Ok(_) => bail!(
@@ -392,6 +452,7 @@ impl Scratch {
             .with_context(|| format!("cannot create {}", dir.display()))?;
         Ok(Self {
             dir,
+            dir_name: scratch_dir,
             file_name: file_name.to_owned(),
         })
     }
@@ -409,7 +470,7 @@ impl Scratch {
     /// When a copy cannot be removed.
     pub fn clean(&mut self) -> Result<()> {
         let data_dir = self.dir.parent().unwrap_or(Path::new("."));
-        sweep_scratch(data_dir, &self.file_name)
+        sweep_scratch_in(data_dir, self.dir_name, &self.file_name)
     }
 
     /// A new owner-only file in the directory.
@@ -665,10 +726,14 @@ pub fn copy_file_set(
     anyhow::ensure!(
         total <= limits.file_bytes,
         "{} (with its -journal and -wal files) is {total} bytes, more than the {} bytes an old \
-         server database can be; it is not one, or it is damaged. Move it away to start without \
-         it",
+         {} can be; it is not one, or it is damaged. Move it away to start without it",
         main.display(),
-        limits.file_bytes
+        limits.file_bytes,
+        if file_name == "mail.db" {
+            "mail store"
+        } else {
+            "server database"
+        }
     );
 
     let (copy, mut out) = scratch.create_file(file_name)?;
@@ -825,6 +890,40 @@ pub fn quick_check(src: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// SQLite's quick check of each of `tables` only (`PRAGMA
+/// quick_check(<table>)`): their pages and indexes, never another object of
+/// the file. A whole-file check would also open and check every virtual
+/// table (the mail store's FTS5 search index, which the import never reads:
+/// its module would run on the file's data, and an index out of step would
+/// refuse a file whose tables are fine).
+///
+/// # Errors
+///
+/// A damaged table.
+pub fn quick_check_tables(src: &Connection, tables: &[Table]) -> Result<()> {
+    for table in tables {
+        let check: String = src
+            .query_row(
+                &format!("PRAGMA quick_check({})", ident(table.name)?),
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sqlite)
+            .with_context(|| {
+                format!(
+                    "table {} of the old database cannot be read; it is damaged",
+                    table.name
+                )
+            })?;
+        anyhow::ensure!(
+            check == "ok",
+            "table {} of the old database is damaged (SQLite's quick check failed)",
+            table.name
+        );
+    }
+    Ok(())
+}
+
 /// One entry of a SQLite schema (`sqlite_master`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchemaEntry {
@@ -900,6 +999,26 @@ fn starts_with_words(sql: &str, words: &[&str]) -> bool {
 ///
 /// Anything else in the schema.
 pub fn check_structure(src: &Connection, reference: &[SchemaEntry]) -> Result<usize> {
+    check_structure_with(src, reference, &|_| false)
+}
+
+/// [`check_structure`], where the objects whose name `special` accepts may
+/// also be a virtual table or a view, when they are exactly the reference's
+/// (same kind, name, table and SQL text): the mail store's SQLite search
+/// index (an FTS5 table and its source view), which the import never reads
+/// (with views off, the view cannot run; the FTS5 table is never queried, so
+/// its module never runs on the file's data). Their tables are not checked
+/// for hidden columns (that would open the FTS5 table).
+///
+/// # Errors
+///
+/// As [`check_structure`].
+#[allow(clippy::too_many_lines)] // one pass over the schema, each kind in turn
+pub fn check_structure_with(
+    src: &Connection,
+    reference: &[SchemaEntry],
+    special: &dyn Fn(&str) -> bool,
+) -> Result<usize> {
     let known = |name: &str| reference.iter().any(|e| e.name == name);
     let shown = |e: &SchemaEntry| {
         if known(&e.name) {
@@ -911,6 +1030,23 @@ pub fn check_structure(src: &Connection, reference: &[SchemaEntry]) -> Result<us
     let rows = schema_rows(src)?;
     let mut unknown = 0;
     for (entry, rootpage) in &rows {
+        if special(&entry.name) && matches!(entry.kind.as_str(), "table" | "view") {
+            let virtual_or_view = entry.kind == "view"
+                || *rootpage == 0
+                || !entry
+                    .sql
+                    .as_deref()
+                    .is_some_and(|sql| starts_with_words(sql, &["CREATE", "TABLE"]));
+            if virtual_or_view {
+                anyhow::ensure!(
+                    reference.contains(entry),
+                    "the old database holds {} that differs from what an old WeMailIt made; the \
+                     file is crafted or damaged",
+                    shown(entry)
+                );
+                continue;
+            }
+        }
         match entry.kind.as_str() {
             "table" => {
                 let plain = *rootpage > 0
@@ -972,7 +1108,10 @@ pub fn check_structure(src: &Connection, reference: &[SchemaEntry]) -> Result<us
     }
     // The old server's tables: no generated or hidden columns (which
     // `pragma_table_info`, used by `check_source`, does not list).
-    for entry in reference.iter().filter(|e| e.kind == "table") {
+    for entry in reference
+        .iter()
+        .filter(|e| e.kind == "table" && !special(&e.name))
+    {
         if !rows
             .iter()
             .any(|(t, _)| t.kind == "table" && t.name == entry.name)
@@ -1141,7 +1280,7 @@ pub fn check_value_sizes(src: &Connection, tables: &[Table], max: usize) -> Resu
                 .map_or((sized[0].name, 0), |(c, l)| (c.name, l.unwrap_or(0)));
             bail!(
                 "table {}, row {rowid} (SQLite rowid), column {column}: holds {len} bytes, more \
-                 than the {max} bytes one value of an old server database can have; the file is \
+                 than the {max} bytes one value of an old WeMailIt database can have; the file is \
                  damaged or crafted",
                 table.name
             );
@@ -1175,33 +1314,61 @@ pub struct TableCopy {
     pub digest: String,
 }
 
-/// A digest of rows in key order: every value as a kind tag, then its length
-/// and bytes (integers and flags as 8 big-endian bytes, a flag as 0 or 1).
-/// The same encoding on both sides, so equal digests mean equal rows.
-struct RowDigest(ring::digest::Context);
+/// A digest of a set of rows, in any order: each row's SHA-256 (every value
+/// as a kind tag, then its length and bytes; integers and flags as 8
+/// big-endian bytes, a flag as 0 or 1) added up in four 64-bit lanes
+/// (wrapping), so two sides that hold the same rows (counted with their
+/// repeats) get the same digest whatever order they read them in. The same
+/// encoding on both sides. Reading in any order means no side sorts a table
+/// (a large table sorted in memory, or on a temporary file), and it does not
+/// matter where a [`Fix`] changes a key's order.
+struct RowDigest {
+    sum: [u64; 4],
+    row: ring::digest::Context,
+}
 
 impl RowDigest {
     fn new() -> Self {
-        Self(ring::digest::Context::new(&ring::digest::SHA256))
+        Self {
+            sum: [0; 4],
+            row: ring::digest::Context::new(&ring::digest::SHA256),
+        }
     }
 
     fn null(&mut self) {
-        self.0.update(&[0]);
+        self.row.update(&[0]);
     }
 
     fn int(&mut self, i: i64) {
-        self.0.update(&[1]);
-        self.0.update(&i.to_be_bytes());
+        self.row.update(&[1]);
+        self.row.update(&i.to_be_bytes());
     }
 
     fn bytes(&mut self, tag: u8, b: &[u8]) {
-        self.0.update(&[tag]);
-        self.0.update(&(b.len() as u64).to_be_bytes());
-        self.0.update(b);
+        self.row.update(&[tag]);
+        self.row.update(&(b.len() as u64).to_be_bytes());
+        self.row.update(b);
+    }
+
+    /// Ends the current row and adds it to the sum.
+    fn end_row(&mut self) {
+        let row = std::mem::replace(
+            &mut self.row,
+            ring::digest::Context::new(&ring::digest::SHA256),
+        )
+        .finish();
+        let (chunks, _) = row.as_ref().as_chunks::<8>();
+        for (lane, chunk) in self.sum.iter_mut().zip(chunks) {
+            *lane = lane.wrapping_add(u64::from_be_bytes(*chunk));
+        }
     }
 
     fn finish(self) -> String {
-        hex(self.0.finish().as_ref())
+        let mut bytes = Vec::with_capacity(32);
+        for lane in self.sum {
+            bytes.extend_from_slice(&lane.to_be_bytes());
+        }
+        hex(&bytes)
     }
 }
 
@@ -1218,10 +1385,11 @@ fn convert(table: &Table, column: &Column, rowid: i64, v: SqliteValue<'_>) -> Re
     };
     Ok(match (column.kind, v) {
         (_, SqliteValue::Null) => Value::Null,
-        (Kind::Int, SqliteValue::Integer(i)) => Value::Integer(i),
+        (Kind::Int, SqliteValue::Integer(i))
+        | (Kind::IntFlag, SqliteValue::Integer(i @ (0 | 1))) => Value::Integer(i),
         (Kind::Bool, SqliteValue::Integer(0)) => Value::Bool(false),
         (Kind::Bool, SqliteValue::Integer(1)) => Value::Bool(true),
-        (Kind::Bool, SqliteValue::Integer(_)) => {
+        (Kind::Bool | Kind::IntFlag, SqliteValue::Integer(_)) => {
             return Err(fail(
                 "holds a number other than 0 or 1 where a yes/no flag belongs",
             ))
@@ -1230,6 +1398,14 @@ fn convert(table: &Table, column: &Column, rowid: i64, v: SqliteValue<'_>) -> Re
             let s = std::str::from_utf8(b).map_err(|_| {
                 fail("holds text that is not valid UTF-8; the old file looks damaged")
             })?;
+            if let Some(fixed) = column.fix.apply(s) {
+                if fixed.contains('\0') {
+                    return Err(fail(
+                        "holds text with a NUL character (U+0000) that could not be replaced",
+                    ));
+                }
+                return Ok(Value::Text(fixed));
+            }
             if s.contains('\0') {
                 return Err(fail(
                     "holds text with a NUL character (U+0000), which PostgreSQL cannot store; the \
@@ -1265,6 +1441,113 @@ fn digest_value(d: &mut RowDigest, v: ValueRef<'_>) -> Result<()> {
         other => bail!("unexpected {} value", other.kind()),
     }
     Ok(())
+}
+
+/// Says at least every `every` that a long import is still working (which
+/// step, which table, how many rows so far; never a value), from a thread of
+/// its own, so a start that takes minutes never looks hung, also while
+/// PostgreSQL runs one long statement (an index over many rows). Stops when
+/// dropped.
+pub struct Heartbeat {
+    state: Arc<Mutex<Pulse>>,
+    rows: Arc<std::sync::atomic::AtomicU64>,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+struct Pulse {
+    step: &'static str,
+    table: &'static str,
+}
+
+impl Heartbeat {
+    /// Starts the thread; `what` names the import in each line.
+    pub fn start(what: &'static str, every: Duration) -> Self {
+        let state = Arc::new(Mutex::new(Pulse {
+            step: "starting",
+            table: "",
+        }));
+        let rows = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (halt, halted) = std::sync::mpsc::channel::<()>();
+        let (s, r) = (state.clone(), rows.clone());
+        let started = Instant::now();
+        let thread = std::thread::Builder::new()
+            .name("import-heartbeat".into())
+            .spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    halted.recv_timeout(every)
+                {
+                    let (step, table) = {
+                        let p = s.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        (p.step, p.table)
+                    };
+                    let rows = r.load(std::sync::atomic::Ordering::Relaxed);
+                    let minutes = started.elapsed().as_secs() / 60;
+                    if table.is_empty() {
+                        tracing::info!(
+                            step,
+                            minutes,
+                            "still importing {what}; the server starts when it is done"
+                        );
+                    } else {
+                        tracing::info!(
+                            step,
+                            table,
+                            rows,
+                            minutes,
+                            "still importing {what}; the server starts when it is done"
+                        );
+                    }
+                }
+            })
+            .ok();
+        Self {
+            state,
+            rows,
+            stop: Some(halt),
+            thread,
+        }
+    }
+
+    /// The step now running (no table).
+    pub fn step(&self, step: &'static str) {
+        self.set(step, "");
+    }
+
+    /// The step now running, on `table` (its row count starts at 0).
+    pub fn table(&self, step: &'static str, table: &'static str) {
+        self.set(step, table);
+    }
+
+    fn set(&self, step: &'static str, table: &'static str) {
+        let mut p = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        p.step = step;
+        p.table = table;
+        self.rows.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// `n` more rows of the current table done.
+    pub fn rows(&self, n: u64) {
+        self.rows.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl Drop for Heartbeat {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl std::fmt::Debug for Heartbeat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Heartbeat").finish_non_exhaustive()
+    }
 }
 
 fn value_bytes(v: &Value) -> usize {
@@ -1358,15 +1641,30 @@ fn insert_batch(
 /// SQLite or PostgreSQL errors, or a value that does not fit its column
 /// (named by table, column and `rowid`, never by value).
 pub fn copy_table(src: &Connection, tx: &wemailit_sql::Tx<'_>, table: &Table) -> Result<TableCopy> {
+    copy_table_with(src, tx, table, None)
+}
+
+/// [`copy_table`], counting the rows on `heartbeat` as they are loaded.
+///
+/// # Errors
+///
+/// As [`copy_table`].
+pub fn copy_table_with(
+    src: &Connection,
+    tx: &wemailit_sql::Tx<'_>,
+    table: &Table,
+    heartbeat: Option<&Heartbeat>,
+) -> Result<TableCopy> {
     let selected = table
         .sqlite_columns()
         .map(|c| ident(c.name))
         .collect::<Result<Vec<_>>>()?;
+    // In `rowid` order: the table's own order, never sorted (the digest
+    // does not depend on the order).
     let sql = format!(
-        "SELECT rowid, {} FROM {} ORDER BY {}",
+        "SELECT rowid, {} FROM {} ORDER BY rowid",
         selected.join(", "),
-        ident(table.name)?,
-        order_by(table, true)?
+        ident(table.name)?
     );
     let per_batch = BATCH_ROWS.min(32_000 / table.columns.len().max(1)).max(1);
     let mut stmt = src
@@ -1405,14 +1703,23 @@ pub fn copy_table(src: &Connection, tx: &wemailit_sql::Tx<'_>, table: &Table) ->
             }
             values.push(v);
         }
+        digest.end_row();
         copy.rows += 1;
         batch.push((rowid, values));
         if batch.len() >= per_batch || batch_bytes >= BATCH_BYTES {
+            let n = batch.len() as u64;
             insert_batch(tx, table, &mut batch)?;
             batch_bytes = 0;
+            if let Some(h) = heartbeat {
+                h.rows(n);
+            }
         }
     }
+    let n = batch.len() as u64;
     insert_batch(tx, table, &mut batch)?;
+    if let Some(h) = heartbeat {
+        h.rows(n);
+    }
     copy.digest = digest.finish();
     Ok(copy)
 }
@@ -1487,12 +1794,8 @@ pub fn verify_table(tx: &wemailit_sql::Tx<'_>, table: &Table, copied: &TableCopy
         .iter()
         .map(|c| ident(c.name))
         .collect::<Result<Vec<_>>>()?;
-    let sql = format!(
-        "SELECT {} FROM {} ORDER BY {}",
-        names.join(", "),
-        ident(table.name)?,
-        order_by(table, false)?
-    );
+    // Any order (see `RowDigest`).
+    let sql = format!("SELECT {} FROM {}", names.join(", "), ident(table.name)?);
     let mut digest = RowDigest::new();
     let mut rows = 0u64;
     tx.query_until(&sql, (), |row| {
@@ -1502,7 +1805,7 @@ pub fn verify_table(tx: &wemailit_sql::Tx<'_>, table: &Table, copied: &TableCopy
             // it was read from SQLite.
             let v = match (column.kind, v) {
                 (
-                    Kind::Bool | Kind::Int,
+                    Kind::Bool | Kind::IntFlag | Kind::Int,
                     ValueRef::Integer(_) | ValueRef::Bool(_) | ValueRef::Null,
                 )
                 | (Kind::Text, ValueRef::Text(_) | ValueRef::Null)
@@ -1521,6 +1824,7 @@ pub fn verify_table(tx: &wemailit_sql::Tx<'_>, table: &Table, copied: &TableCopy
                 });
             }
         }
+        digest.end_row();
         rows += 1;
         Ok(ControlFlow::Continue(()))
     })
@@ -1877,8 +2181,46 @@ mod tests {
              ON CONFLICT (\"id\") DO UPDATE SET \"name\" = EXCLUDED.\"name\", \
              \"seq\" = EXCLUDED.\"seq\""
         );
-        assert_eq!(order_by(&T, true).unwrap(), "\"name\" COLLATE BINARY");
-        assert_eq!(order_by(&T, false).unwrap(), "\"name\" COLLATE \"C\"");
+    }
+
+    /// The digest of a set of rows does not depend on their order, but on
+    /// every value and on how often a row repeats.
+    #[test]
+    fn the_row_digest_is_of_the_set() {
+        let digest = |rows: &[&[i64]]| {
+            let mut d = RowDigest::new();
+            for row in rows {
+                for v in *row {
+                    d.int(*v);
+                }
+                d.end_row();
+            }
+            d.finish()
+        };
+        assert_eq!(digest(&[&[1, 2], &[3, 4]]), digest(&[&[3, 4], &[1, 2]]));
+        assert_ne!(digest(&[&[1, 2], &[3, 4]]), digest(&[&[1, 2], &[3, 5]]));
+        assert_ne!(digest(&[&[1, 2]]), digest(&[&[1, 2], &[1, 2]]));
+        assert_ne!(digest(&[&[1, 2], &[3, 4]]), digest(&[&[1, 3], &[2, 4]]));
+    }
+
+    #[test]
+    fn text_is_fixed_as_the_mail_store_writes_it() {
+        assert_eq!(Fix::Keep.apply("a\0"), None);
+        assert_eq!(Fix::Nul.apply("a\0").as_deref(), Some("a\u{FFFD}"));
+        assert_eq!(Fix::Nul.apply("plain"), None);
+        let long = "x".repeat(3000);
+        assert_eq!(Fix::Key.apply(&long).map(|k| k.len()), Some(2000));
+        let column = Column::text_fixed("t", Fix::Nul);
+        assert_eq!(
+            convert(&T, &column, 1, SqliteValue::Text(b"a\0b")).unwrap(),
+            Value::Text("a\u{FFFD}b".into())
+        );
+        let flag = Column::int_flag("f");
+        assert_eq!(
+            convert(&T, &flag, 1, SqliteValue::Integer(1)).unwrap(),
+            Value::Integer(1)
+        );
+        assert!(convert(&T, &flag, 1, SqliteValue::Integer(3)).is_err());
     }
 
     #[test]

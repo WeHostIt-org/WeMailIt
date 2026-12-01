@@ -649,11 +649,13 @@ mod tests {
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .unwrap()
             .map(Result::unwrap)
-            .filter(|(_, name, table, _): &(String, String, String, Option<String>)| {
-                !name.starts_with("sqlite_")
-                    && !is_sqlite_search_object(table)
-                    && !is_sqlite_search_object(name)
-            })
+            .filter(
+                |(_, name, table, _): &(String, String, String, Option<String>)| {
+                    !name.starts_with("sqlite_")
+                        && !is_sqlite_search_object(table)
+                        && !is_sqlite_search_object(name)
+                },
+            )
             .collect()
     }
 

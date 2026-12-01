@@ -770,7 +770,7 @@ fn the_table_list_matches_both_schemas() {
         for (name, ty, _) in &info {
             let column = table.columns.iter().find(|c| c.name == *name).unwrap();
             let want = match column.kind {
-                Kind::Int | Kind::Bool => "INTEGER",
+                Kind::Int | Kind::Bool | Kind::IntFlag => "INTEGER",
                 Kind::Text => "TEXT",
                 Kind::Blob => "BLOB",
             };
@@ -833,6 +833,7 @@ fn the_table_list_matches_both_schemas() {
                     let ty = match col.kind {
                         Kind::Int => "bigint",
                         Kind::Bool => "boolean",
+                        Kind::IntFlag => "smallint",
                         Kind::Text => "text",
                         Kind::Blob => "bytea",
                     };

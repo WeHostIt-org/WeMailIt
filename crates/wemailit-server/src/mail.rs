@@ -6,9 +6,9 @@
 //!   own schema, over connections of its own. The two schemas are never the same
 //!   ([`check_mail_schema`]). It holds accounts, folders, message metadata and
 //!   cached bodies, never passwords. The old SQLite file `<data dir>/mail.db`
-//!   ([`MAIL_DB_FILE_NAME`]) is never opened: with an empty mail schema the server
-//!   refuses to start while it is there (its import comes later), otherwise it is
-//!   only noted.
+//!   ([`MAIL_DB_FILE_NAME`]) is imported into an empty mail schema at start
+//!   ([`crate::import::mail`], from a copy: the file itself is only read, then
+//!   renamed); beside a mail schema in use it is only noted.
 //! - **Passwords**: [`MailSecrets`], the engine's [`SecretStore`], keeps them in the
 //!   `mail_secrets` table of the server's schema, sealed with the master key
 //!   (AES-256-GCM).
@@ -42,7 +42,8 @@ use crate::settings::{
 use crate::store::{self, Db, MailSecretRow};
 
 /// File name of the engine's old SQLite mail store inside the data directory
-/// (before the mail store moved to PostgreSQL). Never opened by this server.
+/// (before the mail store moved to PostgreSQL). Never opened by SQLite here:
+/// the import ([`crate::import::mail`]) reads a byte-for-byte copy.
 pub const MAIL_DB_FILE_NAME: &str = "mail.db";
 
 /// Checks the mail store's schema name (`WEMAILIT_DATABASE_MAIL_SCHEMA`): the
