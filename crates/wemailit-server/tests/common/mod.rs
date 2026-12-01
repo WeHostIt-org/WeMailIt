@@ -51,12 +51,15 @@ pub fn concrete(path: &str, value: &str) -> String {
     out
 }
 
-/// A server's storage for one test: a temporary data directory (mail store, key
-/// file) and a throwaway PostgreSQL schema for the server's own data. Both are
-/// removed on drop; reusing it in a second server simulates a restart.
+/// A server's storage for one test: a temporary data directory (key file) and a
+/// pair of throwaway PostgreSQL schemas, one for the server's own data and one
+/// for the mail store. All are removed on drop (the server's schema first: its
+/// drop also ends the engine's sessions, which carry the same application
+/// name); reusing it in a second server simulates a restart.
 pub struct TempDir {
     path: PathBuf,
     db: TestDb,
+    mail_db: TestDb,
 }
 
 /// The test database settings, or a panic that says how to get them: the
@@ -81,9 +84,14 @@ impl TempDir {
             b64url(&random_bytes::<9>().unwrap())
         ));
         std::fs::create_dir_all(&p).unwrap();
+        let db = test_database("server");
+        let mail_db = db.another("mail").unwrap_or_else(|e| {
+            panic!("cannot create a test schema (is the test server running?): {e}")
+        });
         Self {
             path: p,
-            db: test_database("server"),
+            db,
+            mail_db,
         }
     }
 
@@ -96,48 +104,85 @@ impl TempDir {
         self.db.config()
     }
 
+    /// The name of this server's mail store schema.
+    pub fn mail_schema(&self) -> &str {
+        self.mail_db.schema()
+    }
+
+    /// Server options for this storage: [`ServerOptions::new`] with this
+    /// server's schema and mail store schema (never the shared default).
+    pub fn options(&self) -> ServerOptions {
+        self.options_at(&self.path)
+    }
+
+    /// [`Self::options`] with another data directory.
+    pub fn options_at(&self, data_dir: &Path) -> ServerOptions {
+        let mut options = ServerOptions::new(data_dir, self.database());
+        options.mail_schema = self.mail_schema().to_owned();
+        options
+    }
+
     /// Runs `f` on a connection of its own to this server's schema (on a plain
     /// thread: safe inside async tests).
     pub fn sql<T: Send>(&self, f: impl FnOnce(&wemailit_sql::Conn) -> T + Send) -> T {
         wemailit_sql::testing::off_runtime(|| f(&self.db.connect().expect("test database")))
     }
 
+    /// Runs `f` on a connection of its own to this server's mail store schema.
+    pub fn mail_sql<T: Send>(&self, f: impl FnOnce(&wemailit_sql::Conn) -> T + Send) -> T {
+        wemailit_sql::testing::off_runtime(|| f(&self.mail_db.connect().expect("test database")))
+    }
+
     /// Every value stored in this server's schema, as bytes: text as UTF-8,
     /// binary as is, numbers in decimal. For checks that a secret is stored
     /// nowhere in the clear (what scanning `server.db` did before).
     pub fn db_bytes(&self) -> Vec<u8> {
-        let schema = self.db.schema().to_owned();
-        self.sql(move |c| {
-            let tables: Vec<String> = c
-                .query_map(
-                    "SELECT tablename::text FROM pg_tables WHERE schemaname::text = ?1
-                      ORDER BY tablename",
-                    [schema.as_str()],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            let mut out = Vec::new();
-            for table in tables {
-                let quoted = table.replace('"', "\"\"");
-                c.query_each(&format!("SELECT * FROM \"{quoted}\""), (), |r| {
-                    for i in 0..r.len() {
-                        match r.get_ref(i)? {
-                            wemailit_sql::ValueRef::Text(s) => out.extend_from_slice(s.as_bytes()),
-                            wemailit_sql::ValueRef::Blob(b) => out.extend_from_slice(b),
-                            wemailit_sql::ValueRef::Integer(n) => {
-                                out.extend_from_slice(n.to_string().as_bytes());
-                            }
-                            _ => {}
-                        }
-                        out.push(b'\n');
-                    }
-                    Ok(())
-                })
-                .unwrap();
-            }
-            out
-        })
+        schema_bytes(&self.db)
     }
+
+    /// [`Self::db_bytes`] of the mail store's schema (what scanning `mail.db`
+    /// did before).
+    pub fn mail_db_bytes(&self) -> Vec<u8> {
+        schema_bytes(&self.mail_db)
+    }
+}
+
+/// Every value stored in the schema of `db`, as bytes (see [`TempDir::db_bytes`]).
+/// Columns of a type the adapter does not read (the mail store's `tsvector`
+/// search documents, made only from text stored beside them) are left out.
+fn schema_bytes(db: &TestDb) -> Vec<u8> {
+    let schema = db.schema().to_owned();
+    wemailit_sql::testing::off_runtime(|| {
+        let c = db.connect().expect("test database");
+        let tables: Vec<String> = c
+            .query_map(
+                "SELECT tablename::text FROM pg_tables WHERE schemaname::text = ?1
+                  ORDER BY tablename",
+                [schema.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut out = Vec::new();
+        for table in tables {
+            let quoted = table.replace('"', "\"\"");
+            c.query_each(&format!("SELECT * FROM \"{quoted}\""), (), |r| {
+                for i in 0..r.len() {
+                    match r.get_ref(i) {
+                        Ok(wemailit_sql::ValueRef::Text(s)) => out.extend_from_slice(s.as_bytes()),
+                        Ok(wemailit_sql::ValueRef::Blob(b)) => out.extend_from_slice(b),
+                        Ok(wemailit_sql::ValueRef::Integer(n)) => {
+                            out.extend_from_slice(n.to_string().as_bytes());
+                        }
+                        _ => {}
+                    }
+                    out.push(b'\n');
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+        out
+    })
 }
 
 impl Drop for TempDir {
@@ -231,7 +276,7 @@ impl Builder {
         let dir = self.dir.unwrap_or_else(TempDir::new);
         let clock = Clock::manual(1_800_000_000);
         let codes = Arc::new(Mutex::new(Vec::new()));
-        let mut options = ServerOptions::new(dir.path(), dir.database());
+        let mut options = dir.options();
         options.secure_cookies = self.secure;
         options.clock = clock.clone();
         options.public_origin = self.public_origin;
@@ -324,6 +369,20 @@ impl TestServer {
 
     pub fn new() -> Self {
         Self::builder().build()
+    }
+
+    /// Stops this server (its state, engine and connections go now) and
+    /// returns its storage, for a restart. Only one engine may use a mail
+    /// schema at a time, so the old server must be gone before the next opens
+    /// (`let TestServer { dir, .. } = s` keeps the rest of `s` alive until
+    /// `s` goes out of scope).
+    pub fn into_dir(self) -> TempDir {
+        let Self {
+            state, app, dir, ..
+        } = self;
+        drop(app);
+        drop(state);
+        dir
     }
 
     /// The most recently issued setup code.

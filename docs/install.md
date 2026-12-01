@@ -200,8 +200,8 @@ Set these environment variables in `compose.yaml`:
 |---|---|---|
 | `WEMAILIT_BIND` | `0.0.0.0:8080` | Address and port inside the container |
 | `WEMAILIT_WEB_DIR` | `/usr/share/wemailit/web` | Location of the built web UI |
-| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Generated master key, the mail database (`mail.db`) until the mail engine moves to PostgreSQL, and renamed old files after an upgrade (a volume) |
-| `WEMAILIT_DATABASE_URL`, `WEMAILIT_DATABASE_PASSWORD_FILE`, `WEMAILIT_DATABASE_SCHEMA` | unset (required), unset, `server` | The PostgreSQL 18 database. `compose.yaml` sets the first two for its `db` service. See [Database](#database). |
+| `WEMAILIT_DATA_DIR` | `/var/lib/wemailit` | Generated master key, and the old `server.db` and `mail.db` of an earlier version until they are imported (a volume) |
+| `WEMAILIT_DATABASE_URL`, `WEMAILIT_DATABASE_PASSWORD_FILE`, `WEMAILIT_DATABASE_SCHEMA`, `WEMAILIT_DATABASE_MAIL_SCHEMA` | unset (required), unset, `server`, `mail` | The PostgreSQL 18 database. `compose.yaml` sets the first two for its `db` service. See [Database](#database). |
 | `WEMAILIT_SECRET_KEY`, `WEMAILIT_SECRET_KEY_FILE` | unset (a key is generated in the data directory) | Master key for stored secrets |
 | `WEMAILIT_PUBLIC_URL` | unset | Public address, e.g. `https://webmail.example.com`. Needed for Single Sign-On: its redirect URL is made from it. |
 | `WEMAILIT_TRUSTED_PROXIES` | unset; `compose.yaml` sets `10.252.57.1` | Reverse proxy addresses whose `X-Forwarded-For` is believed. Required with an `https://` public URL. See [Reverse Proxy Layouts](#reverse-proxy-layouts). |
@@ -216,9 +216,28 @@ All sign-in and key variables, including key changes, are described in
 
 The server keeps its own data (people, sessions, sign-in settings, stored secrets, the
 audit log) in PostgreSQL 18, in the schema `server`. The mail engine's data (each
-person's synced mail) moves into the same database, schema `mail`, with the same
-settings; until the version that does this, it stays in `mail.db` in the data volume.
-PostgreSQL is the only database engine of the server: there is no SQLite fallback.
+person's mailboxes, synced mail, cached messages, contacts and calendars) is in the
+same database, in the schema `mail`: same server, same role, same password and TLS
+settings, over connections of its own. The two schemas are always different; the
+server refuses to start when both are set to the same name. Only one WeMailIt server
+may use a mail schema at a time: a second one is refused at start ("only one server
+may use it at a time"). PostgreSQL is the only database engine of the server: there
+is no SQLite fallback.
+
+**An old `mail.db`.** Earlier versions kept the mail in `mail.db` in the data volume.
+This version does not import it yet (that comes in a later version) and never opens,
+moves or changes it:
+
+- When the data volume holds `mail.db` and the schema `mail` is still empty, the server
+  **refuses to start** and says so in its log ("the data directory holds an old mail
+  store ... This version cannot import it yet"). Nothing was changed: neither the file
+  nor the database. Go back to the previous version (its image tag in `compose.yaml`,
+  then `docker compose up -d`) and keep running it until the version with the import.
+- When the schema `mail` already holds a mail store (this version has run before
+  without the file, or you copied it back), the server starts and logs one warning
+  that the file is ignored. It still holds cached mail: keep it where only the
+  server's administrators can read it, and remove it yourself once you no longer need
+  it.
 
 **With the shipped `compose.yaml`** there is nothing to set up beyond the two password
 files (see [Web Client (Docker)](#web-client-docker)):
@@ -232,8 +251,8 @@ files (see [Web Client (Docker)](#web-client-docker)):
   needs it day to day. WeMailIt connects as `wemailit`, an ordinary role (not a
   superuser, cannot create roles or databases) with the password from
   `secrets/db_password`. It owns the database `wemailit` and nothing else: that lets
-  it create its schemas there (`server`, and `mail` once the mail engine has moved)
-  and own everything in them, which is all the server needs.
+  it create its schemas there (`server` and `mail`) and own everything in them, which
+  is all the server needs.
 - **The init script.** `scripts/postgres-init/10-wemailit.sh`, mounted read-only into
   the `db` container's `/docker-entrypoint-initdb.d`, creates the role `wemailit` and
   the database `wemailit` (UTF-8, built-in `C.UTF-8` locale, no access for other roles).
@@ -334,6 +353,7 @@ database:
 | `WEMAILIT_DATABASE_PASSWORD_FILE` | A file holding the database password (a Docker or Compose secret). Preferred: a password inside the URL is accepted but warned about. |
 | `WEMAILIT_DATABASE_PASSWORD` | The password itself, when no file is used. |
 | `WEMAILIT_DATABASE_SCHEMA` | The schema for the server's data, default `server`. Not `public` or `information_schema`. |
+| `WEMAILIT_DATABASE_MAIL_SCHEMA` | The schema for the mail engine's data, default `mail`, in the same database with the same settings. The same rules as above, and never the same name as `WEMAILIT_DATABASE_SCHEMA`. |
 
 For example:
 
@@ -531,11 +551,11 @@ WeMailIt's data is in two places:
 
 - **The database** (volume `wemailit-db` with the shipped `compose.yaml`): people,
   settings, encrypted secrets including mailbox passwords, the audit log (schema
-  `server`) and, once the mail engine has moved, each person's synced mail (schema
-  `mail`).
+  `server`) and each person's synced mail, contacts and calendars (schema `mail`).
 - **The data volume** (`wemailit-data`, mounted at `/var/lib/wemailit`): the master key
-  `secret.key` unless you configured one, `mail.db` until the mail engine has moved,
-  and after an upgrade the old SQLite files, renamed to `*.imported-<time>`.
+  `secret.key` unless you configured one, an old `server.db` or `mail.db` of an
+  earlier version until it is imported, and after an upgrade the old SQLite files,
+  renamed to `*.imported-<time>`.
 
 The `wemailit` container runs as an unprivileged user (UID 10001) with a read-only
 filesystem and has a built-in health check (`wemailit-server --healthcheck`); the data
@@ -580,10 +600,10 @@ if ($LASTEXITCODE -eq 0) { "saved backup\wemailit-db-$stamp.dump" } else { 'THE 
 docker compose exec -T db rm -f /tmp/wemailit.dump
 ```
 
-**Back up the data volume** (the key, and `mail.db` until the mail engine has moved).
+**Back up the data volume** (the key, and any old SQLite files).
 `--volumes-from` uses whatever volume the `wemailit` container has, whatever the
-Compose project is called. Stop the server for it while it still uses `mail.db` (the
-image has no `sqlite3` for a snapshot of a running database):
+Compose project is called. The server no longer writes to the volume except a new key
+file, but stopping it for the copy keeps the steps the same for every version:
 
 Linux:
 
@@ -649,9 +669,10 @@ database by itself at its first start.
 > without it **refuses to start** while the data volume holds `server.db` and the
 > database is empty ("This version cannot import it: keep running the previous
 > version"): nothing is changed, and you go back to the previous image as in step 8.
-> Upgrade with the release that names the import in its release notes. The import
-> of `mail.db` likewise needs the mail engine's move to PostgreSQL; until then
-> `mail.db` stays where it is and keeps being used.
+> Upgrade with the release that names the import in its release notes. The same holds
+> for `mail.db`: this version keeps the mail in the schema `mail` and refuses to start
+> while the data volume holds `mail.db` and that schema is empty (see
+> [An old `mail.db`](#database)); the file is left as it is.
 
 Try it on a copy of your data first if you can (a second Compose project with a copy
 of the volume and **its own image name**, so it does not replace the image your server

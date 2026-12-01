@@ -33,7 +33,7 @@ runs the engine. The desktop app embeds the engine directly.
 
 | Path | What it is |
 |---|---|
-| `crates/wemailit-core` | Engine library: accounts, SQLite mail store, IMAP sync, threading, SMTP sending. |
+| `crates/wemailit-core` | Engine library: accounts, mail store (SQLite on the desktop, PostgreSQL on the server), IMAP sync, threading, SMTP sending. |
 | `crates/wemailit-server` | HTTP server: JSON API under `/api/v1`, first-time setup, sign-in and sessions, serves the web UI. |
 | `apps/desktop/src-tauri` | Tauri 2 desktop shell around the same UI and engine. |
 | `web/` | Vite + React + TypeScript UI. Design tokens in `web/src/styles/tokens.css`. |

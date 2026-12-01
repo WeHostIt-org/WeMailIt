@@ -53,14 +53,14 @@ ENV WEMAILIT_BIND=0.0.0.0:8080 \
     WEMAILIT_LOG=info \
     WEMAILIT_LOG_FORMAT=json
 
-# The server keeps its own data in PostgreSQL (WEMAILIT_DATABASE_URL; the
-# password file named by WEMAILIT_DATABASE_PASSWORD_FILE must be readable by
-# UID 10001). This volume holds, unless WEMAILIT_SECRET_KEY[_FILE] is set, the
-# generated master key (secret.key), which must be backed up with the
-# database; mail.db until the mail engine moves to PostgreSQL too; and old
-# SQLite files from an earlier version, renamed to *.imported-<time> after
-# their import and never deleted by the server. The rest of the filesystem can
-# stay read-only.
+# The server keeps its own data and the mail store in PostgreSQL
+# (WEMAILIT_DATABASE_URL, schemas server and mail; the password file named by
+# WEMAILIT_DATABASE_PASSWORD_FILE must be readable by UID 10001). This volume
+# holds, unless WEMAILIT_SECRET_KEY[_FILE] is set, the generated master key
+# (secret.key), which must be backed up with the database; and old SQLite
+# files (server.db, mail.db) from an earlier version, which are never opened
+# until their import and then renamed to *.imported-<time>, never deleted by
+# the server. The rest of the filesystem can stay read-only.
 VOLUME ["/var/lib/wemailit"]
 USER 10001:10001
 EXPOSE 8080

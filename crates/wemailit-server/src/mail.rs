@@ -1,8 +1,14 @@
 //! The mail engine inside the server.
 //!
-//! - **Store**: the engine keeps its own SQLite file, `<data dir>/mail.db`
-//!   ([`MAIL_DB_FILE_NAME`]), separate from the server's own PostgreSQL schema. It
-//!   holds accounts, folders, message metadata and cached bodies, never passwords.
+//! - **Store**: the engine keeps its store in a PostgreSQL schema of its own
+//!   (`mail` by default, `WEMAILIT_DATABASE_MAIL_SCHEMA`), in the same database,
+//!   as the same role and with the same TLS and password settings as the server's
+//!   own schema, over connections of its own. The two schemas are never the same
+//!   ([`check_mail_schema`]). It holds accounts, folders, message metadata and
+//!   cached bodies, never passwords. The old SQLite file `<data dir>/mail.db`
+//!   ([`MAIL_DB_FILE_NAME`]) is never opened: with an empty mail schema the server
+//!   refuses to start while it is there (its import comes later), otherwise it is
+//!   only noted.
 //! - **Passwords**: [`MailSecrets`], the engine's [`SecretStore`], keeps them in the
 //!   `mail_secrets` table of the server's schema, sealed with the master key
 //!   (AES-256-GCM).
@@ -35,8 +41,48 @@ use crate::settings::{
 };
 use crate::store::{self, Db, MailSecretRow};
 
-/// File name of the engine's mail store inside the data directory.
+/// File name of the engine's old SQLite mail store inside the data directory
+/// (before the mail store moved to PostgreSQL). Never opened by this server.
 pub const MAIL_DB_FILE_NAME: &str = "mail.db";
+
+/// Checks the mail store's schema name (`WEMAILIT_DATABASE_MAIL_SCHEMA`): the
+/// rules of the server's schema ([`store::check_schema_name`]), and never the
+/// server's own schema `server_schema`. Each store keeps a `schema_version`
+/// table, so one schema for both would make each read the other's version (the
+/// stores also refuse each other's tables when they open).
+///
+/// # Errors
+///
+/// When the name cannot be the mail store's schema.
+pub fn check_mail_schema(mail_schema: &str, server_schema: &str) -> Result<()> {
+    wemailit_sql::validate_schema_name(mail_schema)
+        .map_err(anyhow::Error::from)
+        .and_then(|()| {
+            anyhow::ensure!(
+                !matches!(mail_schema, "public" | "information_schema"),
+                "the mail store cannot go into the shared schema \"{mail_schema}\""
+            );
+            Ok(())
+        })
+        .with_context(|| {
+            format!(
+                "{} must be a plain lower-case name such as {}, not public, \
+                 information_schema or pg_...",
+                crate::config::MAIL_SCHEMA_VAR,
+                wemailit_core::DEFAULT_MAIL_SCHEMA
+            )
+        })?;
+    anyhow::ensure!(
+        mail_schema != server_schema,
+        "the mail store and the server's own data are both set to the database schema \
+         \"{mail_schema}\"; they must be different schemas (WEMAILIT_DATABASE_SCHEMA, default \
+         {}, and {}, default {})",
+        store::DEFAULT_SCHEMA,
+        crate::config::MAIL_SCHEMA_VAR,
+        wemailit_core::DEFAULT_MAIL_SCHEMA
+    );
+    Ok(())
+}
 
 /// Attachment downloads one person may have running at once.
 pub const DOWNLOADS_PER_PERSON: usize = 2;

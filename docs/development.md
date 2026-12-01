@@ -3897,9 +3897,9 @@ the statement cache bound, a silent `COMMIT` of an aborted transaction), print
 
 The server keeps its own data (people, sessions, sign-in settings, stored secrets,
 the audit log) in PostgreSQL 18, in one schema (`server` by default). The mail
-engine can keep its store in PostgreSQL too (Mail Store On PostgreSQL), but the
-server does not use that yet: it still keeps `mail.db` in the data directory
-until it is wired up. The connection comes from these variables (`config.rs`):
+engine keeps its store in another schema of the same database (`mail` by default;
+Mail Store On PostgreSQL, and **The server's mail store** below). The connection
+comes from these variables (`config.rs`):
 
 | Variable | Meaning |
 |---|---|
@@ -3907,6 +3907,7 @@ until it is wired up. The connection comes from these variables (`config.rs`):
 | `WEMAILIT_DATABASE_PASSWORD_FILE` | File holding the password (preferred) |
 | `WEMAILIT_DATABASE_PASSWORD` | The password itself |
 | `WEMAILIT_DATABASE_SCHEMA` | Schema name (default `server`; up to 63 lowercase letters, digits and `_`, not starting with a digit or `pg_`, not `public` or `information_schema`) |
+| `WEMAILIT_DATABASE_MAIL_SCHEMA` | The mail store's schema (default `mail`; the same rules, and never the same name as `WEMAILIT_DATABASE_SCHEMA`) |
 
 At start the server warns when the password is inside the URL, and when
 `sslmode=disable` is used towards a host that is neither loopback nor a
@@ -4005,6 +4006,42 @@ How `store.rs` uses the database:
   import comes in a later step); once the schema is in use, the file is ignored
   with a warning that it still holds secrets.
 
+**The server's mail store.** `AppState::open` opens the engine with
+`StoreLocation::Postgres(options.mail_database())`: the server's `PgConfig` (same
+URL, role, password and TLS settings, same connect timeout) with the schema
+`ServerOptions::mail_schema` (`WEMAILIT_DATABASE_MAIL_SCHEMA`, default
+`wemailit_core::DEFAULT_MAIL_SCHEMA`). The engine makes its own connections (one
+writer, up to four readers) beside the server's one. At start, in this order:
+
+1. The mail schema name is checked (`mail::check_mail_schema`: the server schema's
+   rules, and never the server's schema; refused already when the configuration is
+   read, and again in `AppState::open` for callers that build `ServerOptions`
+   themselves).
+2. An old `server.db`, then an old `<data dir>/mail.db`, is looked for (never opened,
+   moved or changed; a path that cannot be checked counts as present). With
+   `mail.db` there and the mail schema empty (no `schema_version` above 0), the
+   server refuses to start: the import comes in a later step. Both checks come
+   before anything is created or migrated, so a refused start leaves the database
+   as it was. With the mail schema in use, one warning is logged and the file is
+   ignored.
+3. The server's schema is opened and migrated, secrets re-sealed.
+4. `Engine::open` opens, creates and migrates the mail schema on a thread of its
+   own and takes its one-engine lock (`MAIL_INSTANCE_LOCK_WAIT`, 3 s; a second
+   server on the same mail schema is refused with "only one server may use it at a
+   time"). A failure is reported as "cannot open the mail store in the PostgreSQL
+   schema "mail" (<server, database, user>)", with the adapter's error, which never
+   carries the password or the database's own message. The waits are the server
+   store's: the connect timeout of the URL (default 10 s) and 60 s for the
+   migration lock.
+
+`AppState` exists only once both stores are open, and the listener binds after it,
+so `GET /health` never answers before the mail store is open. When the server stops,
+the engine is dropped with the state: its sessions end and the schema's lock goes
+with them. Tests: `tests/mail_store.rs` (same schema refused, an old `mail.db` refused
+and left byte for byte, an old `mail.db` beside a schema in use noted once, mail
+synced through the API landing in the mail schema, a second server on the same mail
+schema refused).
+
 SQL differences from the SQLite version, for anyone adding queries: flags are
 `BOOLEAN` (`TRUE`, `FALSE`, `NOT disabled`); a parameter that stands alone in an
 expression needs a cast (`?1::bigint IS NULL`, the select list of an
@@ -4019,7 +4056,10 @@ without `WEMAILIT_TEST_DATABASE_URL` the tests that start a server through
 `TestDb::or_skip` and prints `SKIPPED` unless `WEMAILIT_REQUIRE_PG=1`). Each test
 server gets its own schema, created and migrated by the server itself (so every
 test also tests the migrations) and dropped when the test's `TempDir` drops; the
-first test schema of a run also drops leftovers older than six hours.
+first test schema of a run also drops leftovers older than six hours. Each test
+server also gets a mail store schema of its own (`TempDir::mail_schema`; build
+`ServerOptions` with `TempDir::options`, never `ServerOptions::new` alone, which
+names the shared default `mail`), dropped after the server's schema.
 `tests/pg_schema.rs` checks the migrations (also on a schema that does not exist
 yet, and as a role without `CREATE` on the database that owns its schema), the
 refusal of a schema or objects another role owns, the trigger rules, the write
@@ -4031,8 +4071,9 @@ named after its schema and drops it at the end.
 ### Mail Store On PostgreSQL
 
 The mail engine's store (`crates/wemailit-core/src/store`) runs on SQLite (the
-desktop app, and the server for now) or on PostgreSQL 18 behind the cargo feature
-`postgres` of `wemailit-core` (which turns on `wemailit-sql/postgres`). The desktop
+desktop app) or on PostgreSQL 18 behind the cargo feature `postgres` of
+`wemailit-core` (which turns on `wemailit-sql/postgres`; the server enables it and
+opens its mail store there, see Server Store On PostgreSQL). The desktop
 app does not enable it, so its build has no PostgreSQL client (`cargo tree -p
 wemailit-desktop -i postgres` finds nothing).
 

@@ -298,7 +298,12 @@ async fn serve(config: Config) -> Result<()> {
     for warning in wemailit_server::config::database_warnings(&database) {
         tracing::warn!("{warning}");
     }
+    tracing::info!(
+        schema = %config.database_mail_schema,
+        "mail store: same database, schema of its own"
+    );
     let mut options = ServerOptions::new(&config.data_dir, database);
+    options.mail_schema = config.database_mail_schema.clone();
     options.secure_cookies = config.secure_cookies;
     options.trusted_proxies = config.trusted_proxies.clone();
     options.public_origin = config.public_origin.clone();

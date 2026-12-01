@@ -60,10 +60,10 @@ services:
     secrets:
       - wemailit_db_password
     volumes:
-      # The generated secret.key (unless a key is configured above), mail.db
-      # until the mail engine also keeps its data in PostgreSQL, and, after an
-      # upgrade from an earlier version, the old SQLite files renamed to
-      # *.imported-<time> (kept until you delete them).
+      # The generated secret.key (unless a key is configured above) and, from
+      # an earlier version, the old server.db and mail.db: kept as they are
+      # until their import, then renamed to *.imported-<time> (kept until you
+      # delete them). The mail itself is in the database (schema mail).
       - wemailit-data:/var/lib/wemailit
     networks:
       - wemailit

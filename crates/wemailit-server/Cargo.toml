@@ -12,7 +12,8 @@ publish.workspace = true
 default-run = "wemailit-server"
 
 [dependencies]
-wemailit-core.workspace = true
+# The engine keeps its mail store in PostgreSQL too (schema `mail`).
+wemailit-core = { workspace = true, features = ["postgres"] }
 anyhow.workspace = true
 argon2 = { version = "0.6", features = ["zeroize"] }
 axum.workspace = true

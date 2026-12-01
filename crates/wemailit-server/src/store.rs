@@ -4616,11 +4616,29 @@ fn has_version_table(conn: &Conn, schema: &str) -> Result<bool> {
 ///
 /// Database errors, or no schema in `config`.
 pub fn schema_in_use(config: &PgConfig) -> Result<bool> {
+    versioned_schema(config, "the server", "the server database")
+}
+
+/// Whether the mail store's schema (named by `config`) already holds a
+/// migrated store (a `schema_version` above 0). Connects on a thread of its
+/// own, with `config`'s settings; never creates or changes anything.
+///
+/// # Errors
+///
+/// Database errors, or no schema in `config`.
+pub fn mail_schema_in_use(config: &PgConfig) -> Result<bool> {
+    versioned_schema(config, "the mail store", "the mail store's database")
+}
+
+/// Whether the schema `config` names has a `schema_version` above 0. `what`
+/// and `database` name the store in errors.
+fn versioned_schema(config: &PgConfig, what: &str, database: &str) -> Result<bool> {
     let schema = config
         .schema()
-        .context("no database schema configured for the server")?;
+        .with_context(|| format!("no database schema configured for {what}"))?;
     off_runtime(|| {
-        let conn = Conn::connect(config).context("cannot connect to the server database")?;
+        let conn =
+            Conn::connect(config).with_context(|| format!("cannot connect to {database}"))?;
         Ok(has_version_table(&conn, schema)? && schema_version(&conn)? > 0)
     })
 }
