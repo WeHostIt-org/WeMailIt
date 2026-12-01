@@ -907,7 +907,13 @@ CREATE INDEX calendar_transfers_account ON calendar_transfers (account_id, start
     //    `copy_etag` is the version copied (each write is made only over
     //    it), `merge_body` what the merge writes (kept contact, lists),
     //    `merge_done` whether that step happened and `merge_etag` the version
-    //    it made (Undo writes back only over it). Recently Deleted shows a
+    //    it made (Undo writes back only over it). `merge_tried` is set before
+    //    a step's write is sent: a tried step not done may have happened
+    //    (its answer lost), so it is read back from the server before Try
+    //    Again or Undo acts on it. `merge_busy`/`merge_busy_at` on the kept
+    //    contact's row: the one operation (merge, Try Again, Undo) running on
+    //    the merge, and when it last showed life; `merge_undo`: Undo started
+    //    (Try Again is then refused). Recently Deleted shows a
     //    merged-away contact once deleted, and the kept one as Undo Merge
     //    once saved; list copies are never shown. `contact_not_same`: the
     //    pairs of contacts the person said are not the same person (by their
@@ -920,6 +926,10 @@ ALTER TABLE contact_deleted ADD COLUMN copy_etag TEXT;
 ALTER TABLE contact_deleted ADD COLUMN merge_etag TEXT;
 ALTER TABLE contact_deleted ADD COLUMN merge_body BLOB;
 ALTER TABLE contact_deleted ADD COLUMN merge_done INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contact_deleted ADD COLUMN merge_tried INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contact_deleted ADD COLUMN merge_busy TEXT;
+ALTER TABLE contact_deleted ADD COLUMN merge_busy_at INTEGER;
+ALTER TABLE contact_deleted ADD COLUMN merge_undo INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX contact_deleted_merge ON contact_deleted (merge_of);
 
 CREATE TABLE contact_not_same (

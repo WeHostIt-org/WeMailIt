@@ -499,12 +499,18 @@ CREATE INDEX calendar_transfers_account ON calendar_transfers (account_id, start
 pub(super) const CONTACT_MERGE: &str = r#"
 ALTER TABLE contact_deleted ADD COLUMN merge_of BIGINT;
 ALTER TABLE contact_deleted
-    ADD COLUMN merge_role SMALLINT NOT NULL DEFAULT 0 CHECK (merge_role IN (0, 1, 2, 3));
+    ADD COLUMN merge_role BIGINT NOT NULL DEFAULT 0 CHECK (merge_role IN (0, 1, 2, 3));
 ALTER TABLE contact_deleted ADD COLUMN copy_etag TEXT COLLATE "C";
 ALTER TABLE contact_deleted ADD COLUMN merge_etag TEXT COLLATE "C";
 ALTER TABLE contact_deleted ADD COLUMN merge_body BYTEA;
 ALTER TABLE contact_deleted
     ADD COLUMN merge_done SMALLINT NOT NULL DEFAULT 0 CHECK (merge_done IN (0, 1));
+ALTER TABLE contact_deleted
+    ADD COLUMN merge_tried SMALLINT NOT NULL DEFAULT 0 CHECK (merge_tried IN (0, 1));
+ALTER TABLE contact_deleted ADD COLUMN merge_busy TEXT COLLATE "C";
+ALTER TABLE contact_deleted ADD COLUMN merge_busy_at BIGINT;
+ALTER TABLE contact_deleted
+    ADD COLUMN merge_undo SMALLINT NOT NULL DEFAULT 0 CHECK (merge_undo IN (0, 1));
 CREATE INDEX contact_deleted_merge ON contact_deleted (merge_of);
 
 CREATE TABLE contact_not_same (
