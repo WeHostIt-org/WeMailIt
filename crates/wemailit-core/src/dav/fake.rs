@@ -103,6 +103,9 @@ pub(crate) struct Logged {
     pub if_none_match: Option<String>,
     /// `Schedule-Reply` of a delete (RFC 6638).
     pub schedule_reply: Option<String>,
+    /// `Destination` and `Overwrite` of a `MOVE`.
+    pub destination: Option<String>,
+    pub overwrite: Option<String>,
 }
 
 /// One calendar or address book.
@@ -170,6 +173,9 @@ pub(crate) struct DavState {
     pub connections: usize,
     /// `PUT` answers with the new `ETag` (else without one).
     pub put_etag: bool,
+    /// `MOVE` is answered with this status and does nothing (a server that
+    /// does not move items between collections); `None`: moved.
+    pub refuse_move: Option<u16>,
 }
 
 impl Default for DavState {
@@ -191,6 +197,7 @@ impl Default for DavState {
             log: Vec::new(),
             connections: 0,
             put_etag: true,
+            refuse_move: None,
         }
     }
 }
@@ -457,6 +464,8 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
         if_match: request.header("if-match").map(str::to_owned),
         if_none_match: request.header("if-none-match").map(str::to_owned),
         schedule_reply: request.header("schedule-reply").map(str::to_owned),
+        destination: request.header("destination").map(str::to_owned),
+        overwrite: request.header("overwrite").map(str::to_owned),
     });
     if let Some(canned) = s
         .canned
@@ -533,8 +542,58 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
         }
         ("PUT", _) => put(&mut s, request),
         ("DELETE", _) => delete(&mut s, request),
+        ("MOVE", _) => move_item(&mut s, request),
         _ => Canned::status(405),
     }
+}
+
+/// `MOVE` of an item to another collection, under `If-Match` and
+/// `Overwrite: F` (`412` when either fails), as `SOGo` is assumed to do it
+/// (untested on a real one); `refuse_move` answers that status instead.
+fn move_item(s: &mut DavState, request: &Request) -> Canned {
+    if let Some(status) = s.refuse_move {
+        return Canned::status(status);
+    }
+    let Some((from, name)) = item_of(s, &request.path) else {
+        return Canned::status(404);
+    };
+    // The destination is an absolute address on this server.
+    let Some(to_path) = request
+        .header("destination")
+        .and_then(|d| d.split_once("://"))
+        .and_then(|(_, rest)| rest.find('/').map(|at| rest[at..].to_owned()))
+    else {
+        return Canned::status(400);
+    };
+    let Some((to, to_name)) = item_of(s, &to_path) else {
+        return Canned::status(409);
+    };
+    if s.collections[from].read_only || s.collections[to].read_only {
+        return Canned::status(403);
+    }
+    let Some((version, body)) = s.collections[from].items.get(&name).cloned() else {
+        return Canned::status(404);
+    };
+    if let Some(wanted) = request.header("if-match") {
+        if FakeCollection::etag(version) != wanted {
+            return Canned::status(412);
+        }
+    }
+    let exists = s.collections[to].items.contains_key(&to_name);
+    if exists && request.header("overwrite") != Some("T") {
+        return Canned::status(412);
+    }
+    let source = &mut s.collections[from];
+    source.version += 1;
+    let v = source.version;
+    source.items.remove(&name);
+    source.deleted.insert(name, v);
+    let target = &mut s.collections[to];
+    target.version += 1;
+    let v = target.version;
+    target.deleted.remove(&to_name);
+    target.items.insert(to_name, (v, body));
+    Canned::status(if exists { 204 } else { 201 })
 }
 
 /// The collection and item name of an item path.

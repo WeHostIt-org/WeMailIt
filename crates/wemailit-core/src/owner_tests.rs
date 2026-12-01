@@ -498,6 +498,26 @@ async fn attempt(
             )
             .await
             .map(drop)],
+        Operation::TransferCalendarEvent => vec![
+            handle
+                .transfer_calendar_event(
+                    ids.event,
+                    ids.dav_collection,
+                    crate::calendar::transfer::TransferMode::Move,
+                    Some("\"any\"".to_owned()),
+                )
+                .await
+                .map(drop),
+            handle
+                .transfer_calendar_event(
+                    ids.event,
+                    ids.dav_collection,
+                    crate::calendar::transfer::TransferMode::Copy,
+                    None,
+                )
+                .await
+                .map(drop),
+        ],
         Operation::DeleteCalendarEvent => vec![
             handle
                 .delete_calendar_event(

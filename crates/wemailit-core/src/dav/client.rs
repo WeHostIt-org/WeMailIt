@@ -351,6 +351,9 @@ pub(crate) struct DavRequest {
     /// `Schedule-Reply` (RFC 6638 8.1) of a `DELETE` of an attendee's copy:
     /// whether the calendar server tells the organizer (`T`) or not (`F`).
     pub schedule_reply: Option<bool>,
+    /// `Destination` of a `MOVE` (RFC 4918 10.3), sent with `Overwrite: F`
+    /// so nothing already there is ever written over.
+    pub destination: Option<url::Url>,
     /// The largest answer body accepted.
     pub cap: usize,
 }
@@ -367,6 +370,7 @@ impl DavRequest {
             accept: "application/xml, text/xml",
             condition: None,
             schedule_reply: None,
+            destination: None,
             cap,
         }
     }
@@ -390,6 +394,7 @@ impl DavRequest {
             accept,
             condition: None,
             schedule_reply: None,
+            destination: None,
             cap,
         }
     }
@@ -425,6 +430,21 @@ pub(crate) enum WriteOutcome {
     Changed,
     /// Not there (`404`, `410`).
     Gone,
+}
+
+/// What a `MOVE` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MoveOutcome {
+    /// Moved.
+    Done,
+    /// `412`: the item changed on the server, or something is already at
+    /// the destination (`Overwrite: F`).
+    Precondition,
+    /// The item is not there (`404`, `410`).
+    Gone,
+    /// Any other answer (`403`, `405`, `501`, `502` …): the server did not
+    /// move it; the status code only.
+    NotDone(u16),
 }
 
 /// Ends the connection task when dropped.
@@ -815,6 +835,15 @@ impl DavSession {
         if let Some(reply) = request.schedule_reply {
             builder = builder.header("Schedule-Reply", if reply { "T" } else { "F" });
         }
+        if let Some(destination) = &request.destination {
+            builder = builder
+                .header(
+                    "Destination",
+                    HeaderValue::from_str(destination.as_str())
+                        .map_err(|_| Error::Internal("DAV destination".into()))?,
+                )
+                .header("Overwrite", "F");
+        }
         builder
             .body(Full::new(Bytes::from(
                 request.body.clone().unwrap_or_default(),
@@ -907,6 +936,7 @@ impl DavSession {
                 accept: "*/*",
                 condition: Some(condition),
                 schedule_reply: None,
+                destination: None,
                 cap: super::MAX_SMALL_BYTES,
             })
             .await?;
@@ -939,10 +969,46 @@ impl DavSession {
                 accept: "*/*",
                 condition: Some(Condition::IfMatch(etag)),
                 schedule_reply,
+                destination: None,
                 cap: super::MAX_SMALL_BYTES,
             })
             .await?;
         write_outcome("DELETE", &response)
+    }
+
+    /// `MOVE`s the item at `from` to `to` (RFC 4918 9.9) if its `ETag` is
+    /// still `etag`, with `Overwrite: F`: never over something already at
+    /// `to`. Never retried, never redirected.
+    pub(crate) async fn move_item(
+        &mut self,
+        from: url::Url,
+        to: url::Url,
+        etag: String,
+    ) -> Result<MoveOutcome> {
+        let response = self
+            .send(DavRequest {
+                method: "MOVE",
+                url: from,
+                depth: None,
+                body: None,
+                content_type: None,
+                accept: "*/*",
+                condition: Some(Condition::IfMatch(etag)),
+                schedule_reply: None,
+                destination: Some(to),
+                cap: super::MAX_SMALL_BYTES,
+            })
+            .await?;
+        if response.redirect_refused {
+            return Err(refused("MOVE", &response));
+        }
+        Ok(match response.status {
+            200..=299 => MoveOutcome::Done,
+            412 => MoveOutcome::Precondition,
+            404 | 410 => MoveOutcome::Gone,
+            401 => return Err(super::sign_in_refused()),
+            status => MoveOutcome::NotDone(status),
+        })
     }
 
     /// `OPTIONS` of `url`: the classes in its `DAV` header
@@ -959,6 +1025,7 @@ impl DavSession {
                 accept: "*/*",
                 condition: None,
                 schedule_reply: None,
+                destination: None,
                 cap: super::MAX_SMALL_BYTES,
             })
             .await?;

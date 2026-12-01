@@ -381,7 +381,11 @@ impl Scope {
     /// day's own editor (scope `occurrence`, its own event), never the
     /// series'; when it is no longer a day of the series at all, the editor
     /// says `not_an_occurrence`.
-    async fn editor_for(&self, e: WritableEvent, occurrence: Option<i64>) -> Result<EventEditor> {
+    pub(super) async fn editor_for(
+        &self,
+        e: WritableEvent,
+        occurrence: Option<i64>,
+    ) -> Result<EventEditor> {
         if let Some(occ) = occurrence {
             if !self.occurrence_open(&e, occ).await? {
                 if let Some(day) = self.changed_day(&e, occ).await? {
@@ -554,7 +558,7 @@ impl Scope {
     /// Stores the newer version `fetched` (if read) and answers its editor
     /// (of the day `occurrence`, when one was edited: that day's own event
     /// if it was changed on its own meanwhile).
-    async fn newer(
+    pub(super) async fn newer(
         &self,
         cal: &WritableCalendar,
         fetched: Option<Fetched>,
