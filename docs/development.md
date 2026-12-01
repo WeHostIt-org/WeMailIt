@@ -96,6 +96,8 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `mail.rs` | The engine inside the server: `mail.db`, `MailSecrets` (the engine's `SecretStore` over the server's database), owner ids, the connect policy from the admin settings, `MailOptions` |
 | `api/admin.rs` | `/admin/*`: general settings, sign-in methods (secret re-send rules, ending sessions of methods turned off), mail server, two-step settings and resets, audit log |
 | `api/sso_admin.rs` | `/admin/single-sign-on/*`: the Single Sign-On page (providers without secrets, people, added people), re-link, Change Provider and its dry run (`check`), Remove Provider, Remove Link, Add Person and Cancel; the order of checks and the audit entries (module docs) |
+| `api/mailcow.rs` | `/admin/mailcow/*` and the public `/mailbox-password/check` and `/set`: Mailcow control (see [Mailcow Control](#mailcow-control)); who may do what, the change gate `require_change`, the audit entries, the one secret shown (module docs) |
+| `mailcow/` | The Mailcow API client: `http.rs` (the vetted HTTPS transport), `client.rs` (fixed `get`/`add`/`edit` routes, **no delete**, writes decided by content), `guard.rs` (refused keys), `store.rs` (connection, confirmations, reset links), `people.rs` (what People calls, with a fake) |
 | `api/extract.rs` | `ApiJson` and `parse_json` (JSON-only bodies, errors name the field but never echo values), client IP, strict cookie parsing, `Set-Cookie` building |
 | `api/error.rs` | `ApiError` body and error codes; internal errors are logged and answered with a generic message |
 | `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
@@ -604,6 +606,257 @@ cover validation, `no-store` and the rate limit; the per-person concurrency coun
 unit test in `api/mail.rs` (a search cannot be held open from outside).
 `tests/mail_logs.rs` checks that a distinctive search word reaches neither the log
 (TRACE level) nor `audit_log`.
+
+### Mailcow Control
+
+Administration · Mail Server · Mailcow (`api/mailcow.rs`, `mailcow/`, the web client
+`web/src/api/mailcow.ts` and `web/src/admin/mailcow/`) reads and changes a Mailcow
+server through Mailcow's API with a key an administrator saved. It is off until set
+up; nothing else in WeMailIt needs it. User documentation: [Install](install.md#mailcow-control).
+
+**Nothing is deleted.** `mailcow::client` has only `get`, `add` and `edit` routes; there
+is no delete method to call. Where a person wants to delete (a mailbox, domain, alias,
+app password, quarantined or queued mail) the page explains and links to Mailcow's own
+admin page. `tests/mailcow.rs` (`every_change_route_works_and_none_deletes`) runs every
+change route against the fake Mailcow and checks that it never saw a delete.
+
+**Who may do what** (enforced in `api/mailcow.rs` and the route table):
+
+- Every `/admin/mailcow*` route is `Access::Administrator`; `tests/routes.rs` checks a
+  non-administrator gets `403` and anonymous requests get `401`.
+- Reads (`GET`) only call Mailcow `get` routes, on page open and Refresh, never in the
+  background.
+- Changes pass `require_change` in this order: not the recovery sign-in, a saved
+  connection, a key Mailcow did not refuse, a read-write key, the switch on, and
+  Confirm It Is You for Mailcow in this session (the first change asks for a fresh
+  proof; the session is then remembered in `mailcow_confirmed_sessions`, cleared when
+  the key is replaced or removed or changes are turned off). Saving a new key and
+  turning changes on need a fresh proof every time. Turning changes off and removing
+  the key need none (they only take power away).
+  `every_change_passes_the_gate_in_order` covers the order.
+
+**The key.** Sealed in `encrypted_secrets` (slot `mailcow_control/api_key`), in memory only in
+`Zeroizing` buffers for one call, sent only in the `X-API-Key` header. No route returns
+it (the status says only when it was saved and tested, and whether it is read-only);
+it is not in logs, errors, `Debug`, audit rows or URLs. A new key needs Test first;
+`saving_needs_proof_and_the_key_is_kept_only_encrypted` checks the database and every
+answer. Test sends three requests (version, domains, then the key check: an `edit` of
+a category Mailcow does not have, with no items, which a read-only key gets `403` for
+and a read-write key `404`; nothing is changed), and a refused key stops at the first.
+
+**Server-side request forgery** (`mailcow/http.rs`): the address must be an `https://`
+origin (no user name or password, path, query or fragment, no numeric-looking host);
+it is resolved once and every address is vetted with the engine's connect policy
+(public addresses only, or a private one when the Mail Server with the same host is
+marked private network; never cloud metadata); the connection goes to a vetted address;
+TLS uses the platform verifier with no switch to turn it off; redirects are never
+followed; 10 s per request, a size limit per call, at most 4 at once; request paths are
+fixed templates with encoded parameters. `addresses_are_checked_before_anything_is_sent`
+and `a_certificate_nobody_trusts_is_refused` cover these.
+
+**Refused keys** (`mailcow/guard.rs`): Mailcow bans an address after 10 refused keys
+in 10 minutes, and the ban also cuts off IMAP and SMTP from it. WeMailIt never retries
+after a `401`; after 3 refusals in 600 s it sends nothing to Mailcow until the oldest
+is older than the window (`429` with `Retry-After`). A refused saved key is marked in
+the database and not used again by itself until an administrator tests or replaces it.
+Wrong IMAP passwords from the server's address count in the same Mailcow window.
+A key Mailcow has not yet accepted goes one request at a time; after taking a sending
+slot each request checks whether that key was refused meanwhile and checks the guard
+again, so requests queued behind a `401` are never sent
+(`requests_queued_behind_a_refused_key_are_not_sent`). The First Time Setup key is
+used only for the same scheme, host and port.
+`a_refused_key_is_never_retried_and_the_guard_pauses_first` covers both rules.
+
+**Writes are decided by content.** Mailcow answers `200` with `{type, msg}`; `danger`
+means refused. A refused write is answered `422 mailcow_refused` with WeMailIt's own
+text; a write without an answer is `502 mailcow_outcome_unknown`
+(`block_sign_in_reads_first_and_writes_are_decided_by_content`). What Try Again does
+then depends on the action, and the page says which:
+
+- **State changes** (Block Sign-In, Allow, Turn Off/On of a mailbox, alias or app
+  password) read Mailcow first and write only what still differs, so they are never
+  made twice.
+- **Add Mailbox** reads first when the mailbox's link-block row says an add was not
+  confirmed: found with sign-in blocked → no second add, the audit entry carries
+  `foundOnTryAgain: true`, and the answer goes on to the link (with the block carried);
+  found in any other state → `409` "already exists"; not found → added
+  (`add_mailbox_try_again_after_a_lost_answer_is_not_added_twice`).
+- **Create App Password** cannot be told apart by reading (Mailcow keeps no secret to
+  compare), so the page does not offer Create again: **Check In Mailcow** reads the list
+  and looks for a new id with the same name. If there is one, nobody has its password;
+  the page says so and offers **Turn It Off** (never delete). Otherwise it says it was
+  not made, and Create is offered again.
+- **Name, quota, access by protocol and alias targets** send the same values again,
+  which changes nothing more if the first attempt took effect.
+- **Add Alias**: Mailcow refuses a second add of the same address, so it is not added
+  twice. **Release**: the page asks to refresh first (a released message is gone from
+  the quarantine). **Retry** (queue) twice does no harm.
+
+**Nothing sent is dropped.** An alias edit that sets addresses on a discard or
+spam-training alias clears the special target in the same write; sending both is
+`422` (`goto`). A setting the Mailcow version does not report (for example `eas` or
+`dav` access) is refused with `422` instead of being sent. Turn Off/On of an app
+password sends only `active`, never its name, and a name longer than Mailcow's 255
+characters is `409`. Access By Protocol sends only the protocols the administrator
+changed; just before saving the page reads the mailbox again, and if one of those moved
+in Mailcow it refuses with "changed in Mailcow, review again"
+(`changes_are_applied_or_refused_never_dropped`).
+
+**Partly read pages.** Quarantine reasons and Domains' DKIM are read per item with 3
+at once, an overall 20 s deadline and a 24 MiB budget. An item that fails or is not
+reached is marked (`reasonsFailed`, `dkimFailed`) and the list answers `incomplete:
+true`; the page shows what loaded with **Try Again**
+(`a_page_with_one_failed_item_still_loads_and_marks_it`). Mailboxes whose address
+WeMailIt cannot read are counted in `skipped` and named on the page, never silently
+left out.
+
+**Refusals told apart.** A refused key whose `msg` starts `api access denied for ip`
+(`KeyRefusal::AddressNotAllowed`) answers that Mailcow does not allow this server's
+address (add it under System → Configuration → Access → API); any other
+(`authentication failed`) is a wrong key, with its own message. A `403` on a write
+without that message is `mailcow_refused` ("HTTP 403") and leaves the key's kind and
+the change switch alone. An answer with only `warning` entries is an unknown outcome,
+never done (`answers_are_told_apart_and_every_attempt_is_recorded`).
+
+**Block Sign-In** sets `active: 2` (mail keeps arriving). Mailcow applies it within
+about 5 minutes; the page says so. **Reset Password** makes a one-time link valid for
+24 hours (only its SHA-256 is stored) and blocks sign-in by default until the new
+password is set on `/mailbox-password#<token>` (the token stays after `#`, so it is in
+no request line or Referer; the page removes it from the address bar). WeMailIt never
+shows, sets or keeps a mailbox password itself
+(`reset_link_blocks_sign_in_until_the_new_password_is_set`). **Add Mailbox** makes the
+mailbox with sign-in blocked and a link, and by default adds a WeMailIt person (role
+User, no password) (`add_mailbox_blocks_sign_in_and_can_add_a_person`). Links are built
+on the configured public address (`linkBase` in the answer), or the page's own address
+when none is set.
+
+**Link blocks** (`mailcow_link_blocks`, one row per mailbox: `blocked_at`,
+`add_unconfirmed`). The row is written before the block (or the add) is sent to
+Mailcow, so a block WeMailIt set for a link is always known as such. It is removed when
+the write is known to have failed, when an administrator sets any state (Block
+Sign-In, Allow, Turn Off/On, People's Block Person), when a link is used successfully,
+and when the connection is removed or its address changes. Withdraw Link keeps it, so
+the next link made for that mailbox can still lift the block. A new link for a mailbox
+that is blocked **and** has a row carries the block (`blockedSignIn: true`), so using
+the newest link sets the password and lifts it; a block without a row was set by an
+administrator and is never lifted by a link (`staysBlocked: true`, and the page says so
+before and after making the link). Using a link lifts a block only when the link
+carries it, the row still exists and Mailcow still reports the mailbox blocked
+(`a_new_link_carries_a_block_wemailit_set_and_never_an_administrators`). The mailbox
+list marks such mailboxes (`blockedForLink`).
+
+**Withdrawing links.** A link row is never deleted when it stops working: it is marked
+`withdrawn_at`/`withdrawn_reason` (`withdrawn`, `sign_in_blocked`, `turned_off`,
+`replaced`, `connection_removed`, `address_changed`, `person_blocked`) in the same write
+transaction as its audit entry (`mailcow.mailbox.password_link_withdrawn`, `{target,
+result, count, why}`). Block Sign-In and Turn Off withdraw before contacting Mailcow
+(also when the mailbox was already so). People's Block Person withdraws them in its own
+transaction, with the Mailcow box (`sign_in_blocked`) and without it (`person_blocked`:
+a person blocked in WeMailIt cannot set a mailbox password through an older link);
+Try Again: Block In Mailcow withdraws them in the transaction that marks the change
+asked. **Withdraw Link**
+(`POST /admin/mailcow/mailboxes/{address}/password-link/withdraw`) needs the
+administrator role but not the change switch or Confirm It Is You, since it only takes
+power away and never contacts Mailcow; a recovery sign-in is refused. `ChangeDone`
+carries `linksWithdrawn`. Withdraw Link leaves the mailbox blocked (the page says
+so) and is disabled in a recovery session. Making any link also deletes rows, of every
+mailbox, that expired, were used or were withdrawn more than a day ago.
+
+**Using a link.** `POST /mailbox-password/set` takes the per-mailbox lock (also taken by
+Block Sign-In, Turn Off, Withdraw Link and making a link), then claims the link
+(`claimed_at`) in a write transaction before contacting Mailcow, so two requests at once
+set the password only once; a claim older than 60 s can be taken again. A turned-off
+mailbox withdraws the link (`404`). After Mailcow answers: done, or outcome unknown →
+the link is spent (the safer choice: a link that may have worked is never reusable);
+refused or unreachable → the claim is released and the link works again. If the link was
+withdrawn while in use and this use lifted the block, the block is sent again (another
+server process would race only through that window). Errors on the public routes carry
+wording for the mailbox owner only (`503 mail_server_unavailable`, never setup or key
+details). Throttle: 20 tries per client in 15 minutes, IPv6 counted per /64; at 10 000
+clients the oldest entry is forgotten first. Tests:
+`block_sign_in_and_turn_off_withdraw_open_links`,
+`withdraw_link_stops_a_link_at_once`,
+`a_link_used_while_it_is_withdrawn_never_undoes_the_block`,
+`two_uses_at_once_set_the_password_once_and_failures_are_honest`.
+
+**Quotas and aliases.** Add and edit refuse a quota below 1 MiB (`422`). An alias whose
+target list Mailcow sent in a form WeMailIt cannot read whole is never written back:
+Edit and Turn Off/On answer `409 conflict` with a plain message
+(`quotas_setup_keys_and_long_aliases_are_handled_safely`).
+
+**The one secret shown.** A new app password is generated by WeMailIt and returned once
+in the answer of `POST .../app-passwords`; it is not stored, logged, audited or shown
+again (`the_app_password_is_shown_once_and_kept_nowhere`).
+
+**Quarantine** shows sender, recipient, subject, score and reasons. Mailcow gives the
+reasons only with the full message: WeMailIt discards the message (`msg`) at once and
+never stores or logs it (`reads_keep_neither_mail_nor_a_private_key_and_change_nothing`).
+Release also trains the spam filter and removes the item from the quarantine; the page
+says so.
+
+**Audit.** Every change and every refused or unknown attempt is a `mailcow.*` entry with
+`{target, result, reason}` (`result`: `done`, `refused`, `unknown`, `unreachable`,
+`failed`; `failed` means WeMailIt's own database failed, with reason `database`), never
+a key, password or link. Saving a connection is recorded also when it is refused (a
+read-only key with changes asked, a failed test), and Access By Protocol
+(`mailcow.mailbox.protocols`), name and quota changes (`mailcow.mailbox.changed`),
+quarantine releases and queue retries have their own entries. The Changes tab lists
+them in words.
+
+**For People** (`mailcow/people.rs`). People reaches Mailcow through one object-safe
+trait, `mailcow_control::MailcowControl`; the real one is the adapter
+`mailcow::people::PeopleMailcow`, built per request by `AppState::people_mailcow(actor)`
+on this module's client (status from the saved connection, mailboxes from one
+`get/mailbox/all`, and `set_mailbox_sign_in_blocked`, which reads first, sends one
+`edit` only when it changes something and leaves a turned-off mailbox alone). Tests
+inject a fake at the same seam (`ServerOptions::people_mailcow`,
+`tests/common/mailcow_fake.rs`). Rules:
+
+- States: a usable read-write key with changes on is `changes_allowed`; a read-only key
+  or changes off is `read_only`; a key Mailcow refuses is `key_refused` (never offers a
+  block); not set up is `not_set_up`.
+- Failures: only a lost answer (`OutcomeUnknown`) is `not_answering` (the person shows
+  "not known", pending); unreachable, paused or a database failure before sending are
+  `unreachable` (nothing was sent); a missing mailbox is `no_such_mailbox`, a turned-off
+  one `turned_off`.
+- People's Mailcow routes (Block Person with the Mailcow box, Try Again, Allow) pass
+  `MailcowControl::gate_change`, which is `api::mailcow::require_change` (changes on,
+  key present, Confirm It Is You once per session). Its refusals come back as
+  `Gate::Refused` with People's class (`confirm_required`, `not_set_up`, `read_only`,
+  `key_refused`, `unreachable`), so Block Person can still block WeMailIt sign-in and
+  report the Mailcow half not done.
+- The client bounds its own calls (5 s permit, 5 s slot, 10 s request), and the adapter
+  waits at most 15 s for the mailbox's lock (`Busy` after), so People does not add its
+  own timeout around the change (`bounds_itself`). The change runs as its own task
+  (`ChangeTasks`): the request waits for it at most its budget (20 s) and then answers
+  `running`; the task still records the outcome and counts a `401`.
+- Addresses are compared with `client::same_mailbox` on both sides: without regard to
+  case, in the local part as well as the domain; the edit is sent with Mailcow's own
+  spelling of the mailbox.
+- Audit: the sign-in change is recorded once, by People (`person.*`). This module adds
+  only `mailcow.mailbox.password_link_withdrawn` (with `via: people`) when blocking
+  withdraws open password links.
+
+Tests: `people_can_block_and_allow_sign_in`, `people_block_in_mailcow_in_each_state`,
+`people_mailcow_changes_need_the_mailcow_confirmation`,
+`people_block_withdraws_open_reset_links`,
+`a_people_change_cut_off_while_mailcow_is_asked_still_records_the_outcome`,
+`a_change_still_running_answers_running_and_records_later`,
+`a_mixed_case_mailbox_matches_its_person`.
+
+**Tests never contact a real Mailcow.** `tests/common/mailcowfake.rs` is a local HTTPS
+fake (127.0.0.1 with a test certificate trusted only through the engine's dev-only
+`test-support` hooks). The web tests (`web/src/admin/mailcow/MailcowPage.test.tsx`,
+`web/src/signin/MailboxPasswordPage.test.tsx`) run against `web/src/api/fakeMailcow.ts`,
+which follows the server's rules: keys starting `ro-` are read-only, `bad-` and `deny-`
+are refused, `slow-` time out, and `nextTroubles` makes the next contact unreachable,
+time out, lose its answer or be refused.
+
+**Needs a real Mailcow.** Not yet tried against a real Mailcow: the key check's
+`403`/`404`, the `msg` shapes of refused writes, `active: 2` on every protocol, and app
+password protocols. The database holds four tables from migration 3 (migration 2 is
+People And Devices) (`mailcow_control`, `mailcow_confirmed_sessions`, `mailcow_password_links`,
+`mailcow_link_blocks`).
 
 ### Web UI Structure
 
@@ -4578,10 +4831,13 @@ in [desktop-link.md](desktop-link.md).
   active administrator and refuses blocking yourself (`409 conflict`), so the
   one who blocks always remains, and of two administrators blocking each other
   only the first succeeds (the other is signed out). Blocking a blocked person
-  again is `409` unless only the Mailcow block is asked, which is recorded as
+  again is `409` unless the Mailcow block is asked too, which is recorded as
   `person.mailcow_block_asked`. A link request is collected once. Mailcow
-  changes are made one at a time per person (a second one at once is `409`) and
-  share one time budget per request (15 s per call, 20 s in all). Allow in
+  changes are made one at a time per person: Block Person never waits for the
+  person's lock (busy: the Mailcow half is reported not done, `busy`), Try
+  Again and Allow wait at most 5 s (`409` after). A request waits for Mailcow
+  at most 20 s (10 s per call), and the answer's Mailcow reads at most 5 s more,
+  under the server's 30 s limit. Allow in
   Mailcow only lifts a block WeMailIt made. Lock and Unlock are `409` while a
   device waits to unlink. The every-minute housekeeping (and start-up) deletes
   link requests a day after they expire. Block ends the person's sessions, refuses
@@ -4613,22 +4869,55 @@ in [desktop-link.md](desktop-link.md).
   zeroed on drop.
 - **Mailcow** (`mailcow_control.rs`): the `MailcowControl` trait (read the
   mailboxes, block or allow sign-in with `active: 2`, which keeps mail
-  delivered). The server's default is `NotSetUp`: every call says Mailcow
-  control is not set up, and Block Person still blocks WeMailIt sign-in and says
-  so. There is no real Mailcow client yet; tests use
-  `tests/common/mailcow_fake.rs`. A Mailcow block is not instant: open sessions
-  stay, and Mailcow may accept a cached sign-in for about 5 minutes. The
-  Mailcow step is written as pending in the same transaction as the block (or,
-  for Try Again and Allow, before asking), so a request cut off half-way leaves
-  "not known" with Try Again; a timeout (`not_answering`) is recorded as not
+  delivered). The real one is `mailcow::people::PeopleMailcow`, the adapter onto
+  Mailcow control's client (see "For People" under Mailcow Control); until
+  Mailcow control is set up it answers `not_set_up`, and Block Person still
+  blocks WeMailIt sign-in and says so. `NotSetUp` remains as a stub, and tests
+  inject `tests/common/mailcow_fake.rs` through `ServerOptions::people_mailcow`.
+  The Mailcow routes pass Mailcow control's change gate (`gate_change`: changes
+  on, key present, Confirm It Is You once per session), then Mailcow's status:
+  nothing is sent unless it is `changes_allowed` (`canBlock` is true only
+  then; `not_answering`, also when WeMailIt's own database could not be read,
+  refuses). **Mailcow never stops the WeMailIt block**: when Block Person asks
+  for WeMailIt sign-in and the Mailcow half is refused (a gate code, a refused
+  status, the person's lock busy, or Confirm It Is You for Mailcow missing),
+  WeMailIt sign-in is still blocked and `outcome` reports the Mailcow half
+  `failed` with its class (`person.mailcow_block_failed`); asked alone, the
+  Mailcow block answers the refusal. A Mailcow block is not instant: open sessions
+  stay, and Mailcow may accept a cached sign-in for about 5 minutes.
+  **Changes outlive their request**: the Mailcow step is written as pending,
+  with its "asked" row (`person.blocked` / `person.mailcow_block_asked` /
+  `person.mailcow_allow_asked`, `mailcow: asked`), in the transaction that
+  decides it; then "ask Mailcow, record the outcome" runs as its own task
+  (`mailcow_control::ChangeTasks`), so a dropped request or a client that goes
+  away never cuts a change off after it may have been sent: the outcome row is
+  written and a `401` is counted for the refused-key guard. The request waits
+  for the task within its budget and otherwise answers `running` (the outcome
+  appears shortly). A task waits at most 15 s for the mailbox's lock, so its
+  worst case is 60 s; server shutdown waits that long for running tasks, then
+  abandons them (the person stays "asked, outcome not known", with Try Again).
+  A timeout (`not_answering`) is recorded as not
   known (`person.mailcow_block_unknown`, outcome `unknown`), never as failed.
+  The answer re-reads Mailcow's status, so a key refused during the change
+  shows at once (`key_refused`, `canBlock: false`).
   Only failure classes are stored, never Mailcow's text: `not_set_up`,
-  `read_only`, `not_answering`, `unreachable`, `refused`, `no_such_mailbox`,
-  `turned_off`; a key Mailcow refuses is its own state, `key_refused`.
+  `read_only`, `not_answering`, `unreachable`, `refused`, `key_refused`,
+  `no_such_mailbox`, `turned_off`, `busy`, `confirm_required`; a key Mailcow
+  refuses is also its own state, `key_refused`. These `person.*` rows are the
+  only audit record of a sign-in change made from People. Block Person
+  withdraws the mailbox's open Reset Password links in its own transaction,
+  with the Mailcow box (`sign_in_blocked`) or without it (`person_blocked`), so
+  a blocked person cannot set a mailbox password through an older link.
+  Mailcow mailboxes are matched to people without regard to case, in the local
+  part as well as the domain. `person_states.mailcow_sign_in` is what WeMailIt
+  last did from People; a change made on Administration · Mailcow or in Mailcow
+  itself is not followed there (the panel says so; the Mailcow column reads
+  Mailcow live).
 - **Audit**: `person.blocked`, `person.unblocked`, `person.mailcow_blocked`,
   `person.mailcow_allowed`, `person.mailcow_block_failed`,
   `person.mailcow_allow_failed`, `person.mailcow_block_unknown`,
-  `person.mailcow_allow_unknown`, `person.mailcow_block_asked`, `person.added`,
+  `person.mailcow_allow_unknown`, `person.mailcow_block_asked`,
+  `person.mailcow_allow_asked`, `person.added`,
   `device.link_approved`, `device.link_cancelled`, `device.link_wrong_code`,
   `device.link_cancelled_wrong_codes`,
   `device.linked`, `device.signed_in_again`, `device.locked`, `device.unlocked`,

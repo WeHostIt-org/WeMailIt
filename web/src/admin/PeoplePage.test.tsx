@@ -6,9 +6,23 @@ import { FAKE_ADMIN, FAKE_USER, FakeServer, type FakeOptions } from "../api/fake
 import type { MailcowState } from "../api/peopleTypes.ts";
 import { engineOk } from "../test/renderApp.tsx";
 
-/** Signed in as the administrator, on Administration · People (the first page). */
-async function openPeople(setup?: (fake: FakeServer) => void, options: FakeOptions = {}) {
-  const fake = new FakeServer({ start: "signedIn", clock: () => Date.now() / 1000, ...options });
+/**
+ * Signed in as the administrator, on Administration · People (the first page). Mailcow is
+ * set up with changes allowed, and this session already confirmed for Mailcow changes
+ * (Administration · Mailcow's gate asks once per session; its own test is below).
+ */
+async function openPeople(
+  setup?: (fake: FakeServer) => void,
+  options: FakeOptions = {},
+  confirmedForMailcow = true,
+) {
+  const fake = new FakeServer({
+    start: "signedIn",
+    clock: () => Date.now() / 1000,
+    mailcow: "readWrite",
+    ...options,
+  });
+  if (confirmedForMailcow) fake.confirmMailcowForSession();
   setup?.(fake);
   render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
   fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_ADMIN.name}` }));
@@ -142,7 +156,7 @@ describe("administration: people", () => {
       within(sync).getByText(/WeMailIt never copies passwords and never deletes mail/),
     ).toBeVisible();
     expect(
-      within(sync).getByText(/2 mailboxes have no WeMailIt account; 1 account has/),
+      within(sync).getByText(/5 mailboxes have no WeMailIt account; 1 account has/),
     ).toBeVisible();
     click("Show", sync);
     const orphans = within(sync).getByRole("table");
@@ -423,36 +437,49 @@ describe("administration: people, risky paths", () => {
     expect(statuses(fake, path)).toEqual([403, 403, 200]);
   });
 
-  it("cancelling Confirm It Is You on Allow changes nothing in Mailcow", async () => {
-    const { fake } = await openPeople(undefined, { twoStep: { enabledFor: [FAKE_ADMIN.email] } });
+  it("blocks in WeMailIt without the Mailcow confirmation, then asks for it before the Mailcow half; Cancel changes nothing", async () => {
+    const { fake } = await openPeople(undefined, {}, false);
     await openPerson(FAKE_USER.name);
+    const path = `/admin/people/${idOf(fake, FAKE_USER.name)}/block`;
     click("Block Person", await blockDialog());
+    // Mailcow never stops the WeMailIt block: Partly Done, nothing sent to Mailcow.
+    expect(await screen.findByText("Partly Done.")).toBeVisible();
+    expect(statuses(fake, path)).toEqual([200]);
+    expect(fake.peopleState.mailcowCalls).toEqual([]);
+    const p = panel();
+    expect(within(p).getByText(/Not Blocked In Mailcow:/).parentElement).toHaveTextContent(
+      "Confirm It Is You is needed before WeMailIt changes Mailcow",
+    );
+    expect(within(row(FAKE_USER.name)).getByText("Blocked")).toBeVisible();
+    // Try Again asks for the confirmation; Cancel sends nothing.
+    click("Try Again: Block In Mailcow", p);
     let confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
-    fireEvent.change(within(confirm).getByLabelText("6-Digit Code"), {
-      target: { value: fake.codeFor(FAKE_ADMIN.email) },
-    });
-    click("Continue", confirm);
-    await screen.findByText(/^Test Person Is Blocked\./);
-    // The proof is spent for the next action here.
-    fake.now += 301;
-    const calls = fake.peopleState.mailcowCalls.length;
-    const allowPath = `/admin/people/${idOf(fake, FAKE_USER.name)}/mailcow/allow`;
-    const before = statuses(fake, allowPath).length;
-    click("Allow Sign-In In Mailcow Again", panel());
-    confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
     click("Cancel", confirm);
     await waitFor(() => {
-      expect(
-        within(panel()).getByRole("button", { name: "Allow Sign-In In Mailcow Again" }),
-      ).toBeEnabled();
+      expect(screen.queryByRole("dialog", { name: "Confirm It Is You" })).toBeNull();
     });
-    expect(fake.peopleState.mailcowCalls).toHaveLength(calls);
-    expect(screen.queryByRole("alert")).toBeNull();
-    // Refused twice (the page still thought its proof from Block was fresh, so it tried
-    // once more before asking), and never carried out.
-    expect(statuses(fake, allowPath).slice(before)).toEqual([403, 403]);
+    expect(fake.peopleState.mailcowCalls).toEqual([]);
+    // Confirmed once: the Mailcow block goes through, and Allow asks nothing more.
+    click("Try Again: Block In Mailcow", panel());
+    confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    fireEvent.change(within(confirm).getByLabelText("Password"), {
+      target: { value: FAKE_ADMIN.password },
+    });
+    click("Continue", confirm);
+    expect(
+      await screen.findByText(`Sign-in to ${FAKE_USER.email} is blocked in Mailcow.`),
+    ).toBeVisible();
+    fake.now += 301;
+    click("Allow Sign-In In Mailcow Again", panel());
+    expect(
+      await screen.findByText(`Sign-in to ${FAKE_USER.email} is allowed in Mailcow again.`),
+    ).toBeVisible();
+    expect(screen.queryByRole("dialog", { name: "Confirm It Is You" })).toBeNull();
+    expect(fake.peopleState.mailcowCalls).toEqual([
+      [FAKE_USER.email, true],
+      [FAKE_USER.email, false],
+    ]);
   });
-
   it("locks, unlocks and unlinks a device from a person's panel", async () => {
     const { fake } = await openPeople();
     const p = await openPerson(FAKE_USER.name);

@@ -21,12 +21,81 @@ const PUBLIC: &[(&str, &str)] = &[
     ("GET", "/auth/methods"),
     ("POST", "/auth/login"),
     ("POST", "/auth/recovery"),
+    // The one-time mailbox password link (Administration · Mailcow · Reset
+    // Password): the person who opens it has no WeMailIt session. Throttled per
+    // address; the link itself is the only credential.
+    ("POST", "/mailbox-password/check"),
+    ("POST", "/mailbox-password/set"),
     // A desktop app asks to be linked and polls for the answer: limited per
     // address; nothing is linked until a signed-in person approves in the
     // browser, and the poll needs the secret poll token.
     ("POST", "/device-links"),
     ("POST", "/device-links/{requestId}/poll"),
 ];
+
+/// The reviewed Mailcow control routes: all for administrators. There is no
+/// `DELETE`, and no route that deletes anything in Mailcow.
+const MAILCOW_ADMIN: &[(&str, &str)] = &[
+    ("GET", "/admin/mailcow"),
+    ("POST", "/admin/mailcow/test"),
+    ("PUT", "/admin/mailcow/connection"),
+    ("PUT", "/admin/mailcow/changes-allowed"),
+    ("POST", "/admin/mailcow/connection/remove"),
+    ("GET", "/admin/mailcow/overview"),
+    ("GET", "/admin/mailcow/mailboxes"),
+    ("POST", "/admin/mailcow/mailboxes"),
+    ("PUT", "/admin/mailcow/mailboxes/{address}"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/state"),
+    ("PUT", "/admin/mailcow/mailboxes/{address}/protocols"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/password-link"),
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/password-link/withdraw",
+    ),
+    ("GET", "/admin/mailcow/mailboxes/{address}/app-passwords"),
+    ("POST", "/admin/mailcow/mailboxes/{address}/app-passwords"),
+    (
+        "POST",
+        "/admin/mailcow/mailboxes/{address}/app-passwords/{id}/state",
+    ),
+    ("GET", "/admin/mailcow/aliases"),
+    ("POST", "/admin/mailcow/aliases"),
+    ("PUT", "/admin/mailcow/aliases/{id}"),
+    ("POST", "/admin/mailcow/aliases/{id}/state"),
+    ("GET", "/admin/mailcow/domains"),
+    ("GET", "/admin/mailcow/quarantine"),
+    ("POST", "/admin/mailcow/quarantine/{id}/release"),
+    ("GET", "/admin/mailcow/queue"),
+    ("POST", "/admin/mailcow/queue/retry"),
+    ("GET", "/admin/mailcow/logs/{kind}"),
+    ("GET", "/admin/mailcow/changes"),
+];
+
+#[tokio::test]
+async fn mailcow_routes_are_exactly_the_reviewed_list() {
+    let s = TestServer::new();
+    let (_, table) = routes(&s.state);
+    let found: BTreeSet<(String, String, bool)> = table
+        .iter()
+        .filter(|r| r.path.starts_with("/admin/mailcow"))
+        .map(|r| {
+            (
+                r.method.to_string(),
+                r.path.to_owned(),
+                r.access == Access::Administrator,
+            )
+        })
+        .collect();
+    let expected: BTreeSet<(String, String, bool)> = MAILCOW_ADMIN
+        .iter()
+        .map(|(m, p)| ((*m).to_owned(), (*p).to_owned(), true))
+        .collect();
+    assert_eq!(found, expected);
+    assert!(!table
+        .iter()
+        .any(|r| r.path.contains("mailcow")
+            && (r.method == Method::DELETE || r.path.contains("delete"))));
+}
 
 /// The reviewed single sign-on routes, below `/auth/oidc`. Both are public:
 /// the browser arrives there before anyone is signed in. Each is throttled per
