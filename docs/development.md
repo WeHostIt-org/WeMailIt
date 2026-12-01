@@ -1993,6 +1993,7 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_event_create` | `{calendarId, request: CreateEventRequest}` | `EventSaveView` | `POST /mail/calendars/{id}/events` |
 | `mail_calendar_event_update` | `{eventId, request: UpdateEventRequest}` | `EventSaveView` | `PUT /mail/calendars/events/{id}` |
 | `mail_calendar_event_delete` | `{eventId, request: DeleteEventRequest}` | `EventDeleteView` | `POST /mail/calendars/events/{id}/delete` |
+| `mail_calendar_event_transfer` | `{eventId, request: TransferEventRequest}` | `EventTransferView` | `POST /mail/calendars/events/{id}/transfer` |
 | `mail_calendar_deleted` | `{}` | `DeletedEventView[]` | `GET /mail/calendars/deleted` |
 | `mail_calendar_restore` | `{request}` | `EventRestoreView[]` | `POST /mail/calendars/deleted/restore` |
 | `mail_calendar_settings` | `{}` | `CalendarSettingsView` | `GET /mail/calendar-settings` |
@@ -6062,6 +6063,75 @@ server, and a third address C outside it:
 8. **`DAV:owner`** marks calendars shared with A (`shared`, migration 18): share one of
    B's calendars with A and check that WeMailIt neither looks for A's copies in it nor
    answers there.
+
+### Calendar: Moving Events
+
+Moving events to another time (drag, resize, keyboard) and to another calendar (move,
+copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. User docs:
+[Calendar](calendar.md#moving-events). Making an event by dragging across empty time
+(decision 1 of view 7) is not built.
+
+- **Another time** needs nothing new on the server: the web client reads the editor
+  (`GET …/editor`, this day or the series), changes only the time fields
+  (`eventDrag.ts`, `retimedFields`: the clock moves in the event's own zone, a floating
+  time by its clock, all-day events by dates, a weekly or monthly repeat follows its
+  start's day through `repeatFollowingStart`) and saves with `PUT
+  /mail/calendars/events/{id}` over the revision read, `base` as read: the same
+  ETag/If-Match, Changed Elsewhere and meeting rules as the editor. A meeting with
+  people whose save `sendsUpdates` asks first; Undo is a second save back over the
+  version the first save answered with (a meeting asks again).
+- **Another calendar**: `POST /mail/calendars/events/{id}/transfer` with
+  `{calendarId, mode: "move" | "copy", revision?}` → `EventTransferView` (`outcome`:
+  `moved`, `copied`, `half_done`, `changed`, `gone`, `copy_not_kept`, `unavailable`;
+  `eventId` of the event in the other calendar, `way` (`server_move` or
+  `copy_then_remove`), `withoutPeople`, `half` (`not_removed`, `original_changed`,
+  `removal_unanswered`, `not_checked`), `originalEventId`, `deletedId`, `current`).
+  Order as every calendar write: rate limit (`calendar_write`), the path's event and the
+  body's calendar checked as the person's (a foreign, missing or malformed id is the
+  same `404`), then the body: the same calendar, an unknown mode and a move without
+  `revision` are one `422` naming the fields; read-only targets, moving a read-only
+  event and a meeting to another account are `422 mail_action_refused`. Audit:
+  `mail.calendar_event_moved` (also `half_done` and `unavailable`, which may have
+  moved) and `mail.calendar_event_copied`, with `{scope, to, toAccount, outcome, way,
+  copy}`, never the title. Tests: `tests/calendar_write.rs`
+  (`events_move_and_copy_between_calendars`), the id sweeps of `tests/mail.rs` and
+  `tests/mail_security.rs`, `tests/routes.rs`.
+- **Engine** (`calendar/transfer.rs`, `engine/calendar_transfer.rs`,
+  `transfer_calendar_event`). The way a move goes is chosen in one place,
+  `transfer::move_plan(same_account, people)`, with `TRY_SERVER_MOVE`: within one
+  account the WebDAV `MOVE` (`Destination`, `Overwrite: F`, `If-Match` on the stored
+  etag) is tried first; when the server refuses it (an answer other than a success,
+  `412`, `404` or `410`),
+  the event is copied (`If-None-Match: *`), the copy read back and compared, and only
+  then the original removed as an ordinary delete (the Recently Deleted copy is stored
+  before anything is written: no copy, no move, `copy_not_kept`). A meeting with people
+  is never copied and removed (the people would get a cancellation and a new invitation):
+  if `MOVE` is refused it is not moved. Across accounts a meeting is refused
+  (`MEETING_OTHER_ACCOUNT`); a copy of a meeting or of a read-only event has no people,
+  a new `UID` and an origin note (`copy_as_own`, `origin_note`). A move that stops after
+  the copy answers `half_done` with which original is left, never an error. The fake
+  DAV server answers `MOVE` (`dav/fake.rs`; `refuse_move` makes it refuse, also
+  `TestKit::refuse_moves`). Store: no new queries or tables.
+- **Desktop**: `mail_calendar_event_transfer` (`commands/calendar_write.rs`), the
+  server's checks and order; `contract_tests.rs` checks the view against
+  `api/openapi.json`.
+- **Web** (`web/src/calendar/`): `eventDrag.ts` (snapping, the drag threshold, keys,
+  the occurrence drawn while it moves, the new fields), `eventMoves.ts`
+  (`useEventMoves`: the pointer with page-level listeners once an event lifts, press
+  and hold on touch, the keyboard mode (M), the questions, Undo, refusals), and
+  `EventMove.tsx` (the dialogs: Move A Repeating Event, Send The New Time To N People?,
+  the calendar picker, This Meeting Cannot Move To Another Account, Copied To X, But Not
+  Removed From Y). The grids mark drop targets with `data-drop-day` (with
+  `data-drop-kind="time"` on time-grid columns), `data-drop-days` (the all-day row)
+  and `data-cal-drop` (the calendar list). `transferEvent` is optional in
+  `CalendarMethods`; Move To Calendar… shows only when the client has it. The fake
+  mirrors the route (`refuseMoves`, `halfDone`, `failWrites`, `noDeletedCopy`,
+  `changedElsewhere`). Tests: `EventMove.test.tsx` (pointer drag and resize, the
+  threshold, keyboard, repeating and meeting questions, Undo, failures, double Enter,
+  read-only and invitation refusals, moving and copying), the contract tests.
+- **Needs a real SOGo test**: whether SOGo answers `MOVE` between two calendars of one
+  account (WeMailIt falls back to copy, check, remove when it does not), and whether the
+  copied item keeps everything (`not_checked` when the copy read back differs).
 
 ## API Contract
 
