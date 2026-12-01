@@ -1188,7 +1188,7 @@ mod tests {
         .unwrap();
         assert_eq!(a.special, Some(SpecialTarget::LearnSpam));
         assert_eq!(a.goto, Vec::<String>::new());
-        let q = QueueItem::of(&json!({ "queue_id": "4ZK8Q1", "queue_name": "deferred",
+        let q = QueueItem::of(&json!({ "queue_id": "4A8F2C1", "queue_name": "deferred",
             "arrival_time": 1_800_000_000, "message_size": 100, "sender": "a@b.c",
             "recipients": ["x@y.z (connection timed out)"] }))
         .unwrap();

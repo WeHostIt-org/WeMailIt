@@ -560,11 +560,13 @@ mod tests {
             Err(AddressProblem::Extra)
         );
         assert_eq!(ok("mail example.com"), Err(AddressProblem::Invalid));
-        // `url` canonicalises these to IPv4 literals already; a numeric-looking
-        // name that is left a name is refused.
+        // `url` canonicalises these to IPv4 literals already, and refuses a
+        // name whose last label is a number; `looks_numeric` backs that up.
         assert!(ok("127.1").is_ok_and(|o| o == "https://127.0.0.1"));
-        assert_eq!(ok("host.0x7f"), Err(AddressProblem::Numeric));
-        assert_eq!(ok("host.123"), Err(AddressProblem::Numeric));
+        assert_eq!(ok("host.0x7f"), Err(AddressProblem::Invalid));
+        assert_eq!(ok("host.123"), Err(AddressProblem::Invalid));
+        assert!(looks_numeric("host.0x7f") && looks_numeric("host.123"));
+        assert!(!looks_numeric("mail.example.com") && !looks_numeric("host.0xg"));
     }
 
     #[test]
