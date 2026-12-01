@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,7 +20,9 @@ use wemailit_core::{ConnectPolicy, HtmlWorker, MemorySecretStore};
 
 use super::clock::{Clock, TestClock};
 use super::saved::{self, LINK_FILE};
-use super::{Browser, CheckIn, DeviceInfo, LinkConfig, LinkHost, WaitOutcome};
+use super::{
+    Browser, CheckIn, DeviceInfo, LinkConfig, LinkConfirm, LinkEvents, LinkHost, Pace, WaitOutcome,
+};
 use crate::commands::{accounts, attachments, link, mail, MailHost};
 use crate::engine_host::{self, EngineHost, HostSecrets};
 use crate::secrets::{DeviceTokenStore, MemoryDeviceTokenStore};
@@ -75,6 +77,8 @@ struct FakeState {
     check_in_status: Option<u16>,
     /// Answer the next link request with this status.
     create_status: Option<u16>,
+    /// Answer check-ins only after this long (the answer is decided then).
+    check_in_delay: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -136,6 +140,10 @@ impl Fake {
                     }
                     let body: Value =
                         serde_json::from_slice(&buf[head_end..]).unwrap_or(Value::Null);
+                    let delay = state.lock().unwrap().check_in_delay;
+                    if let Some(delay) = delay.filter(|_| path.ends_with("/check-in")) {
+                        tokio::time::sleep(delay).await;
+                    }
                     let (status, headers, text) = {
                         let mut s = state.lock().unwrap();
                         s.seen.push(Seen {
@@ -232,6 +240,7 @@ fn created(s: &mut FakeState, device: Option<String>) -> (u16, Vec<(String, Stri
             "pollToken": poll_token,
             "code": code,
             "expiresAt": START + 600,
+            "expiresInSeconds": 600,
             "linkPath": format!("/link-device?request={id}"),
             "pollSeconds": 3,
         }),
@@ -368,6 +377,33 @@ impl Browser for FakeBrowser {
     }
 }
 
+/// The native confirmation: answers `yes` (unless told otherwise) and
+/// records the servers it named.
+#[derive(Debug)]
+struct FakeConfirm {
+    no: AtomicBool,
+    asked: Mutex<Vec<String>>,
+}
+
+impl LinkConfirm for FakeConfirm {
+    fn confirm(&self, server: &str) -> bool {
+        self.asked.lock().unwrap().push(server.to_owned());
+        !self.no.load(Ordering::SeqCst)
+    }
+}
+
+/// The window: records each lock change it is told of.
+#[derive(Debug, Default)]
+struct FakeEvents {
+    told: Mutex<Vec<bool>>,
+}
+
+impl LinkEvents for FakeEvents {
+    fn lock_changed(&self, locked: bool) {
+        self.told.lock().unwrap().push(locked);
+    }
+}
+
 fn test_dir(name: &str) -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let base = std::env::var_os("WEMAILIT_DESKTOP_TEST_DIR").map_or_else(
@@ -384,9 +420,18 @@ struct App {
     tokens: Arc<MemoryDeviceTokenStore>,
     clock: Arc<TestClock>,
     browser: Arc<FakeBrowser>,
+    confirm: Arc<FakeConfirm>,
+    events: Arc<FakeEvents>,
+    pace: Pace,
     dir: PathBuf,
     engine: Option<EngineHost>,
 }
+
+/// So many starts in a row that only the pacing test meets the limit.
+const NO_PACE: Pace = Pace {
+    burst: 1000,
+    every: Duration::from_millis(1),
+};
 
 impl Drop for App {
     fn drop(&mut self) {
@@ -398,6 +443,10 @@ impl Drop for App {
 impl App {
     /// A desktop app with a real (empty) mail engine on a temporary folder.
     fn new(name: &str) -> Self {
+        Self::with_pace(name, NO_PACE)
+    }
+
+    fn with_pace(name: &str, pace: Pace) -> Self {
         let dir = test_dir(name);
         let engine = engine_host::open(
             crate::paths::prepare(dir.clone()).unwrap(),
@@ -406,37 +455,55 @@ impl App {
         )
         .unwrap();
         let mail = MailHost::new(Some(engine.engine().clone()));
-        let tokens = Arc::new(MemoryDeviceTokenStore::default());
-        let clock = Arc::new(TestClock::new(START));
-        let browser = Arc::new(FakeBrowser::default());
-        let host = Self::open_host(&dir, &mail, &tokens, &clock, &browser);
-        Self {
-            host,
+        let mut app = Self {
+            // A stand-in with nothing behind it, replaced just below by the
+            // app's own (which needs the other fields).
+            host: LinkHost::open(LinkConfig {
+                http: LinkHttp::new(ConnectPolicy::desktop()),
+                tokens: None,
+                file: None,
+                clock: Arc::new(TestClock::new(START)),
+                mail: MailHost::new(None),
+                browser: Arc::new(FakeBrowser::default()),
+                confirm: Arc::new(FakeConfirm {
+                    no: AtomicBool::new(false),
+                    asked: Mutex::new(Vec::new()),
+                }),
+                events: Arc::new(FakeEvents::default()),
+                device: DeviceInfo::new("x", "x", "x"),
+                unit: Duration::from_millis(5),
+                pace,
+            }),
             mail,
-            tokens,
-            clock,
-            browser,
+            tokens: Arc::new(MemoryDeviceTokenStore::default()),
+            clock: Arc::new(TestClock::new(START)),
+            browser: Arc::new(FakeBrowser::default()),
+            confirm: Arc::new(FakeConfirm {
+                no: AtomicBool::new(false),
+                asked: Mutex::new(Vec::new()),
+            }),
+            events: Arc::new(FakeEvents::default()),
+            pace,
             dir,
             engine: Some(engine),
-        }
+        };
+        app.host = app.open_host();
+        app
     }
 
-    fn open_host(
-        dir: &std::path::Path,
-        mail: &MailHost,
-        tokens: &Arc<MemoryDeviceTokenStore>,
-        clock: &Arc<TestClock>,
-        browser: &Arc<FakeBrowser>,
-    ) -> LinkHost {
+    fn open_host(&self) -> LinkHost {
         LinkHost::open(LinkConfig {
             http: LinkHttp::new(ConnectPolicy::desktop()).allow_plain_loopback(),
-            tokens: Some(tokens.clone() as Arc<dyn DeviceTokenStore>),
-            file: Some(dir.join(LINK_FILE)),
-            clock: clock.clone(),
-            mail: mail.clone(),
-            browser: browser.clone(),
-            device: DeviceInfo::new("PRIYA-DESK", "Windows", "0.9.0"),
-            poll_unit: Duration::from_millis(5),
+            tokens: Some(self.tokens.clone() as Arc<dyn DeviceTokenStore>),
+            file: Some(self.dir.join(LINK_FILE)),
+            clock: self.clock.clone(),
+            mail: self.mail.clone(),
+            browser: self.browser.clone(),
+            confirm: self.confirm.clone(),
+            events: self.events.clone(),
+            device: DeviceInfo::new("PRIYA-DESK", "Windows 11", "0.9.0"),
+            unit: Duration::from_millis(5),
+            pace: self.pace,
         })
     }
 
@@ -446,13 +513,7 @@ impl App {
         let clock = Arc::new(TestClock::new(self.clock.wall()));
         self.clock = clock;
         self.mail.set_locked(false);
-        self.host = Self::open_host(
-            &self.dir,
-            &self.mail,
-            &self.tokens,
-            &self.clock,
-            &self.browser,
-        );
+        self.host = self.open_host();
     }
 
     async fn call(
@@ -530,9 +591,11 @@ async fn the_whole_link_flow_keeps_the_token_only_in_the_secret_store() {
     let ask = &fake.seen("/device-links")[0];
     assert_eq!(
         ask.body,
-        json!({"deviceName": "PRIYA-DESK", "platform": "Windows", "appVersion": "0.9.0"})
+        json!({"deviceName": "PRIYA-DESK", "platform": "Windows 11", "appVersion": "0.9.0"})
     );
     assert!(ask.authorization.is_none());
+    // The person confirmed this server in the native dialog first.
+    assert_eq!(*app.confirm.asked.lock().unwrap(), [fake.url.clone()]);
 
     // Waiting: polls with the poll token until the person approves.
     let waiter = {
@@ -601,7 +664,7 @@ async fn the_whole_link_flow_keeps_the_token_only_in_the_secret_store() {
     );
     assert_eq!(
         check[0].body,
-        json!({"deviceName": "PRIYA-DESK", "platform": "Windows", "appVersion": "0.9.0", "mailAccounts": 0})
+        json!({"deviceName": "PRIYA-DESK", "platform": "Windows 11", "appVersion": "0.9.0", "mailAccounts": 0})
     );
 
     // Linked: no second link, no unlink.
@@ -722,20 +785,26 @@ async fn wrong_addresses_and_server_refusals_are_explained() {
 }
 
 #[tokio::test]
-async fn a_token_that_cannot_be_stored_links_nothing() {
+async fn a_token_that_cannot_be_stored_links_nothing_here_and_says_the_device_is_left() {
     let fake = Fake::start().await;
     let app = App::new("store-fails");
     app.call("link_start", json!({ "serverAddress": fake.url }))
         .await
         .unwrap();
-    app.tokens
-        .fail
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    app.tokens.fail.store(true, Ordering::SeqCst);
     fake.approve();
     let err = app.host.wait().await.unwrap_err();
     assert_eq!(err.status, 500);
+    assert!(
+        err.message.contains("remove the new device"),
+        "{}",
+        err.message
+    );
     assert_eq!(app.state().await["state"], "standalone");
     assert!(!app.file().contains("device-token"));
+    // The server made the device: it is left there for the administrator.
+    assert_eq!(fake.tokens().len(), 1);
+    assert!(app.stored_token().is_none());
 }
 
 // ---------------------------------------------------------------------------
@@ -1070,6 +1139,9 @@ async fn a_token_without_its_file_is_still_linked_and_locked_until_checked() {
     let state = app.state().await;
     assert_eq!(state["state"], "locked");
     assert_eq!(state["server"], fake.url);
+    // Its own text: nothing says the app was offline.
+    assert_eq!(state["lock"]["reason"], "check_needed");
+    assert!(state["offline"].is_null());
     assert!(app.mail.is_locked());
     assert_eq!(app.host.check_in().await, CheckIn::Reached);
     assert_eq!(app.state().await["state"], "linked");
@@ -1083,22 +1155,62 @@ async fn a_missing_token_locks_like_a_forgotten_one() {
     app.link(&fake).await;
     app.tokens.delete_device_token().unwrap();
     assert_eq!(app.host.check_in().await, CheckIn::Forgotten);
-    assert_eq!(app.state().await["lock"]["reason"], "unknown_to_server");
+    let state = app.state().await;
+    assert_eq!(state["lock"]["reason"], "unknown_to_server");
+    assert_eq!(state["lock"]["linkLost"], false);
 }
 
 #[test]
-fn the_saved_file_round_trips_and_a_damaged_one_reads_as_unreadable() {
+fn the_saved_file_round_trips_sealed_and_a_damaged_one_reads_as_unreadable() {
     let dir = test_dir("saved");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(LINK_FILE);
-    assert_eq!(saved::load(&path), saved::Loaded::Missing);
-    let value = saved::Saved::default();
-    saved::store(&path, &value).unwrap();
-    assert_eq!(saved::load(&path), saved::Loaded::Read(Box::new(value)));
+    let key = saved::new_key().unwrap();
+    assert_eq!(saved::load(&path, Some(&key)), saved::Loaded::Missing);
+    let mut value = saved::Saved::default();
+    value.link = Some(saved::SavedLink::recovered(
+        "https://webmail.example.com",
+        START,
+    ));
+    saved::store(&path, &value, Some(&key)).unwrap();
+    assert_eq!(
+        saved::load(&path, Some(&key)),
+        saved::Loaded::Read {
+            saved: Box::new(value.clone()),
+            sealed: true
+        }
+    );
+    // Another key, or none: read, but not sealed.
+    let other = saved::new_key().unwrap();
+    assert!(matches!(
+        saved::load(&path, Some(&other)),
+        saved::Loaded::Read { sealed: false, .. }
+    ));
+    assert!(matches!(
+        saved::load(&path, None),
+        saved::Loaded::Read { sealed: false, .. }
+    ));
+    // One value edited: not sealed.
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        text.replace("\"checkNeeded\": true", "\"checkNeeded\": false"),
+    )
+    .unwrap();
+    assert!(matches!(
+        saved::load(&path, Some(&key)),
+        saved::Loaded::Read { sealed: false, .. }
+    ));
     std::fs::write(&path, b"{not json").unwrap();
-    assert_eq!(saved::load(&path), saved::Loaded::Unreadable);
+    assert_eq!(saved::load(&path, Some(&key)), saved::Loaded::Unreadable);
     std::fs::write(&path, br#"{"v":9}"#).unwrap();
-    assert_eq!(saved::load(&path), saved::Loaded::Unreadable);
+    assert_eq!(saved::load(&path, Some(&key)), saved::Loaded::Unreadable);
+    // No temporary file is left behind.
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, [LINK_FILE]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1109,100 +1221,94 @@ fn the_saved_file_round_trips_and_a_damaged_one_reads_as_unreadable() {
 
 const WIRE: &str = include_str!("../../../../../web/src/api/desktopLinkWire.json");
 
-#[test]
-#[allow(clippy::too_many_lines)] // One example per state of the fixture.
-fn the_link_views_match_what_the_web_client_reads() {
-    use super::{FlowKind, LinkStateView, LockView, OfflineView, PendingView, LOCK_REASONS};
-    use crate::commands::link::{AddressView, WaitView, LINK_COMMANDS};
+/// The values that differ between a run and the fixture (the fake server's
+/// address and port, the times, the person and the code): taken from the
+/// fixture where both have a value, so everything else is compared as the
+/// real host produced it.
+const VOLATILE: &[&[&str]] = &[
+    &["server"],
+    &["person"],
+    &["linkedAt"],
+    &["lastCheckIn"],
+    &["offline", "lockAt"],
+    &["lock", "administratorContact"],
+    &["unlinked", "server"],
+    &["unlinked", "at"],
+    &["pending", "server"],
+    &["pending", "code"],
+    &["pending", "browserAddress"],
+    &["pending", "expiresAt"],
+];
+
+fn as_in_fixture(mut real: Value, wire: &Value) -> Value {
+    for path in VOLATILE {
+        let from = path.iter().try_fold(wire, |v, k| v.get(*k));
+        let to = path.iter().try_fold(&mut real, |v, k| v.get_mut(*k));
+        if let (Some(from), Some(to)) = (from, to) {
+            if !from.is_null() && !to.is_null() {
+                *to = from.clone();
+            }
+        }
+    }
+    real
+}
+
+#[tokio::test]
+async fn the_link_views_match_what_the_web_client_reads() {
+    use super::LOCK_REASONS;
+    use crate::commands::link::{AddressView, LINK_COMMANDS};
 
     let wire: Value = serde_json::from_str(WIRE).expect("desktopLinkWire.json is JSON");
-    let server = "https://webmail.example.com".to_owned();
-    let person = Some(saved::Owner {
-        name: "Dana Reyes".into(),
-        email: "dana@example.com".into(),
-    });
-    let pending = |kind| PendingView {
-        kind,
-        server: server.clone(),
-        code: "K7Q-4MX".into(),
-        browser_address: "https://webmail.example.com/link-device?request=abc".into(),
-        expires_at: 1_795_000_600,
+    let fake = Fake::start().await;
+    let app = App::new("wire");
+    // Every state from the real host, as `link_state` and `link_wait` answer.
+    let mut real = serde_json::Map::new();
+    real.insert("standalone".into(), app.state().await);
+    app.call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap();
+    real.insert("waiting".into(), app.state().await);
+    let waiter = {
+        let host = app.host.clone();
+        tokio::spawn(async move { link::dispatch(&host, "link_wait", json!({})).await })
     };
-    let standalone = LinkStateView {
-        state: "standalone",
-        server: None,
-        person: None,
-        linked_at: None,
-        last_check_in: None,
-        unreachable: false,
-        offline: None,
-        lock: None,
-        unlinked: None,
-        pending: None,
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    fake.approve();
+    let done = waiter.await.unwrap().unwrap();
+    real.insert("linked".into(), app.state().await);
+    assert_eq!(done["state"], real["linked"], "link_wait answers the state");
+
+    // 5 days and 4 hours without the server: 52 hours left.
+    fake.lock().check_in_status = Some(503);
+    app.clock.pass(7 * DAY - 187_200);
+    assert_eq!(app.host.check_in().await, CheckIn::NotReached);
+    real.insert("offline".into(), app.state().await);
+    fake.lock().check_in_status = None;
+
+    fake.set_verdict("locked:sign_in_required");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    app.call("link_sign_in_again", json!({})).await.unwrap();
+    real.insert("locked".into(), app.state().await);
+    app.call("link_cancel", json!({})).await.unwrap();
+
+    fake.set_verdict("unlinked");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    real.insert("unlinked".into(), app.state().await);
+
+    let sorted = |keys: Vec<&String>| {
+        let mut keys: Vec<String> = keys.into_iter().cloned().collect();
+        keys.sort();
+        keys
     };
-    let linked = LinkStateView {
-        state: "linked",
-        server: Some(server.clone()),
-        person,
-        linked_at: Some(1_795_000_000),
-        last_check_in: Some(1_795_100_000),
-        ..standalone.clone()
-    };
-    let views = [
-        ("standalone", standalone.clone()),
-        (
-            "unlinked",
-            LinkStateView {
-                unlinked: Some(saved::UnlinkedNotice {
-                    server: server.clone(),
-                    at: 1_795_200_000,
-                }),
-                ..standalone.clone()
-            },
-        ),
-        (
-            "waiting",
-            LinkStateView {
-                pending: Some(pending(FlowKind::Link)),
-                ..standalone.clone()
-            },
-        ),
-        ("linked", linked.clone()),
-        (
-            "offline",
-            LinkStateView {
-                unreachable: true,
-                offline: Some(OfflineView {
-                    seconds_left: 187_200,
-                    lock_at: 1_795_300_000,
-                    limit_seconds: 604_800,
-                }),
-                ..linked.clone()
-            },
-        ),
-        (
-            "locked",
-            LinkStateView {
-                state: "locked",
-                lock: Some(LockView {
-                    reason: "sign_in_required",
-                    administrator_contact: Some("it@example.com".into()),
-                }),
-                pending: Some(pending(FlowKind::SignIn)),
-                ..linked.clone()
-            },
-        ),
-    ];
-    let names = wire["states"].as_object().unwrap();
     assert_eq!(
-        names.len(),
-        views.len(),
-        "a state in the fixture is not checked"
+        sorted(wire["states"].as_object().unwrap().keys().collect()),
+        sorted(real.keys().collect()),
+        "every state of the fixture comes from the host"
     );
-    for (name, view) in views {
+    for (name, view) in real {
         assert_eq!(
-            serde_json::to_value(&view).unwrap(),
-            wire["states"][name],
+            as_in_fixture(view, &wire["states"][&name]),
+            wire["states"][&name],
             "state {name}"
         );
     }
@@ -1217,17 +1323,11 @@ fn the_link_views_match_what_the_web_client_reads() {
     assert_eq!(wire["waitOutcomes"], json!(outcomes));
     assert_eq!(
         serde_json::to_value(AddressView {
-            server_address: server.clone()
+            server_address: "https://webmail.example.com".into()
         })
         .unwrap(),
         wire["address"]
     );
-    let wait = serde_json::to_value(WaitView {
-        outcome: WaitOutcome::Linked,
-        state: linked,
-    })
-    .unwrap();
-    assert_eq!(wait["state"], wire["states"]["linked"]);
 }
 
 #[test]
@@ -1237,4 +1337,489 @@ fn device_details_are_cleaned_to_the_servers_limits() {
     assert!(!d.name.contains('\u{7}'));
     assert_eq!(d.platform, "Unknown");
     assert_eq!(DeviceInfo::new("", "Windows", "1").name, "WeMailIt Desktop");
+}
+
+#[test]
+fn the_platform_names_the_windows_version_only() {
+    use super::platform_name;
+    assert_eq!(platform_name(10, 26_200, false), "Windows 11");
+    assert_eq!(platform_name(10, 22_000, false), "Windows 11");
+    assert_eq!(platform_name(10, 19_045, false), "Windows 10");
+    assert_eq!(platform_name(10, 20_348, true), "Windows Server");
+    assert_eq!(platform_name(6, 9_600, false), "Windows");
+}
+
+#[test]
+fn texts_and_times_read_back_are_cut_and_bounded() {
+    let link = saved::SavedLink {
+        device_id: format!("d\u{1b}{}", "x".repeat(500)),
+        person: Some(saved::Owner {
+            name: "N\n".repeat(400),
+            email: "e".repeat(1000),
+        }),
+        administrator_contact: Some(format!("\u{7}{}", "a".repeat(1000))),
+        check_in_seconds: 0,
+        offline_limit_seconds: u64::MAX,
+        offline_warning_seconds: u64::MAX,
+        checkpoint_wall: i64::MIN,
+        ..saved::SavedLink::recovered("https://webmail.example.com", START)
+    }
+    .bounded();
+    assert_eq!(link.device_id.chars().count(), saved::MAX_DEVICE_ID);
+    assert!(!link.device_id.contains('\u{1b}'));
+    let person = link.person.unwrap();
+    assert_eq!(person.name.chars().count(), saved::MAX_NAME);
+    assert!(!person.name.contains('\n'));
+    assert_eq!(person.email.chars().count(), saved::MAX_ADDRESS);
+    let contact = link.administrator_contact.unwrap();
+    assert_eq!(contact.chars().count(), saved::MAX_ADDRESS);
+    assert!(!contact.contains('\u{7}'));
+    assert_eq!(link.check_in_seconds, 60);
+    assert_eq!(link.offline_limit_seconds, 90 * DAY);
+    assert_eq!(link.offline_warning_seconds, 90 * DAY);
+    assert_eq!(link.checkpoint_wall, 0);
+}
+
+// ---------------------------------------------------------------------------
+// What is believed at start (sec M1, M2, L3; review M1, L3, L7)
+// ---------------------------------------------------------------------------
+
+/// Edits `server-link.json` as someone with the Windows account could.
+fn edit_file(app: &App, edit: impl FnOnce(&mut Value)) {
+    let path = app.dir.join(LINK_FILE);
+    let mut value: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    edit(&mut value);
+    std::fs::write(&path, value.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn an_edited_file_lifts_no_lock_and_no_limit() {
+    let fake = Fake::start().await;
+    let mut app = App::new("edited");
+    app.link(&fake).await;
+    assert!(app.file().contains("\"mac\""), "the file is sealed");
+    fake.set_verdict("locked:administrator");
+    app.host.check_in().await;
+    assert!(app.mail.is_locked());
+
+    // Unlocked, no offline time, no limit, no pause, a checkpoint that
+    // would overflow; and the server made unreachable.
+    edit_file(&app, |v| {
+        v["link"]["verdict"] = json!({"status": "active"});
+        v["link"]["offlineSeconds"] = json!(0);
+        v["link"]["offlineLimitSeconds"] = json!(u64::MAX);
+        v["link"]["checkInSeconds"] = json!(0);
+        v["link"]["checkpointWall"] = json!(i64::MIN);
+    });
+    fake.lock().check_in_status = Some(503);
+    app.restart();
+    assert!(app.mail.is_locked(), "locked from the first moment");
+    let state = app.state().await;
+    assert_eq!(state["lock"]["reason"], "administrator", "{state}");
+    // The server's bounds hold for what the file says (5 ms is one second).
+    assert!(app.host.check_in_interval() >= Duration::from_millis(5 * 60));
+    assert_eq!(app.host.check_in().await, CheckIn::NotReached);
+    assert_eq!(app.state().await["state"], "locked");
+
+    // With the seal gone too, the file is still not believed: locked until
+    // the server is reached.
+    edit_file(&app, |v| v["link"]["verdict"] = json!({"status": "active"}));
+    app.tokens.delete_seal();
+    app.restart();
+    assert!(app.mail.is_locked());
+    assert_eq!(app.state().await["lock"]["reason"], "check_needed");
+    // The server's answer decides.
+    fake.lock().check_in_status = None;
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    assert_eq!(app.state().await["lock"]["reason"], "administrator");
+    fake.set_verdict("active");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    assert_eq!(app.state().await["state"], "linked");
+}
+
+#[tokio::test]
+async fn an_older_copy_of_the_file_does_not_lower_the_offline_count() {
+    let fake = Fake::start().await;
+    let mut app = App::new("replayed");
+    app.link(&fake).await;
+    fake.lock().check_in_status = Some(503);
+    app.clock.pass(2 * DAY);
+    assert!(app.state().await["offline"].is_null());
+    let early = app.file();
+    app.clock.pass(3 * DAY);
+    assert_eq!(app.state().await["offline"]["secondsLeft"], 2 * DAY);
+    // The copy from 3 days ago is put back (it is sealed: the app wrote it).
+    std::fs::write(app.dir.join(LINK_FILE), &early).unwrap();
+    app.restart();
+    // The guard's count wins; the old checkpoint adds its 3 days on top.
+    let state = app.state().await;
+    assert_eq!(state["state"], "locked", "{state}");
+    assert_eq!(state["lock"]["reason"], "offline");
+}
+
+#[tokio::test]
+async fn a_token_that_is_gone_never_lifts_an_administrator_or_blocked_lock() {
+    let fake = Fake::start().await;
+    let mut app = App::new("gone-locked");
+    app.link(&fake).await;
+    fake.set_verdict("locked:administrator");
+    app.host.check_in().await;
+    // Only the token's entry is removed.
+    app.tokens.delete_device_token().unwrap();
+    assert_eq!(app.host.check_in().await, CheckIn::Forgotten);
+    let state = app.state().await;
+    assert_eq!(state["lock"]["reason"], "administrator", "{state}");
+    assert_eq!(state["lock"]["linkLost"], true);
+    // No Link Again.
+    let err = app
+        .call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(
+        app.confirm.asked.lock().unwrap().len() == 1,
+        "only the first link asked"
+    );
+    // Also after a restart.
+    app.restart();
+    let state = app.state().await;
+    assert_eq!(state["lock"]["reason"], "administrator");
+    assert_eq!(state["lock"]["linkLost"], true);
+
+    // A blocked person whose device the server forgot: the same.
+    let other = App::new("gone-blocked");
+    other.link(&fake).await;
+    fake.set_verdict("locked:person_blocked");
+    other.host.check_in().await;
+    fake.forget_tokens();
+    assert_eq!(other.host.check_in().await, CheckIn::Forgotten);
+    let state = other.state().await;
+    assert_eq!(state["lock"]["reason"], "person_blocked");
+    assert_eq!(state["lock"]["linkLost"], true);
+}
+
+#[tokio::test]
+async fn a_secret_store_that_cannot_be_read_at_start_locks() {
+    let fake = Fake::start().await;
+    let mut app = App::new("unreadable-store");
+    app.link(&fake).await;
+    // Nothing believed is left but the token, which cannot be read.
+    std::fs::remove_file(app.dir.join(LINK_FILE)).unwrap();
+    app.tokens.delete_seal();
+    app.tokens.fail_reads.store(true, Ordering::SeqCst);
+    app.restart();
+    let state = app.state().await;
+    assert_eq!(state["state"], "locked", "{state}");
+    assert_eq!(state["lock"]["reason"], "check_needed");
+    assert!(app.mail.is_locked());
+    assert_eq!(app.host.check_in().await, CheckIn::NotReached);
+    // Readable again: the link is recovered and checked.
+    app.tokens.fail_reads.store(false, Ordering::SeqCst);
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    let state = app.state().await;
+    assert_eq!(state["state"], "linked");
+    assert_eq!(state["server"], fake.url);
+
+    // A standalone app whose sealed file says so stays standalone.
+    let mut alone = App::new("unreadable-alone");
+    alone.tokens.fail_reads.store(true, Ordering::SeqCst);
+    alone.restart();
+    assert_eq!(alone.state().await["state"], "standalone");
+}
+
+#[tokio::test]
+async fn an_unlink_is_kept_even_when_saves_race_or_the_token_cannot_be_removed() {
+    let fake = Fake::start().await;
+    let mut app = App::new("unlink-kept");
+    app.link(&fake).await;
+    fake.set_verdict("unlinked");
+    // The token (and the seal) cannot be written now.
+    app.tokens.fail.store(true, Ordering::SeqCst);
+    // The page asks for the state while the check-in applies the unlink.
+    let mut askers = Vec::new();
+    for _ in 0..20 {
+        let host = app.host.clone();
+        askers.push(tokio::spawn(async move {
+            link::dispatch(&host, "link_state", json!({})).await
+        }));
+    }
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    for asker in askers {
+        asker.await.unwrap().unwrap();
+    }
+    assert_eq!(app.state().await["state"], "standalone");
+    assert!(app.stored_token().is_some(), "could not be removed");
+
+    // The next start removes the leftover token and stays standalone.
+    app.tokens.fail.store(false, Ordering::SeqCst);
+    app.restart();
+    let state = app.state().await;
+    assert_eq!(state["state"], "standalone", "{state}");
+    assert_eq!(state["unlinked"]["server"], fake.url);
+    assert!(app.stored_token().is_none());
+    assert!(!app.mail.is_locked());
+}
+
+#[tokio::test]
+async fn a_proxys_401_is_not_the_server_forgetting_the_app() {
+    let fake = Fake::start().await;
+    let app = App::new("proxy-401");
+    app.link(&fake).await;
+    // A 401 without the server's `unauthenticated` code.
+    fake.lock().check_in_status = Some(401);
+    assert_eq!(app.host.check_in().await, CheckIn::NotReached);
+    let state = app.state().await;
+    assert_eq!(state["state"], "linked");
+    assert_eq!(state["unreachable"], true);
+}
+
+// ---------------------------------------------------------------------------
+// Linking: the human step, the pace, the clock, waiters (sec M3, L1; review
+// M2, M3, L2)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn nothing_is_sent_until_the_person_confirms_the_server() {
+    let fake = Fake::start().await;
+    let app = App::new("declined");
+    app.confirm.no.store(true, Ordering::SeqCst);
+    let err = app
+        .call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.contains("Nothing was sent"), "{}", err.message);
+    assert_eq!(*app.confirm.asked.lock().unwrap(), [fake.url.clone()]);
+    assert!(fake.seen("/device-links").is_empty());
+    assert!(app.browser.opened.lock().unwrap().is_empty());
+    assert_eq!(app.state().await["state"], "standalone");
+}
+
+#[tokio::test]
+async fn starting_and_opening_the_browser_are_paced() {
+    let fake = Fake::start().await;
+    let app = App::with_pace(
+        "paced",
+        Pace {
+            burst: 2,
+            every: Duration::from_secs(60),
+        },
+    );
+    for _ in 0..2 {
+        app.call("link_start", json!({ "serverAddress": fake.url }))
+            .await
+            .unwrap();
+    }
+    let err = app
+        .call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, 429);
+    let err = app.call("link_open_browser", json!({})).await.unwrap_err();
+    assert_eq!(err.status, 429);
+    let started = fake
+        .seen("/device-links")
+        .iter()
+        .filter(|s| s.path.ends_with("/device-links"))
+        .count();
+    assert_eq!(started, 2, "the third was not sent");
+    assert_eq!(app.confirm.asked.lock().unwrap().len(), 2, "nor asked");
+    assert_eq!(app.browser.opened.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_clock_ahead_of_the_servers_still_links() {
+    let fake = Fake::start().await;
+    let app = App::new("fast-clock");
+    // This computer's clock is 20 minutes ahead: by it, `expiresAt` passed.
+    app.clock.set_wall(START + 20 * 60);
+    app.call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap();
+    let waiter = {
+        let host = app.host.clone();
+        tokio::spawn(async move { host.wait().await })
+    };
+    // A minute and a half of signing in.
+    app.clock.pass(90);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    fake.approve();
+    assert_eq!(waiter.await.unwrap().unwrap(), WaitOutcome::Linked);
+}
+
+#[tokio::test]
+async fn a_second_waiter_joins_the_first_and_a_late_one_gets_the_answer() {
+    let fake = Fake::start().await;
+    let app = App::new("waiters");
+    app.call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap();
+    // The code panel shown twice (StrictMode, or the page opened again).
+    let waiters: Vec<_> = (0..2)
+        .map(|_| {
+            let host = app.host.clone();
+            tokio::spawn(async move { link::dispatch(&host, "link_wait", json!({})).await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    fake.approve();
+    for waiter in waiters {
+        let done = waiter.await.unwrap().unwrap();
+        assert_eq!(done["outcome"], "linked", "{done}");
+        assert_eq!(done["state"]["state"], "linked");
+    }
+    assert_eq!(fake.tokens().len(), 1, "linked once");
+
+    // Linked while nobody waited: the next waiter is told.
+    let other = App::new("late-waiter");
+    other
+        .call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap();
+    fake.approve();
+    for _ in 0..500 {
+        if other.state().await["state"] == "linked" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let done = other.call("link_wait", json!({})).await.unwrap();
+    assert_eq!(done["outcome"], "linked", "{done}");
+}
+
+#[tokio::test]
+async fn only_the_current_request_and_state_can_link() {
+    let fake = Fake::start().await;
+    let app = App::new("current");
+    // A request replaced by a new one: its waiter hears so, and only the
+    // new one links.
+    app.call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap();
+    let first = {
+        let host = app.host.clone();
+        tokio::spawn(async move { host.wait().await })
+    };
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    app.call("link_start", json!({ "serverAddress": fake.url }))
+        .await
+        .unwrap();
+    assert_eq!(first.await.unwrap().unwrap(), WaitOutcome::Cancelled);
+    fake.approve();
+    assert_eq!(app.host.wait().await.unwrap(), WaitOutcome::Linked);
+    assert_eq!(fake.tokens(), [app.stored_token().unwrap()]);
+
+    // Sign In Again while the server unlinks the app: nothing is linked.
+    fake.set_verdict("locked:sign_in_required");
+    app.host.check_in().await;
+    app.call("link_sign_in_again", json!({})).await.unwrap();
+    let waiter = {
+        let host = app.host.clone();
+        tokio::spawn(async move { host.wait().await })
+    };
+    fake.set_verdict("unlinked");
+    assert_eq!(app.host.check_in().await, CheckIn::Reached);
+    assert_eq!(waiter.await.unwrap().unwrap(), WaitOutcome::Cancelled);
+    fake.approve();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(app.state().await["state"], "standalone");
+    assert!(app.stored_token().is_none());
+}
+
+#[tokio::test]
+async fn a_late_401_for_the_old_token_leaves_the_new_link_alone() {
+    let fake = Fake::start().await;
+    let app = App::new("stale-401");
+    app.link(&fake).await;
+    fake.set_verdict("locked:sign_in_required");
+    app.host.check_in().await;
+    app.call("link_sign_in_again", json!({})).await.unwrap();
+    // A check-in with the old token, answered only after Sign In Again
+    // replaced that token on the server.
+    fake.lock().check_in_delay = Some(Duration::from_millis(600));
+    let stale = {
+        let host = app.host.clone();
+        tokio::spawn(async move { host.check_in().await })
+    };
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    fake.approve();
+    assert_eq!(app.host.wait().await.unwrap(), WaitOutcome::Linked);
+    assert_eq!(stale.await.unwrap(), CheckIn::Superseded);
+    let state = app.state().await;
+    assert_eq!(state["state"], "linked", "{state}");
+    fake.lock().check_in_delay = None;
+}
+
+// ---------------------------------------------------------------------------
+// Counting, the window, background sync, the loop (sec L2, L5; review L9)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn asking_often_loses_no_time() {
+    let fake = Fake::start().await;
+    let app = App::new("often");
+    app.link(&fake).await;
+    app.clock.pass(4 * DAY);
+    assert_eq!(app.state().await["offline"]["secondsLeft"], 3 * DAY);
+    // Ten looks half a second apart, the wall clock held still.
+    let wall = app.clock.wall();
+    for _ in 0..10 {
+        app.clock.pass_mono_millis(500);
+        app.clock.set_wall(wall);
+        app.state().await;
+    }
+    assert_eq!(app.state().await["offline"]["secondsLeft"], 3 * DAY - 5);
+}
+
+#[tokio::test]
+async fn the_window_is_told_and_background_sync_stops_while_locked() {
+    let fake = Fake::start().await;
+    let app = App::new("told");
+    app.link(&fake).await;
+    app.mail.start_background_sync(
+        crate::commands::mail::background_sync_config(),
+        &tokio::runtime::Handle::current(),
+    );
+    assert!(app.mail.background_sync_running());
+    fake.set_verdict("locked:administrator");
+    app.host.check_in().await;
+    assert_eq!(*app.events.told.lock().unwrap(), [true]);
+    for _ in 0..500 {
+        if !app.mail.background_sync_running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!app.mail.background_sync_running(), "stopped while locked");
+    fake.set_verdict("active");
+    app.host.check_in().await;
+    assert_eq!(*app.events.told.lock().unwrap(), [true, false]);
+    assert!(app.mail.background_sync_running(), "started again");
+    app.mail.stop_background_sync().await;
+}
+
+#[tokio::test]
+async fn the_loop_checks_in_on_time_and_waits_for_retry_after() {
+    let fake = Fake::start().await;
+    let app = App::new("loop");
+    app.link(&fake).await;
+    let before = fake.seen("/check-in").len();
+    // 5 ms is one second: every 300 "seconds" is 1.5 s.
+    let task = tokio::spawn(app.host.clone().run());
+    let count = || fake.seen("/check-in").len() - before;
+    for _ in 0..1000 {
+        if count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(count() >= 2, "checked in at start and after the interval");
+    assert!(count() <= 3, "not faster than the interval");
+    // Rate limited: `Retry-After: 7` ("seconds") between check-ins.
+    fake.lock().check_in_status = Some(429);
+    let limited = count();
+    // Up to one interval (1.5 s) until the next check-in meets the limit.
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    assert!(count() >= limited + 5, "{} then {}", limited, count());
+    task.abort();
 }

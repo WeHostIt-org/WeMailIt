@@ -196,6 +196,9 @@ struct Inner {
     /// account and attachment command, the mail frame and background sync
     /// refuse ([`MailHost::check_unlocked`]).
     locked: std::sync::atomic::AtomicBool,
+    /// How background sync was started, to start it again after a lock
+    /// ([`MailHost::set_locked`]); cleared when it is stopped for good.
+    background_resume: Mutex<Option<(BackgroundSyncConfig, tokio::runtime::Handle)>>,
 }
 
 #[derive(Debug, Default)]
@@ -331,6 +334,7 @@ impl MailHost {
                 settings_file: OnceLock::new(),
                 saving_choice: tokio::sync::Mutex::new(()),
                 locked: std::sync::atomic::AtomicBool::new(false),
+                background_resume: Mutex::new(None),
             }),
         }
     }
@@ -338,11 +342,43 @@ impl MailHost {
     /// Locks or unlocks the mail (a linked app the server locked, or one
     /// offline too long; see `crate::server_link`). While locked, every mail,
     /// account and attachment command and the mail frame refuse with
-    /// [`CommandError::locked`], and background sync syncs nothing.
-    pub fn set_locked(&self, locked: bool) {
-        self.inner
+    /// [`CommandError::locked`]. Locking also stops background sync (and the
+    /// Inbox watch it runs, so nothing goes on with a handle taken before);
+    /// unlocking starts it again as it was started. Returns whether the lock
+    /// changed.
+    pub fn set_locked(&self, locked: bool) -> bool {
+        let was = self
+            .inner
             .locked
-            .store(locked, std::sync::atomic::Ordering::SeqCst);
+            .swap(locked, std::sync::atomic::Ordering::SeqCst);
+        if was == locked {
+            return false;
+        }
+        let resume = self
+            .inner
+            .background_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some((config, runtime)) = resume {
+            if locked {
+                let running = self
+                    .inner
+                    .background
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(background) = running {
+                    runtime.spawn(async move {
+                        background.stop().await;
+                        tracing::info!("background mail sync stopped while locked");
+                    });
+                }
+            } else {
+                self.start_background_sync(config, &runtime);
+            }
+        }
+        true
     }
 
     /// Whether the mail is locked ([`Self::set_locked`]).
@@ -1429,13 +1465,22 @@ impl BackgroundHost for DesktopSync {
 
 impl MailHost {
     /// Starts background sync with `config` on `runtime`, unless it runs
-    /// already or the engine did not start.
+    /// already or the engine did not start. While the mail is locked it is
+    /// only remembered, and starts when the lock is lifted.
     pub fn start_background_sync(
         &self,
         config: BackgroundSyncConfig,
         runtime: &tokio::runtime::Handle,
     ) {
         if self.inner.engine.is_none() {
+            return;
+        }
+        *self
+            .inner
+            .background_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((config.clone(), runtime.clone()));
+        if self.is_locked() {
             return;
         }
         let mut running = self
@@ -1493,6 +1538,12 @@ impl MailHost {
     /// ended (a sync stopped half-way keeps what it synced). Does nothing when
     /// it does not run.
     pub async fn stop_background_sync(&self) {
+        // For good: an unlock does not start it again.
+        self.inner
+            .background_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let running = self
             .inner
             .background

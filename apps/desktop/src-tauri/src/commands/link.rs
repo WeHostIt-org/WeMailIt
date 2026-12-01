@@ -5,12 +5,15 @@
 //! - `link_state` `{}`: [`LinkStateView`] (no token, no poll token).
 //! - `link_check_address` `{serverAddress}`: `{serverAddress}` exactly as it
 //!   will be used, or `422` on `serverAddress`.
-//! - `link_start` `{serverAddress}`: asks the server, opens its page in the
-//!   browser, returns [`PendingView`] (the code to show). Standalone only, or
-//!   to link again to the same server after it forgot this app.
-//! - `link_wait` `{}`: polls until `linked`, `denied`, `expired` or
-//!   `cancelled`: `{outcome, state}`.
-//! - `link_open_browser` `{}`: Open The Browser Again.
+//! - `link_start` `{serverAddress}`: the person confirms the server in a
+//!   native dialog (nothing is sent before; `409` when declined), then it
+//!   asks the server, opens its page in the browser, returns [`PendingView`]
+//!   (the code to show). Standalone only, or to link again to the same server
+//!   after it forgot this app. Paced like links opened from mail (`429`).
+//! - `link_wait` `{}`: waits until the request is `linked`, `denied`,
+//!   `expired` or `cancelled`: `{outcome, state}`. A second call joins the
+//!   first; an answer that came while nobody waited is given to the next.
+//! - `link_open_browser` `{}`: Open The Browser Again (paced, `429`).
 //! - `link_cancel` `{}`: stops waiting (nothing is linked).
 //! - `link_sign_in_again` `{}`: Sign In Again ([`PendingView`]).
 //! - `link_check_now` `{}`: Try Again / Check Again: checks in now, returns

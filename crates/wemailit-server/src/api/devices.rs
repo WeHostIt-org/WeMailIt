@@ -313,8 +313,13 @@ pub struct LinkRequestCreated {
     /// The code to show (`XXX-XXX`); the person types it in the browser. The
     /// browser is never told it.
     pub code: String,
-    /// When the request (and the code) stop working.
+    /// When the request (and the code) stop working, by the server's clock.
+    /// For display: the app's own clock may differ.
     pub expires_at: i64,
+    /// How many seconds from now the request stops working. The app counts
+    /// this with its own steady clock, so a computer clock that is wrong
+    /// does not end the wait too early or too late.
+    pub expires_in_seconds: i64,
     /// The page to open in the system browser, below the server address.
     pub link_path: String,
     /// How often to poll (seconds).
@@ -363,6 +368,7 @@ async fn create_link_request(
         request_id: public_id.clone(),
         poll_token: IssuedSecret::new(&poll.value),
         expires_at,
+        expires_in_seconds: expires_at.saturating_sub(now).max(0),
         link_path: format!("{LINK_PAGE}?request={public_id}"),
         poll_seconds: POLL_SECONDS,
     })
@@ -1481,6 +1487,7 @@ mod tests {
             poll_token: IssuedSecret::new(secret),
             code: "ACD-EFG".to_owned(),
             expires_at: 1,
+            expires_in_seconds: 600,
             link_path: "/link-device?request=r1".to_owned(),
             poll_seconds: POLL_SECONDS,
         };

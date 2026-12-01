@@ -70,6 +70,12 @@ impl TestClock {
         state.1 += i64::try_from(seconds).unwrap();
     }
 
+    /// Only the monotonic clock moves, by `millis` (less than a second of
+    /// the wall clock).
+    pub(crate) fn pass_mono_millis(&self, millis: u64) {
+        self.state.lock().unwrap().0 += Duration::from_millis(millis);
+    }
+
     /// Only the wall clock changes (someone sets the date).
     pub(crate) fn set_wall(&self, wall: i64) {
         self.state.lock().unwrap().1 = wall;

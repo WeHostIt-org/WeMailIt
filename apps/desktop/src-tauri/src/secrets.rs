@@ -326,6 +326,47 @@ pub trait DeviceTokenStore: Send + Sync + fmt::Debug + 'static {
     ///
     /// [`Error::SecretStore`] when the store cannot be written.
     fn delete_device_token(&self) -> Result<()>;
+
+    /// The seal of `server-link.json` ([`LinkSeal`]), in an entry of its own
+    /// next to the token's, so removing the token's entry leaves it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be read.
+    fn link_seal(&self) -> Result<Option<LinkSeal>>;
+
+    /// Stores the seal, replacing what was there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] when the store cannot be written.
+    fn set_link_seal(&self, seal: &LinkSeal) -> Result<()>;
+}
+
+/// What keeps `server-link.json` honest (`crate::server_link::saved`): the
+/// key of the file's keyed check (HMAC-SHA256), and a copy of the link's
+/// lock state (the guard), the stricter of which wins at start.
+#[derive(Clone)]
+pub struct LinkSeal {
+    /// The key, 64 hex digits. Never shown or logged.
+    pub key: Secret,
+    /// The guard, as JSON (`crate::server_link::saved::Guard`), when linked.
+    pub guard: Option<String>,
+}
+
+impl fmt::Debug for LinkSeal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkSeal").finish_non_exhaustive()
+    }
+}
+
+/// The serialised seal entry.
+#[derive(Serialize, Deserialize)]
+struct SealEntry {
+    v: u8,
+    key: Zeroizing<String>,
+    #[serde(default)]
+    guard: Option<String>,
 }
 
 /// What [`DeviceTokenStore::device_token`] returns.
@@ -357,6 +398,15 @@ impl CredentialManagerStore {
             store_error("the password store is not ready yet (no mail database is open)")
         })?;
         Ok(format!("{}/{store}/device-link", self.prefix))
+    }
+
+    /// The target name of the seal entry: `<prefix>/<store id>/device-link-seal`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::SecretStore`] while the store is not bound to a database yet.
+    pub fn seal_target(&self) -> Result<String> {
+        Ok(format!("{}-seal", self.device_target()?))
     }
 }
 
@@ -401,6 +451,42 @@ impl DeviceTokenStore for CredentialManagerStore {
         let target = self.device_target()?;
         backend::session().delete(&target)
     }
+
+    fn link_seal(&self) -> Result<Option<LinkSeal>> {
+        let target = self.seal_target()?;
+        let session = backend::session();
+        let Some(blob) = session.read(&target)? else {
+            return Ok(None);
+        };
+        let mut entry: SealEntry = serde_json::from_slice(&blob)
+            .map_err(|_| store_error("the WeMailIt server seal could not be read"))?;
+        if entry.v != ENTRY_VERSION {
+            return Err(store_error("the WeMailIt server seal could not be read"));
+        }
+        Ok(Some(LinkSeal {
+            key: Secret::new(std::mem::take(&mut *entry.key)),
+            guard: entry.guard.take(),
+        }))
+    }
+
+    fn set_link_seal(&self, seal: &LinkSeal) -> Result<()> {
+        let target = self.seal_target()?;
+        let entry = SealEntry {
+            v: ENTRY_VERSION,
+            key: Zeroizing::new(seal.key.expose().to_owned()),
+            guard: seal.guard.clone(),
+        };
+        let blob = Zeroizing::new(
+            serde_json::to_vec(&entry)
+                .map_err(|_| store_error("the WeMailIt server seal could not be prepared"))?,
+        );
+        if blob.len() > MAX_ENTRY_BYTES {
+            return Err(store_error(
+                "the WeMailIt server seal is too long for Windows Credential Manager",
+            ));
+        }
+        backend::session().write(&target, &blob)
+    }
 }
 
 /// A [`DeviceTokenStore`] in process memory (tests).
@@ -408,8 +494,28 @@ impl DeviceTokenStore for CredentialManagerStore {
 #[derive(Default)]
 pub struct MemoryDeviceTokenStore {
     entry: std::sync::Mutex<Option<(String, Secret)>>,
+    seal: std::sync::Mutex<Option<LinkSeal>>,
     /// Every write fails while set.
     pub fail: std::sync::atomic::AtomicBool,
+    /// Every read of the token fails while set.
+    pub fail_reads: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(test)]
+impl MemoryDeviceTokenStore {
+    /// Removes the seal (someone deleted its entry).
+    pub fn delete_seal(&self) {
+        *self.seal.lock().unwrap() = None;
+    }
+
+    /// The guard as stored.
+    pub fn guard(&self) -> Option<String> {
+        self.seal
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|s| s.guard.clone())
+    }
 }
 
 #[cfg(test)]
@@ -422,6 +528,9 @@ impl fmt::Debug for MemoryDeviceTokenStore {
 #[cfg(test)]
 impl DeviceTokenStore for MemoryDeviceTokenStore {
     fn device_token(&self) -> Result<Option<StoredDeviceToken>> {
+        if self.fail_reads.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(store_error("test: the store refuses reads"));
+        }
         Ok(self
             .entry
             .lock()
@@ -446,6 +555,18 @@ impl DeviceTokenStore for MemoryDeviceTokenStore {
             return Err(store_error("test: the store refuses writes"));
         }
         *self.entry.lock().unwrap() = None;
+        Ok(())
+    }
+
+    fn link_seal(&self) -> Result<Option<LinkSeal>> {
+        Ok(self.seal.lock().unwrap().clone())
+    }
+
+    fn set_link_seal(&self, seal: &LinkSeal) -> Result<()> {
+        if self.fail.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(store_error("test: the store refuses writes"));
+        }
+        *self.seal.lock().unwrap() = Some(seal.clone());
         Ok(())
     }
 }

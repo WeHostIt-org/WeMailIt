@@ -177,14 +177,26 @@ impl std::fmt::Display for LinkHttpError {
 impl std::error::Error for LinkHttpError {}
 
 /// An answer: the status, `Retry-After` in seconds when given, and the body.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// The body may hold a token (the device token of a `linked` answer): it is
+/// wiped when dropped, and `Debug` shows only its length.
 pub struct LinkAnswer {
     /// The HTTP status.
     pub status: u16,
     /// `Retry-After`, as whole seconds (an HTTP date is not read).
     pub retry_after: Option<u64>,
     /// The body (at most [`MAX_ANSWER_BYTES`]).
-    pub body: Vec<u8>,
+    pub body: Zeroizing<Vec<u8>>,
+}
+
+impl std::fmt::Debug for LinkAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LinkAnswer")
+            .field("status", &self.status)
+            .field("retry_after", &self.retry_after)
+            .field("body_bytes", &self.body.len())
+            .finish()
+    }
 }
 
 /// The time limits of one request.
@@ -367,7 +379,9 @@ async fn read_answer(
         return Err(LinkHttpError::TooLarge);
     }
     let mut stream = response.into_body();
-    let mut data = Vec::new();
+    // Room for the largest answer at once: a buffer that grew would leave
+    // copies of a token behind that are never wiped.
+    let mut data = Zeroizing::new(Vec::with_capacity(MAX_ANSWER_BYTES));
     while let Some(frame) = stream.frame().await {
         let frame = frame.map_err(|_| LinkHttpError::Broken)?;
         if let Some(chunk) = frame.data_ref() {

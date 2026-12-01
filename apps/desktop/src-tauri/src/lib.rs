@@ -213,6 +213,8 @@ pub fn run() -> ExitCode {
                 mail.clone(),
                 tokens,
                 link_file,
+                Arc::new(server_link::NativeLinkConfirm::new(app.handle().clone())),
+                Arc::new(server_link::WindowEvents::new(app.handle().clone())),
             ));
             tauri::async_runtime::spawn(link.clone().run());
             app.manage(link);
