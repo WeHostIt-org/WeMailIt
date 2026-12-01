@@ -309,6 +309,7 @@ mod tests {
     fn engine_error(code: MailCode, message: &str) -> MailError {
         MailError {
             retry_after: None,
+            picture: None,
             code,
             message: message.to_owned(),
             field: None,

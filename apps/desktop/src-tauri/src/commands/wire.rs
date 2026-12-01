@@ -360,8 +360,11 @@ pub struct MailAttachmentView {
     pub size: u64,
     /// Shown inline.
     pub inline: bool,
-    /// Can be sent along with a forward (not an inline `cid:` part).
+    /// Can be sent along with a forward (every part; a picture sent inside
+    /// goes as an ordinary file).
     pub forwardable: bool,
+    /// Its `Content-ID` when shown inline by `cid:`, else `null`.
+    pub content_id: Option<String>,
 }
 
 impl From<wemailit_core::Attachment> for MailAttachmentView {
@@ -373,6 +376,7 @@ impl From<wemailit_core::Attachment> for MailAttachmentView {
             content_type: a.content_type,
             size: a.size,
             inline: a.inline,
+            content_id: a.content_id.filter(|_| a.inline),
         }
     }
 }
@@ -794,6 +798,10 @@ pub struct MailLimitsView {
     pub max_request_bytes: u64,
     /// Most messages one action may name.
     pub max_action_messages: u64,
+    /// Largest picture in the text.
+    pub max_picture_bytes: u64,
+    /// Most pictures in the text.
+    pub max_pictures: u64,
 }
 
 impl MailLimitsView {
@@ -807,6 +815,8 @@ impl MailLimitsView {
             max_recipients: n(limits.max_recipients),
             max_request_bytes: n(max_request_bytes(limits)),
             max_action_messages: n(limits.max_action_messages),
+            max_picture_bytes: n(wemailit_core::MAX_PICTURE_BYTES),
+            max_pictures: n(wemailit_core::MAX_PICTURES_IN_TEXT),
         }
     }
 }
@@ -1245,6 +1255,54 @@ pub struct AttachmentInput {
     pub content_base64: String,
 }
 
+/// `PictureInput`: a picture put in the text, new in this request.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PictureInput {
+    /// 32 random lowercase hex characters, then `@wemailit`.
+    pub content_id: String,
+    /// File name.
+    pub filename: String,
+    /// Standard base64 with padding.
+    pub content_base64: String,
+    /// Keep its location and camera details.
+    #[serde(default)]
+    pub keep_details: bool,
+}
+
+impl From<PictureInput> for wemailit_core::PictureInput {
+    fn from(p: PictureInput) -> Self {
+        Self {
+            content_id: p.content_id,
+            filename: p.filename,
+            content_base64: p.content_base64,
+            keep_details: p.keep_details,
+        }
+    }
+}
+
+/// `KeptPictureInput`: a picture in the text of the saved copy to keep.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KeptPictureInput {
+    /// Its index in the saved copy.
+    pub index: u32,
+    /// Keep its location and camera details.
+    #[serde(default)]
+    pub keep_details: bool,
+}
+
+impl From<KeptPictureInput> for wemailit_core::KeptPicture {
+    fn from(k: KeptPictureInput) -> Self {
+        Self {
+            index: k.index,
+            keep_details: k.keep_details,
+        }
+    }
+}
+
 /// `DraftLinkKind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
@@ -1297,6 +1355,9 @@ pub struct SendMessageRequest {
     /// Attachments.
     #[serde(default)]
     pub attachments: Vec<AttachmentInput>,
+    /// New pictures in the text.
+    #[serde(default)]
+    pub pictures: Vec<PictureInput>,
     /// Reply or forward.
     #[serde(default)]
     pub link: Option<LinkInput>,
@@ -1323,6 +1384,9 @@ pub struct SentDraftInput {
     /// Files of the saved copy to send along, by index.
     #[serde(default)]
     pub kept_attachments: Vec<u32>,
+    /// Pictures in the text of the saved copy to send along, by index.
+    #[serde(default)]
+    pub kept_pictures: Vec<KeptPictureInput>,
 }
 
 /// A field that must be present but may be `null` (serde treats a missing
@@ -1423,6 +1487,12 @@ pub struct SaveDraftRequest {
     /// Files of the saved copy to keep, by index.
     #[serde(default)]
     pub kept_attachments: Vec<u32>,
+    /// Pictures in the text of the saved copy to keep, by index.
+    #[serde(default)]
+    pub kept_pictures: Vec<KeptPictureInput>,
+    /// New pictures in the text.
+    #[serde(default)]
+    pub pictures: Vec<PictureInput>,
     /// Only the account's own address.
     #[serde(default)]
     pub from: Option<AddressInput>,

@@ -5016,7 +5016,7 @@
             }
           },
           "413": {
-            "description": "`payload_too_large` or `message_too_large` (over the draft limits; see `fields` as for a send)",
+            "description": "`payload_too_large` or `message_too_large` (over the draft limits; see `fields` as for a send, also `pictures[i]` `too_large` for a picture over `maxPictureBytes` or larger than 16384 pixels a side, `pictures` `too_many` for more than `maxPictures`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5036,7 +5036,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (see `fields`: as for a send, and `draftId` `invalid`, `keptAttachments[i]` `kept_file_missing` for a file the saved copy no longer has (also with `savedCopyId` `not_found` when the saved copy itself is gone), `keptAttachments` `not_allowed` or `duplicate`); nothing was saved or removed, `mail_action_refused` (the Drafts folder is read-only) or `mail_authentication_failed`",
+            "description": "`validation_failed` (see `fields`: as for a send, and `draftId` `invalid`, `keptAttachments[i]` `kept_file_missing` for a file the saved copy no longer has (also with `savedCopyId` `not_found` when the saved copy itself is gone), `keptAttachments` `not_allowed` or `duplicate`; for pictures in the text `pictures[i]` `not_allowed` (not PNG, JPEG, GIF or WebP), `details_not_removed`, `not_in_text`, `duplicate`, `pictures[i].contentId` `invalid`, `keptPictures[i]` `kept_file_missing` or `duplicate`); nothing was saved or removed, `mail_action_refused` (the Drafts folder is read-only) or `mail_authentication_failed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -18936,6 +18936,27 @@
           }
         }
       },
+      "KeptPictureInput": {
+        "type": "object",
+        "description": "A picture in the text of the saved draft to keep.",
+        "required": [
+          "index"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its `index` in the saved copy (from the save's `attachments`, the\nentry with its `contentId`).",
+            "maximum": 4294967295,
+            "minimum": 0
+          },
+          "keepDetails": {
+            "type": "boolean",
+            "description": "Keep its location and camera details. Left out or `false`: they are\nremoved (again)."
+          }
+        },
+        "additionalProperties": false
+      },
       "LabelRequest": {
         "type": "object",
         "description": "The label of an email address, phone number or postal address.",
@@ -19390,6 +19411,13 @@
           "forwardable"
         ],
         "properties": {
+          "contentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its `Content-ID` (without angle brackets) when it is shown inline by\n`cid:`, else `null`. The sender's text. The composer finds the\npictures in the text of a saved draft by it (`keptPictures`)."
+          },
           "contentType": {
             "type": "string",
             "description": "MIME type."
@@ -19403,7 +19431,7 @@
           },
           "forwardable": {
             "type": "boolean",
-            "description": "Can be sent along with a forward (`forwardAttachments` of `POST\n/mail/accounts/{accountId}/send`): every file except an inline part\nthe HTML shows by `cid:` (inline with a `Content-ID`). An inline part\nwithout a `Content-ID` (as some phones send photos) is forwardable."
+            "description": "Can be sent along with a forward (`forwardAttachments` of `POST\n/mail/accounts/{accountId}/send`): every part is. A picture the HTML\nshows by `cid:` (inline with a `Content-ID`) goes along as an\nordinary file."
           },
           "index": {
             "type": "integer",
@@ -19547,7 +19575,9 @@
           "maxAttachments",
           "maxRecipients",
           "maxRequestBytes",
-          "maxActionMessages"
+          "maxActionMessages",
+          "maxPictureBytes",
+          "maxPictures"
         ],
         "properties": {
           "maxActionMessages": {
@@ -19572,6 +19602,18 @@
             "type": "integer",
             "format": "int64",
             "description": "Largest message: the UTF-8 bytes of subject, text and HTML plus the\n(decoded) bytes of every attachment.",
+            "minimum": 0
+          },
+          "maxPictureBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Largest picture in the text (bytes, after any shrinking).",
+            "minimum": 0
+          },
+          "maxPictures": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Most pictures in the text of one message (new and kept together).",
             "minimum": 0
           },
           "maxRecipients": {
@@ -21077,6 +21119,35 @@
         "format": "binary",
         "description": "The `OpenAPI` schema of a picture or ZIP: binary data (documentation only)."
       },
+      "PictureInput": {
+        "type": "object",
+        "description": "A picture put in the text, new in this request (its bytes come once; the\nsaved draft keeps it afterwards, see `keptPictures`).",
+        "required": [
+          "contentId",
+          "filename",
+          "contentBase64"
+        ],
+        "properties": {
+          "contentBase64": {
+            "type": "string",
+            "description": "The picture: PNG, JPEG, GIF or WebP (decided by its bytes), at most\n`maxPictureBytes`, standard base64 with padding."
+          },
+          "contentId": {
+            "type": "string",
+            "description": "Its Content-ID, made by the client: 32 random lowercase hexadecimal\ncharacters, then `@wemailit`. The HTML shows it with `<img\nsrc=\"cid:…\">`.",
+            "example": "0123456789abcdef0123456789abcdef@wemailit"
+          },
+          "filename": {
+            "type": "string",
+            "description": "File name of the part (1 to 255 characters, no control characters)."
+          },
+          "keepDetails": {
+            "type": "boolean",
+            "description": "Keep its location and camera details. Left out or `false`: they are\nremoved before it is saved or sent."
+          }
+        },
+        "additionalProperties": false
+      },
       "PictureKindView": {
         "type": "string",
         "description": "What a picture is, by its bytes.",
@@ -22127,7 +22198,7 @@
               "maximum": 4294967295,
               "minimum": 0
             },
-            "description": "Attachments of the forwarded message (`link.kind` `forward`) to send along, by their `index` (0 to 4294967295) in `GET /mail/messages/{messageId}/body`. The server takes them from the original itself; inline images of its HTML (`attachments[].forwardable` false) cannot be named. They count towards `maxAttachments`, `maxAttachmentBytes` and `maxMessageBytes` like `attachments`. Default: none."
+            "description": "Attachments of the forwarded message (`link.kind` `forward`) to send along, by their `index` (0 to 4294967295) in `GET /mail/messages/{messageId}/body`. The server takes them from the original itself; pictures sent inside it go along as ordinary files. They count towards `maxAttachments`, `maxAttachmentBytes` and `maxMessageBytes` like `attachments`. Default: none."
           },
           "from": {
             "oneOf": [
@@ -22157,6 +22228,13 @@
             },
             "description": "Files of the saved draft to keep, by their `index` (0 to 4294967295) in it. The server takes them from the saved copy itself; they count towards `maxAttachments`, `maxAttachmentBytes` and `maxMessageBytes` like `attachments`. Default: none."
           },
+          "keptPictures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeptPictureInput"
+            },
+            "description": "Pictures in the text of the saved copy to keep, by their `index` in\nit (the last save's `attachments` entry with the picture's\n`contentId`). Only with `savedCopyId`. The server takes them from the\ncopy itself, so a picture is uploaded once."
+          },
           "link": {
             "oneOf": [
               {
@@ -22171,6 +22249,13 @@
           "manual": {
             "type": "boolean",
             "description": "Whether the person asked for this save (Ctrl+S, closing the composer,\nleaving the page): never refused for the pace of large drafts. Left\nout or `false` for an automatic save."
+          },
+          "pictures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PictureInput"
+            },
+            "description": "Pictures put in the text since the last save, with their bytes (as\nin a send)."
           },
           "savedCopyId": {
             "type": [
@@ -22570,7 +22655,7 @@
               "maximum": 4294967295,
               "minimum": 0
             },
-            "description": "Attachments of the forwarded message (`link.kind` `forward`) to send along, by their `index` (0 to 4294967295) in `GET /mail/messages/{messageId}/body`. The server takes them from the original itself; inline images of its HTML (`attachments[].forwardable` false) cannot be named. They count towards `maxAttachments`, `maxAttachmentBytes` and `maxMessageBytes` like `attachments`. Default: none."
+            "description": "Attachments of the forwarded message (`link.kind` `forward`) to send along, by their `index` (0 to 4294967295) in `GET /mail/messages/{messageId}/body`. The server takes them from the original itself; pictures sent inside it go along as ordinary files. They count towards `maxAttachments`, `maxAttachmentBytes` and `maxMessageBytes` like `attachments`. Default: none."
           },
           "from": {
             "oneOf": [
@@ -22605,6 +22690,13 @@
                 "description": "The message this one replies to or forwards. Once the message went out,\nthe server marks that message answered (a reply) or forwarded (a\nforward) on the mail server, when the folder allows it; a mark that\ncannot be set never fails the send."
               }
             ]
+          },
+          "pictures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PictureInput"
+            },
+            "description": "Pictures put in the text, new in this request (with `html`). Their\nlocation and camera details are removed unless `keepDetails`. They\ncount towards `maxPictures` with `draft.keptPictures`, and towards\n`maxMessageBytes`, not towards `maxAttachments`."
           },
           "subject": {
             "type": "string",
@@ -22863,6 +22955,13 @@
               "minimum": 0
             },
             "description": "Files of the saved draft to keep, by their `index` (0 to 4294967295) in it. The server takes them from the saved copy itself; they count towards `maxAttachments`, `maxAttachmentBytes` and `maxMessageBytes` like `attachments`. Default: none."
+          },
+          "keptPictures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KeptPictureInput"
+            },
+            "description": "Pictures in the text of the saved copy to send along, by their\n`index` in it. The server takes them from the copy itself, with their\nown Content-ID."
           },
           "messageId": {
             "type": "string",

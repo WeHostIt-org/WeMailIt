@@ -745,6 +745,7 @@ fn body(full: bool) -> MessageBodyView {
         }),
         attachments: vec![MailAttachmentView {
             index: 0,
+            content_id: full.then(|| "0123456789abcdef0123456789abcdef@wemailit".into()),
             filename: full.then(|| "a.pdf".into()),
             content_type: "application/pdf".into(),
             size: 10,
@@ -2669,10 +2670,20 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
                         message_id: 11,
                     }),
                     forward_attachments: vec![0, 2],
+                    pictures: vec![crate::commands::wire::PictureInput {
+                        content_id: "0123456789abcdef0123456789abcdef@wemailit".into(),
+                        filename: "beach.png".into(),
+                        content_base64: "aGk=".into(),
+                        keep_details: true,
+                    }],
                     draft: Some(SentDraftInput {
                         message_id: 15,
                         draft_id: Some("0123456789abcdef0123456789abcdef".into()),
                         kept_attachments: vec![1],
+                        kept_pictures: vec![crate::commands::wire::KeptPictureInput {
+                            index: 2,
+                            keep_details: false,
+                        }],
                     }),
                 },
             }),
@@ -2760,6 +2771,7 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
 fn attachment(full: bool) -> MailAttachmentView {
     MailAttachmentView {
         index: 0,
+        content_id: full.then(|| "0123456789abcdef0123456789abcdef@wemailit".into()),
         filename: full.then(|| "plan.pdf".into()),
         content_type: "application/pdf".into(),
         size: 10,
@@ -2952,6 +2964,16 @@ fn drafts_arguments() -> Vec<(&'static str, Value)> {
                     saved_copy_id: Some(15),
                     manual: true,
                     kept_attachments: vec![0],
+                    kept_pictures: vec![crate::commands::wire::KeptPictureInput {
+                        index: 1,
+                        keep_details: false,
+                    }],
+                    pictures: vec![crate::commands::wire::PictureInput {
+                        content_id: "0123456789abcdef0123456789abcdef@wemailit".into(),
+                        filename: "beach.png".into(),
+                        content_base64: "aGk=".into(),
+                        keep_details: false,
+                    }],
                     from: Some(AddressInput {
                         name: Some("Ada".into()),
                         address: "ada@example.com".into(),
@@ -3030,6 +3052,7 @@ fn drafts_errors() -> Vec<CommandError> {
         };
         let err = MailError {
             retry_after: (code == C::Busy).then_some(97),
+            picture: None,
             code,
             message: "x".into(),
             field: Some(field),
@@ -3066,6 +3089,7 @@ fn drafts_errors() -> Vec<CommandError> {
     ] {
         let err = MailError {
             retry_after: None,
+            picture: None,
             code,
             message: "x".into(),
             field,
@@ -3116,6 +3140,7 @@ fn errors() -> Vec<CommandError> {
     ] {
         let err = MailError {
             retry_after: None,
+            picture: None,
             code,
             message: "x".into(),
             field: None,
@@ -3159,6 +3184,7 @@ fn errors() -> Vec<CommandError> {
     for field in ["tell", "answer", "comment", "calendarId", "attendees"] {
         all.push(cwr::write_error(&MailError {
             retry_after: None,
+            picture: None,
             code: C::InvalidInput,
             message: "x".into(),
             field: Some(field),
@@ -3170,6 +3196,7 @@ fn errors() -> Vec<CommandError> {
     for field in ["folder", "filters.rule"] {
         all.push(flt::apply_error(&MailError {
             retry_after: None,
+            picture: None,
             code: C::InvalidInput,
             message: "x".into(),
             field: Some(field),
@@ -3208,6 +3235,7 @@ fn errors() -> Vec<CommandError> {
         all.push(vac::vacation_error(
             &MailError {
                 retry_after: None,
+                picture: None,
                 code: if field == "vacation.version" {
                     C::InvalidInput
                 } else {

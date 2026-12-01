@@ -173,6 +173,16 @@ pub struct SaveDraftRequest {
     #[serde(default)]
     #[schema(schema_with = kept_attachments_schema)]
     pub kept_attachments: Vec<u32>,
+    /// Pictures in the text of the saved copy to keep, by their `index` in
+    /// it (the last save's `attachments` entry with the picture's
+    /// `contentId`). Only with `savedCopyId`. The server takes them from the
+    /// copy itself, so a picture is uploaded once.
+    #[serde(default)]
+    pub kept_pictures: Vec<super::send::KeptPictureInput>,
+    /// Pictures put in the text since the last save, with their bytes (as
+    /// in a send).
+    #[serde(default)]
+    pub pictures: Vec<super::send::PictureInput>,
     /// The sender. Only the account's own address is allowed.
     #[serde(default)]
     pub from: Option<AddressInput>,
@@ -451,6 +461,9 @@ fn save_error(err: &MailError, has_link: bool, limits: &EngineLimits) -> AppErro
         MailCode::Busy => mail_busy(
             "This draft is being saved, or was saved moments ago. It is saved again shortly.",
         ),
+        // A picture in the text the engine refused, by its place.
+        _ if err.picture.is_some() => super::send::picture_refused(err, "keptPictures")
+            .unwrap_or_else(|| AppError::validation(Vec::new())),
         // Kept files the saved copy no longer has (or a saved copy that is
         // gone while files of it are kept), each by its place.
         _ if matches!(err.field, Some(KEPT_FILES_FIELD | SAVED_COPY_FIELD)) => {
@@ -632,9 +645,9 @@ pub async fn set_drafts_folder(
         (status = 404, description = "`not_found`: no such account of yours", body = ApiError),
         (status = 408, description = "The body did not arrive in time (no body)"),
         (status = 409, description = "`drafts_folder_missing`: the account has no Drafts folder; nothing was saved. Create or choose one with `POST /mail/accounts/{accountId}/drafts-folder`", body = ApiError),
-        (status = 413, description = "`payload_too_large` or `message_too_large` (over the draft limits; see `fields` as for a send)", body = ApiError),
+        (status = 413, description = "`payload_too_large` or `message_too_large` (over the draft limits; see `fields` as for a send, also `pictures[i]` `too_large` for a picture over `maxPictureBytes` or larger than 16384 pixels a side, `pictures` `too_many` for more than `maxPictures`)", body = ApiError),
         (status = 415, description = "`unsupported_media_type`", body = ApiError),
-        (status = 422, description = "`validation_failed` (see `fields`: as for a send, and `draftId` `invalid`, `keptAttachments[i]` `kept_file_missing` for a file the saved copy no longer has (also with `savedCopyId` `not_found` when the saved copy itself is gone), `keptAttachments` `not_allowed` or `duplicate`); nothing was saved or removed, `mail_action_refused` (the Drafts folder is read-only) or `mail_authentication_failed`", body = ApiError),
+        (status = 422, description = "`validation_failed` (see `fields`: as for a send, and `draftId` `invalid`, `keptAttachments[i]` `kept_file_missing` for a file the saved copy no longer has (also with `savedCopyId` `not_found` when the saved copy itself is gone), `keptAttachments` `not_allowed` or `duplicate`; for pictures in the text `pictures[i]` `not_allowed` (not PNG, JPEG, GIF or WebP), `details_not_removed`, `not_in_text`, `duplicate`, `pictures[i].contentId` `invalid`, `keptPictures[i]` `kept_file_missing` or `duplicate`); nothing was saved or removed, `mail_action_refused` (the Drafts folder is read-only) or `mail_authentication_failed`", body = ApiError),
         (status = 429, description = "`rate_limited`, or `mail_busy` (this draft is being saved, an automatic save of a draft over 5 MB came less than two minutes after the last, or a `manual` one less than 10 seconds after the last manual one, with the real wait in `retryAfterSeconds` and `Retry-After`, or other changes of yours are running). Keep the text and save again later", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
         (status = 504, description = "`mail_server_timeout`", body = ApiError),
@@ -692,6 +705,8 @@ pub async fn save_draft(
         forward_attachments: request.forward_attachments,
         kept_attachments: request.kept_attachments,
         saved_copy,
+        pictures: request.pictures,
+        kept_pictures: request.kept_pictures,
     };
     let (mut draft, _) = prepare_fields(fields, &account, &limits, errors, false)?;
     if let Some((kind, raw)) = link {
@@ -1113,7 +1128,45 @@ mod tests {
             auth: None,
             forward: Vec::new(),
             retry_after: None,
+            picture: None,
         }
+    }
+
+    #[test]
+    fn refused_pictures_are_answered_by_their_place() {
+        use wemailit_core::PictureProblem;
+        let limits = EngineLimits::default();
+        let picture = |kept, place, problem| MailError {
+            picture: Some((kept, place, problem)),
+            ..engine(MailCode::InvalidInput, Some(wemailit_core::PICTURES_FIELD))
+        };
+        let (status, code, f) = answer(save_error(
+            &picture(false, 1, PictureProblem::DetailsNotRemoved),
+            false,
+            &limits,
+        ));
+        assert_eq!((status, code), (422, ErrorCode::ValidationFailed));
+        assert_eq!(
+            f,
+            vec![("pictures[1]".into(), "details_not_removed".into())]
+        );
+        let (status, code, f) = answer(save_error(
+            &picture(true, 0, PictureProblem::NotFound),
+            false,
+            &limits,
+        ));
+        assert_eq!((status, code), (422, ErrorCode::ValidationFailed));
+        assert_eq!(
+            f,
+            vec![("keptPictures[0]".into(), "kept_file_missing".into())]
+        );
+        let (status, code, f) = answer(save_error(
+            &picture(false, 0, PictureProblem::TooLarge),
+            false,
+            &limits,
+        ));
+        assert_eq!((status, code), (413, ErrorCode::MessageTooLarge));
+        assert_eq!(f, vec![("pictures[0]".into(), "too_large".into())]);
     }
 
     fn answer(e: AppError) -> (u16, ErrorCode, Vec<(String, String)>) {
