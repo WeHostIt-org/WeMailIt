@@ -60,7 +60,7 @@ use super::extract::{ApiJson, ClientIp};
 use crate::crypto::{b64url, hash_token, random_bytes, Token};
 use crate::mailcow::client::{
     self, Alias, AliasDomain, AppPassword, Domain, KeyRefusal, LogKind, LogLevel, Mailbox,
-    MailboxState, Protocols, QueueItem, QuarantineItem, Read, Reason, SpecialTarget, Write,
+    MailboxState, Protocols, QuarantineItem, QueueItem, Read, Reason, SpecialTarget, Write,
 };
 use crate::mailcow::http::{Address, AddressProblem};
 use crate::mailcow::store::{self as mstore, KeyAccess, API_KEY_SLOT};
@@ -252,8 +252,10 @@ async fn status_view(state: &AppState, current: &CurrentSession) -> ApiResult<Ma
                 }
                 _ => None,
             };
-            let setup_key_available = matches!(mail_server, Some(crate::settings::MailServer::Mailcow { .. }))
-                && store::secret_exists(c, store::MAILCOW_API_KEY)?;
+            let setup_key_available = matches!(
+                mail_server,
+                Some(crate::settings::MailServer::Mailcow { .. })
+            ) && store::secret_exists(c, store::MAILCOW_API_KEY)?;
             let connection = match control {
                 Some(ctl) => {
                     let private_network = Address::parse(&ctl.address)
@@ -394,7 +396,9 @@ async fn candidate(
                     // The saved key only for the saved address: a key is never
                     // sent to another host than the one it was saved for.
                     match mstore::control(c)? {
-                        Some(ctl) if Address::parse(&ctl.address).ok().as_ref() == Some(&address2) => {
+                        Some(ctl)
+                            if Address::parse(&ctl.address).ok().as_ref() == Some(&address2) =>
+                        {
                             match crate::store::get_secret(c, API_KEY_SLOT)? {
                                 Some(sealed) => {
                                     let bytes = st.keys().open(API_KEY_SLOT, &sealed)?;
@@ -488,7 +492,14 @@ pub async fn test_connection(
             if let Some((access, version)) = saved_ok {
                 mstore::key_tested(c, access, version.as_deref(), now)?;
             }
-            audit_plain(c, &who, "mailcow.connection.tested", &addr, audit_outcome, now)
+            audit_plain(
+                c,
+                &who,
+                "mailcow.connection.tested",
+                &addr,
+                audit_outcome,
+                now,
+            )
         })
         .await?;
     let t = result.map_err(api_error)?;
@@ -595,7 +606,9 @@ pub async fn put_connection(
                 mstore::clear_confirmed(&tx)?;
             }
             mstore::save_control(&tx, &address, tested.access, tested.version.as_deref(), now)?;
-            let was_on = before.as_ref().is_some_and(|b| b.changes_allowed && b.address == address);
+            let was_on = before
+                .as_ref()
+                .is_some_and(|b| b.changes_allowed && b.address == address);
             if changes != mstore::control(&tx)?.is_some_and(|c| c.changes_allowed) {
                 mstore::set_changes_allowed(&tx, changes, now)?;
             }
@@ -1078,8 +1091,10 @@ pub async fn get_overview(State(state): State<AppState>) -> ApiResult<Json<Overv
     }
     let domain_names: std::collections::BTreeSet<&str> =
         domains.iter().map(|d| d.name.as_str()).collect();
-    let addresses: std::collections::BTreeSet<String> =
-        boxes.iter().map(|m| m.address.to_ascii_lowercase()).collect();
+    let addresses: std::collections::BTreeSet<String> = boxes
+        .iter()
+        .map(|m| m.address.to_ascii_lowercase())
+        .collect();
     let mut missing: Vec<String> = people
         .iter()
         .filter(|(email, _)| {
@@ -1337,11 +1352,12 @@ pub struct AliasList {
 )]
 pub async fn get_aliases(State(state): State<AppState>) -> ApiResult<Json<AliasList>> {
     let loaded = loaded_for_read(&state).await?;
-    let mut aliases: Vec<AliasView> = client::elements(&read(&state, &loaded, Read::Aliases).await?)
-        .into_iter()
-        .filter_map(Alias::of)
-        .map(AliasView::from)
-        .collect();
+    let mut aliases: Vec<AliasView> =
+        client::elements(&read(&state, &loaded, Read::Aliases).await?)
+            .into_iter()
+            .filter_map(Alias::of)
+            .map(AliasView::from)
+            .collect();
     aliases.sort_by(|a, b| a.address.cmp(&b.address));
     let alias_domains = client::elements(&read(&state, &loaded, Read::AliasDomains).await?)
         .into_iter()
@@ -1535,7 +1551,11 @@ impl From<AppPassword> for AppPasswordView {
         Self {
             id: a.id,
             name: a.name,
-            protocols: a.protocols.iter().filter_map(|p| AppProtocol::of(p)).collect(),
+            protocols: a
+                .protocols
+                .iter()
+                .filter_map(|p| AppProtocol::of(p))
+                .collect(),
             created: a.created,
             active: a.active,
         }
@@ -1664,9 +1684,9 @@ pub async fn get_quarantine(State(state): State<AppState>) -> ApiResult<Json<Qua
             match mailcow::read_bytes(&state, &loaded.target, &Read::QuarantineItem(q.id)).await {
                 Ok(body) => Some(client::quarantine_reasons(&body)),
                 // An item too large to read, or gone since the list: no reasons.
-                Err(
-                    MailcowError::Unreachable(Unreachable::TooLarge) | MailcowError::NotFound,
-                ) => None,
+                Err(MailcowError::Unreachable(Unreachable::TooLarge) | MailcowError::NotFound) => {
+                    None
+                }
                 Err(e) => return Err(api_error(e)),
             }
         } else {
@@ -1747,22 +1767,23 @@ pub struct QueueList {
 )]
 pub async fn get_queue(State(state): State<AppState>) -> ApiResult<Json<QueueList>> {
     let loaded = loaded_for_read(&state).await?;
-    let mut items: Vec<QueueView> = client::elements(&read(&state, &loaded, Read::MailQueue).await?)
-        .into_iter()
-        .filter_map(QueueItem::of)
-        .map(|q| QueueView {
-            queue_id: q.queue_id,
-            queue_name: q.queue_name,
-            arrival: q.arrival,
-            size: q.size,
-            sender: q.sender,
-            recipients: q
-                .recipients
-                .into_iter()
-                .map(|(address, reason)| QueueRecipient { address, reason })
-                .collect(),
-        })
-        .collect();
+    let mut items: Vec<QueueView> =
+        client::elements(&read(&state, &loaded, Read::MailQueue).await?)
+            .into_iter()
+            .filter_map(QueueItem::of)
+            .map(|q| QueueView {
+                queue_id: q.queue_id,
+                queue_name: q.queue_name,
+                arrival: q.arrival,
+                size: q.size,
+                sender: q.sender,
+                recipients: q
+                    .recipients
+                    .into_iter()
+                    .map(|(address, reason)| QueueRecipient { address, reason })
+                    .collect(),
+            })
+            .collect();
     items.sort_by_key(|q| q.arrival);
     let read_at = touch(&state, None).await?;
     Ok(Json(QueueList { items, read_at }))
@@ -1864,7 +1885,11 @@ pub async fn get_changes(State(state): State<AppState>) -> ApiResult<Json<Change
 // ---------------------------------------------------------------------------
 
 /// Reads one mailbox (the state before a change).
-async fn current_mailbox(state: &AppState, loaded: &Loaded, mailbox: &str) -> Result<Mailbox, MailcowError> {
+async fn current_mailbox(
+    state: &AppState,
+    loaded: &Loaded,
+    mailbox: &str,
+) -> Result<Mailbox, MailcowError> {
     let value = mailcow::read(state, &loaded.target, &Read::Mailbox(mailbox.to_owned())).await?;
     let mut found = client::elements(&value);
     if value.get("username").is_some() {
@@ -1992,7 +2017,15 @@ pub async fn add_mailbox(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            mstore::insert_link(&tx, &hash, &a2, &who2.email, true, now, now + mailcow::LINK_SECONDS)?;
+            mstore::insert_link(
+                &tx,
+                &hash,
+                &a2,
+                &who2.email,
+                true,
+                now,
+                now + mailcow::LINK_SECONDS,
+            )?;
             audit_detail(
                 &tx,
                 &who2,
@@ -2111,7 +2144,15 @@ pub async fn set_mailbox_state(
             result: ChangeResult::Already,
         }));
     }
-    let r = finish(&state, actor(&current, ip), action, mailbox, json!({}), result).await?;
+    let r = finish(
+        &state,
+        actor(&current, ip),
+        action,
+        mailbox,
+        json!({}),
+        result,
+    )
+    .await?;
     Ok(Json(ChangeDone { result: r }))
 }
 
@@ -2348,7 +2389,15 @@ pub async fn password_link(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            mstore::insert_link(&tx, &hash, &m2, &who.email, blocks, now, now + mailcow::LINK_SECONDS)?;
+            mstore::insert_link(
+                &tx,
+                &hash,
+                &m2,
+                &who.email,
+                blocks,
+                now,
+                now + mailcow::LINK_SECONDS,
+            )?;
             audit_detail(
                 &tx,
                 &who,
@@ -2396,7 +2445,10 @@ pub struct AddAliasInput {
     pub special: Option<SpecialTarget>,
 }
 
-fn targets(goto: &[String], special: Option<SpecialTarget>) -> ApiResult<serde_json::Map<String, Value>> {
+fn targets(
+    goto: &[String],
+    special: Option<SpecialTarget>,
+) -> ApiResult<serde_json::Map<String, Value>> {
     let mut attr = serde_json::Map::new();
     if let Some(s) = special {
         attr.insert(s.flag().into(), 1.into());
@@ -2409,7 +2461,11 @@ fn targets(goto: &[String], special: Option<SpecialTarget>) -> ApiResult<serde_j
             continue;
         }
         if !client::valid_mailbox(&t) {
-            return Err(field("goto", "invalid", "Enter addresses separated by commas."));
+            return Err(field(
+                "goto",
+                "invalid",
+                "Enter addresses separated by commas.",
+            ));
         }
         if !list.contains(&t) {
             list.push(t);
@@ -2450,7 +2506,11 @@ pub async fn add_alias(
 ) -> ApiResult<Json<ChangeDone>> {
     let address = client::normalise_address(&input.address);
     if !client::valid_mailbox(&address) {
-        return Err(field("address", "invalid", "Enter an address like sales@example.com."));
+        return Err(field(
+            "address",
+            "invalid",
+            "Enter an address like sales@example.com.",
+        ));
     }
     let mut attr = targets(&input.goto, input.special)?;
     let loaded = require_change(&state, &current, ip).await?;
@@ -2460,7 +2520,15 @@ pub async fn add_alias(
     attr.insert("sender_allowed".into(), 1.into());
     let extra = json!({ "goto": attr.get("goto").cloned().unwrap_or(Value::Null), "special": input.special });
     let result = mailcow::write(&state, &loaded, Write::AddAlias, &Value::Object(attr)).await;
-    finish(&state, actor(&current, ip), "mailcow.alias.added", address, extra, result).await?;
+    finish(
+        &state,
+        actor(&current, ip),
+        "mailcow.alias.added",
+        address,
+        extra,
+        result,
+    )
+    .await?;
     Ok(done())
 }
 
@@ -2503,12 +2571,22 @@ pub async fn edit_alias(
 ) -> ApiResult<Json<ChangeDone>> {
     let mut attr = targets(&input.goto, input.special)?;
     let loaded = require_change(&state, &current, ip).await?;
-    let alias = current_alias(&state, &loaded, id).await.map_err(api_error)?;
+    let alias = current_alias(&state, &loaded, id)
+        .await
+        .map_err(api_error)?;
     attr.insert("active".into(), u8::from(alias.active).into());
     let extra = json!({ "goto": attr.get("goto").cloned().unwrap_or(Value::Null), "special": input.special });
     let body = json!({ "items": [id], "attr": attr });
     let result = mailcow::write(&state, &loaded, Write::EditAlias, &body).await;
-    finish(&state, actor(&current, ip), "mailcow.alias.changed", alias.address, extra, result).await?;
+    finish(
+        &state,
+        actor(&current, ip),
+        "mailcow.alias.changed",
+        alias.address,
+        extra,
+        result,
+    )
+    .await?;
     Ok(done())
 }
 
@@ -2551,7 +2629,9 @@ pub async fn set_alias_state(
     ApiJson(input): ApiJson<ActiveInput>,
 ) -> ApiResult<Json<ChangeDone>> {
     let loaded = require_change(&state, &current, ip).await?;
-    let alias = current_alias(&state, &loaded, id).await.map_err(api_error)?;
+    let alias = current_alias(&state, &loaded, id)
+        .await
+        .map_err(api_error)?;
     if alias.active == input.active {
         return Ok(Json(ChangeDone {
             result: ChangeResult::Already,
@@ -2924,8 +3004,10 @@ pub struct LinkInfo {
 
 fn link_hash(token: &SecretString) -> Option<[u8; 32]> {
     let t = token.expose();
-    (t.len() == 43 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-        .then(|| hash_token(t))
+    (t.len() == 43
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    .then(|| hash_token(t))
 }
 
 fn link_gone() -> AppError {
@@ -3056,7 +3138,8 @@ pub async fn set_password(
             } else {
                 false
             };
-            let mut details = json!({ "target": mailbox, "unblocked": unblocks && outcome.is_ok() });
+            let mut details =
+                json!({ "target": mailbox, "unblocked": unblocks && outcome.is_ok() });
             match outcome {
                 Ok(()) => details["result"] = "done".into(),
                 Err((r, reason)) => {

@@ -323,9 +323,9 @@ fn refusal(msg: Option<&Value>) -> Refusal {
         "object_exists" | "alias_exists" | "is_alias" | "is_alias_or_mailbox" | "is_mailbox" => {
             "That address already exists in Mailcow."
         }
-        "mailbox_quota_exceeded" | "mailbox_quota_left_exceeded" | "mailbox_quota_exceeds_domain_quota" => {
-            "The quota is more than the domain has left."
-        }
+        "mailbox_quota_exceeded"
+        | "mailbox_quota_left_exceeded"
+        | "mailbox_quota_exceeds_domain_quota" => "The quota is more than the domain has left.",
         "max_mailbox_exceeded" => "The domain has no mailboxes left.",
         "max_alias_exceeded" => "The domain has no aliases left.",
         "password_complexity" | "password_mismatch" | "password_empty" => {
@@ -336,7 +336,9 @@ fn refusal(msg: Option<&Value>) -> Refusal {
         "goto_invalid" | "goto_empty" => "Mailcow refused one of the target addresses.",
         "alias_invalid" | "mailbox_invalid" => "Mailcow refused the address.",
         "quota_not_0_not_numeric" => "Mailcow refused the quota.",
-        "cannot_add_edit_delete_item" | "cannot_add_edit_item" => "Mailcow could not make the change.",
+        "cannot_add_edit_delete_item" | "cannot_add_edit_item" => {
+            "Mailcow could not make the change."
+        }
         _ => "Mailcow refused the change.",
     };
     Refusal {
@@ -395,9 +397,11 @@ impl KeyRefusal {
 pub fn int(v: Option<&Value>) -> Option<i64> {
     match v? {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().map(|f| f as i64)),
-        Value::String(s) => s.trim().parse::<i64>().ok().or_else(|| {
-            s.trim().parse::<f64>().ok().map(|f| f as i64)
-        }),
+        Value::String(s) => s
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .or_else(|| s.trim().parse::<f64>().ok().map(|f| f as i64)),
         Value::Bool(b) => Some(i64::from(*b)),
         _ => None,
     }
@@ -473,7 +477,9 @@ impl MailboxState {
 
 /// Per-protocol access of a mailbox. `None`: this Mailcow does not report it
 /// (ActiveSync and CalDAV/CardDAV before 2026-01).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize, utoipa::ToSchema)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, Deserialize, utoipa::ToSchema,
+)]
 #[serde(rename_all = "camelCase")]
 pub struct Protocols {
     /// IMAP.
@@ -527,7 +533,8 @@ impl Mailbox {
         let attr = |k: &str| flag(attrs.and_then(|a| a.get(k)));
         let mut last_sign_in = Vec::new();
         for service in ["imap", "smtp", "pop3", "sogo"] {
-            if let Some(t) = int(v.get(format!("last_{service}_login").as_str())).filter(|t| *t > 0) {
+            if let Some(t) = int(v.get(format!("last_{service}_login").as_str())).filter(|t| *t > 0)
+            {
                 last_sign_in.push((service.to_owned(), t));
             }
         }
@@ -591,7 +598,9 @@ impl Domain {
         let n = |k: &str| int(v.get(k)).unwrap_or(0).max(0);
         Some(Self {
             name,
-            active: flag(v.get("active_int")).or_else(|| flag(v.get("active"))).unwrap_or(false),
+            active: flag(v.get("active_int"))
+                .or_else(|| flag(v.get("active")))
+                .unwrap_or(false),
             mailboxes: n("mboxes_in_domain"),
             max_mailboxes: n("max_num_mboxes_for_domain"),
             aliases: n("aliases_in_domain"),
@@ -623,7 +632,9 @@ impl AliasDomain {
         (valid_domain(&alias_domain) && valid_domain(&target_domain)).then(|| Self {
             alias_domain,
             target_domain,
-            active: flag(v.get("active_int")).or_else(|| flag(v.get("active"))).unwrap_or(false),
+            active: flag(v.get("active_int"))
+                .or_else(|| flag(v.get("active")))
+                .unwrap_or(false),
         })
     }
 }
@@ -698,7 +709,9 @@ impl Alias {
             address,
             goto,
             special,
-            active: flag(v.get("active_int")).or_else(|| flag(v.get("active"))).unwrap_or(false),
+            active: flag(v.get("active_int"))
+                .or_else(|| flag(v.get("active")))
+                .unwrap_or(false),
         })
     }
 }
@@ -741,7 +754,9 @@ impl AppPassword {
                 .map(|p| (*p).to_owned())
                 .collect(),
             created: text(v.get("created"), 40),
-            active: flag(v.get("active_int")).or_else(|| flag(v.get("active"))).unwrap_or(false),
+            active: flag(v.get("active_int"))
+                .or_else(|| flag(v.get("active")))
+                .unwrap_or(false),
         })
     }
 }
@@ -927,7 +942,10 @@ impl QueueItem {
 
 /// "address (reason)" as Mailcow joins them.
 fn split_recipient(s: &str) -> (String, String) {
-    let clean: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let clean: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     match clean.split_once(" (") {
         Some((a, r)) => (
             a.trim().chars().take(254).collect(),
@@ -995,7 +1013,8 @@ pub fn log_lines(kind: LogKind, value: &Value) -> Vec<LogLine> {
                         .join(", "),
                     other => text(other, 254),
                 };
-                let score = float(v.get("score")).map_or(String::new(), |s| format!(", score {s:.1}"));
+                let score =
+                    float(v.get("score")).map_or(String::new(), |s| format!(", score {s:.1}"));
                 Some(LogLine {
                     time: int(v.get("unix_time")).unwrap_or(0),
                     level: match action.as_str() {
@@ -1093,10 +1112,14 @@ mod tests {
             br#"[{"type":"danger","log":[],"msg":["mailbox_quota_left_exceeded","18432"]}]"#,
         )
         .unwrap();
-        assert!(matches!(refused, WriteOutcome::Refused(r) if r.key == "mailbox_quota_left_exceeded"));
+        assert!(
+            matches!(refused, WriteOutcome::Refused(r) if r.key == "mailbox_quota_left_exceeded")
+        );
         // Partial success across items is a refusal.
         assert!(matches!(
-            parse_write(br#"[{"type":"success","msg":"x"},{"type":"danger","msg":"access_denied"}]"#),
+            parse_write(
+                br#"[{"type":"success","msg":"x"},{"type":"danger","msg":"access_denied"}]"#
+            ),
             Ok(WriteOutcome::Refused(_))
         ));
         assert!(matches!(

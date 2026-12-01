@@ -137,7 +137,9 @@ impl Address {
             return Err(AddressProblem::Credentials);
         }
         let path = url.path().trim_end_matches('/');
-        if !(path.is_empty() || path == "/api/v1") || url.query().is_some() || url.fragment().is_some()
+        if !(path.is_empty() || path == "/api/v1")
+            || url.query().is_some()
+            || url.fragment().is_some()
         {
             return Err(AddressProblem::Extra);
         }
@@ -512,14 +514,26 @@ mod tests {
     #[test]
     fn addresses() {
         let ok = |s: &str| Address::parse(s).map(|a| a.origin());
-        assert_eq!(ok("mail.example.com"), Ok("https://mail.example.com".into()));
-        assert_eq!(ok(" Mail.Example.COM. "), Ok("https://mail.example.com".into()));
-        assert_eq!(ok("https://mail.example.com/"), Ok("https://mail.example.com".into()));
+        assert_eq!(
+            ok("mail.example.com"),
+            Ok("https://mail.example.com".into())
+        );
+        assert_eq!(
+            ok(" Mail.Example.COM. "),
+            Ok("https://mail.example.com".into())
+        );
+        assert_eq!(
+            ok("https://mail.example.com/"),
+            Ok("https://mail.example.com".into())
+        );
         assert_eq!(
             ok("https://mail.example.com/api/v1/"),
             Ok("https://mail.example.com".into())
         );
-        assert_eq!(ok("mail.example.com:8443"), Ok("https://mail.example.com:8443".into()));
+        assert_eq!(
+            ok("mail.example.com:8443"),
+            Ok("https://mail.example.com:8443".into())
+        );
         assert_eq!(ok("[::1]:8443"), Ok("https://[::1]:8443".into()));
         assert_eq!(ok("https://10.0.0.5"), Ok("https://10.0.0.5".into()));
         assert_eq!(ok(""), Err(AddressProblem::Missing));
@@ -529,10 +543,22 @@ mod tests {
             ok("https://admin:pw@mail.example.com"),
             Err(AddressProblem::Credentials)
         );
-        assert_eq!(ok("https://user@mail.example.com"), Err(AddressProblem::Credentials));
-        assert_eq!(ok("https://mail.example.com/admin"), Err(AddressProblem::Extra));
-        assert_eq!(ok("https://mail.example.com/?x=1"), Err(AddressProblem::Extra));
-        assert_eq!(ok("https://mail.example.com/#x"), Err(AddressProblem::Extra));
+        assert_eq!(
+            ok("https://user@mail.example.com"),
+            Err(AddressProblem::Credentials)
+        );
+        assert_eq!(
+            ok("https://mail.example.com/admin"),
+            Err(AddressProblem::Extra)
+        );
+        assert_eq!(
+            ok("https://mail.example.com/?x=1"),
+            Err(AddressProblem::Extra)
+        );
+        assert_eq!(
+            ok("https://mail.example.com/#x"),
+            Err(AddressProblem::Extra)
+        );
         assert_eq!(ok("mail example.com"), Err(AddressProblem::Invalid));
         // `url` canonicalises these to IPv4 literals already; a numeric-looking
         // name that is left a name is refused.
@@ -545,10 +571,18 @@ mod tests {
     fn private_addresses_only_when_stated() {
         let ip = |s: &str| s.parse::<IpAddr>().unwrap();
         let p = ConnectPolicy::server().allow_port(443).unwrap();
-        assert!(p.check_connect("mail.example.com", 443, ip("10.0.0.5")).is_err());
-        assert!(p.check_connect("mail.example.com", 443, ip("169.254.169.254")).is_err());
+        assert!(p
+            .check_connect("mail.example.com", 443, ip("10.0.0.5"))
+            .is_err());
+        assert!(p
+            .check_connect("mail.example.com", 443, ip("169.254.169.254"))
+            .is_err());
         let p = p.allow_endpoint("mail.example.com", 443, true).unwrap();
-        assert!(p.check_connect("mail.example.com", 443, ip("10.0.0.5")).is_ok());
-        assert!(p.check_connect("mail.example.com", 443, ip("169.254.169.254")).is_err());
+        assert!(p
+            .check_connect("mail.example.com", 443, ip("10.0.0.5"))
+            .is_ok());
+        assert!(p
+            .check_connect("mail.example.com", 443, ip("169.254.169.254"))
+            .is_err());
     }
 }

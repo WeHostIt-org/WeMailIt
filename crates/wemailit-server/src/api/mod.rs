@@ -613,7 +613,12 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         // administrators; changes are also gated by the switch, a read-write
         // key and Confirm It Is You inside the handlers. No route deletes
         // anything in Mailcow.
-        .add(Method::GET, "/admin/mailcow", Administrator, mailcow::get_status)
+        .add(
+            Method::GET,
+            "/admin/mailcow",
+            Administrator,
+            mailcow::get_status,
+        )
         .add(
             Method::POST,
             "/admin/mailcow/test",

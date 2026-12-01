@@ -28,23 +28,24 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
     let Some((t, db, c)) = migrated("pgmigrate") else {
         return;
     };
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 1);
+    // The baseline and Mailcow control.
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 2);
     assert_eq!(
         count(&c, "SELECT MAX(version)::bigint FROM schema_version"),
-        1
+        2
     );
     let tables = count(
         &c,
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
-    assert_eq!(tables, 25, "24 tables and schema_version");
+    assert_eq!(tables, 28, "27 tables and schema_version");
     // The one-row tables have their row.
     assert_eq!(count(&c, "SELECT COUNT(*) FROM setup_state"), 1);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM two_step_settings"), 1);
     drop(db);
     let again = Db::open(&t.config()).unwrap();
     drop(again);
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 1);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 2);
     assert!(store::schema_in_use(&t.config()).unwrap());
 }
 
@@ -107,7 +108,7 @@ fn servers_starting_at_once_migrate_once() {
     }
     drop(results);
     let c = t.connect().unwrap();
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 1);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 2);
 }
 
 /// The write lock makes a second server on the same schema wait, as SQLite's

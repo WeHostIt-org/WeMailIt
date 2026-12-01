@@ -251,7 +251,10 @@ impl FakeControl {
     pub fn with_mailboxes(addresses: &[&str]) -> Self {
         let fake = Self::default();
         {
-            let mut m = fake.mailboxes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut m = fake
+                .mailboxes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             for a in addresses {
                 m.insert((*a).to_owned(), MailboxState::Allowed);
             }
@@ -342,24 +345,32 @@ mod tests {
         assert_eq!(fake.availability().await.unwrap(), Availability::Available);
         let a = actor();
         assert_eq!(
-            fake.set_mailbox_sign_in_blocked(&a, "sam@example.com", true).await.unwrap(),
+            fake.set_mailbox_sign_in_blocked(&a, "sam@example.com", true)
+                .await
+                .unwrap(),
             SignInChange::Blocked
         );
         assert_eq!(
-            fake.set_mailbox_sign_in_blocked(&a, "sam@example.com", true).await.unwrap(),
+            fake.set_mailbox_sign_in_blocked(&a, "sam@example.com", true)
+                .await
+                .unwrap(),
             SignInChange::AlreadyBlocked
         );
         assert_eq!(
-            fake.set_mailbox_sign_in_blocked(&a, "sam@example.com", false).await.unwrap(),
+            fake.set_mailbox_sign_in_blocked(&a, "sam@example.com", false)
+                .await
+                .unwrap(),
             SignInChange::Allowed
         );
         assert!(matches!(
-            fake.set_mailbox_sign_in_blocked(&a, "nobody@example.com", true).await,
+            fake.set_mailbox_sign_in_blocked(&a, "nobody@example.com", true)
+                .await,
             Err(MailcowError::NotFound)
         ));
         *fake.availability.lock().unwrap() = Availability::ChangesOff;
         assert!(matches!(
-            fake.set_mailbox_sign_in_blocked(&a, "sam@example.com", true).await,
+            fake.set_mailbox_sign_in_blocked(&a, "sam@example.com", true)
+                .await,
             Err(MailcowError::ChangesOff)
         ));
         assert_eq!(fake.calls.lock().unwrap().len(), 5);

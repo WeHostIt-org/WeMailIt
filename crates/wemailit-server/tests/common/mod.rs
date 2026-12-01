@@ -3,6 +3,7 @@
 
 #![allow(dead_code, clippy::missing_panics_doc)]
 
+pub mod mailcowfake;
 pub mod mailfake;
 
 use std::collections::HashMap;

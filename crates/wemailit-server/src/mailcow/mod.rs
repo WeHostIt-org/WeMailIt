@@ -297,7 +297,11 @@ pub fn mail_server_host(host: &str) -> String {
 }
 
 /// Opens a sealed key.
-fn open_key(state: &AppState, conn: &Conn, slot: &str) -> anyhow::Result<Option<Zeroizing<String>>> {
+fn open_key(
+    state: &AppState,
+    conn: &Conn,
+    slot: &str,
+) -> anyhow::Result<Option<Zeroizing<String>>> {
     let Some(sealed) = crate::store::get_secret(conn, slot)? else {
         return Ok(None);
     };
@@ -576,7 +580,8 @@ pub async fn test(state: &AppState, target: &Target) -> Result<Tested, MailcowEr
         .filter(|v| !v.is_empty());
     let domains = read(state, target, &Read::Domains).await?;
     let domains = client::elements(&domains).len();
-    let probe = serde_json::to_vec(&client::key_check()).map_err(|e| MailcowError::Database(e.into()))?;
+    let probe =
+        serde_json::to_vec(&client::key_check()).map_err(|e| MailcowError::Database(e.into()))?;
     let answer = send(
         state,
         target,

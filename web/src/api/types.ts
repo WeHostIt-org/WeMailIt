@@ -14,6 +14,8 @@
  * passed through these calls and never kept anywhere else than in component state.
  */
 
+import type { MailcowClient } from "./mailcow.ts";
+
 /** A request the server could not answer, or answered with an unexpected status. */
 export class ApiError extends Error {
   /** HTTP status, or 0 when the server could not be reached at all. */
@@ -2912,4 +2914,6 @@ export interface ApiClients {
   twoStep: TwoStepClient;
   account: AccountClient;
   admin: AdminClient;
+  /** Administration · Mailcow and the public mailbox password page (`mailcow.ts`). */
+  mailcow: MailcowClient;
 }

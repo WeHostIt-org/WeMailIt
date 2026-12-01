@@ -91,7 +91,18 @@ pub fn control(conn: &Conn) -> Result<Option<Control>> {
         )
         .optional()?;
     Ok(row.map(
-        |(address, access, saved, tested, allowed, changed, refused_at, reason, contact, version)| {
+        |(
+            address,
+            access,
+            saved,
+            tested,
+            allowed,
+            changed,
+            refused_at,
+            reason,
+            contact,
+            version,
+        )| {
             Control {
                 address,
                 key_access: KeyAccess::parse(&access),
@@ -315,7 +326,14 @@ pub fn insert_link(
         "INSERT INTO mailcow_password_links
              (token_hash, mailbox, created_by, created_at, expires_at, blocked_sign_in)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![token_hash, mailbox, created_by, now, expires_at, blocked_sign_in],
+        params![
+            token_hash,
+            mailbox,
+            created_by,
+            now,
+            expires_at,
+            blocked_sign_in
+        ],
     )?;
     Ok(())
 }
@@ -367,7 +385,9 @@ pub fn open_links(conn: &Conn, now: i64) -> Result<Vec<(String, i64)>> {
           WHERE used_at IS NULL AND expires_at > ?1 ORDER BY mailbox",
     )?;
     let rows = stmt
-        .query_map(params![now], |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?)))?
+        .query_map(params![now], |r| {
+            Ok((r.get::<String>(0)?, r.get::<i64>(1)?))
+        })?
         .collect::<wemailit_sql::Result<Vec<_>>>()?;
     Ok(rows)
 }
