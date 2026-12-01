@@ -82,6 +82,8 @@ import {
   type EventFieldsWire,
   type EventRestoreWire,
   type EventSaveWire,
+  type EventTransferRequestWire,
+  type EventTransferWire,
   type EventAnswerRequestWire,
   type EventAnswerWire,
   type InvitationActionWire,
@@ -2062,6 +2064,7 @@ export interface MailExchange {
   createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply>;
   updateEvent(eventId: string, request: EventChangeWire): Promise<Reply>;
   deleteEvent(eventId: string, request: EventDeleteRequestWire): Promise<Reply>;
+  transferEvent(eventId: string, request: EventTransferRequestWire): Promise<Reply>;
   deletedEvents(): Promise<Reply>;
   restoreEvents(request: { ids: string[] }): Promise<Reply>;
   calendarSettings(): Promise<Reply>;
@@ -2482,6 +2485,15 @@ class HttpMailExchange implements MailExchange {
     return this.http.request(
       "POST",
       `/mail/calendars/events/${encodeURIComponent(eventId)}/delete`,
+      "session",
+      request,
+    );
+  }
+
+  transferEvent(eventId: string, request: EventTransferRequestWire): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/calendars/events/${encodeURIComponent(eventId)}/transfer`,
       "session",
       request,
     );
@@ -3717,6 +3729,51 @@ export class ReplyMailClient implements MailClient {
     };
   }
 
+  /** POST /mail/calendars/events/{id}/transfer `{ calendarId, mode, revision }` → 200. */
+  async transferEvent(
+    eventId: string,
+    request: EventTransferRequestWire,
+  ): Promise<EventTransferWire> {
+    const reply = await this.exchange.transferEvent(eventId, request);
+    if (reply.status !== 200)
+      throw eventWriteFailure(
+        reply,
+        request.mode === "copy" ? "Copying the event" : "Moving the event",
+        this.texts,
+        "event",
+      );
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      !EVENT_TRANSFER_OUTCOMES.includes(body.outcome as string) ||
+      !isOptionalString(body.eventId) ||
+      !isOptionalString(body.deletedId) ||
+      !isOptionalString(body.originalEventId) ||
+      !(
+        body.way === undefined ||
+        body.way === null ||
+        EVENT_MOVE_WAYS.includes(body.way as string)
+      ) ||
+      !(
+        body.half === undefined ||
+        body.half === null ||
+        EVENT_HALF_DONE.includes(body.half as string)
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    const text = (v: unknown) => (typeof v === "string" ? v : null);
+    return {
+      outcome: body.outcome as EventTransferWire["outcome"],
+      eventId: text(body.eventId),
+      way: text(body.way) as NonNullable<EventTransferWire["way"]> | null,
+      withoutPeople: body.withoutPeople === true,
+      half: text(body.half) as NonNullable<EventTransferWire["half"]> | null,
+      originalEventId: text(body.originalEventId),
+      deletedId: text(body.deletedId),
+      current: isObject(body.current) ? editorOf(body.current) : null,
+    };
+  }
+
   /** GET /mail/calendars/deleted → 200 `{ items }`. */
   async deletedEvents(): Promise<DeletedEventWire[]> {
     const reply = await this.exchange.deletedEvents();
@@ -4103,6 +4160,17 @@ function invitationFailure(reply: Reply, action: string, texts: MailTexts): ApiE
 }
 
 const EVENT_DELETE_OUTCOMES = ["deleted", "changed", "gone", "unavailable", "copy_not_kept"];
+const EVENT_TRANSFER_OUTCOMES = [
+  "moved",
+  "copied",
+  "half_done",
+  "changed",
+  "gone",
+  "copy_not_kept",
+  "unavailable",
+];
+const EVENT_MOVE_WAYS = ["server_move", "copy_then_remove"];
+const EVENT_HALF_DONE = ["not_removed", "original_changed", "removal_unanswered", "not_checked"];
 const EVENT_RESTORE_OUTCOMES = ["restored", "exists", "calendar_gone", "unavailable", "not_tried"];
 const EDITOR_SCOPES = ["single", "series", "occurrence"];
 

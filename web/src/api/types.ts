@@ -2472,6 +2472,8 @@ export interface CalendarMethods {
   updateEvent?(eventId: string, change: EventChangeWire): Promise<EventSaveWire>;
   /** Deletes an event (`series`), or one occurrence of its series. */
   deleteEvent?(eventId: string, request: EventDeleteRequestWire): Promise<EventDeleteWire>;
+  /** Moves or copies a whole event to another calendar. */
+  transferEvent?(eventId: string, request: EventTransferRequestWire): Promise<EventTransferWire>;
   /** Events under Recently Deleted. */
   deletedEvents?(): Promise<DeletedEventWire[]>;
   /** Puts deleted events back. */
@@ -2810,6 +2812,40 @@ export interface EventDeleteRequestWire {
 /** Wire: `EventDeleteView`. */
 export interface EventDeleteWire {
   outcome: "deleted" | "changed" | "gone" | "unavailable" | "copy_not_kept";
+  deletedId?: string | null;
+  current?: EventEditorWire | null;
+}
+
+/** The body of `transferEvent`: move or copy a whole event to another calendar. */
+export interface EventTransferRequestWire {
+  calendarId: string;
+  /** `move`: it leaves its calendar; `copy`: a new event without people, the original stays. */
+  mode: "move" | "copy";
+  /** `move`: the revision as read (required). */
+  revision?: string | null;
+}
+
+/** Why a move stopped half way (both copies exist, or may). */
+export type EventHalfDone =
+  "not_removed" | "original_changed" | "removal_unanswered" | "not_checked";
+
+/** Wire: `EventTransferView`. */
+export interface EventTransferWire {
+  /**
+   * `half_done`: the copy is in the new calendar and the original still in its old one;
+   * `changed`: changed elsewhere, nothing done; `unavailable`: no answer, it may have moved;
+   * `copy_not_kept`: no copy could be kept under Recently Deleted, nothing done.
+   */
+  outcome: "moved" | "copied" | "half_done" | "changed" | "gone" | "copy_not_kept" | "unavailable";
+  /** The event in the new calendar (null until the next sync when not stored here). */
+  eventId?: string | null;
+  way?: "server_move" | "copy_then_remove" | null;
+  /** `copied`: the organizer and attendees were left out. */
+  withoutPeople: boolean;
+  half?: EventHalfDone | null;
+  /** `half_done`: the original, in its old calendar. */
+  originalEventId?: string | null;
+  /** A move: the copy under Recently Deleted. */
   deletedId?: string | null;
   current?: EventEditorWire | null;
 }

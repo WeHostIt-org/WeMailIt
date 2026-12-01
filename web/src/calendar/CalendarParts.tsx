@@ -60,6 +60,7 @@ import {
   withLinks,
   type Placed,
 } from "./calendarModel.ts";
+import { isGhost, type GridMarks } from "./eventMoves.ts";
 
 /** The marks after an event's title: repeats (changed: with a dot), read only. */
 function Marks({ o }: { o: OccurrenceWire }) {
@@ -90,24 +91,98 @@ export interface EventButtons {
   onOpen: (o: OccurrenceWire, focusId: string) => void;
   onFocusId: (id: string) => void;
   onRove: (e: KeyboardEvent, id: string) => void;
+  /** Moving events (EventMove.tsx): absent where events cannot be changed. */
+  drag?: DragHooks | undefined;
+}
+
+/** What the grids need of the move controller (`useEventMoves`). */
+export interface DragHooks {
+  marks: GridMarks;
+  pointer: (
+    o: OccurrenceWire,
+    resize?: boolean,
+  ) => {
+    onPointerDown: (e: PointerEvent<HTMLElement>) => void;
+    onPointerMove: (e: PointerEvent<HTMLElement>) => void;
+    onPointerUp: (e: PointerEvent<HTMLElement>) => void;
+    onPointerCancel: () => void;
+  };
+  /** A click right after a drag: true (it is not an open). */
+  consumeClick: () => boolean;
+  /** A key while `o` moves with the keys: true when the move used it. */
+  keyDown: (e: KeyboardEvent, o: OccurrenceWire) => boolean;
+  /** M: `o` moves with the keys. */
+  startKeys: (o: OccurrenceWire) => boolean;
+}
+
+/** The classes of an event while one moves: its ghost, the event moving, saving. */
+function dragLooks(b: EventButtons, o: OccurrenceWire): string {
+  const m = b.drag?.marks;
+  if (!m) return "";
+  if (isGhost(o)) return " ghost";
+  if (m.moving !== o.key) return "";
+  return m.saving ? " moving saving" : " moving";
 }
 
 function evProps(b: EventButtons, o: OccurrenceWire, id: string) {
+  const drag = b.drag;
+  if (isGhost(o))
+    // The event's old place while it moves: drawn, not a button of its own.
+    return {
+      type: "button" as const,
+      tabIndex: -1,
+      "aria-hidden": true,
+      disabled: true,
+    };
   return {
     type: "button" as const,
     "data-focus-id": id,
-    tabIndex: b.tabStop === id ? 0 : -1,
+    "data-key": o.key,
+    tabIndex: b.tabStop === id || drag?.marks.moving === o.key ? 0 : -1,
     "aria-pressed": b.openKey === o.key,
+    ...(drag ? drag.pointer(o) : {}),
     onClick: () => {
+      if (drag?.consumeClick()) return;
       b.onOpen(o, id);
     },
     onFocus: () => {
       b.onFocusId(id);
     },
     onKeyDown: (e: KeyboardEvent) => {
+      if (dragKey(b, e, o)) return;
       b.onRove(e, id);
     },
   };
+}
+
+/** The move's keys on an event (M, and the keys while it moves): true when used. */
+function dragKey(b: EventButtons, e: KeyboardEvent, o: OccurrenceWire): boolean {
+  const drag = b.drag;
+  if (!drag) return false;
+  const m = (e.key === "m" || e.key === "M") && !e.ctrlKey && !e.metaKey && !e.altKey;
+  const used = drag.keyDown(e, o) || (m && !e.shiftKey && drag.startKeys(o));
+  if (used) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  return used;
+}
+
+/** The tip beside the event moving ("Wed 2 Dec · 14:30 – 15:30"). */
+function DragTip({ b, o }: { b: EventButtons; o: OccurrenceWire }) {
+  const m = b.drag?.marks;
+  if (!m || m.moving !== o.key || isGhost(o)) return null;
+  if (m.saving)
+    return (
+      <span className="ev-tip" aria-hidden="true">
+        Saving…
+      </span>
+    );
+  return m.tip ? (
+    <span className="ev-tip" aria-hidden="true">
+      {m.tip}
+    </span>
+  ) : null;
 }
 
 // ------------------------------------------------------------------------ pieces
@@ -396,7 +471,12 @@ export function CalendarsList({
                   const id = `${idBase}-cal-${c.id}`;
                   const name = clean(c.name) || "Calendar";
                   return (
-                    <li key={c.id} className={`cal-row ${colorClass(c.colorIndex)}`}>
+                    <li
+                      key={c.id}
+                      className={`cal-row ${colorClass(c.colorIndex)}`}
+                      // An event dropped here moves to this calendar (Ctrl: is copied).
+                      data-cal-drop={c.id}
+                    >
                       <input
                         type="checkbox"
                         id={id}
@@ -548,6 +628,7 @@ export function TimeGrid({
             className={phone ? "p-allday-list" : "ad-grid"}
             role="group"
             aria-label="All-Day Events"
+            data-drop-days={days.map(dayKey).join(",")}
           >
             {lanes.map((l) => {
               const info = cals.get(l.occ.calendarId);
@@ -561,7 +642,7 @@ export function TimeGrid({
               return (
                 <button
                   key={l.occ.key}
-                  className={`ad-ev ${colorClass(info?.cal.colorIndex)}${looks(l.occ)}`}
+                  className={`ad-ev ${colorClass(info?.cal.colorIndex)}${looks(l.occ)}${dragLooks(buttons, l.occ)}`}
                   style={pos}
                   aria-label={eventLabel(l.occ, info, hour12)}
                   {...evProps(buttons, l.occ, id)}
@@ -570,6 +651,7 @@ export function TimeGrid({
                     <bdi>{titleOf(l.occ)}</bdi>
                   </span>
                   <Marks o={l.occ} />
+                  <DragTip b={buttons} o={l.occ} />
                 </button>
               );
             })}
@@ -614,6 +696,8 @@ export function TimeGrid({
               <div
                 key={dayKey(d)}
                 className={weekend(d) ? "tg-day weekend" : "tg-day"}
+                data-drop-day={dayKey(d)}
+                data-drop-kind="time"
                 role="group"
                 aria-label={`${longDate(d)}${list.length === 0 ? ", No Timed Events" : ""}`}
               >
@@ -677,13 +761,19 @@ function TimedEvent({
   };
   const time = timeText(new Date(o.start * 1000), hour12);
   const where = clean(o.location);
+  const drag = buttons.drag;
   return (
     <button
-      className={`ev ${colorClass(info?.cal.colorIndex)}${looks(o)}${short ? " short" : ""}`}
+      className={`ev ${colorClass(info?.cal.colorIndex)}${looks(o)}${short ? " short" : ""}${dragLooks(buttons, o)}`}
       style={style}
       aria-label={eventLabel(o, info, hour12)}
       {...evProps(buttons, o, p.id)}
     >
+      {drag && !isGhost(o) && !o.readOnly && (
+        // Its end, dragged: a longer or shorter event (Shift with Up or Down, by keys).
+        <span className="ev-grip" aria-hidden="true" {...drag.pointer(o, true)} />
+      )}
+      <DragTip b={buttons} o={o} />
       <span className="ev-t">
         <span className="nm">
           <bdi>{titleOf(o)}</bdi>
@@ -772,6 +862,7 @@ export function MonthGrid({
                 <div
                   role="gridcell"
                   key={dayKey(d)}
+                  data-drop-day={dayKey(d)}
                   className={["mc", out ? "out" : "", today ? "today" : ""]
                     .filter(Boolean)
                     .join(" ")}
@@ -799,13 +890,14 @@ export function MonthGrid({
                     return (
                       <button
                         key={o.key}
-                        className={`mchip ${colorClass(info?.cal.colorIndex)}${looks(o)}${allDay ? " allday" : ""}`}
+                        className={`mchip ${colorClass(info?.cal.colorIndex)}${looks(o)}${allDay ? " allday" : ""}${dragLooks(buttons, o)}`}
                         aria-label={eventLabel(o, info, hour12)}
                         {...evProps(buttons, o, id)}
                         // One day in the Tab order at a time: the day the arrows are on,
                         // with its events after it. Arrows on an event move between days.
-                        tabIndex={inTabOrder ? 0 : -1}
+                        tabIndex={inTabOrder || buttons.drag?.marks.moving === o.key ? 0 : -1}
                         onKeyDown={(e) => {
+                          if (dragKey(buttons, e, o)) return;
                           key(e, d);
                         }}
                       >

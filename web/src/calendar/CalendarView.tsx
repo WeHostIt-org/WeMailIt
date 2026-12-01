@@ -35,6 +35,8 @@ import {
   type WritableCalendar,
 } from "./CalendarWrite.tsx";
 import { writeErrorText } from "./writeHelpers.ts";
+import { MoveDialogs } from "./EventMove.tsx";
+import { useEventMoves, type MoveCalendar } from "./eventMoves.ts";
 import { replyStateOf, replyText } from "./meetingWords.ts";
 import { defaultStart, knownZone, newEventFields, occurrenceNumber } from "./eventEdit.ts";
 import { realOf, shownDate, shownOccurrences } from "./shownZone.ts";
@@ -1051,6 +1053,8 @@ export function CalendarView({
     deleted: boolean;
     /** Round three: Undo of a decline (or Show Declined Meetings). */
     undo?: { label: string; run: () => void } | undefined;
+    /** How long it stays (milliseconds; 8 seconds when not said). */
+    ms?: number | undefined;
   } | null>(null);
   const [draft, setDraftState] = useState<string | null>(null);
   const setDraft = useCallback((name: string | null) => {
@@ -1089,9 +1093,14 @@ export function CalendarView({
   const reload = () => {
     setRev((r) => ({ n: r.n + 1, byItself: false }));
   };
-  const say = (text: string, deleted = false, undo?: { label: string; run: () => void }) => {
+  const say = (
+    text: string,
+    deleted = false,
+    undo?: { label: string; run: () => void },
+    ms?: number,
+  ) => {
     setLive(text);
-    setToast({ text, deleted, undo });
+    setToast({ text, deleted, undo, ms });
   };
 
   /** The editor of `occ`: the series (`series`) or this day only. */
@@ -1423,7 +1432,7 @@ export function CalendarView({
     if (!toast) return;
     const t = window.setTimeout(() => {
       setToast(null);
-    }, 8000);
+    }, toast.ms ?? 8000);
     return () => {
       window.clearTimeout(t);
     };
@@ -1452,6 +1461,46 @@ export function CalendarView({
       setOpen({ occ, focusId: id });
     }
   }
+
+  // ---------------------------------------------------------------- moving events
+
+  const moveCalendars: MoveCalendar[] = useMemo(
+    () =>
+      accounts.flatMap((a) =>
+        a.calendars.map((c) => ({
+          id: c.id,
+          name: c.name,
+          accountId: a.accountId,
+          email: a.email,
+          readOnly: c.readOnly,
+          colorIndex: c.colorIndex,
+        })),
+      ),
+    [accounts],
+  );
+  const moves = useEventMoves({
+    writer,
+    online,
+    hour12,
+    calendars: moveCalendars,
+    editorFor,
+    loneChangedDay,
+    reload,
+    say: (text, action, ms) => {
+      say(text, false, action, ms);
+    },
+    notice: (title, text) => {
+      setStep({ kind: "notice", title, text });
+    },
+    openEditor: (editor, fields) => {
+      setStep({ kind: "edit", editor, initial: fields, n: Date.now() });
+    },
+    gone: (eventId) => {
+      if (open?.occ.eventId === eventId) setOpen(null);
+    },
+    dataStamp: events.data,
+  });
+  const drawnOccs = moves.drawn(occs);
 
   // ---------------------------------------------------------------- keys
 
@@ -1508,6 +1557,15 @@ export function CalendarView({
     onOpen: openEvent,
     onFocusId: setFocusId,
     onRove: rove,
+    drag: writer
+      ? {
+          marks: moves.marks,
+          pointer: moves.pointerProps,
+          consumeClick: moves.consumeClick,
+          keyDown: moves.keyDown,
+          startKeys: moves.startKeys,
+        }
+      : undefined,
   };
 
   const onKey = (e: KeyboardEvent) => {
@@ -1961,7 +2019,7 @@ export function CalendarView({
         <MonthGrid
           days={range.days}
           month={anchor}
-          occs={occs}
+          occs={drawnOccs}
           cals={cals}
           now={now}
           hour12={hour12}
@@ -2022,7 +2080,7 @@ export function CalendarView({
     return (
       <TimeGrid
         days={range.days}
-        occs={occs}
+        occs={drawnOccs}
         cals={cals}
         now={now}
         hour12={hour12}
@@ -2069,6 +2127,45 @@ export function CalendarView({
           >
             <Icon name="trash" size="sm" />
             Delete
+          </button>
+        )}
+        {!cancelled && why === null && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={stepBusy || moves.busy}
+            title="Or press M on the event"
+            onClick={() => {
+              moves.startKeys(openOcc);
+            }}
+          >
+            Move To Another Time
+          </button>
+        )}
+        {!cancelled && moves.canTransfer && why === null && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={stepBusy || moves.busy}
+            onClick={() => {
+              void moves.pick(openOcc, "move");
+            }}
+          >
+            Move To Calendar…
+          </button>
+        )}
+        {!cancelled && moves.canTransfer && online && (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={stepBusy || moves.busy}
+            onClick={() => {
+              void moves.pick(openOcc, "copy");
+            }}
+          >
+            {openOcc.readOnly || roleOf(detEvent) === "attendee"
+              ? "Copy To My Calendar…"
+              : "Copy To Calendar…"}
           </button>
         )}
         {why && (
@@ -2221,6 +2318,7 @@ export function CalendarView({
           }}
         />
       )}
+      <MoveDialogs moves={moves} />
       {writeStep?.kind === "deleted" && (
         <RecentlyDeletedDialog
           writer={writer}
@@ -2255,7 +2353,7 @@ export function CalendarView({
             <button
               type="button"
               className="link-btn"
-              disabled={answering}
+              disabled={answering || moves.busy}
               onClick={() => {
                 const undo = toast.undo;
                 setToast(null);

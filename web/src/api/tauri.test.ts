@@ -221,6 +221,36 @@ describe("TauriMailClient", () => {
     await expect(mail.messageInvitation("not-a-number")).rejects.toMatchObject({ status: 404 });
     expect(calls).toHaveLength(7);
   });
+  it("moves and copies events with integer ids, the revision only when given", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_event_transfer: {
+        outcome: "moved",
+        eventId: "13",
+        way: "server_move",
+        withoutPeople: false,
+        deletedId: "4",
+      },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(
+      await mail.transferEvent("12", { calendarId: "5", mode: "move", revision: '"e"' }),
+    ).toMatchObject({ outcome: "moved", eventId: "13", way: "server_move", deletedId: "4" });
+    await mail.transferEvent("12", { calendarId: "5", mode: "copy" });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_event_transfer",
+        args: { eventId: 12, request: { calendarId: 5, mode: "move", revision: '"e"' } },
+      },
+      {
+        command: "mail_calendar_event_transfer",
+        args: { eventId: 12, request: { calendarId: 5, mode: "copy" } },
+      },
+    ]);
+    await expect(mail.transferEvent("12", { calendarId: "x", mode: "copy" })).rejects.toMatchObject(
+      { status: 404 },
+    );
+    expect(calls).toHaveLength(2);
+  });
   it("calls one command per method, with integer ids", async () => {
     const { invoke, calls } = fakeInvoke({
       mail_accounts: [{ id: "1", email: "ada@example.com", displayName: "Ada" }],
