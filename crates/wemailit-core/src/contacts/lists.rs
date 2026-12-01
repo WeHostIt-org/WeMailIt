@@ -30,7 +30,9 @@
 
 use std::collections::HashSet;
 
-use super::edit::{escape, fold, head_end, problem, refused_char, Applied, FieldProblem, NotEditable, PRODID};
+use super::edit::{
+    escape, fold, head_end, problem, refused_char, Applied, FieldProblem, NotEditable, PRODID,
+};
 use super::vcard::{
     file_key, is_vlist, member_line_key, parse_line, read_card, uid_key, unescape, usable_address,
     CardKind, CardVersion, ReadCard, MAX_MEMBERS,
@@ -155,10 +157,9 @@ impl MemberLine {
             (MemberLine::Card { file, .. }, Style::Sogo) => {
                 file.as_deref().and_then(file_key).map(|k| format!("f:{k}"))
             }
-            (MemberLine::Card { uid, .. }, _) => uid
-                .as_deref()
-                .and_then(uid_key)
-                .map(|k| format!("c:{k}")),
+            (MemberLine::Card { uid, .. }, _) => {
+                uid.as_deref().and_then(uid_key).map(|k| format!("c:{k}"))
+            }
             (MemberLine::Address { address, .. }, Style::Sogo) => {
                 Some(format!("r:{}", super::address_key(address)))
             }
@@ -196,7 +197,10 @@ impl MemberLine {
                 },
                 escape(file)
             )),
-            (MemberLine::Card { .. }, Style::Sogo) => None,
+            // A SOGo member needs its file; a vCard member its UID.
+            (MemberLine::Card { .. }, Style::Sogo) | (MemberLine::Card { uid: None, .. }, _) => {
+                None
+            }
             (MemberLine::Card { uid: Some(uid), .. }, _) => {
                 let uid = uid.trim();
                 // A UID that is a URI already (`urn:uuid:…`) is written as
@@ -207,7 +211,6 @@ impl MemberLine {
                     format!("{prop}:urn:uuid:{uid}")
                 })
             }
-            (MemberLine::Card { uid: None, .. }, _) => None,
             (MemberLine::Address { address, name }, Style::Sogo) => Some(format!(
                 "CARD;EMAIL={}{}:",
                 quoted(address),
@@ -560,7 +563,9 @@ pub fn apply_change(raw: &[u8], change: &ListChange, now: i64) -> Result<Applied
         .collect();
 
     // Limits: a list past 1,000 members is renamed only; never past 1,000.
-    let count = u32::try_from(existing.len()).unwrap_or(u32::MAX).max(card.member_count);
+    let count = u32::try_from(existing.len())
+        .unwrap_or(u32::MAX)
+        .max(card.member_count);
     let count = usize::try_from(count).unwrap_or(usize::MAX);
     if (!added.is_empty() || !removed.is_empty()) && count > MAX_LIST_MEMBERS {
         return Err(ListRefused::Invalid(vec![too_many_members()]));

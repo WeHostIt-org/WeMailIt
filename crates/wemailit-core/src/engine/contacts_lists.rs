@@ -116,8 +116,7 @@ impl Scope {
                     }
                     let (raw, href) = (c.raw.clone(), c.href.clone());
                     let (uid, file) =
-                        blocking(move || (lists::card_uid(&raw), lists::file_name(&href)))
-                            .await?;
+                        blocking(move || (lists::card_uid(&raw), lists::file_name(&href))).await?;
                     out.push(MemberLine::Card {
                         uid,
                         file,
@@ -147,13 +146,10 @@ impl Scope {
 
     /// List `id` looked up for a change: the owner's, a list.
     async fn writable_list(&self, id: DavItemId) -> Result<WritableContact> {
-        let c = self
-            .writable(id)
-            .await
-            .map_err(|e| match e {
-                Error::NotFound { .. } => list_not_found(id),
-                other => other,
-            })?;
+        let c = self.writable(id).await.map_err(|e| match e {
+            Error::NotFound { .. } => list_not_found(id),
+            other => other,
+        })?;
         if !c.list {
             return Err(list_not_found(id));
         }
@@ -177,7 +173,9 @@ impl Scope {
             .await?;
         if let Put::Changed(_) = put {
             // Something is at a new random address: never written over.
-            return Err(Error::Busy("Saving the list did not work; try again".into()));
+            return Err(Error::Busy(
+                "Saving the list did not work; try again".into(),
+            ));
         }
         Ok(no_undo(self.saved(book, &href, None, put, body).await?))
     }
@@ -252,7 +250,10 @@ impl Scope {
                 &format!("Remove up to {MAX_REMOVE_MEMBERS} members at once."),
             ));
         }
-        if remove.iter().any(|k| k.is_empty() || k.chars().count() > MAX_KEY_CHARS) {
+        if remove
+            .iter()
+            .any(|k| k.is_empty() || k.chars().count() > MAX_KEY_CHARS)
+        {
             problems.push(problem(
                 "remove",
                 "invalid",
@@ -398,12 +399,19 @@ impl Scope {
             }));
         }
         let put = self
-            .put_card(&book, &u.href, u.raw.clone(), Condition::IfMatch(u.etag.clone()))
+            .put_card(
+                &book,
+                &u.href,
+                u.raw.clone(),
+                Condition::IfMatch(u.etag.clone()),
+            )
             .await?;
         if let Put::Gone = put {
             self.forget_card(&c).await?;
         }
-        let write = self.saved(&book, &u.href, Some(item), put, u.raw.clone()).await?;
+        let write = self
+            .saved(&book, &u.href, Some(item), put, u.raw.clone())
+            .await?;
         drop_undo().await;
         Ok(no_undo(write))
     }
@@ -422,8 +430,7 @@ impl Scope {
         let source = self.contact(id).await?;
         let members: Vec<MemberLine> = source
             .list
-            .map(|l| l.members)
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |l| l.members)
             .into_iter()
             .filter_map(|m| {
                 m.address.map(|address| MemberLine::Address {
@@ -445,10 +452,8 @@ impl Scope {
         let uid = edit::new_uid()?;
         let now = unix_now();
         let card_uid = uid.clone();
-        let body = match blocking(move || {
-            lists::new_list(format, &card_uid, &name, &members, now)
-        })
-        .await?
+        let body = match blocking(move || lists::new_list(format, &card_uid, &name, &members, now))
+            .await?
         {
             Ok(body) => body,
             Err(why) => return refusal(why),

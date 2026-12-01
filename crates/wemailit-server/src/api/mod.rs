@@ -760,7 +760,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/address-books/{bookId}/lists",
             contacts_lists::create_list,
         )
-        .mail(Method::PUT, "/mail/lists/{listId}", contacts_lists::update_list)
+        .mail(
+            Method::PUT,
+            "/mail/lists/{listId}",
+            contacts_lists::update_list,
+        )
         .mail(
             Method::POST,
             "/mail/lists/{listId}/copy",

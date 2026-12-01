@@ -451,7 +451,5 @@ CREATE INDEX contact_list_undo_account ON contact_list_undo (account_id, made_at
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
-pub(super) const PG_MIGRATIONS: &[&[&str]] = &[
-    &[BASELINE_TABLES, BASELINE_INDEXES],
-    &[CONTACT_LISTS],
-];
+pub(super) const PG_MIGRATIONS: &[&[&str]] =
+    &[&[BASELINE_TABLES, BASELINE_INDEXES], &[CONTACT_LISTS]];

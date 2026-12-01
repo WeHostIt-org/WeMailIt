@@ -25,9 +25,8 @@ use crate::contacts::{
     address_key, book_name, letter_of, query_words, words_start, AddressBook, Completion,
     CompletionContact, CompletionList, ContactList, ContactPage, ContactShow, ContactSort,
     ContactSummary, IndexRow, ListMember, ListMembership, NameClash, RecentAddress, Recipient,
-    Recipients,
-    SavedSender, SenderMatch, SenderQuery, MAX_CLASH_ADDRESSES, MAX_COMPLETIONS, MAX_RECENT,
-    MAX_RECIPIENT_MEMBER_ROWS, RECIPIENTS_TIMEOUT,
+    Recipients, SavedSender, SenderMatch, SenderQuery, MAX_CLASH_ADDRESSES, MAX_COMPLETIONS,
+    MAX_RECENT, MAX_RECIPIENT_MEMBER_ROWS, RECIPIENTS_TIMEOUT,
 };
 use crate::error::{Error, Result};
 use crate::model::{AccountId, DavCollectionId, DavItemId};
@@ -1710,6 +1709,7 @@ impl Store {
         visible: &[Visible],
         id: DavItemId,
     ) -> Result<Option<Vec<ListMembership>>> {
+        type Me = (i64, Option<String>, Option<String>, bool);
         let mut values: Vec<Value> =
             vec![Value::Integer(id.0), Value::Text(owner.as_str().to_owned())];
         let clause = visible_clause("c", visible, &mut values);
@@ -1720,7 +1720,6 @@ impl Store {
              WHERE i.item_id = ? AND a.owner = ? AND c.kind = 'contacts' AND c.shown = 1 \
                  AND {clause}"
         );
-        type Me = (i64, Option<String>, Option<String>, bool);
         let me: Option<Me> = self
             .conn
             .query_row(&sql, params_from_iter(values.iter()), |r| {
@@ -1764,20 +1763,17 @@ impl Store {
                           OR (m.uid_key IS NULL AND m.name IS NULL AND m.address IS NOT NULL)) \
                  ORDER BY m.item_id, m.position LIMIT ?4",
             )?;
-            stmt.query_map(
-                params![book.0, uid, file, MAX_MEMBERSHIP_ROWS],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        MemberRow {
-                            uid: r.get(1)?,
-                            address: r.get(2)?,
-                            file: r.get(3)?,
-                            saved_name: r.get(4)?,
-                        },
-                    ))
-                },
-            )?
+            stmt.query_map(params![book.0, uid, file, MAX_MEMBERSHIP_ROWS], |r| {
+                Ok((
+                    r.get(0)?,
+                    MemberRow {
+                        uid: r.get(1)?,
+                        address: r.get(2)?,
+                        file: r.get(3)?,
+                        saved_name: r.get(4)?,
+                    },
+                ))
+            })?
             .collect::<SqlResult<_>>()?
         };
         // Its addresses that no other person of the book has.
@@ -1797,7 +1793,10 @@ impl Store {
             let named = match (&m.uid, &m.file, &m.saved_name) {
                 (Some(u), _, _) => uid.as_deref() == Some(u.as_str()),
                 (None, Some(f), _) => file.as_deref() == Some(f.as_str()),
-                (None, None, None) => m.address.as_deref().is_some_and(|a| mine.contains(&address_key(a))),
+                (None, None, None) => m
+                    .address
+                    .as_deref()
+                    .is_some_and(|a| mine.contains(&address_key(a))),
                 _ => false,
             };
             if !named {

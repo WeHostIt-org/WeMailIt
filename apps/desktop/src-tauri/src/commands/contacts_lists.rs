@@ -368,7 +368,11 @@ async fn contact_lists(host: &MailHost, args: Value) -> Result<ContactListsView,
 mod tests {
     use super::*;
 
-    fn member(contact: Option<i64>, address: Option<&str>, name: Option<&str>) -> ListMemberRequest {
+    fn member(
+        contact: Option<i64>,
+        address: Option<&str>,
+        name: Option<&str>,
+    ) -> ListMemberRequest {
         ListMemberRequest {
             contact_id: contact,
             address: address.map(str::to_owned),

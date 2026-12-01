@@ -2074,11 +2074,20 @@ fn list_undo_is_kept_briefly_for_its_owner_only() {
         .unwrap()
         .unwrap();
     let kept = store.list_undo(&l(), &visible, id, 1_000).unwrap().unwrap();
-    assert_eq!((kept.raw, kept.etag), (list.raw.clone(), "\"2\"".to_owned()));
-    assert_eq!((kept.book, kept.href), (DavCollectionId(7), list.href.clone()));
+    assert_eq!(
+        (kept.raw, kept.etag),
+        (list.raw.clone(), "\"2\"".to_owned())
+    );
+    assert_eq!(
+        (kept.book, kept.href),
+        (DavCollectionId(7), list.href.clone())
+    );
     // Another owner, an account not visible, too old: nothing.
     let other = OwnerId::new("user:bea").unwrap();
-    assert!(store.list_undo(&other, &visible, id, 1_000).unwrap().is_none());
+    assert!(store
+        .list_undo(&other, &visible, id, 1_000)
+        .unwrap()
+        .is_none());
     assert!(store.list_undo(&l(), &[], id, 1_000).unwrap().is_none());
     assert!(store
         .list_undo(&l(), &visible, id, 1_001 + LIST_UNDO_SECS)
@@ -2090,9 +2099,9 @@ fn list_undo_is_kept_briefly_for_its_owner_only() {
         .unwrap()
         .is_none());
     // Bounded per account; the oldest go first.
-    let mut last = id;
+    let mut newest = id;
     for _ in 0..MAX_LIST_UNDO_PER_ACCOUNT {
-        last = store
+        newest = store
             .keep_list_undo(&l(), &list, "\"2\"", 1_000)
             .unwrap()
             .unwrap();
@@ -2104,10 +2113,16 @@ fn list_undo_is_kept_briefly_for_its_owner_only() {
             .unwrap()
     };
     assert_eq!(count(&store), MAX_LIST_UNDO_PER_ACCOUNT);
-    assert!(store.list_undo(&l(), &visible, id, 1_000).unwrap().is_none());
+    assert!(store
+        .list_undo(&l(), &visible, id, 1_000)
+        .unwrap()
+        .is_none());
     // Used: gone.
-    store.remove_list_undo(account, last).unwrap();
-    assert!(store.list_undo(&l(), &visible, last, 1_000).unwrap().is_none());
+    store.remove_list_undo(account, newest).unwrap();
+    assert!(store
+        .list_undo(&l(), &visible, newest, 1_000)
+        .unwrap()
+        .is_none());
     // Rows past two minutes go when the next is kept.
     store
         .keep_list_undo(&l(), &list, "\"4\"", 1_000 + LIST_UNDO_SECS + 1)

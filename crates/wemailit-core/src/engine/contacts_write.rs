@@ -222,16 +222,18 @@ impl Scope {
             &book.host,
             async |session: &mut DavSession| {
                 let url = session.endpoint().url(href)?;
-                Ok(match session.put(url, body, content_type, condition).await? {
-                    WriteOutcome::Done { etag } => Put::Done {
-                        fetched: fetch_one(session, &book_href, href).await,
-                        etag,
+                Ok(
+                    match session.put(url, body, content_type, condition).await? {
+                        WriteOutcome::Done { etag } => Put::Done {
+                            fetched: fetch_one(session, &book_href, href).await,
+                            etag,
+                        },
+                        WriteOutcome::Changed => {
+                            Put::Changed(fetch_one(session, &book_href, href).await)
+                        }
+                        WriteOutcome::Gone => Put::Gone,
                     },
-                    WriteOutcome::Changed => {
-                        Put::Changed(fetch_one(session, &book_href, href).await)
-                    }
-                    WriteOutcome::Gone => Put::Gone,
-                })
+                )
             },
         )
         .await

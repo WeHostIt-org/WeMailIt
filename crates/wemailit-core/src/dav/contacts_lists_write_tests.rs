@@ -5,9 +5,7 @@
 
 use super::*;
 use crate::contacts::lists::NewMember;
-use crate::contacts::{
-    ContactQuery, ContactWrite, DeleteOutcome, ListSave, RestoreOutcome,
-};
+use crate::contacts::{ContactQuery, ContactWrite, DeleteOutcome, ListSave, RestoreOutcome};
 use crate::model::DavItemId;
 
 const MIRA: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:mira-1\r\nFN:Mira Okafor\r\nN:Okafor;Mira;;;\r\nEMAIL:mira@okafor.example\r\nEND:VCARD\r\n";
@@ -310,7 +308,10 @@ async fn a_list_change_keeps_every_line_it_does_not_change_and_can_be_undone() {
     let puts = writes(&env);
     assert_eq!(puts.len(), 1);
     assert_eq!(puts[0].if_match.as_deref(), Some(made.as_str()));
-    assert_eq!(on_server(&env, &b.personal_path, "family.vcf").unwrap(), FAMILY);
+    assert_eq!(
+        on_server(&env, &b.personal_path, "family.vcf").unwrap(),
+        FAMILY
+    );
     // Undone once only.
     let err = env.handle.undo_list_change(undo).await.unwrap_err();
     assert_eq!(err.code, ErrorCode::NotFound);
@@ -335,7 +336,10 @@ async fn a_list_changed_elsewhere_is_never_written_over() {
         )
         .await
         .unwrap();
-    assert!(matches!(save.write, ContactWrite::Changed { .. }), "{save:?}");
+    assert!(
+        matches!(save.write, ContactWrite::Changed { .. }),
+        "{save:?}"
+    );
     // A new name needs the revision it was made on.
     let save = env
         .handle
@@ -373,15 +377,24 @@ async fn a_list_changed_elsewhere_is_never_written_over() {
         )
         .await
         .unwrap();
-    assert!(matches!(save.write, ContactWrite::Changed { .. }), "{save:?}");
-    assert_eq!(on_server(&env, &b.personal_path, "family.vcf").unwrap(), newer);
+    assert!(
+        matches!(save.write, ContactWrite::Changed { .. }),
+        "{save:?}"
+    );
+    assert_eq!(
+        on_server(&env, &b.personal_path, "family.vcf").unwrap(),
+        newer
+    );
     // Undo of the first change neither: the list is not as it left it.
     let save = env.handle.undo_list_change(undo.unwrap()).await.unwrap();
     assert!(
         matches!(save.write, ContactWrite::Changed { .. }),
         "{save:?}"
     );
-    assert_eq!(on_server(&env, &b.personal_path, "family.vcf").unwrap(), newer);
+    assert_eq!(
+        on_server(&env, &b.personal_path, "family.vcf").unwrap(),
+        newer
+    );
 }
 
 #[tokio::test]
@@ -397,7 +410,13 @@ async fn only_lists_of_writable_books_are_changed() {
     );
     let err = env
         .handle
-        .update_list(board, None, None, vec![address("x@example.org", "")], Vec::new())
+        .update_list(
+            board,
+            None,
+            None,
+            vec![address("x@example.org", "")],
+            Vec::new(),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::Refused);
@@ -434,7 +453,10 @@ async fn a_deleted_list_goes_to_recently_deleted_and_comes_back() {
         matches!(restored[0].outcome, RestoreOutcome::Restored { .. }),
         "{restored:?}"
     );
-    assert_eq!(on_server(&env, &b.personal_path, "family.vcf").unwrap(), FAMILY);
+    assert_eq!(
+        on_server(&env, &b.personal_path, "family.vcf").unwrap(),
+        FAMILY
+    );
     assert_eq!(
         writes(&env)[0].content_type.as_deref(),
         Some("text/vcard; charset=utf-8")
@@ -495,10 +517,7 @@ async fn the_lists_a_contact_is_in_name_its_member_key() {
             .unwrap(),
     );
     let lists = env.handle.contact_lists(mira).await.unwrap();
-    let mut got: Vec<_> = lists
-        .iter()
-        .map(|m| (m.list.id, m.key.clone()))
-        .collect();
+    let mut got: Vec<_> = lists.iter().map(|m| (m.list.id, m.key.clone())).collect();
     got.sort();
     let mut want = vec![
         (family, Some("c:mira-1".to_owned())),
@@ -523,7 +542,7 @@ async fn the_lists_a_contact_is_in_name_its_member_key() {
             .await
             .unwrap(),
     );
-    assert!(members(&env, crew.summary.id).await.is_empty());
+    assert_eq!(members(&env, crew.summary.id).await, []);
     let err = env
         .handle
         .contact_lists(DavItemId(99_999))

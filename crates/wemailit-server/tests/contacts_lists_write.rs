@@ -185,7 +185,10 @@ async fn lists_are_made_changed_undone_copied_deleted_and_restored() {
     assert_eq!(saved["undoId"], Value::Null);
     assert_eq!(saved["contact"]["summary"]["list"], true);
     assert_eq!(saved["contact"]["summary"]["members"], 2);
-    let crew = saved["contact"]["summary"]["id"].as_str().unwrap().to_owned();
+    let crew = saved["contact"]["summary"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(contacts.items(&personal_path).len(), 4);
 
     // A contact of another book, a list as a member, a bad address: field
@@ -232,7 +235,10 @@ async fn lists_are_made_changed_undone_copied_deleted_and_restored() {
         .await
         .json();
     assert_eq!(view["editable"], true, "{view}");
-    let key = view["list"]["members"][0]["key"].as_str().unwrap().to_owned();
+    let key = view["list"]["members"][0]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let revision = view["revision"].as_str().unwrap().to_owned();
     let r = c
         .put(
@@ -275,7 +281,10 @@ async fn lists_are_made_changed_undone_copied_deleted_and_restored() {
     assert_eq!(r.json()["fields"][0]["field"], "revision", "{}", r.body);
     // A person is not a list.
     let r = c
-        .put(&format!("/api/v1/mail/lists/{mira}"), &json!({ "remove": [] }))
+        .put(
+            &format!("/api/v1/mail/lists/{mira}"),
+            &json!({ "remove": [] }),
+        )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
     assert_eq!(contacts.writes().len(), writes);
@@ -298,9 +307,7 @@ async fn lists_are_made_changed_undone_copied_deleted_and_restored() {
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
 
     // The lists of a contact, with its key where it is a member.
-    let r = c
-        .get(&format!("/api/v1/mail/contacts/{mira}/lists"))
-        .await;
+    let r = c.get(&format!("/api/v1/mail/contacts/{mira}/lists")).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let lists = r.json()["lists"].clone();
     let names: Vec<&str> = lists
@@ -436,7 +443,12 @@ async fn another_persons_lists_are_not_found_before_any_body_is_read() {
         if method != Method::GET {
             // The id first: a body that is not even JSON is never looked at.
             let r = b
-                .send(method.clone(), &foreign, None, &[("content-type", "text/plain")])
+                .send(
+                    method.clone(),
+                    &foreign,
+                    None,
+                    &[("content-type", "text/plain")],
+                )
                 .await;
             assert_eq!(r.status, StatusCode::NOT_FOUND, "{foreign}: {}", r.body);
         }
@@ -505,6 +517,8 @@ async fn list_changes_need_the_csrf_token_and_count_towards_the_write_limit() {
     assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
     assert_eq!(r.code(), "rate_limited");
     // Reading a contact's lists has its own budget.
-    let r = c.get(&format!("/api/v1/mail/contacts/{family}/lists")).await;
+    let r = c
+        .get(&format!("/api/v1/mail/contacts/{family}/lists"))
+        .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
 }

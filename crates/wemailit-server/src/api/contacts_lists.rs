@@ -42,7 +42,9 @@ use wemailit_core::contacts::lists::{NewMember, MAX_ADD_MEMBERS, MAX_REMOVE_MEMB
 use wemailit_core::contacts::{ContactWrite, ListSave};
 use wemailit_core::{DavCollectionId, DavItemId};
 
-use super::contacts::{contact_view, id_of, summary_view, ContactSummaryView, ContactView, Counted};
+use super::contacts::{
+    contact_view, id_of, summary_view, ContactSummaryView, ContactView, Counted,
+};
 use super::contacts_write::{invalid, read_json, write_error, SaveOutcomeName};
 use super::error::{ApiError, ApiResult, AppError};
 use super::mail::{mail_error, MailAccess};
@@ -527,7 +529,11 @@ pub async fn contact_lists(
 mod tests {
     use super::*;
 
-    fn member(contact: Option<&str>, address: Option<&str>, name: Option<&str>) -> ListMemberRequest {
+    fn member(
+        contact: Option<&str>,
+        address: Option<&str>,
+        name: Option<&str>,
+    ) -> ListMemberRequest {
         ListMemberRequest {
             contact_id: contact.map(str::to_owned),
             address: address.map(str::to_owned),

@@ -1,6 +1,8 @@
 //! Writing lists, card by card (no server): formats, line-by-line changes,
 //! limits and checks.
 
+use std::fmt::Write as _;
+
 use super::*;
 use crate::contacts::vcard::CardMember;
 
@@ -109,7 +111,12 @@ fn a_new_sogo_list_names_files_with_address_and_name() {
         "team-2",
         "Team; Two",
         &[
-            person("ada-1", "Ada+1.vcf", "ada@example.org", "Ada \"The\" Countess"),
+            person(
+                "ada-1",
+                "Ada+1.vcf",
+                "ada@example.org",
+                "Ada \"The\" Countess",
+            ),
             MemberLine::Address {
                 address: "pat@example.org".into(),
                 name: String::new(),
@@ -155,7 +162,10 @@ fn a_change_keeps_every_other_line_byte_for_byte() {
         assert!(t.contains(kept), "{kept:?} lost: {t}");
     }
     assert!(!t.contains("ben-2"), "{t}");
-    assert!(t.contains("X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:cy-3\r\n"), "{t}");
+    assert!(
+        t.contains("X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:cy-3\r\n"),
+        "{t}"
+    );
     assert!(t.contains("FN:Readers\r\n"), "{t}");
     assert!(t.contains("N:Readers;;;;\r\n"), "{t}");
     assert!(!t.contains("2020-01-01"), "REV is new: {t}");
@@ -183,7 +193,10 @@ fn a_sogo_list_change_keeps_its_format_and_has_no_rev() {
     assert!(t.contains("X-SOGO-THING:keep\r\n"));
     assert!(t.contains("CARD;EMAIL=ben@example.org;FN=Ben:ben.vcf\r\n"));
     assert!(!t.contains("ada.vcf"));
-    assert!(t.contains("CARD;EMAIL=\"pat@example.org\";FN=\"Pat\":\r\n"), "{t}");
+    assert!(
+        t.contains("CARD;EMAIL=\"pat@example.org\";FN=\"Pat\":\r\n"),
+        "{t}"
+    );
     assert!(!t.contains("REV"));
     assert!(t.ends_with("END:VLIST\r\n"));
 }
@@ -196,21 +209,27 @@ fn nothing_to_change_is_unchanged() {
         add: vec![person("ADA-1", "x.vcf", "ada@example.org", "Ada")],
         remove: vec!["c:nobody".into()],
     };
-    assert_eq!(apply_change(APPLE, &change, NOW).unwrap(), Applied::Unchanged);
+    assert_eq!(
+        apply_change(APPLE, &change, NOW).unwrap(),
+        Applied::Unchanged
+    );
     // Removing one and adding it back leaves it where it is.
     let change = ListChange {
         name: None,
         add: vec![person("ben-2", "b.vcf", "ben@example.org", "Ben")],
         remove: vec!["c:ben-2".into()],
     };
-    assert_eq!(apply_change(APPLE, &change, NOW).unwrap(), Applied::Unchanged);
+    assert_eq!(
+        apply_change(APPLE, &change, NOW).unwrap(),
+        Applied::Unchanged
+    );
 }
 
 #[test]
 fn limits_keep_lists_within_a_thousand_members() {
     let mut big = String::from("BEGIN:VCARD\r\nVERSION:4.0\r\nKIND:group\r\nFN:Big\r\n");
     for i in 0..1_001 {
-        big.push_str(&format!("MEMBER:urn:uuid:m-{i}\r\n"));
+        let _ = write!(big, "MEMBER:urn:uuid:m-{i}\r\n");
     }
     big.push_str("END:VCARD\r\n");
     let add = ListChange {
@@ -240,7 +259,7 @@ fn limits_keep_lists_within_a_thousand_members() {
     // A list of 1,000 takes no more.
     let mut full = String::from("BEGIN:VCARD\r\nVERSION:4.0\r\nKIND:group\r\nFN:Full\r\n");
     for i in 0..1_000 {
-        full.push_str(&format!("MEMBER:urn:uuid:m-{i}\r\n"));
+        let _ = write!(full, "MEMBER:urn:uuid:m-{i}\r\n");
     }
     full.push_str("END:VCARD\r\n");
     match apply_change(full.as_bytes(), &add, NOW) {
@@ -251,11 +270,11 @@ fn limits_keep_lists_within_a_thousand_members() {
 
 #[test]
 fn names_and_addresses_are_checked() {
-    assert!(check_name("Book Club").is_empty());
+    assert_eq!(check_name("Book Club"), []);
     assert_eq!(check_name("  ")[0].code, "required");
     assert_eq!(check_name("Club\r\nX-EVIL:1")[0].code, "control_characters");
     assert_eq!(check_name(&"x".repeat(256))[0].code, "too_long");
-    assert!(check_address_member("add.0", "pat@example.org", "Pat").is_empty());
+    assert_eq!(check_address_member("add.0", "pat@example.org", "Pat"), []);
     assert_eq!(
         check_address_member("add.0", "not an address", "")[0].field,
         "add.0.address"
@@ -272,7 +291,8 @@ fn only_lists_of_known_versions_are_changed() {
     assert_eq!(list_editable(SOGO), Ok(()));
     let person = b"BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ada\r\nEND:VCARD\r\n";
     assert_eq!(list_editable(person), Err(NotEditable::Unreadable));
-    let old = b"BEGIN:VCARD\r\nVERSION:2.1\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nFN:Old\r\nEND:VCARD\r\n";
+    let old =
+        b"BEGIN:VCARD\r\nVERSION:2.1\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nFN:Old\r\nEND:VCARD\r\n";
     assert_eq!(list_editable(old), Err(NotEditable::OldVersion));
 }
 
