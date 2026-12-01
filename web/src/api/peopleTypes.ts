@@ -4,8 +4,9 @@
  * `/admin/devices*`, `/account/devices` and the browser side of `/device-links/*`.
  */
 
-/** Where the Mailcow connection stands. */
-export type MailcowState = "not_set_up" | "read_only" | "changes_allowed" | "not_answering";
+/** Where the Mailcow connection stands. `key_refused`: Mailcow refuses the saved API key. */
+export type MailcowState =
+  "not_set_up" | "read_only" | "changes_allowed" | "not_answering" | "key_refused";
 
 export interface MailcowStatus {
   state: MailcowState;
@@ -62,7 +63,13 @@ export interface PeoplePage {
 }
 
 export type MailcowFailure =
-  "not_set_up" | "read_only" | "not_answering" | "refused" | "no_such_mailbox";
+  | "not_set_up"
+  | "read_only"
+  | "not_answering"
+  | "unreachable"
+  | "refused"
+  | "no_such_mailbox"
+  | "turned_off";
 
 export interface PersonSession {
   label: string;
@@ -81,10 +88,12 @@ export type ActivityAction =
   | "person.mailcow_allowed"
   | "person.mailcow_allow_failed"
   | "person.mailcow_allow_unknown"
+  | "person.mailcow_block_asked"
   | "device.linked"
   | "device.signed_in_again"
   | "device.link_approved"
   | "device.link_cancelled"
+  | "device.link_wrong_code"
   | "device.link_cancelled_wrong_codes"
   | "device.locked"
   | "device.unlocked"
@@ -143,7 +152,7 @@ export interface PersonDetail {
   sessions: PersonSession[];
   devices: DeviceView[];
   activity: PersonActivity[];
-  /** Why Block Person is greyed (yourself, the last administrator), or null. */
+  /** Why Block Person is greyed (yourself), or null. */
   blockRefusal: string | null;
 }
 

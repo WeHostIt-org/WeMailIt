@@ -80,7 +80,8 @@ impl MailcowControl for FakeMailcow {
             match state {
                 MailcowState::NotSetUp => Err(MailcowFailure::NotSetUp),
                 MailcowState::NotAnswering => Err(MailcowFailure::NotAnswering),
-                _ => Ok(MailcowMailboxes {
+                MailcowState::KeyRefused => Err(MailcowFailure::Refused),
+                MailcowState::ReadOnly | MailcowState::ChangesAllowed => Ok(MailcowMailboxes {
                     read_at: 1_800_000_000,
                     mailboxes: list,
                 }),
@@ -108,6 +109,7 @@ impl MailcowControl for FakeMailcow {
             (None, MailcowState::NotSetUp) => Err(MailcowFailure::NotSetUp),
             (None, MailcowState::ReadOnly) => Err(MailcowFailure::ReadOnly),
             (None, MailcowState::NotAnswering) => Err(MailcowFailure::NotAnswering),
+            (None, MailcowState::KeyRefused) => Err(MailcowFailure::Refused),
             (None, MailcowState::ChangesAllowed) => {
                 let mut list = self.mailboxes.lock().unwrap();
                 match list.iter_mut().find(|m| m.address == address) {

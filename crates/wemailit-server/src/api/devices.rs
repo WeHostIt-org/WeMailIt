@@ -288,9 +288,10 @@ pub async fn authorize(state: &AppState, req: &mut Request) -> Result<(), Box<Re
 // Link requests (the app)
 // ---------------------------------------------------------------------------
 
-/// What the app says about itself.
+/// What the app says about itself. Fields this server does not know are
+/// ignored, so a newer app can send more.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct LinkRequestInput {
     /// The computer's name (at most 64 characters).
     pub device_name: String,
@@ -502,6 +503,19 @@ pub async fn poll(
         .hit_ip(Scope::DevicePollIp, ip, limit, now)
         .map_err(rate_limited)?;
     let presented = hash_token(body.poll_token.expose());
+    // Most polls find the request still waiting: read it without the write
+    // lock, and take that lock only when there is something to collect.
+    let rid = request_id.clone();
+    let seen = state
+        .db()
+        .call(move |c| pp::link_request(c, &rid))
+        .await?
+        .filter(|r| ct_eq(&r.poll_hash, &presented))
+        .ok_or_else(not_found)?;
+    let status = poll_status(&seen, now);
+    if status != PollStatus::Linked {
+        return Ok(Json(PollResponse::of(status)));
+    }
     let device_token = Token::generate()?;
     let device_public_id = new_public_id()?;
     let token_hash = device_token.hash;
@@ -510,19 +524,14 @@ pub async fn poll(
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
+            // Read again under the lock: a concurrent poll may have collected it.
             let Some(r) = pp::link_request(&tx, &request_id)? else {
                 return Ok(Err(not_found()));
             };
             if !ct_eq(&r.poll_hash, &presented) {
                 return Ok(Err(not_found()));
             }
-            let status = match r.state {
-                LinkState::Collected => PollStatus::Expired,
-                LinkState::Denied => PollStatus::Denied,
-                _ if r.expires_at <= now => PollStatus::Expired,
-                LinkState::Waiting => PollStatus::Waiting,
-                LinkState::Approved => PollStatus::Linked,
-            };
+            let status = poll_status(&r, now);
             if status != PollStatus::Linked {
                 return Ok(Ok((PollResponse::of(status), None)));
             }
@@ -541,8 +550,12 @@ pub async fn poll(
             let Some((device_id, action)) =
                 issue_device(&tx, &r, person.id, &device_public_id, &token_hash, now)?
             else {
+                // Nothing linked (the device was unlinked meanwhile): the
+                // request is used up and refused, so the browser page and the
+                // app both say `denied`.
+                pp::refuse_collected_link_request(&tx, r.id)?;
                 tx.commit()?;
-                return Ok(Ok((PollResponse::of(PollStatus::Expired), None)));
+                return Ok(Ok((PollResponse::of(PollStatus::Denied), None)));
             };
             store::audit(
                 &tx,
@@ -577,6 +590,17 @@ pub async fn poll(
         res.device_token = Some(IssuedSecret::new(&device_token.value));
     }
     Ok(Json(res))
+}
+
+/// What a poll of `r` answers at `now` (`Linked` meaning "ready to collect").
+fn poll_status(r: &pp::LinkRequest, now: i64) -> PollStatus {
+    match r.state {
+        LinkState::Collected => PollStatus::Expired,
+        LinkState::Denied => PollStatus::Denied,
+        _ if r.expires_at <= now => PollStatus::Expired,
+        LinkState::Waiting => PollStatus::Waiting,
+        LinkState::Approved => PollStatus::Linked,
+    }
 }
 
 /// Inside the poll's transaction, after the request was collected: a sign-in
@@ -713,11 +737,16 @@ fn request_view(r: &pp::LinkRequest, now: i64) -> LinkRequestView {
         platform: r.platform.clone(),
         app_version: r.app_version.clone(),
         expires_at: r.expires_at,
+        // As the app's poll sees it: approved but not collected in time is
+        // expired (nothing was linked); a collected request that linked
+        // nothing was turned into `denied` when it was collected.
         state: match r.state {
             LinkState::Collected => LinkRequestState::Linked,
             LinkState::Denied => LinkRequestState::Denied,
+            LinkState::Approved | LinkState::Waiting if r.expires_at <= now => {
+                LinkRequestState::Expired
+            }
             LinkState::Approved => LinkRequestState::Approved,
-            LinkState::Waiting if r.expires_at <= now => LinkRequestState::Expired,
             LinkState::Waiting => LinkRequestState::Waiting,
         },
     }
@@ -774,10 +803,6 @@ fn still_signed_in(tx: &wemailit_sql::Conn, current: &CurrentSession) -> anyhow:
 
 const WRONG_CODE: &str = "That code does not match the one in your app.";
 
-fn wrong_code_key(current: &CurrentSession) -> String {
-    format!("{}:code", current.session.user.public_id)
-}
-
 /// What a wrong code did, decided inside the approval transaction.
 enum CodeRefusal {
     /// Counted; the request still waits.
@@ -786,9 +811,10 @@ enum CodeRefusal {
     Cancelled,
 }
 
-/// Counts a wrong code for request `r` inside the approval transaction; the
-/// fifth cancels the request and is recorded as
-/// `device.link_cancelled_wrong_codes` (never with the code).
+/// Counts a wrong code for request `r` inside the approval transaction and
+/// records it (never the code): `device.link_wrong_code` with the count so far,
+/// or, for the fifth, which cancels the request,
+/// `device.link_cancelled_wrong_codes`.
 fn record_wrong_code(
     tx: &wemailit_sql::Conn,
     r: &pp::LinkRequest,
@@ -796,27 +822,37 @@ fn record_wrong_code(
     ip: &str,
     now: i64,
 ) -> anyhow::Result<CodeRefusal> {
-    if !pp::record_wrong_code(tx, r.id, MAX_WRONG_CODES, now)? {
-        return Ok(CodeRefusal::Wrong);
-    }
+    // The caller checked that the request waits, in this transaction.
+    let counted = pp::record_wrong_code(tx, r.id, MAX_WRONG_CODES, now)?.unwrap_or(pp::WrongCode {
+        count: 0,
+        cancelled: false,
+    });
     store::audit(
         tx,
         &NewAudit {
             actor_user_id: Some(user.id),
             actor: &user.email,
-            action: "device.link_cancelled_wrong_codes",
+            action: if counted.cancelled {
+                "device.link_cancelled_wrong_codes"
+            } else {
+                "device.link_wrong_code"
+            },
             client_ip: Some(ip),
             details: serde_json::json!({
                 "device": r.name,
                 "kind": if r.kind == LinkKind::SignIn { "sign_in" } else { "link" },
-                "wrongCodes": MAX_WRONG_CODES,
+                "wrongCodes": counted.count,
                 "target": user.email,
                 "targetId": user.public_id,
             }),
         },
         now,
     )?;
-    Ok(CodeRefusal::Cancelled)
+    Ok(if counted.cancelled {
+        CodeRefusal::Cancelled
+    } else {
+        CodeRefusal::Wrong
+    })
 }
 
 /// Link This App (with the code the person typed, already normalised) or
@@ -836,8 +872,8 @@ async fn decide(
         state
             .throttle()
             .check(
-                Scope::DeviceLinkLookup,
-                &wrong_code_key(&current),
+                Scope::DeviceWrongCodes,
+                &current.session.user.public_id,
                 wrong_limit,
                 state.clock().now(),
             )
@@ -906,8 +942,8 @@ async fn decide(
         Err(Err(e)) => return Err(e),
         Err(Ok(refusal)) => {
             state.throttle().count_n(
-                Scope::DeviceLinkLookup,
-                &wrong_code_key(&current),
+                Scope::DeviceWrongCodes,
+                &current.session.user.public_id,
                 wrong_limit,
                 1,
                 state.clock().now(),
@@ -1017,19 +1053,135 @@ pub async fn deny(
 // The linked app
 // ---------------------------------------------------------------------------
 
-/// A check-in.
+/// A check-in: what the app says about itself. Read best effort, after the
+/// device's verdict is decided: a detail that is missing, empty, of the wrong
+/// type or with control characters is ignored (the stored value is kept), a
+/// text too long is shortened and a count out of range is clamped, and the
+/// answer says so in `adjustedDetails`. Unknown fields are ignored. A body
+/// that is not a JSON object is ignored as a whole. Nothing here can stop the
+/// app from being told `locked` or `unlinked`.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct CheckInInput {
-    /// The computer's name now (at most 64 characters).
-    pub device_name: String,
-    /// The operating system now (at most 64 characters).
-    pub platform: String,
-    /// The app version now (at most 32 characters).
-    pub app_version: String,
-    /// How many mail accounts the app has (never which). 0 to 1000.
-    pub mail_accounts: i64,
+    /// The computer's name now (at most 64 characters; longer is shortened).
+    pub device_name: Option<String>,
+    /// The operating system now (at most 64 characters; longer is shortened).
+    pub platform: Option<String>,
+    /// The app version now (at most 32 characters; longer is shortened).
+    pub app_version: Option<String>,
+    /// How many mail accounts the app has (never which). 0 to 1000; outside
+    /// that, clamped.
+    pub mail_accounts: Option<i64>,
 }
+
+/// What the server did with a detail the app reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DetailAdjustment {
+    /// Too long: stored shortened.
+    Shortened,
+    /// Out of range: stored clamped.
+    Clamped,
+    /// Missing, empty, of the wrong type or with control characters: not
+    /// stored (the stored value is kept).
+    Ignored,
+}
+
+/// A detail of the check-in that was not stored as sent.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AdjustedDetail {
+    /// `deviceName`, `platform`, `appVersion`, `mailAccounts`, or `body` when
+    /// the body was not a JSON object.
+    pub field: String,
+    /// What was done.
+    pub adjustment: DetailAdjustment,
+}
+
+fn adjusted(field: &str, adjustment: DetailAdjustment) -> AdjustedDetail {
+    AdjustedDetail {
+        field: field.to_owned(),
+        adjustment,
+    }
+}
+
+/// One text detail, best effort (see [`CheckInInput`]).
+fn text_detail(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    max: usize,
+    notes: &mut Vec<AdjustedDetail>,
+) -> Option<String> {
+    let text = obj
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim);
+    match text {
+        Some(t) if !t.is_empty() && !t.chars().any(char::is_control) => {
+            if t.chars().count() > max {
+                notes.push(adjusted(key, DetailAdjustment::Shortened));
+                Some(
+                    t.chars()
+                        .take(max)
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned(),
+                )
+            } else {
+                Some(t.to_owned())
+            }
+        }
+        _ => {
+            notes.push(adjusted(key, DetailAdjustment::Ignored));
+            None
+        }
+    }
+}
+
+/// Reads what the app reported at check-in, best effort: never refuses.
+fn read_check_in(body: &[u8]) -> (CheckIn, Vec<AdjustedDetail>) {
+    let mut notes = Vec::new();
+    let value: Option<serde_json::Value> = serde_json::from_slice(body).ok();
+    let Some(obj) = value.as_ref().and_then(serde_json::Value::as_object) else {
+        notes.push(adjusted("body", DetailAdjustment::Ignored));
+        return (CheckIn::default(), notes);
+    };
+    let name = text_detail(obj, "deviceName", 64, &mut notes);
+    let platform = text_detail(obj, "platform", 64, &mut notes);
+    let app_version = text_detail(obj, "appVersion", 32, &mut notes);
+    let count = obj.get("mailAccounts");
+    let mail_accounts = match (
+        count.and_then(serde_json::Value::as_i64),
+        count.and_then(serde_json::Value::as_u64),
+    ) {
+        (Some(n), _) if (0..=MAX_MAIL_ACCOUNTS).contains(&n) => Some(n),
+        (Some(n), _) => {
+            notes.push(adjusted("mailAccounts", DetailAdjustment::Clamped));
+            Some(n.clamp(0, MAX_MAIL_ACCOUNTS))
+        }
+        // Larger than any i64.
+        (None, Some(_)) => {
+            notes.push(adjusted("mailAccounts", DetailAdjustment::Clamped));
+            Some(MAX_MAIL_ACCOUNTS)
+        }
+        (None, None) => {
+            notes.push(adjusted("mailAccounts", DetailAdjustment::Ignored));
+            None
+        }
+    };
+    (
+        CheckIn {
+            name,
+            platform,
+            app_version,
+            mail_accounts,
+        },
+        notes,
+    )
+}
+
+/// The most mail accounts a check-in can report.
+const MAX_MAIL_ACCOUNTS: i64 = 1000;
 
 /// What the app must do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
@@ -1083,17 +1235,23 @@ pub struct CheckInResponse {
     pub offline_limit_seconds: i64,
     /// Start counting down this many seconds before that limit.
     pub offline_warning_seconds: i64,
+    /// Details of the check-in that were not stored as sent (shortened,
+    /// clamped or ignored). Left out when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub adjusted_details: Vec<AdjustedDetail>,
 }
 
 /// Check in (at start and every 5 minutes): report the app's name, platform,
 /// version and how many mail accounts it has, and learn whether it may keep
-/// working. Lock, Unlink and Block apply here, at the next check-in. Only an
-/// active app's name, platform, version and account count are stored; a
-/// locked, blocked or unlinking app's report is not (it cannot rename itself).
-/// An unlinked app is told `unlinked` again whenever it asks, and nothing
-/// more about its person. Recorded as
-/// `device.checked_in_after_lock` (the first check-in after a lock) and
-/// `device.unlink_delivered`.
+/// working. Lock, Unlink and Block apply here, at the next check-in. The
+/// verdict depends only on the device token: the reported details are read
+/// best effort and never refuse a check-in (see `CheckInInput`;
+/// `adjustedDetails` says what was not stored as sent). Only an active app's
+/// name, platform, version and account count are stored; a locked, blocked or
+/// unlinking app's report is not (it cannot rename itself). An unlinked app is
+/// told `unlinked` again whenever it asks, and nothing more about its person.
+/// Recorded as `device.checked_in_after_lock` (the first check-in after a
+/// lock) and `device.unlink_delivered`.
 #[utoipa::path(
     post,
     path = "/device/check-in",
@@ -1103,7 +1261,7 @@ pub struct CheckInResponse {
     responses(
         (status = 200, description = "What to do", body = CheckInResponse),
         (status = 401, description = "`unauthenticated`: no, or an unknown, device token", body = ApiError),
-        (status = 422, description = "`validation_failed`", body = ApiError),
+        (status = 413, description = "`payload_too_large`", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
@@ -1111,27 +1269,12 @@ pub async fn check_in(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
     current: CurrentDevice,
-    ApiJson(body): ApiJson<CheckInInput>,
+    body: axum::body::Bytes,
 ) -> ApiResult<Json<CheckInResponse>> {
-    let mut fields = Vec::new();
-    let name = check_text(&mut fields, "deviceName", &body.device_name, 64);
-    let platform = check_text(&mut fields, "platform", &body.platform, 64);
-    let app_version = check_text(&mut fields, "appVersion", &body.app_version, 32);
-    if !(0..=1000).contains(&body.mail_accounts) {
-        fields.push(field("mailAccounts", "invalid", "Use 0 to 1000."));
-    }
-    if !fields.is_empty() {
-        return Err(AppError::validation(fields));
-    }
+    let (c_in, adjusted_details) = read_check_in(&body);
     let now = state.clock().now();
     let ip = ip.to_string();
     let token_hash = current.token_hash;
-    let c_in = CheckIn {
-        name,
-        platform,
-        app_version,
-        mail_accounts: body.mail_accounts,
-    };
     let res = state
         .db()
         .call(move |c| {
@@ -1180,7 +1323,7 @@ pub async fn check_in(
                 }
             };
             let administrator_contact = if status == CheckInStatus::Locked {
-                pp::administrator_contact(&tx, d.id)?
+                pp::administrator_contact(&tx, &d, out.verdict)?
             } else {
                 None
             };
@@ -1198,6 +1341,7 @@ pub async fn check_in(
                 check_in_seconds: CHECK_IN_SECONDS,
                 offline_limit_seconds: OFFLINE_LIMIT_SECONDS,
                 offline_warning_seconds: OFFLINE_WARNING_SECONDS,
+                adjusted_details,
             }))
         })
         .await??;
@@ -1207,7 +1351,9 @@ pub async fn check_in(
 /// Sign In Again (after the person was blocked and allowed again): starts the
 /// browser flow of `POST /device-links` for this device. Only the device's
 /// person can approve it; collecting it replaces the device token. Refused
-/// for an unlinked app, or one that unlinks at this check-in.
+/// for an unlinked app, one that unlinks at its next check-in, and one that
+/// does not need to sign in again. Shares the per-address limit of
+/// `POST /device-links`.
 #[utoipa::path(
     post,
     path = "/device/sign-in-requests",
@@ -1216,7 +1362,7 @@ pub async fn check_in(
     responses(
         (status = 201, description = "Open `linkPath` in the system browser, show `code`, then poll", body = LinkRequestCreated),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 409, description = "`conflict`: unlinked", body = ApiError),
+        (status = 409, description = "`conflict`: unlinked, unlinking, or no sign-in needed", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
 )]
@@ -1228,6 +1374,12 @@ pub async fn sign_in_request(
     let d = current.device;
     if d.unlinked_at.is_some() || d.unlink_requested_at.is_some() {
         return Err(conflict("This app is unlinked."));
+    }
+    // Only an app told `sign_in_required` (or `person_blocked`, which sets it)
+    // signs in again: otherwise this would be a second way to change a
+    // device's token.
+    if !d.sign_in_required {
+        return Err(conflict("This app does not need to sign in again."));
     }
     let limit = state.throttle().policies.device_link_ip;
     state

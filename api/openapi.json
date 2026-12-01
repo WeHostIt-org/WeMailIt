@@ -869,7 +869,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: already locked",
+            "description": "`conflict`: already locked, or it unlinks at its next check-in",
             "content": {
               "application/json": {
                 "schema": {
@@ -1025,7 +1025,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: not locked, or the person is blocked",
+            "description": "`conflict`: not locked, the person is blocked, or it unlinks at its next check-in",
             "content": {
               "application/json": {
                 "schema": {
@@ -1236,7 +1236,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every\nsession of the person now (web, Mailbox Login, single sign-on), refuses\nevery sign-in method from the next request on (the same answer as a wrong\npassword), stops background sync, removes the stored mail password, and\nmakes every linked desktop app lock at its next check-in. The person is\nkept with all their data; nothing is deleted in Mailcow. With\n`blockMailcow`, sign-in to the mailbox is then blocked in Mailcow too\n(`active: 2`: mail still arrives; it is not instant, open sessions and\nabout five minutes of cached sign-in remain). Refused for yourself and for\nthe last administrator who can sign in. Needs a fresh \"Confirm It Is You\"\nwhen you have two-step verification on. Recorded as `person.blocked`, and\nthe Mailcow outcome as `person.mailcow_blocked`,\n`person.mailcow_block_failed`, or `person.mailcow_block_unknown` when\nMailcow did not answer in time (outcome `unknown`: it may have done it).",
+        "summary": "Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every\nsession of the person now (web, Mailbox Login, single sign-on), refuses\nevery sign-in method from the next request on (the same answer as a wrong\npassword), stops background sync, removes the stored mail password, and\nmakes every linked desktop app lock at its next check-in. The person is\nkept with all their data; nothing is deleted in Mailcow. With\n`blockMailcow`, sign-in to the mailbox is then blocked in Mailcow too\n(`active: 2`: mail still arrives; it is not instant, open sessions and\nabout five minutes of cached sign-in remain). Refused for yourself, and for\na person already blocked when only WeMailIt sign-in is asked. Needs a fresh\n\"Confirm It Is You\" when you have two-step verification on. Recorded as\n`person.blocked` when WeMailIt sign-in is blocked now, otherwise (only the\nMailcow block asked, or the person was already blocked) as\n`person.mailcow_block_asked`; the Mailcow outcome then as\n`person.mailcow_blocked`, `person.mailcow_block_failed`, or\n`person.mailcow_block_unknown` when Mailcow did not answer in time\n(outcome `unknown`: it may have done it). Every Mailcow call of the request\nshares one time limit (20 seconds by default), so the answer comes in time\neven when Mailcow hangs.",
         "operationId": "block",
         "parameters": [
           {
@@ -1301,7 +1301,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: yourself, the last administrator, Mailcow does not allow changes, or neither part asked",
+            "description": "`conflict`: yourself, already blocked, Mailcow does not allow changes, another Mailcow change for the person still runs, or neither part asked",
             "content": {
               "application/json": {
                 "schema": {
@@ -1324,7 +1324,7 @@
         "tags": [
           "admin"
         ],
-        "summary": "Allow Sign-In In Mailcow Again (`active: 1`). Only when Mailcow allows\nchanges. Recorded as `person.mailcow_allowed`,\n`person.mailcow_allow_failed` or `person.mailcow_allow_unknown`.",
+        "summary": "Allow Sign-In In Mailcow Again (`active: 1`). Only when Mailcow allows\nchanges, and only after WeMailIt blocked (or tried to block or allow) the\nmailbox's sign-in: never from `unchanged` or `block_failed`, so a block made\nin Mailcow itself is not lifted from here. Recorded as\n`person.mailcow_allowed`, `person.mailcow_allow_failed` or\n`person.mailcow_allow_unknown`.",
         "operationId": "mailcow_allow",
         "parameters": [
           {
@@ -1379,7 +1379,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: Mailcow does not allow changes",
+            "description": "`conflict`: Mailcow does not allow changes, WeMailIt has not blocked it, or another Mailcow change for the person still runs",
             "content": {
               "application/json": {
                 "schema": {
@@ -1457,7 +1457,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: yourself, or Mailcow does not allow changes",
+            "description": "`conflict`: yourself, Mailcow does not allow changes, or another Mailcow change for the person still runs",
             "content": {
               "application/json": {
                 "schema": {
@@ -4429,7 +4429,7 @@
         "tags": [
           "devices"
         ],
-        "summary": "Check in (at start and every 5 minutes): report the app's name, platform,\nversion and how many mail accounts it has, and learn whether it may keep\nworking. Lock, Unlink and Block apply here, at the next check-in. Only an\nactive app's name, platform, version and account count are stored; a\nlocked, blocked or unlinking app's report is not (it cannot rename itself).\nAn unlinked app is told `unlinked` again whenever it asks, and nothing\nmore about its person. Recorded as\n`device.checked_in_after_lock` (the first check-in after a lock) and\n`device.unlink_delivered`.",
+        "summary": "Check in (at start and every 5 minutes): report the app's name, platform,\nversion and how many mail accounts it has, and learn whether it may keep\nworking. Lock, Unlink and Block apply here, at the next check-in. The\nverdict depends only on the device token: the reported details are read\nbest effort and never refuse a check-in (see `CheckInInput`;\n`adjustedDetails` says what was not stored as sent). Only an active app's\nname, platform, version and account count are stored; a locked, blocked or\nunlinking app's report is not (it cannot rename itself). An unlinked app is\ntold `unlinked` again whenever it asks, and nothing more about its person.\nRecorded as `device.checked_in_after_lock` (the first check-in after a\nlock) and `device.unlink_delivered`.",
         "operationId": "check_in",
         "requestBody": {
           "content": {
@@ -4462,8 +4462,8 @@
               }
             }
           },
-          "422": {
-            "description": "`validation_failed`",
+          "413": {
+            "description": "`payload_too_large`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4495,7 +4495,7 @@
         "tags": [
           "devices"
         ],
-        "summary": "Sign In Again (after the person was blocked and allowed again): starts the\nbrowser flow of `POST /device-links` for this device. Only the device's\nperson can approve it; collecting it replaces the device token. Refused\nfor an unlinked app, or one that unlinks at this check-in.",
+        "summary": "Sign In Again (after the person was blocked and allowed again): starts the\nbrowser flow of `POST /device-links` for this device. Only the device's\nperson can approve it; collecting it replaces the device token. Refused\nfor an unlinked app, one that unlinks at its next check-in, and one that\ndoes not need to sign in again. Shares the per-address limit of\n`POST /device-links`.",
         "operationId": "sign_in_request",
         "responses": {
           "201": {
@@ -4519,7 +4519,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: unlinked",
+            "description": "`conflict`: unlinked, unlinking, or no sign-in needed",
             "content": {
               "application/json": {
                 "schema": {
@@ -12657,11 +12657,12 @@
       },
       "ActivityAction": {
         "type": "string",
-        "description": "The audit actions shown in Recent Activity (`store::people::PANEL_ACTIONS`).",
+        "description": "The audit actions shown in Recent Activity\n(`store_pg_schema::PANEL_ACTIONS_SQL`, checked against [`Self::ALL`] by a\nunit test).",
         "enum": [
           "person.added",
           "person.blocked",
           "person.unblocked",
+          "person.mailcow_block_asked",
           "person.mailcow_blocked",
           "person.mailcow_block_failed",
           "person.mailcow_block_unknown",
@@ -12672,6 +12673,7 @@
           "device.signed_in_again",
           "device.link_approved",
           "device.link_cancelled",
+          "device.link_wrong_code",
           "device.link_cancelled_wrong_codes",
           "device.locked",
           "device.unlocked",
@@ -12922,6 +12924,24 @@
           }
         },
         "additionalProperties": false
+      },
+      "AdjustedDetail": {
+        "type": "object",
+        "description": "A detail of the check-in that was not stored as sent.",
+        "required": [
+          "field",
+          "adjustment"
+        ],
+        "properties": {
+          "adjustment": {
+            "$ref": "#/components/schemas/DetailAdjustment",
+            "description": "What was done."
+          },
+          "field": {
+            "type": "string",
+            "description": "`deviceName`, `platform`, `appVersion`, `mailAccounts`, or `body` when\nthe body was not a JSON object."
+          }
+        }
       },
       "AdministratorInput": {
         "type": "object",
@@ -13830,33 +13850,38 @@
       },
       "CheckInInput": {
         "type": "object",
-        "description": "A check-in.",
-        "required": [
-          "deviceName",
-          "platform",
-          "appVersion",
-          "mailAccounts"
-        ],
+        "description": "A check-in: what the app says about itself. Read best effort, after the\ndevice's verdict is decided: a detail that is missing, empty, of the wrong\ntype or with control characters is ignored (the stored value is kept), a\ntext too long is shortened and a count out of range is clamped, and the\nanswer says so in `adjustedDetails`. Unknown fields are ignored. A body\nthat is not a JSON object is ignored as a whole. Nothing here can stop the\napp from being told `locked` or `unlinked`.",
         "properties": {
           "appVersion": {
-            "type": "string",
-            "description": "The app version now (at most 32 characters)."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The app version now (at most 32 characters; longer is shortened)."
           },
           "deviceName": {
-            "type": "string",
-            "description": "The computer's name now (at most 64 characters)."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The computer's name now (at most 64 characters; longer is shortened)."
           },
           "mailAccounts": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "How many mail accounts the app has (never which). 0 to 1000."
+            "description": "How many mail accounts the app has (never which). 0 to 1000; outside\nthat, clamped."
           },
           "platform": {
-            "type": "string",
-            "description": "The operating system now (at most 64 characters)."
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The operating system now (at most 64 characters; longer is shortened)."
           }
-        },
-        "additionalProperties": false
+        }
       },
       "CheckInResponse": {
         "type": "object",
@@ -13870,6 +13895,13 @@
           "offlineWarningSeconds"
         ],
         "properties": {
+          "adjustedDetails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdjustedDetail"
+            },
+            "description": "Details of the check-in that were not stored as sent (shortened,\nclamped or ignored). Left out when there are none."
+          },
           "administratorContact": {
             "type": [
               "string",
@@ -15334,6 +15366,15 @@
           }
         },
         "additionalProperties": false
+      },
+      "DetailAdjustment": {
+        "type": "string",
+        "description": "What the server did with a detail the app reported.",
+        "enum": [
+          "shortened",
+          "clamped",
+          "ignored"
+        ]
       },
       "DetectFinding": {
         "type": "string",
@@ -18302,7 +18343,7 @@
       },
       "LinkRequestInput": {
         "type": "object",
-        "description": "What the app says about itself.",
+        "description": "What the app says about itself. Fields this server does not know are\nignored, so a newer app can send more.",
         "required": [
           "deviceName",
           "platform",
@@ -18321,8 +18362,7 @@
             "type": "string",
             "description": "The operating system, such as `Windows 11` (at most 64 characters)."
           }
-        },
-        "additionalProperties": false
+        }
       },
       "LinkRequestKind": {
         "type": "string",
@@ -19205,8 +19245,10 @@
           "not_set_up",
           "read_only",
           "not_answering",
+          "unreachable",
           "refused",
-          "no_such_mailbox"
+          "no_such_mailbox",
+          "turned_off"
         ]
       },
       "MailcowOutcome": {
@@ -19238,7 +19280,8 @@
           "not_set_up",
           "read_only",
           "changes_allowed",
-          "not_answering"
+          "not_answering",
+          "key_refused"
         ]
       },
       "MailcowStatusView": {
@@ -20078,7 +20121,7 @@
               "string",
               "null"
             ],
-            "description": "Why Block Person is not offered, if it is not (yourself, the last\nadministrator)."
+            "description": "Why Block Person is not offered, if it is not (yourself)."
           },
           "blockedAt": {
             "type": [

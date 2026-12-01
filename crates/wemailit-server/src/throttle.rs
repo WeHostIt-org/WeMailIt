@@ -458,9 +458,10 @@ pub enum Scope {
     DeviceLinkIp,
     /// Desktop app link polls per address.
     DevicePollIp,
-    /// Link request lookups, approvals and cancels per signed-in person (and,
-    /// under the key `<person>:code`, wrong link codes).
+    /// Link request lookups, approvals and cancels per signed-in person.
     DeviceLinkLookup,
+    /// Wrong link codes per signed-in person, across requests.
+    DeviceWrongCodes,
     /// Requests per linked desktop app.
     DeviceRequests,
     /// Unknown device tokens per address.

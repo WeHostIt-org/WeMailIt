@@ -27,6 +27,8 @@ function mailcowWhy(state: MailcowState): string | null {
       return "Not available: Mailcow is set up read-only. An administrator can allow changes on Administration · Mailcow.";
     case "not_set_up":
       return "Not available: Mailcow is not set up. Without it, someone who knows the mail password can still sign in to the mailbox from other mail apps.";
+    case "key_refused":
+      return "Not available: Mailcow refuses the API key WeMailIt has. An administrator can enter a new key on Administration · Mailcow.";
     default:
       return null;
   }

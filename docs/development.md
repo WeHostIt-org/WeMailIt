@@ -3995,7 +3995,8 @@ in [desktop-link.md](desktop-link.md).
   stored; `wrong_codes` counts wrong codes typed). `person_states.mailcow_sign_in`
   also has `block_pending` / `allow_pending`: "asked, outcome not known".
   Store functions are in `store/people.rs`.
-- **Routes** (`api/people.rs`, `api/devices.rs`, tags `people` and `devices`):
+- **Routes** (`api/people.rs`, `api/devices.rs`, tags `admin` for the administrator
+  routes, `account` for `GET /account/devices` and `devices` for the rest):
   - administrator only: `GET /admin/people`, `GET /admin/people/{userId}`,
     `POST /admin/people` (Add Person from a mailbox),
     `POST /admin/people/{userId}/block | unblock`,
@@ -4012,9 +4013,18 @@ in [desktop-link.md](desktop-link.md).
   Block, Unblock and the Mailcow calls need a fresh Confirm It Is You when the
   administrator has two-step verification on (`403 confirm_required`; the page
   asks only when the server does). Every
-  read-decide-write runs in `store::write_tx`: the last administrator cannot be
-  blocked, an administrator cannot block themselves (`409 conflict`), and a
-  link request is collected once. Block ends the person's sessions, refuses
+  read-decide-write runs in `store::write_tx`. There is no separate
+  last-administrator rule: the transaction checks that the actor is still an
+  active administrator and refuses blocking yourself (`409 conflict`), so the
+  one who blocks always remains, and of two administrators blocking each other
+  only the first succeeds (the other is signed out). Blocking a blocked person
+  again is `409` unless only the Mailcow block is asked, which is recorded as
+  `person.mailcow_block_asked`. A link request is collected once. Mailcow
+  changes are made one at a time per person (a second one at once is `409`) and
+  share one time budget per request (15 s per call, 20 s in all). Allow in
+  Mailcow only lifts a block WeMailIt made. Lock and Unlock are `409` while a
+  device waits to unlink. The every-minute housekeeping (and start-up) deletes
+  link requests a day after they expire. Block ends the person's sessions, refuses
   sign-in and Mailbox Login (it sets `users.disabled`, whose existing trigger
   removes saved mail passwords, pending sign-ins and trusted browsers), drops
   the mailbox passwords waiting in memory for those pending sign-ins at once
@@ -4025,15 +4035,18 @@ in [desktop-link.md](desktop-link.md).
   `approve` takes `{ "code" }`, derives the code again inside its write
   transaction and compares it in constant time. A wrong code is `422`
   (`code`/`wrong_code`, "That code does not match the one in your app."),
-  counted per request; the fifth cancels the request (`denied`). Wrong codes
-  are also limited per person (`device_wrong_codes`, key `<person>:code` in the
-  lookup scope). Approve and Cancel re-read the person and their session inside
+  counted per request and audited (`device.link_wrong_code`); the fifth cancels
+  the request (`denied`). Wrong codes are also limited per person (their own
+  scope `device_wrong_codes`, keyed by the person). Approve and Cancel re-read the person and their session inside
   the transaction, so a Block that commits after the session guard is never
   undone by a late approval. The page states "Only continue if you started this
   on your own computer just now. Linking gives that app access as you." and
   shows the computer name as reported by the app.
 - **Devices.** Only an `active` check-in stores the name, platform, version and
-  account count; a locked, blocked or unlinking app cannot rename itself. An
+  account count; a locked, blocked or unlinking app cannot rename itself.
+  Check-in reads the device state first and never refuses a valid token because
+  of its body: bad details are ignored, shortened or clamped and listed in
+  `adjustedDetails`. An
   unlinked app's token is told `unlinked` with no person. Unknown device tokens
   are counted per address (`device_token_failures_ip`, `429` past it). Poll and
   device tokens are `IssuedSecret` / `SecretString`: `[redacted]` in `Debug`,
@@ -4049,12 +4062,15 @@ in [desktop-link.md](desktop-link.md).
   for Try Again and Allow, before asking), so a request cut off half-way leaves
   "not known" with Try Again; a timeout (`not_answering`) is recorded as not
   known (`person.mailcow_block_unknown`, outcome `unknown`), never as failed.
-  Only failure classes are stored, never Mailcow's text.
+  Only failure classes are stored, never Mailcow's text: `not_set_up`,
+  `read_only`, `not_answering`, `unreachable`, `refused`, `no_such_mailbox`,
+  `turned_off`; a key Mailcow refuses is its own state, `key_refused`.
 - **Audit**: `person.blocked`, `person.unblocked`, `person.mailcow_blocked`,
   `person.mailcow_allowed`, `person.mailcow_block_failed`,
   `person.mailcow_allow_failed`, `person.mailcow_block_unknown`,
-  `person.mailcow_allow_unknown`, `person.added`, `device.link_approved`,
-  `device.link_cancelled`, `device.link_cancelled_wrong_codes`,
+  `person.mailcow_allow_unknown`, `person.mailcow_block_asked`, `person.added`,
+  `device.link_approved`, `device.link_cancelled`, `device.link_wrong_code`,
+  `device.link_cancelled_wrong_codes`,
   `device.linked`, `device.signed_in_again`, `device.locked`, `device.unlocked`,
   `device.unlinked`, `device.checked_in_after_lock`, `device.unlink_delivered`.
   No token, code or hash is ever written there.
@@ -4070,8 +4086,8 @@ in [desktop-link.md](desktop-link.md).
 
 Tests: `tests/people.rs` and `tests/devices.rs` (against PostgreSQL) check every
 route as anonymous, an ordinary person, an administrator, a blocked person and
-the wrong person, the last-administrator and enrolment-code races, the audit
-rows, and that only hashes are stored; `web/src/admin/PeoplePage.test.tsx` and
+the wrong person, the races (two administrators blocking each other, approve
+against cancel, two Mailcow changes at once), the housekeeping, the audit rows, and that only hashes are stored; `web/src/admin/PeoplePage.test.tsx` and
 `DevicesPage.test.tsx` cover the mockup's screen states.
 
 ### Mail Filters: Sieve And ManageSieve

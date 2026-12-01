@@ -436,6 +436,28 @@ CREATE TRIGGER sso_identity_linked AFTER INSERT ON sso_identities
 FOR EACH ROW EXECUTE FUNCTION sso_identity_linked();
 ";
 
+/// The audit actions a person's Recent Activity shows, as an SQL list. The
+/// same list is in the partial index `audit_log_panel_target` (so the query,
+/// which spells the same list, can use it); `ActivityAction::ALL` in the API is
+/// checked against it by a unit test. Adding an action after this migration is
+/// released needs a new migration that recreates the index.
+macro_rules! panel_actions_sql {
+    () => {
+        "'person.added', 'person.blocked', 'person.unblocked', 'person.mailcow_block_asked', \
+         'person.mailcow_blocked', 'person.mailcow_block_failed', 'person.mailcow_block_unknown', \
+         'person.mailcow_allowed', 'person.mailcow_allow_failed', 'person.mailcow_allow_unknown', \
+         'device.linked', 'device.signed_in_again', 'device.link_approved', \
+         'device.link_cancelled', 'device.link_wrong_code', 'device.link_cancelled_wrong_codes', \
+         'device.locked', 'device.unlocked', 'device.unlinked', 'device.unlink_delivered', \
+         'device.checked_in_after_lock', 'auth.signed_in', 'two_step.turned_on', \
+         'two_step.turned_off', 'two_step.reset'"
+    };
+}
+
+/// The audit actions a person's Recent Activity shows, as an SQL list (the
+/// list of the partial index `audit_log_panel_target`).
+pub const PANEL_ACTIONS_SQL: &str = panel_actions_sql!();
+
 /// People And Devices (design/mockups/people-and-devices.html): Block Person,
 /// the Mailcow sign-in state the server last set for a person, and desktop
 /// apps linked to the server with their link requests. Self-contained: it only
@@ -457,19 +479,27 @@ FOR EACH ROW EXECUTE FUNCTION sso_identity_linked();
 ///   again), approved in the browser by a signed-in person. `poll_hash` is
 ///   SHA-256 of the app's poll token; the short code the app shows (and the
 ///   person types in the browser) is derived from it with the server key and
-///   never stored. `wrong_codes` counts wrong codes typed; the fifth cancels. Expired requests
-///   are removed by the housekeeping (they are protocol state, not data).
-pub const PEOPLE_AND_DEVICES: &str = r"
+///   never stored. `wrong_codes` counts wrong codes typed; the fifth cancels.
+///   Requests that expired more than a day ago are deleted by the housekeeping
+///   every minute ([`crate::AppState::housekeeping_pass`]) and at start-up:
+///   they are protocol state, not data. The indexes on `decided_by` (Block
+///   refuses the approvals of the person it blocks) and `device_id` also serve
+///   the `ON DELETE CASCADE` of those keys.
+/// - `audit_log_panel_target`: a person's Recent Activity finds the entries
+///   done to them through this partial index on `details.target`, for the
+///   panel's actions only (all written by WeMailIt as JSON), instead of
+///   reading every audit row as JSON.
+pub const PEOPLE_AND_DEVICES: &str = concat!(
+    r"
 CREATE TABLE person_states (
     user_id BIGINT PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
     last_active_at BIGINT,
     blocked_at BIGINT,
     blocked_by TEXT,
     mailcow_sign_in TEXT NOT NULL DEFAULT 'unchanged'
-        CHECK (mailcow_sign_in IN ('unchanged', 'blocked', 'block_failed', 'allow_failed',
-                                   'block_pending', 'allow_pending')),
+        CHECK (mailcow_sign_in IN ('unchanged', 'blocked', 'block_failed', 'allow_failed', 'block_pending', 'allow_pending')),
     mailcow_failure TEXT
-        CHECK (mailcow_failure IN ('not_set_up', 'read_only', 'not_answering', 'refused', 'no_such_mailbox')),
+        CHECK (mailcow_failure IN ('not_set_up', 'read_only', 'not_answering', 'unreachable', 'refused', 'no_such_mailbox', 'turned_off')),
     mailcow_changed_at BIGINT
 );
 
@@ -514,7 +544,15 @@ CREATE TABLE device_link_requests (
     CHECK ((kind = 'sign_in') = (device_id IS NOT NULL))
 );
 CREATE INDEX device_link_requests_by_expiry ON device_link_requests (expires_at);
-";
+CREATE INDEX device_link_requests_by_approver ON device_link_requests (decided_by);
+CREATE INDEX device_link_requests_by_device ON device_link_requests (device_id);
+
+CREATE INDEX audit_log_panel_target ON audit_log ((details::jsonb ->> 'target'), id)
+    WHERE action IN (",
+    panel_actions_sql!(),
+    r");
+"
+);
 
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one

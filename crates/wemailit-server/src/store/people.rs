@@ -38,6 +38,16 @@ pub enum MailcowSignIn {
 }
 
 impl MailcowSignIn {
+    /// Every state, in the order of the `CHECK` list of the migration.
+    pub const ALL: [Self; 6] = [
+        Self::Unchanged,
+        Self::Blocked,
+        Self::BlockFailed,
+        Self::AllowFailed,
+        Self::BlockPending,
+        Self::AllowPending,
+    ];
+
     /// The stored value.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -51,19 +61,21 @@ impl MailcowSignIn {
     }
 
     fn parse(s: &str) -> Result<Self> {
-        Ok(match s {
-            "unchanged" => Self::Unchanged,
-            "blocked" => Self::Blocked,
-            "block_failed" => Self::BlockFailed,
-            "allow_failed" => Self::AllowFailed,
-            "block_pending" => Self::BlockPending,
-            "allow_pending" => Self::AllowPending,
-            other => {
-                return Err(anyhow!(
-                    "unknown Mailcow sign-in state {other:?} in database"
-                ))
-            }
-        })
+        Self::ALL
+            .into_iter()
+            .find(|v| v.as_str() == s)
+            .ok_or_else(|| anyhow!("unknown Mailcow sign-in state {s:?} in database"))
+    }
+
+    /// Allow Sign-In In Mailcow Again makes sense: WeMailIt blocked (or tried
+    /// to block, or to allow) the mailbox's sign-in. Not from `unchanged` or
+    /// `block_failed`: then a block in force was made in Mailcow itself, and
+    /// WeMailIt does not lift it.
+    pub fn can_allow(self) -> bool {
+        matches!(
+            self,
+            Self::Blocked | Self::BlockPending | Self::AllowFailed | Self::AllowPending
+        )
     }
 }
 
@@ -82,9 +94,11 @@ pub struct PersonRow {
     pub mail_password_saved: bool,
     /// Linked desktop apps (not unlinked).
     pub devices: i64,
-    /// Last sign-in or activity of a session.
+    /// Last sign-in or activity of a session (for someone with no record yet,
+    /// as after the upgrade, the newest activity of a live session).
     pub last_active_at: Option<i64>,
-    /// When WeMailIt sign-in was blocked, if it is.
+    /// When WeMailIt sign-in was blocked, if it is (none for a person blocked
+    /// before this record existed, such as one imported as disabled).
     pub blocked_at: Option<i64>,
     /// Who blocked it (their address).
     pub blocked_by: Option<String>,
@@ -105,13 +119,20 @@ fn person_select(filter: &str) -> String {
                             FROM sso_identities i WHERE i.user_id = u.id), ''),
                 EXISTS (SELECT 1 FROM mail_secrets m WHERE m.user_id = u.id),
                 (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id AND d.unlinked_at IS NULL),
-                s.last_active_at, s.blocked_at, s.blocked_by,
+                COALESCE(s.last_active_at,
+                         (SELECT MAX(x.last_seen_at) FROM sessions x WHERE x.user_id = u.id)),
+                s.blocked_at, s.blocked_by,
                 COALESCE(s.mailcow_sign_in, 'unchanged'), s.mailcow_failure, s.mailcow_changed_at
            FROM users u LEFT JOIN person_states s ON s.user_id = u.id
           WHERE NOT u.provisional {filter}
-          ORDER BY u.role = 'administrator' DESC, u.name COLLATE \"C\", u.email COLLATE \"C\""
+          ORDER BY u.role = 'administrator' DESC, {NAME_ORDER}, u.email COLLATE \"C\", u.id"
     )
 }
+
+/// Names sorted without regard to case, as everywhere else in the store (the
+/// Single Sign-On page): ASCII letters folded, then byte order.
+const NAME_ORDER: &str =
+    "translate(u.name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') COLLATE \"C\"";
 
 fn person_from_row(r: &Row<'_>) -> wemailit_sql::Result<(super::UserRow, PersonTail)> {
     let n = USER_COL_COUNT;
@@ -206,21 +227,6 @@ pub fn touch_last_active(conn: &Conn, user_id: i64, now: i64) -> Result<()> {
         params![user_id, now],
     )?;
     Ok(())
-}
-
-/// Administrators who can still sign in (not blocked, not provisional), other
-/// than `except`.
-///
-/// # Errors
-///
-/// Database errors.
-pub fn other_active_administrators(conn: &Conn, except: i64) -> Result<i64> {
-    Ok(conn.query_row(
-        "SELECT COUNT(*) FROM users
-          WHERE role = 'administrator' AND NOT disabled AND NOT provisional AND id <> ?1",
-        params![except],
-        |r| r.get(0),
-    )?)
 }
 
 /// What blocking WeMailIt sign-in did.
@@ -381,54 +387,36 @@ pub struct Activity {
     pub target: Option<String>,
 }
 
-/// The audit actions a person's Recent Activity shows; the web has a readable line for
-/// each (`ActivityAction` in the API). Everything else in the audit log (mail, contacts,
-/// failed sign-ins) is left out of the panel.
-pub const PANEL_ACTIONS: &[&str] = &[
-    "person.added",
-    "person.blocked",
-    "person.unblocked",
-    "person.mailcow_blocked",
-    "person.mailcow_block_failed",
-    "person.mailcow_block_unknown",
-    "person.mailcow_allowed",
-    "person.mailcow_allow_failed",
-    "person.mailcow_allow_unknown",
-    "device.linked",
-    "device.signed_in_again",
-    "device.link_approved",
-    "device.link_cancelled",
-    "device.link_cancelled_wrong_codes",
-    "device.locked",
-    "device.unlocked",
-    "device.unlinked",
-    "device.unlink_delivered",
-    "device.checked_in_after_lock",
-    "auth.signed_in",
-    "two_step.turned_on",
-    "two_step.turned_off",
-    "two_step.reset",
-];
-
-/// The newest audit entries done by or to the person with address `email`, of the
-/// [`PANEL_ACTIONS`] only.
+/// The newest audit entries done by or to the person with address `email`, of
+/// the panel's actions only ([`crate::store_pg_schema::PANEL_ACTIONS_SQL`]; the
+/// web has a readable line for each). Everything else in the audit log (mail,
+/// contacts, failed sign-ins) is left out of the panel.
+///
+/// Two halves, each served by an index: what they did (`audit_log_actor`) and
+/// what was done to them by someone else (`audit_log_panel_target`). Entries
+/// are matched by address, as the audit log records people.
 ///
 /// # Errors
 ///
 /// Database errors.
 pub fn activity(conn: &Conn, email: &str, limit: u32) -> Result<Vec<Activity>> {
-    // The list is a fixed set of literals (no input), so it is spelt into the query.
-    let actions = PANEL_ACTIONS
-        .iter()
-        .map(|a| format!("'{a}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    // A fixed list of literals (no input), spelt as the partial index spells it.
+    let actions = crate::store_pg_schema::PANEL_ACTIONS_SQL;
     Ok(conn
         .prepare(&format!(
-            "SELECT at, actor, action, details::jsonb ->> 'target' FROM audit_log
-              WHERE (actor = ?1 OR details::jsonb ->> 'target' = ?1)
-                AND action IN ({actions})
-              ORDER BY id DESC LIMIT ?2"
+            "SELECT at, actor, action, target FROM (
+                (SELECT id, at, actor, action, details::jsonb ->> 'target' AS target
+                   FROM audit_log
+                  WHERE actor = ?1 AND action IN ({actions})
+                  ORDER BY id DESC LIMIT ?2)
+                UNION ALL
+                (SELECT id, at, actor, action, details::jsonb ->> 'target'
+                   FROM audit_log
+                  WHERE action IN ({actions}) AND details::jsonb ->> 'target' = ?1
+                    AND actor <> ?1
+                  ORDER BY id DESC LIMIT ?2)
+             ) entries
+             ORDER BY id DESC LIMIT ?2"
         ))?
         .query_map(params![email, limit], |r| {
             Ok(Activity {
@@ -518,7 +506,9 @@ fn device_query(conn: &Conn, filter: &str, p: Vec<Value>) -> Result<Vec<DeviceRo
         &format!(
             "SELECT {DEVICE_COLS} FROM devices d JOIN users u ON u.id = d.user_id
               WHERE {filter}
-              ORDER BY u.name COLLATE \"C\", d.name COLLATE \"C\", d.id"
+              ORDER BY {NAME_ORDER}, u.id,
+                       translate(d.name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+                           COLLATE \"C\", d.id"
         ),
         p,
         device_from_row,
@@ -576,7 +566,8 @@ pub fn device_by_token(conn: &Conn, token_hash: &[u8]) -> Result<Option<DeviceRo
     .pop())
 }
 
-/// Locks a device at its next check-in. `false` when it was already locked.
+/// Locks a device at its next check-in. `false` when it was already locked,
+/// or unlinks at its next check-in (the unlink wins there).
 ///
 /// # Errors
 ///
@@ -584,12 +575,14 @@ pub fn device_by_token(conn: &Conn, token_hash: &[u8]) -> Result<Option<DeviceRo
 pub fn lock_device(conn: &Conn, device_id: i64, by: &str, now: i64) -> Result<bool> {
     Ok(conn.execute(
         "UPDATE devices SET locked_at = ?2, locked_by = ?3, lock_seen_at = NULL
-          WHERE id = ?1 AND locked_at IS NULL AND unlinked_at IS NULL",
+          WHERE id = ?1 AND locked_at IS NULL AND unlinked_at IS NULL
+            AND unlink_requested_at IS NULL",
         params![device_id, now, by],
     )? == 1)
 }
 
-/// Unlocks a device. `false` when it was not locked.
+/// Unlocks a device. `false` when it was not locked, or unlinks at its next
+/// check-in.
 ///
 /// # Errors
 ///
@@ -597,7 +590,8 @@ pub fn lock_device(conn: &Conn, device_id: i64, by: &str, now: i64) -> Result<bo
 pub fn unlock_device(conn: &Conn, device_id: i64) -> Result<bool> {
     Ok(conn.execute(
         "UPDATE devices SET locked_at = NULL, locked_by = NULL, lock_seen_at = NULL
-          WHERE id = ?1 AND locked_at IS NOT NULL AND unlinked_at IS NULL",
+          WHERE id = ?1 AND locked_at IS NOT NULL AND unlinked_at IS NULL
+            AND unlink_requested_at IS NULL",
         params![device_id],
     )? == 1)
 }
@@ -615,17 +609,18 @@ pub fn request_unlink(conn: &Conn, device_id: i64, by: &str, now: i64) -> Result
     )? == 1)
 }
 
-/// What a check-in reports.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a check-in reports. A detail the app did not send usably is `None`:
+/// the stored value is kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CheckIn {
     /// Computer name.
-    pub name: String,
+    pub name: Option<String>,
     /// Operating system.
-    pub platform: String,
+    pub platform: Option<String>,
     /// App version.
-    pub app_version: String,
+    pub app_version: Option<String>,
     /// How many mail accounts the app has.
-    pub mail_accounts: i64,
+    pub mail_accounts: Option<i64>,
 }
 
 /// What the device is told, decided inside the check-in's transaction.
@@ -707,7 +702,9 @@ pub fn check_in(conn: &Conn, device: &DeviceRow, c: &CheckIn, now: i64) -> Resul
     };
     if verdict == DeviceVerdict::Active {
         conn.execute(
-            "UPDATE devices SET name = ?2, platform = ?3, app_version = ?4, mail_accounts = ?5
+            "UPDATE devices SET name = COALESCE(?2, name), platform = COALESCE(?3, platform),
+                                app_version = COALESCE(?4, app_version),
+                                mail_accounts = COALESCE(?5, mail_accounts)
               WHERE id = ?1",
             params![
                 device.id,
@@ -725,13 +722,34 @@ pub fn check_in(conn: &Conn, device: &DeviceRow, c: &CheckIn, now: i64) -> Resul
     })
 }
 
-/// An address the locked screen can show: the administrator who locked the
-/// device, else the first administrator who can sign in.
+/// An address the locked screen can show, of an administrator who can still
+/// sign in: for a blocked person, the administrator who blocked them; else
+/// the one who locked the device; else the first administrator.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn administrator_contact(conn: &Conn, device_id: i64) -> Result<Option<String>> {
+pub fn administrator_contact(
+    conn: &Conn,
+    device: &DeviceRow,
+    verdict: DeviceVerdict,
+) -> Result<Option<String>> {
+    if verdict == DeviceVerdict::PersonBlocked {
+        let blocker: Option<String> = conn
+            .query_row(
+                "SELECT s.blocked_by FROM person_states s
+                   JOIN users u ON u.email = s.blocked_by
+                  WHERE s.user_id = ?1 AND u.role = 'administrator' AND NOT u.disabled
+                    AND NOT u.provisional",
+                params![device.user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if blocker.is_some() {
+            return Ok(blocker);
+        }
+    }
+    let device_id = device.id;
     let locker: Option<String> = conn
         .query_row(
             "SELECT d.locked_by FROM devices d
@@ -984,26 +1002,38 @@ pub fn decide_link_request(conn: &Conn, id: i64, approve: bool, by: i64, now: i6
     )? == 1)
 }
 
+/// What a wrong code did to its request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WrongCode {
+    /// Wrong codes typed for the request so far, this one included.
+    pub count: i64,
+    /// This one cancelled the request.
+    pub cancelled: bool,
+}
+
 /// Counts a wrong code typed for a waiting request; the `max`-th cancels it
-/// (`denied`, so the app's poll says so). Returns whether it was cancelled.
+/// (`denied`, so the app's poll says so). `None` when it was no longer waiting.
 ///
 /// # Errors
 ///
 /// Database errors.
-pub fn record_wrong_code(conn: &Conn, id: i64, max: i64, now: i64) -> Result<bool> {
-    let state: Option<String> = conn
+pub fn record_wrong_code(conn: &Conn, id: i64, max: i64, now: i64) -> Result<Option<WrongCode>> {
+    let row: Option<(String, i64)> = conn
         .query_row(
             "UPDATE device_link_requests
                 SET wrong_codes = wrong_codes + 1,
                     state = CASE WHEN wrong_codes + 1 >= ?2 THEN 'denied' ELSE state END,
                     decided_at = CASE WHEN wrong_codes + 1 >= ?2 THEN ?3 ELSE decided_at END
               WHERE id = ?1 AND state = 'waiting'
-          RETURNING state",
+          RETURNING state, wrong_codes",
             params![id, max, now],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(state.as_deref() == Some("denied"))
+    Ok(row.map(|(state, count)| WrongCode {
+        count,
+        cancelled: state == "denied",
+    }))
 }
 
 /// Marks an approved request collected. `false` when it was not approved any
@@ -1018,6 +1048,21 @@ pub fn collect_link_request(conn: &Conn, id: i64) -> Result<bool> {
           WHERE id = ?1 AND state = 'approved'",
         params![id],
     )? == 1)
+}
+
+/// Refuses a request that was just collected but linked nothing (a sign-in
+/// request whose device was unlinked meanwhile), so the browser page and the
+/// app's poll both say `denied`, never "linked".
+///
+/// # Errors
+///
+/// Database errors.
+pub fn refuse_collected_link_request(conn: &Conn, id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE device_link_requests SET state = 'denied' WHERE id = ?1 AND state = 'collected'",
+        params![id],
+    )?;
+    Ok(())
 }
 
 /// A new linked device.
@@ -1147,4 +1192,23 @@ pub fn all_addresses(conn: &Conn) -> Result<Vec<String>> {
             r.get(0)
         })?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MailcowSignIn;
+
+    /// Every state parses back and is allowed by the migration's `CHECK` list.
+    #[test]
+    fn mailcow_sign_in_states_match_the_schema() {
+        let list: Vec<String> = MailcowSignIn::ALL
+            .iter()
+            .map(|s| format!("'{}'", s.as_str()))
+            .collect();
+        assert!(crate::store_pg_schema::PEOPLE_AND_DEVICES
+            .contains(&format!("mailcow_sign_in IN ({})", list.join(", "))));
+        for s in MailcowSignIn::ALL {
+            assert_eq!(MailcowSignIn::parse(s.as_str()).unwrap(), s);
+        }
+    }
 }
