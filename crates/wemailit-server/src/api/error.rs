@@ -146,6 +146,35 @@ pub enum ErrorCode {
     /// Drafts: the mail server refused to store the draft because the mailbox
     /// is full (507). Nothing was saved there; keep the text on the device.
     MailboxFull,
+    /// Mailcow control: no Mailcow connection is saved (409). Set one up under
+    /// Administration · Mailcow · Connection.
+    MailcowNotSetUp,
+    /// Mailcow control: Allow Changes From WeMailIt is off, so nothing was sent
+    /// to Mailcow (409).
+    MailcowChangesOff,
+    /// Mailcow control: the saved key is read-only; Mailcow refuses changes
+    /// with it (409). Nothing was changed.
+    MailcowReadOnlyKey,
+    /// Mailcow control: Mailcow refused the API key (wrong key, or one that
+    /// does not allow WeMailIt's address). Nothing is sent with the saved key
+    /// again until an administrator tests it or saves another (409). `message`
+    /// says which.
+    MailcowKeyRefused,
+    /// Mailcow control: Mailcow refused recent keys several times, so WeMailIt
+    /// sends nothing to Mailcow for a while to stay far from Mailcow's ban of
+    /// its address (429, with `retryAfterSeconds`).
+    MailcowPaused,
+    /// Mailcow control: Mailcow could not be reached, its certificate could not
+    /// be verified, it answered with a redirect, too much, or something that is
+    /// not Mailcow's API (502), or did not answer in time (504). For a change:
+    /// nothing was sent. `message` says which in WeMailIt's words.
+    MailcowUnreachable,
+    /// Mailcow control: Mailcow answered and refused the change (422). Nothing
+    /// was changed. `message` is Mailcow's reason in WeMailIt's words.
+    MailcowRefused,
+    /// Mailcow control: the connection broke after the change was sent, so it
+    /// **may have been made** (502). Read the item again before trying again.
+    MailcowOutcomeUnknown,
     /// Something went wrong on the server (500). Details are only in the server log.
     Internal,
 }

@@ -1,0 +1,442 @@
+//! Mailcow control's rows (tables made by migration 2,
+//! [`crate::store_pg_schema::MAILCOW_CONTROL`]). The API key is sealed in
+//! `encrypted_secrets` under [`API_KEY_SLOT`]; nothing here holds a secret in the
+//! clear (Reset Password links are stored as SHA-256 hashes).
+
+use anyhow::Result;
+use wemailit_sql::{params, Conn, OptionalExt};
+
+use super::client::KeyRefusal;
+
+/// The sealed API key's slot in `encrypted_secrets`.
+pub const API_KEY_SLOT: &str = "mailcow_control/api_key";
+
+/// What the saved key may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyAccess {
+    /// Mailcow refuses every change with it.
+    ReadOnly,
+    /// Changes are possible (when Allow Changes is on).
+    ReadWrite,
+}
+
+impl KeyAccess {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::ReadWrite => "read_write",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        if s == "read_write" {
+            Self::ReadWrite
+        } else {
+            Self::ReadOnly
+        }
+    }
+}
+
+/// The saved connection (without the key).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Control {
+    /// `https://host[:port]`.
+    pub address: String,
+    /// What the key may do.
+    pub key_access: KeyAccess,
+    /// When the key was saved.
+    pub key_saved_at: i64,
+    /// When the key was last tested and accepted.
+    pub key_tested_at: i64,
+    /// Allow Changes From WeMailIt.
+    pub changes_allowed: bool,
+    /// When the switch last changed.
+    pub changes_changed_at: Option<i64>,
+    /// Mailcow refused the saved key: when and why.
+    pub key_refused: Option<(i64, KeyRefusal)>,
+    /// Last answer from Mailcow.
+    pub last_contact_at: Option<i64>,
+    /// Mailcow's version, as it reported it.
+    pub mailcow_version: Option<String>,
+}
+
+/// The saved connection.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn control(conn: &Conn) -> Result<Option<Control>> {
+    let row = conn
+        .query_row(
+            "SELECT address, key_access, key_saved_at, key_tested_at, changes_allowed,
+                    changes_changed_at, key_refused_at, key_refused_reason, last_contact_at,
+                    mailcow_version
+               FROM mailcow_control WHERE id = 1",
+            [],
+            |r| {
+                Ok((
+                    r.get::<String>(0)?,
+                    r.get::<String>(1)?,
+                    r.get::<i64>(2)?,
+                    r.get::<i64>(3)?,
+                    r.get::<bool>(4)?,
+                    r.get::<Option<i64>>(5)?,
+                    r.get::<Option<i64>>(6)?,
+                    r.get::<Option<String>>(7)?,
+                    r.get::<Option<i64>>(8)?,
+                    r.get::<Option<String>>(9)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(row.map(
+        |(address, access, saved, tested, allowed, changed, refused_at, reason, contact, version)| {
+            Control {
+                address,
+                key_access: KeyAccess::parse(&access),
+                key_saved_at: saved,
+                key_tested_at: tested,
+                changes_allowed: allowed,
+                changes_changed_at: changed,
+                key_refused: refused_at.zip(reason.map(|r| KeyRefusal::parse(&r))),
+                last_contact_at: contact,
+                mailcow_version: version,
+            }
+        },
+    ))
+}
+
+/// Saves a tested connection. The switch stays as it was only when the address
+/// is the same and the new key can make changes; otherwise it is off.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn save_control(
+    conn: &Conn,
+    address: &str,
+    access: KeyAccess,
+    version: Option<&str>,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO mailcow_control (id, address, key_access, key_saved_at, key_tested_at,
+                                      changes_allowed, last_contact_at, mailcow_version, updated_at)
+         VALUES (1, ?1, ?2, ?3, ?3, FALSE, ?3, ?4, ?3)
+         ON CONFLICT (id) DO UPDATE SET
+             changes_allowed = mailcow_control.changes_allowed
+                               AND mailcow_control.address = excluded.address
+                               AND excluded.key_access = 'read_write',
+             address = excluded.address, key_access = excluded.key_access,
+             key_saved_at = excluded.key_saved_at, key_tested_at = excluded.key_tested_at,
+             key_refused_at = NULL, key_refused_reason = NULL,
+             last_contact_at = excluded.last_contact_at,
+             mailcow_version = excluded.mailcow_version, updated_at = excluded.updated_at",
+        params![address, access.as_str(), now, version],
+    )?;
+    Ok(())
+}
+
+/// The saved key passed a Test: clears the refused mark, records what it may do.
+/// The switch goes off if the key became read-only.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn key_tested(conn: &Conn, access: KeyAccess, version: Option<&str>, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE mailcow_control SET key_tested_at = ?1, key_access = ?2,
+                changes_allowed = changes_allowed AND ?2 = 'read_write',
+                key_refused_at = NULL, key_refused_reason = NULL,
+                last_contact_at = ?1, mailcow_version = COALESCE(?3, mailcow_version),
+                updated_at = ?1
+          WHERE id = 1",
+        params![now, access.as_str(), version],
+    )?;
+    Ok(())
+}
+
+/// Mailcow refused the saved key: nothing calls Mailcow with it by itself until
+/// it is tested again or replaced.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn mark_key_refused(conn: &Conn, reason: KeyRefusal, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE mailcow_control SET key_refused_at = ?1, key_refused_reason = ?2, updated_at = ?1
+          WHERE id = 1",
+        params![now, reason.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Mailcow refused a change because the saved key is read-only (403): the key
+/// is recorded as read-only and the switch goes off.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn mark_read_only(conn: &Conn, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE mailcow_control SET key_access = 'read_only', changes_allowed = FALSE,
+                changes_changed_at = ?1, updated_at = ?1
+          WHERE id = 1",
+        params![now],
+    )?;
+    Ok(())
+}
+
+/// Records an answer from Mailcow.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn touch_contact(conn: &Conn, version: Option<&str>, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE mailcow_control SET last_contact_at = ?1,
+                mailcow_version = COALESCE(?2, mailcow_version)
+          WHERE id = 1",
+        params![now, version],
+    )?;
+    Ok(())
+}
+
+/// Turns Allow Changes From WeMailIt on or off. Returns `false` when there is no
+/// connection, or turning on was asked with a read-only key.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn set_changes_allowed(conn: &Conn, on: bool, now: i64) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE mailcow_control SET changes_allowed = ?1, changes_changed_at = ?2, updated_at = ?2
+          WHERE id = 1 AND (NOT ?1 OR key_access = 'read_write')",
+        params![on, now],
+    )?;
+    Ok(n == 1)
+}
+
+/// Forgets the connection: the row and the sealed key, and every session's
+/// Mailcow confirmation.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn remove_control(conn: &Conn) -> Result<()> {
+    conn.execute("DELETE FROM mailcow_control WHERE id = 1", [])?;
+    crate::store::delete_secret(conn, API_KEY_SLOT)?;
+    clear_confirmed(conn)
+}
+
+// ---------------------------------------------------------------------------
+// Confirm It Is You for Mailcow changes
+// ---------------------------------------------------------------------------
+
+/// Whether this session confirmed it is the administrator for Mailcow changes.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn session_confirmed(conn: &Conn, token_hash: &[u8]) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM mailcow_confirmed_sessions WHERE token_hash = ?1)",
+        params![token_hash],
+        |r| r.get(0),
+    )?)
+}
+
+/// Records that this session confirmed it is the administrator.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn confirm_session(conn: &Conn, token_hash: &[u8], now: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO mailcow_confirmed_sessions (token_hash, confirmed_at) VALUES (?1, ?2)
+         ON CONFLICT (token_hash) DO NOTHING",
+        params![token_hash, now],
+    )?;
+    Ok(())
+}
+
+/// Every session must confirm again (the key was replaced or removed, or the
+/// switch was turned off).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn clear_confirmed(conn: &Conn) -> Result<()> {
+    conn.execute("DELETE FROM mailcow_confirmed_sessions", [])?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Reset Password links
+// ---------------------------------------------------------------------------
+
+/// A Reset Password link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasswordLink {
+    /// The mailbox.
+    pub mailbox: String,
+    /// Expiry.
+    pub expires_at: i64,
+    /// Whether making it blocked the mailbox's sign-in (so setting the password
+    /// allows it again).
+    pub blocked_sign_in: bool,
+}
+
+/// Stores a new link (its hash) and withdraws earlier unused links of the same
+/// mailbox; also deletes links that ended more than a day ago.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn insert_link(
+    conn: &Conn,
+    token_hash: &[u8],
+    mailbox: &str,
+    created_by: &str,
+    blocked_sign_in: bool,
+    now: i64,
+    expires_at: i64,
+) -> Result<()> {
+    conn.execute(
+        "DELETE FROM mailcow_password_links WHERE mailbox = ?1 AND used_at IS NULL",
+        params![mailbox],
+    )?;
+    conn.execute(
+        "DELETE FROM mailcow_password_links WHERE expires_at < ?1 OR used_at < ?1",
+        params![now - 24 * 3600],
+    )?;
+    conn.execute(
+        "INSERT INTO mailcow_password_links
+             (token_hash, mailbox, created_by, created_at, expires_at, blocked_sign_in)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![token_hash, mailbox, created_by, now, expires_at, blocked_sign_in],
+    )?;
+    Ok(())
+}
+
+/// An unused, unexpired link.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn live_link(conn: &Conn, token_hash: &[u8], now: i64) -> Result<Option<PasswordLink>> {
+    Ok(conn
+        .query_row(
+            "SELECT mailbox, expires_at, blocked_sign_in FROM mailcow_password_links
+              WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
+            params![token_hash, now],
+            |r| {
+                Ok(PasswordLink {
+                    mailbox: r.get(0)?,
+                    expires_at: r.get(1)?,
+                    blocked_sign_in: r.get(2)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// Marks a link used. `false` if it was not live any more (used at the same time).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn use_link(conn: &Conn, token_hash: &[u8], now: i64) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE mailcow_password_links SET used_at = ?2
+          WHERE token_hash = ?1 AND used_at IS NULL AND expires_at > ?2",
+        params![token_hash, now],
+    )?;
+    Ok(n == 1)
+}
+
+/// Unused, unexpired links per mailbox (for the Mailboxes list).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn open_links(conn: &Conn, now: i64) -> Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT mailbox, expires_at FROM mailcow_password_links
+          WHERE used_at IS NULL AND expires_at > ?1 ORDER BY mailbox",
+    )?;
+    let rows = stmt
+        .query_map(params![now], |r| Ok((r.get::<String>(0)?, r.get::<i64>(1)?)))?
+        .collect::<wemailit_sql::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// WeMailIt people (not provisional) by email address: `(public id, name)`.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn people_by_email(conn: &Conn) -> Result<std::collections::HashMap<String, (String, String)>> {
+    let mut stmt =
+        conn.prepare("SELECT email, public_id, name FROM users WHERE NOT provisional")?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<String>(0)?,
+                (r.get::<String>(1)?, r.get::<String>(2)?),
+            ))
+        })?
+        .collect::<wemailit_sql::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Whether anyone (also a provisional person) has this email address.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn email_taken(conn: &Conn, email: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE email = ?1)",
+        params![email],
+        |r| r.get(0),
+    )?)
+}
+
+/// The latest Mailcow control entries of the audit log (`mailcow.*`), newest
+/// first.
+///
+/// # Errors
+///
+/// Database or JSON errors.
+pub fn changes(conn: &Conn, limit: u32) -> Result<Vec<crate::store::AuditEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, at, actor, action, client_ip, details FROM audit_log
+          WHERE action LIKE 'mailcow.%' ORDER BY id DESC LIMIT ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![limit], |r| {
+            Ok((
+                r.get::<i64>(0)?,
+                r.get::<i64>(1)?,
+                r.get::<String>(2)?,
+                r.get::<String>(3)?,
+                r.get::<Option<String>>(4)?,
+                r.get::<String>(5)?,
+            ))
+        })?
+        .collect::<wemailit_sql::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(id, at, actor, action, client_ip, details)| {
+            Ok(crate::store::AuditEntry {
+                id,
+                at,
+                actor,
+                action,
+                client_ip,
+                details: serde_json::from_str(&details)?,
+            })
+        })
+        .collect()
+}

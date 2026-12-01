@@ -436,7 +436,58 @@ CREATE TRIGGER sso_identity_linked AFTER INSERT ON sso_identities
 FOR EACH ROW EXECUTE FUNCTION sso_identity_linked();
 ";
 
+/// Migration 2: Mailcow control (Administration · Mailcow).
+///
+/// - `mailcow_control`: one row once an administrator saved a connection: the
+///   address (an `https://` origin), what the key may do (`read_only` or
+///   `read_write`, found by the key check), when the key was saved and last
+///   tested, the change switch (off by default; on only with a read-write key),
+///   the refused-key mark (set when Mailcow answered 401 for the stored key:
+///   nothing calls Mailcow with that key by itself until it is tested or
+///   replaced), the last contact and Mailcow's version. The key itself is in
+///   `encrypted_secrets` (slot `mailcow_control/api_key`), never here.
+/// - `mailcow_confirmed_sessions`: sessions whose Confirm It Is You was used for
+///   a Mailcow change; their later changes need no new confirmation. Gone with
+///   the session, and cleared when the key is replaced or removed.
+/// - `mailcow_password_links`: one-time Reset Password links (24 hours): the
+///   SHA-256 of the token, the mailbox, who made it, whether making it blocked
+///   the mailbox's sign-in, and when it was used. Never a password.
+pub const MAILCOW_CONTROL: &str = r"
+CREATE TABLE mailcow_control (
+    id BIGINT PRIMARY KEY CHECK (id = 1),
+    address TEXT NOT NULL,
+    key_access TEXT NOT NULL CHECK (key_access IN ('read_only', 'read_write')),
+    key_saved_at BIGINT NOT NULL,
+    key_tested_at BIGINT NOT NULL,
+    changes_allowed BOOLEAN NOT NULL DEFAULT FALSE,
+    changes_changed_at BIGINT,
+    key_refused_at BIGINT,
+    key_refused_reason TEXT CHECK (key_refused_reason IN ('wrong_key', 'address_not_allowed')),
+    last_contact_at BIGINT,
+    mailcow_version TEXT,
+    updated_at BIGINT NOT NULL,
+    CHECK (NOT changes_allowed OR key_access = 'read_write'),
+    CHECK ((key_refused_at IS NULL) = (key_refused_reason IS NULL))
+);
+
+CREATE TABLE mailcow_confirmed_sessions (
+    token_hash BYTEA PRIMARY KEY REFERENCES sessions (token_hash) ON DELETE CASCADE,
+    confirmed_at BIGINT NOT NULL
+);
+
+CREATE TABLE mailcow_password_links (
+    token_hash BYTEA PRIMARY KEY,
+    mailbox TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    expires_at BIGINT NOT NULL,
+    used_at BIGINT,
+    blocked_sign_in BOOLEAN NOT NULL
+);
+CREATE INDEX mailcow_password_links_by_mailbox ON mailcow_password_links (mailbox);
+";
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
-pub const PG_MIGRATIONS: &[&[&str]] = &[&[BASELINE_TABLES, BASELINE_INDEXES]];
+pub const PG_MIGRATIONS: &[&[&str]] = &[&[BASELINE_TABLES, BASELINE_INDEXES], &[MAILCOW_CONTROL]];

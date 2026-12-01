@@ -24,6 +24,9 @@
 //! - [`net`]: client IP resolution and trusted proxies.
 //! - [`oidc`]: single sign-on (`OpenID` Connect): the vetted HTTPS client, discovery,
 //!   signing keys, ID token validation and sign-ins in progress.
+//! - [`mailcow`]: Mailcow control (Administration · Mailcow): the vetted HTTPS
+//!   client to Mailcow's API with fixed add/edit/get routes (no delete), the
+//!   refused-key guard, its settings and what People calls.
 //! - [`headers`]: security headers on every response.
 //! - [`serve`]: the connection loop (header timeout, connection cap).
 
@@ -35,6 +38,7 @@ pub mod crypto;
 pub mod headers;
 pub mod legacy_sqlite;
 pub mod mail;
+pub mod mailcow;
 pub mod net;
 pub mod oidc;
 pub mod password;
@@ -174,6 +178,8 @@ struct Inner {
     deferred_mailboxes: api::two_step::DeferredMailboxes,
     /// Single sign-on: sign-ins in progress, cached provider documents, client.
     oidc: oidc::Oidc,
+    /// Mailcow control: transport, refused-key guard, link throttle.
+    mailcow: mailcow::Runtime,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -291,6 +297,7 @@ impl AppState {
                 action_permits: Arc::new(tokio::sync::Semaphore::new(mail::ACTIONS_SERVER_WIDE)),
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
+                mailcow: mailcow::Runtime::new(sso_tls.clone()),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
@@ -332,6 +339,11 @@ impl AppState {
     /// The key ring.
     pub fn keys(&self) -> &Keyring {
         &self.inner.keys
+    }
+
+    /// Mailcow control's runtime (transport and guard).
+    pub(crate) fn mailcow(&self) -> &mailcow::Runtime {
+        &self.inner.mailcow
     }
 
     /// The mail engine. Crate-private on purpose: handlers get an owner-scoped
