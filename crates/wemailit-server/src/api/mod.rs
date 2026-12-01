@@ -49,6 +49,7 @@ pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_lists;
+pub mod contacts_merge;
 pub mod contacts_write;
 pub mod devices;
 pub mod download;
@@ -916,6 +917,37 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/contacts/{contactId}/lists",
             contacts_lists::contact_lists,
         )
+        // Duplicate contacts and merging (see `contacts_merge`): found from
+        // the stored cards, merged on the mail server with copies kept.
+        .mail_read(
+            "/mail/accounts/{accountId}/contact-duplicates",
+            contacts_merge::contact_duplicates,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-duplicates/hidden",
+            contacts_merge::hide_duplicates,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges/preview",
+            contacts_merge::merge_preview,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges",
+            contacts_merge::merge_contacts,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges/{mergeId}/finish",
+            contacts_merge::finish_merge,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges/{mergeId}/undo",
+            contacts_merge::undo_merge,
+        )
         // Calendars, round one (see `calendar`): read-only calendars found
         // and synced through the DAV base, answered from the range index.
         .mail_read("/mail/calendars", calendar::calendars)
@@ -1479,6 +1511,12 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts_lists::copy_list,
         contacts_lists::undo_list_change,
         contacts_lists::contact_lists,
+        contacts_merge::contact_duplicates,
+        contacts_merge::hide_duplicates,
+        contacts_merge::merge_preview,
+        contacts_merge::merge_contacts,
+        contacts_merge::finish_merge,
+        contacts_merge::undo_merge,
         calendar::calendars,
         calendar::start_sync,
         calendar::sync_status,

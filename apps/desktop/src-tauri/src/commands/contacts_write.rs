@@ -370,6 +370,11 @@ pub struct DeletedContactView {
     pub deleted_at: i64,
     /// A contact list, not a person.
     pub list: bool,
+    /// Part of a merge: undo it with `mail_merge_undo` (`null`: not part of one).
+    pub merge_id: Option<String>,
+    /// `true`: the kept contact as it was before the merge (Undo Merge only);
+    /// `false`: a contact merged away (Restore, or Undo Merge).
+    pub merge_kept: bool,
 }
 
 /// The server's `DeletedContactsView`.
@@ -602,6 +607,8 @@ fn deleted_view(d: DeletedContact) -> DeletedContactView {
         account: d.account.0.to_string(),
         deleted_at: d.deleted_at,
         list: d.list,
+        merge_id: d.merge.map(|m| m.merge.to_string()),
+        merge_kept: d.merge.is_some_and(|m| m.kept),
     }
 }
 

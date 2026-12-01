@@ -4769,6 +4769,102 @@
         ]
       }
     },
+    "/mail/accounts/{accountId}/contact-duplicates": {
+      "get": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "The possible duplicate contacts of one account, from the cards stored\nhere (nothing is asked of a mail server): grouped by the same email\naddress or phone number (\"likely\") or the same full name (\"possible\").\nLists are never grouped.",
+        "operationId": "contact_duplicates",
+        "parameters": [
+          {
+            "name": "accountId",
+            "in": "path",
+            "description": "Mail account id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "hidden",
+            "in": "query",
+            "description": "`true`: the groups marked Not The Same Person too (last, `hidden`).\nDefault `false`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The groups",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicatesView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `hidden` (`invalid`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (300 contacts requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/accounts/{accountId}/contacts/sync": {
       "get": {
         "tags": [
@@ -8255,6 +8351,573 @@
           },
           "429": {
             "description": "`rate_limited` (300 calendar requests a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contact-duplicates/hidden": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Marks contacts Not The Same Person (every pair of them), or shows them\nagain. Remembered by WeMailIt for the account; nothing is written to a\ncard or a mail server.",
+        "operationId": "hide_duplicates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HideDuplicatesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Marked or shown again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HideDuplicatesView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such contact of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `contactIds` (`required`, `too_many`, `invalid`: 2 to 20 contacts of one account, each once)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contact-merges": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Merges contacts into the kept one (decisions 12 to 16). Copies of every\ncard it changes go under Recently Deleted first, then, each only over\nthe version shown: the kept contact is saved, the lists that named the\nothers are pointed to it, the others are deleted. Stops at the first step\nthat fails (`finished: false`). With `copyOnly`, only the kept contact\nchanges.",
+        "operationId": "merge_contacts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergeContactsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Merged (`merged`: the steps), or a contact changed since it was shown (`changed`, nothing merged)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeResultView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such contact of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `otherIds` (`required`, `too_many`, `invalid`), `revisions` (`required`, `invalid`), `choices` (`invalid`), `contacts` (`unchanged`: Copy Details Into had nothing to copy), the merged card's fields (`too_many`, …), `card_too_large`; or `mail_action_refused`: a list, a read-only address book, different accounts, or no room under Recently Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contact-merges/preview": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "What merging contacts starts from: each contact as stored now, the lists\nthat name it, the one kept unless the person picks another, and why they\ncannot be merged (different accounts, or a read-only address book: Copy\nDetails Into instead). Nothing is asked of a mail server or changed.",
+        "operationId": "merge_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MergePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The contacts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergePreviewView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such contact of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`: the body is not `application/json`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: `contactIds` (`required`, `too_many`, `invalid`); or `mail_action_refused`: a list is never merged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contact-merges/{mergeId}/finish": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Tries the steps of a merge that did not finish again, in order (Try The\nLast Step Again).",
+        "operationId": "finish_merge",
+        "parameters": [
+          {
+            "name": "mergeId",
+            "in": "path",
+            "description": "The `mergeId` of the merge",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The steps (`merged`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeResultView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such merge of yours (or undone, or past 30 days)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
+    "/mail/contact-merges/{mergeId}/undo": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "Undoes a merge (decision 17): the merged-away contacts put back where\nnothing is, the lists and the kept contact as they were, each only over\nthe version the merge wrote. A part changed since stays as it is, and\nits copy stays under Recently Deleted.",
+        "operationId": "undo_merge",
+        "parameters": [
+          {
+            "name": "mergeId",
+            "in": "path",
+            "description": "The `mergeId` of the merge",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each part and how it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeUndoView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such merge of yours (or undone already, or past 30 days)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 contacts changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
             "content": {
               "application/json": {
                 "schema": {
@@ -16622,7 +17285,8 @@
           "bookName",
           "account",
           "deletedAt",
-          "list"
+          "list",
+          "mergeKept"
         ],
         "properties": {
           "account": {
@@ -16656,6 +17320,17 @@
           "list": {
             "type": "boolean",
             "description": "A list (shown with a list mark); Restore puts it back with the same\nmembers."
+          },
+          "mergeId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Part of a merge: undo it with `POST /mail/contact-merges/{mergeId}/undo`\n(`null`: not part of one)."
+          },
+          "mergeKept": {
+            "type": "boolean",
+            "description": "`true`: the kept contact as it was before the merge (offer Undo\nMerge only: Restore would find the contact there); `false`: a contact\nmerged away (Restore, or Undo Merge for the whole merge)."
           },
           "name": {
             "type": "string",
@@ -17296,6 +17971,133 @@
                 "description": "The folder drafts are saved in; `null`: the account has none (ask the\nperson to create or choose one)."
               }
             ]
+          }
+        }
+      },
+      "DuplicateContactView": {
+        "type": "object",
+        "description": "A contact of a duplicate group. Its text is the mail server's: show it\nas text only.",
+        "required": [
+          "contact",
+          "bookName"
+        ],
+        "properties": {
+          "bookName": {
+            "type": "string",
+            "description": "Its address book's name."
+          },
+          "changed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its last change (`YYYY-MM-DD`), when the card says."
+          },
+          "contact": {
+            "$ref": "#/components/schemas/ContactSummaryView",
+            "description": "As listed."
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its first phone number, as written."
+          }
+        }
+      },
+      "DuplicateGroupView": {
+        "type": "object",
+        "description": "Contacts that may be the same person.",
+        "required": [
+          "reason",
+          "likely",
+          "value",
+          "contacts",
+          "more",
+          "hidden"
+        ],
+        "properties": {
+          "contacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DuplicateContactView"
+            },
+            "description": "The contacts (at most 20)."
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "Marked Not The Same Person."
+          },
+          "likely": {
+            "type": "boolean",
+            "description": "`true` (\"Likely\") for an email address or phone number, `false`\n(\"Possible\") for a name."
+          },
+          "more": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Contacts of the group past 20.",
+            "minimum": 0
+          },
+          "reason": {
+            "$ref": "#/components/schemas/MatchReasonName",
+            "description": "Why (the strongest reason of the group)."
+          },
+          "value": {
+            "type": "string",
+            "description": "The value they share, as written."
+          }
+        }
+      },
+      "DuplicatesView": {
+        "type": "object",
+        "description": "The possible duplicates of one account.",
+        "required": [
+          "groups",
+          "hidden",
+          "compared",
+          "notCompared",
+          "books"
+        ],
+        "properties": {
+          "books": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Address books compared.",
+            "minimum": 0
+          },
+          "compared": {
+            "type": "integer",
+            "format": "int32",
+            "description": "People compared.",
+            "minimum": 0
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DuplicateGroupView"
+            },
+            "description": "Likely groups first (at most 500; hidden ones last when asked for)."
+          },
+          "hidden": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Groups marked Not The Same Person (\"Show N Hidden\").",
+            "minimum": 0
+          },
+          "notCompared": {
+            "type": "integer",
+            "format": "int32",
+            "description": "People past 5,000, not compared.",
+            "minimum": 0
+          },
+          "syncedAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the account's address books were last synced (Unix seconds)."
           }
         }
       },
@@ -19102,6 +19904,43 @@
           "ok"
         ]
       },
+      "HideDuplicatesRequest": {
+        "type": "object",
+        "description": "Contacts to mark Not The Same Person, or to show again.",
+        "required": [
+          "contactIds",
+          "hide"
+        ],
+        "properties": {
+          "contactIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "2 to 20 contacts of one account (every pair of them)."
+          },
+          "hide": {
+            "type": "boolean",
+            "description": "`true`: hide them as Not The Same Person; `false`: show them again."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HideDuplicatesView": {
+        "type": "object",
+        "description": "Not The Same Person, changed.",
+        "required": [
+          "changed"
+        ],
+        "properties": {
+          "changed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Pairs marked or shown again.",
+            "minimum": 0
+          }
+        }
+      },
       "InvitationActionView": {
         "type": "object",
         "description": "How an invitation action ended.",
@@ -20811,6 +21650,15 @@
           }
         }
       },
+      "MatchReasonName": {
+        "type": "string",
+        "description": "Why contacts are grouped.",
+        "enum": [
+          "email",
+          "phone",
+          "name"
+        ]
+      },
       "MeetingRoleName": {
         "type": "string",
         "description": "Your part in a meeting.",
@@ -20819,6 +21667,334 @@
           "organizer",
           "attendee"
         ]
+      },
+      "MergeBlockName": {
+        "type": "string",
+        "description": "Why contacts cannot be merged (offer Copy Details Into instead).",
+        "enum": [
+          "accounts",
+          "read_only"
+        ]
+      },
+      "MergeChoicesRequest": {
+        "type": "object",
+        "description": "Which contact each single field comes from (a contact id of the merge;\n`null`: the kept contact's own).",
+        "properties": {
+          "birthdayId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The birthday."
+          },
+          "bothNotes": {
+            "type": "boolean",
+            "description": "Both notes, one after the other (`noteId` is then ignored)."
+          },
+          "companyId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Company and job title together."
+          },
+          "nameId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name (full name and its parts)."
+          },
+          "nicknameId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The nickname."
+          },
+          "noteId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The note."
+          },
+          "photoId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The photo."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MergeContactsRequest": {
+        "type": "object",
+        "description": "A merge (or, with `copyOnly`, Copy Details Into).",
+        "required": [
+          "keepId",
+          "otherIds",
+          "revisions"
+        ],
+        "properties": {
+          "choices": {
+            "$ref": "#/components/schemas/MergeChoicesRequest",
+            "description": "What the kept contact takes from whom."
+          },
+          "copyOnly": {
+            "type": "boolean",
+            "description": "Copy Details Into: only the kept contact changes."
+          },
+          "keepId": {
+            "type": "string",
+            "description": "The contact kept."
+          },
+          "otherIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The others (1 to 4): merged away, or with `copyOnly` only read."
+          },
+          "revisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MergeRevisionRequest"
+            },
+            "description": "Every contact's `revision` as shown: nothing is written over a newer\none."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MergeOutcomeName": {
+        "type": "string",
+        "description": "How a merge ended.",
+        "enum": [
+          "merged",
+          "changed"
+        ]
+      },
+      "MergePreviewRequest": {
+        "type": "object",
+        "description": "Contacts to merge (2 to 5).",
+        "required": [
+          "contactIds"
+        ],
+        "properties": {
+          "contactIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Contact ids, in the order shown."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MergePreviewView": {
+        "type": "object",
+        "description": "What the merge dialog starts from.",
+        "required": [
+          "sides",
+          "keepId"
+        ],
+        "properties": {
+          "blocked": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MergeBlockName",
+                "description": "Why they cannot be merged (`null`: they can)."
+              }
+            ]
+          },
+          "keepId": {
+            "type": "string",
+            "description": "The one kept unless the person picks another."
+          },
+          "sides": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MergeSideView"
+            },
+            "description": "The contacts, in the order asked."
+          }
+        }
+      },
+      "MergeResultView": {
+        "type": "object",
+        "description": "What a merge, or trying its last step again, ended with.",
+        "required": [
+          "outcome",
+          "steps",
+          "finished",
+          "unknownAdded",
+          "changed"
+        ],
+        "properties": {
+          "changed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContactView"
+            },
+            "description": "`changed`: the contacts as stored now."
+          },
+          "contact": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ContactView",
+                "description": "`merged`: the kept contact as stored now (`null` when it could not\nbe read)."
+              }
+            ]
+          },
+          "finished": {
+            "type": "boolean",
+            "description": "`merged`: every step done."
+          },
+          "mergeId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`merged`: for `finish` and `undo`."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/MergeOutcomeName",
+            "description": "Merged or changed."
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MergeStepView"
+            },
+            "description": "`merged`: every step, in order."
+          },
+          "unknownAdded": {
+            "type": "integer",
+            "format": "int32",
+            "description": "`merged`: fields WeMailIt cannot show that the kept contact gained\nfrom the others.",
+            "minimum": 0
+          }
+        }
+      },
+      "MergeRevisionRequest": {
+        "type": "object",
+        "description": "The version of a contact as shown.",
+        "required": [
+          "contactId",
+          "revision"
+        ],
+        "properties": {
+          "contactId": {
+            "type": "string",
+            "description": "Contact id."
+          },
+          "revision": {
+            "type": "string",
+            "description": "Its `revision` as read."
+          }
+        },
+        "additionalProperties": false
+      },
+      "MergeSideView": {
+        "type": "object",
+        "description": "One contact of a merge to choose from.",
+        "required": [
+          "contact",
+          "lists",
+          "personal"
+        ],
+        "properties": {
+          "changed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its last change (`YYYY-MM-DD`), when the card says."
+          },
+          "contact": {
+            "$ref": "#/components/schemas/ContactView",
+            "description": "The contact as stored now (`revision` is what the merge sends)."
+          },
+          "lists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContactSummaryView"
+            },
+            "description": "The lists of its address book that name it."
+          },
+          "personal": {
+            "type": "boolean",
+            "description": "Its address book is the account's own one."
+          }
+        }
+      },
+      "MergeStepKind": {
+        "type": "string",
+        "description": "A step of a merge.",
+        "enum": [
+          "copies",
+          "save",
+          "list",
+          "delete"
+        ]
+      },
+      "MergeStepState": {
+        "type": "string",
+        "description": "How a step ended.",
+        "enum": [
+          "done",
+          "changed",
+          "gone",
+          "unavailable",
+          "not_tried",
+          "skipped"
+        ]
+      },
+      "MergeStepView": {
+        "type": "object",
+        "description": "One step and how it ended. `name` is the mail server's text.",
+        "required": [
+          "kind",
+          "name",
+          "state"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/MergeStepKind",
+            "description": "Which step."
+          },
+          "name": {
+            "type": "string",
+            "description": "The contact or list it is about (empty for the copies)."
+          },
+          "state": {
+            "$ref": "#/components/schemas/MergeStepState",
+            "description": "How it ended."
+          }
+        }
+      },
+      "MergeUndoView": {
+        "type": "object",
+        "description": "What undoing a merge did.",
+        "required": [
+          "parts"
+        ],
+        "properties": {
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UndoPartView"
+            },
+            "description": "Merged-away contacts first, then lists, then the kept contact."
+          }
+        }
       },
       "MessageBodyView": {
         "type": "object",
@@ -25236,6 +26412,41 @@
             "description": "The administrator allows trusted browsers."
           }
         }
+      },
+      "UndoPartView": {
+        "type": "object",
+        "description": "One part of a merge undone. `name` is the mail server's text.",
+        "required": [
+          "kind",
+          "name",
+          "state"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/MergeStepKind",
+            "description": "The kept contact (`save`), a list, or a merged-away contact\n(`delete`)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name."
+          },
+          "state": {
+            "$ref": "#/components/schemas/UndoStateName",
+            "description": "How it ended."
+          }
+        }
+      },
+      "UndoStateName": {
+        "type": "string",
+        "description": "What Undo did to one part of a merge.",
+        "enum": [
+          "restored",
+          "untouched",
+          "changed",
+          "gone",
+          "exists",
+          "unavailable"
+        ]
       },
       "UpdateContactRequest": {
         "type": "object",

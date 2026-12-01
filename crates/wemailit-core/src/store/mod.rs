@@ -19,6 +19,7 @@ mod actions;
 mod calendar;
 mod calendar_write;
 mod contacts;
+mod contacts_merge;
 mod dav;
 mod drafts;
 mod migrations;
@@ -38,6 +39,7 @@ pub(crate) use calendar_write::{
     DeletedEventFacts, ReminderState, WritableCalendar, WritableEvent,
 };
 pub(crate) use contacts::{DeletedCopy, ExportText, KeptCopy, Visible, WritableContact};
+pub(crate) use contacts_merge::{MergeCopy, MergeKept, MergeRole, MergeRow};
 #[cfg(test)]
 pub(crate) use dav::ItemsStored;
 pub(crate) use dav::{Cap, DavCaps, ItemIndex, NewItem, StoredCollection, SyncEnd, SyncState};

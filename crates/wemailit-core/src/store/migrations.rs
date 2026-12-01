@@ -865,6 +865,44 @@ CREATE TABLE contact_list_undo (
 );
 CREATE INDEX contact_list_undo_account ON contact_list_undo (account_id, made_at);
 ",
+    // 25: reserved for another branch; replaced by that branch's migration
+    //    when it is merged (this one changes nothing).
+    r"
+-- reserved
+",
+    // 26: merging contacts (`crate::contacts::merge`, round five). A merge
+    //    keeps its copies under Recently Deleted (`contact_deleted`), all
+    //    with `merge_of` = the id of the kept contact's copy: `merge_role` 1
+    //    for a contact merged away, 2 for the kept contact as it was, 3 for
+    //    a list as it was before it was pointed to the kept contact.
+    //    `copy_etag` is the version copied (each write is made only over
+    //    it), `merge_body` what the merge writes (kept contact, lists),
+    //    `merge_done` whether that step happened and `merge_etag` the version
+    //    it made (Undo writes back only over it). Recently Deleted shows a
+    //    merged-away contact once deleted, and the kept one as Undo Merge
+    //    once saved; list copies are never shown. `contact_not_same`: the
+    //    pairs of contacts the person said are not the same person (by their
+    //    stored item key, per account and the host it pointed at), at most
+    //    `MAX_HIDDEN_PAIRS` per account; never written to a card.
+    r"
+ALTER TABLE contact_deleted ADD COLUMN merge_of INTEGER;
+ALTER TABLE contact_deleted ADD COLUMN merge_role INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE contact_deleted ADD COLUMN copy_etag TEXT;
+ALTER TABLE contact_deleted ADD COLUMN merge_etag TEXT;
+ALTER TABLE contact_deleted ADD COLUMN merge_body BLOB;
+ALTER TABLE contact_deleted ADD COLUMN merge_done INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX contact_deleted_merge ON contact_deleted (merge_of);
+
+CREATE TABLE contact_not_same (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host       TEXT    NOT NULL,
+    key_a      TEXT    NOT NULL,
+    key_b      TEXT    NOT NULL,
+    made_at    INTEGER NOT NULL,
+    UNIQUE (account_id, key_a, key_b)
+);
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

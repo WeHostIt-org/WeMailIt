@@ -49,10 +49,13 @@
 
 pub mod edit;
 pub mod lists;
+pub mod merge;
 pub mod vcard;
 
 #[cfg(test)]
 mod edit_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod tests;
 
@@ -567,6 +570,19 @@ pub struct DeletedContact {
     pub deleted_at: i64,
     /// A list, not a person.
     pub list: bool,
+    /// Part of a merge ([`crate::OwnerHandle::undo_merge`]).
+    pub merge: Option<MergeMark>,
+}
+
+/// How a copy under Recently Deleted belongs to a merge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeMark {
+    /// The merge.
+    pub merge: i64,
+    /// The kept contact as it was before the merge (offered as Undo Merge
+    /// only: the contact itself is still there); otherwise a contact merged
+    /// away (Restore or Undo Merge).
+    pub kept: bool,
 }
 
 /// What to export.

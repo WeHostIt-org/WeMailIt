@@ -111,6 +111,12 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_list_copy",
     "mail_list_undo",
     "mail_contact_lists",
+    "mail_contact_duplicates",
+    "mail_hide_duplicates",
+    "mail_merge_preview",
+    "mail_merge_contacts",
+    "mail_merge_finish",
+    "mail_merge_undo",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
@@ -786,6 +792,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::contacts_lists::LIST_COMMANDS.contains(&name) => {
             super::contacts_lists::dispatch(host, name, args).await
+        }
+        name if super::contacts_merge::MERGE_COMMANDS.contains(&name) => {
+            super::contacts_merge::dispatch(host, name, args).await
         }
         name if super::calendar::CALENDAR_COMMANDS.contains(&name) => {
             super::calendar::dispatch(host, name, args).await

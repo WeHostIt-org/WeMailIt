@@ -5657,6 +5657,9 @@ export class FakeServer implements ApiClients {
       (parts[0] === "contacts" ||
         parts[0] === "address-books" ||
         parts[2] === "contacts" ||
+        parts[2] === "contact-duplicates" ||
+        parts[0] === "contact-duplicates" ||
+        parts[0] === "contact-merges" ||
         parts[0] === "calendars" ||
         parts[0] === "calendar-settings" ||
         parts[2] === "calendars")
@@ -5668,6 +5671,7 @@ export class FakeServer implements ApiClients {
       body,
       session.email,
       box ? box.account.id : null,
+      query,
     );
     if (contacts) return contacts;
     if (parts[0] === "messages" && parts[2] === "invitation" && parts.length <= 4) {

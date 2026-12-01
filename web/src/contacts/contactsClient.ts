@@ -28,7 +28,13 @@ export function contactsClient(client: MailClient | null | undefined): ContactsC
     !client.updateList ||
     !client.undoListChange ||
     !client.copyList ||
-    !client.contactLists
+    !client.contactLists ||
+    !client.contactDuplicates ||
+    !client.hideDuplicates ||
+    !client.mergePreview ||
+    !client.mergeContacts ||
+    !client.finishMerge ||
+    !client.undoMerge
   )
     return null;
   return {
@@ -54,6 +60,12 @@ export function contactsClient(client: MailClient | null | undefined): ContactsC
     undoListChange: client.undoListChange.bind(client),
     copyList: client.copyList.bind(client),
     contactLists: client.contactLists.bind(client),
+    contactDuplicates: client.contactDuplicates.bind(client),
+    hideDuplicates: client.hideDuplicates.bind(client),
+    mergePreview: client.mergePreview.bind(client),
+    mergeContacts: client.mergeContacts.bind(client),
+    finishMerge: client.finishMerge.bind(client),
+    undoMerge: client.undoMerge.bind(client),
   };
 }
 

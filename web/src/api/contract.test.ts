@@ -352,6 +352,9 @@ describe("contract with api/openapi.json", () => {
     // Save To Sent removes the draft only once its copy is in Sent.
     // Pictures in mail: Always Load From This Sender adds the sender to the person's own
     // trusted senders, and Settings removes one; neither touches any mail.
+    // Contact merging: Not The Same Person is kept by WeMailIt only; a merge (and its
+    // finish and undo) keeps a restorable copy of every contact before it writes, and the
+    // preview reads only.
     expect(mail.sort()).toEqual([
       "DELETE /mail/trusted-senders/{senderId}",
       "POST /mail/accounts/{accountId}/calendars/sync",
@@ -369,6 +372,11 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/reminders/state",
       "POST /mail/calendars/{calendarId}/events",
       "POST /mail/calendars/{calendarId}/shown",
+      "POST /mail/contact-duplicates/hidden",
+      "POST /mail/contact-merges",
+      "POST /mail/contact-merges/preview",
+      "POST /mail/contact-merges/{mergeId}/finish",
+      "POST /mail/contact-merges/{mergeId}/undo",
       "POST /mail/contacts/complete",
       "POST /mail/contacts/delete",
       "POST /mail/contacts/deleted/restore",
@@ -2338,6 +2346,72 @@ describe("contract with api/openapi.json", () => {
     expect(kept?.[0]).toMatchObject({ name: "Crew", list: true });
     const restored = await mail.restoreContacts?.([kept?.[0]?.id ?? ""]);
     expect(restored?.[0]).toMatchObject({ outcome: "restored" });
+    expectContract(fake);
+  });
+
+  it("contacts round five: duplicates found, hidden, merged, finished and undone match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    fake.contacts.withLists = true;
+    fake.contacts.withDuplicates = true;
+    await mail.syncContacts?.("a1");
+    // The same address (likely) before the same name (possible).
+    const found = await mail.contactDuplicates?.("a1", false);
+    expect(
+      found?.groups.map((g) => [g.reason, g.likely, g.contacts.map((c) => c.contact.id)]),
+    ).toEqual([
+      ["email", true, ["c1", "d1"]],
+      ["name", false, ["c2", "d2"]],
+    ]);
+    // Not The Same Person, then shown again with the hidden ones.
+    expect(await mail.hideDuplicates?.(["c2", "d2"], true)).toBe(1);
+    expect((await mail.contactDuplicates?.("a1", false))?.hidden).toBe(1);
+    const withHidden = await mail.contactDuplicates?.("a1", true);
+    expect(withHidden?.groups.at(-1)).toMatchObject({ hidden: true });
+    expect(await mail.hideDuplicates?.(["c2", "d2"], false)).toBe(1);
+    await expect(mail.hideDuplicates?.(["c2", "not-mine"], true)).rejects.toMatchObject({
+      status: 404,
+    });
+    // A read-only book: Copy Details Into instead.
+    const blocked = await mail.mergePreview?.(["c2", "d2"]);
+    expect(blocked).toMatchObject({ blocked: "read_only" });
+    await expect(mail.mergePreview?.(["l1", "c1"])).rejects.toMatchObject({ status: 422 });
+    // The merge: Mira's note from the other card, then a stale revision changes nothing.
+    const preview = await mail.mergePreview?.(["c1", "d1"]);
+    expect(preview).toMatchObject({ blocked: null, keepId: "c1" });
+    const revisions = (preview?.sides ?? []).map((s) => ({
+      contactId: s.contact.summary.id,
+      revision: s.contact.revision ?? "",
+    }));
+    const stale = await mail.mergeContacts?.({
+      keepId: "c1",
+      otherIds: ["d1"],
+      revisions: revisions.map((r) => ({ ...r, revision: "old" })),
+    });
+    expect(stale?.outcome).toBe("changed");
+    fake.contacts.mergeStopNext = true;
+    const half = await mail.mergeContacts?.({
+      keepId: "c1",
+      otherIds: ["d1"],
+      revisions,
+      choices: { noteId: "d1", companyId: null },
+    });
+    if (half?.outcome !== "merged") throw new Error("not merged");
+    expect(half.finished).toBe(false);
+    expect(half.steps.at(-1)).toMatchObject({ kind: "delete", state: "unavailable" });
+    const done = await mail.finishMerge?.(half.mergeId);
+    expect(done).toMatchObject({ outcome: "merged", finished: true });
+    const deleted = await mail.deletedContacts?.({ byItself: true });
+    expect(deleted?.find((d) => d.mergeId === half.mergeId && d.mergeKept === false)).toBeTruthy();
+    // Undo puts both back as they were.
+    const parts = await mail.undoMerge?.(half.mergeId);
+    expect(parts?.map((p) => [p.kind, p.state])).toEqual([
+      ["delete", "restored"],
+      ["save", "restored"],
+    ]);
+    await expect(mail.undoMerge?.(half.mergeId)).rejects.toMatchObject({ status: 404 });
+    await expect(mail.finishMerge?.("not-mine")).rejects.toMatchObject({ status: 404 });
     expectContract(fake);
   });
 

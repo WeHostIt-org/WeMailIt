@@ -31,6 +31,7 @@ use super::calendar_meeting as mtg;
 use super::calendar_write as cwr;
 use super::contacts as ct;
 use super::contacts_lists as cl;
+use super::contacts_merge as cm;
 use super::contacts_write as cw;
 use super::drafts as drf;
 use super::error::{CommandError, FieldError};
@@ -217,6 +218,37 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "mail_contact_lists",
         "get",
         "/mail/contacts/{contactId}/lists",
+        200,
+    ),
+    (
+        "mail_contact_duplicates",
+        "get",
+        "/mail/accounts/{accountId}/contact-duplicates",
+        200,
+    ),
+    (
+        "mail_hide_duplicates",
+        "post",
+        "/mail/contact-duplicates/hidden",
+        200,
+    ),
+    (
+        "mail_merge_preview",
+        "post",
+        "/mail/contact-merges/preview",
+        200,
+    ),
+    ("mail_merge_contacts", "post", "/mail/contact-merges", 200),
+    (
+        "mail_merge_finish",
+        "post",
+        "/mail/contact-merges/{mergeId}/finish",
+        200,
+    ),
+    (
+        "mail_merge_undo",
+        "post",
+        "/mail/contact-merges/{mergeId}/undo",
         200,
     ),
     ("mail_calendars", "get", "/mail/calendars", 200),
@@ -1281,6 +1313,8 @@ fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                         account: "1".into(),
                         deleted_at: 1_700_000_000,
                         list: full,
+                        merge_id: full.then(|| "8".into()),
+                        merge_kept: full,
                     }],
                 }),
                 full,
@@ -1342,6 +1376,7 @@ fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
         all.push(("mail_contacts_restore", 200, to_value(view), false));
     }
     all.extend(list_results());
+    all.extend(merge_results());
     all
 }
 
@@ -1499,7 +1534,137 @@ fn contacts_write_arguments() -> Vec<(&'static str, Value)> {
     ]
     .into_iter()
     .chain(list_arguments())
+    .chain(merge_arguments())
     .collect()
+}
+
+/// Results of the merge commands.
+fn merge_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let run = cm::MergeResultView {
+            outcome: "merged",
+            merge_id: full.then(|| "12".into()),
+            contact: full.then(|| contact_view(true)),
+            steps: vec![cm::MergeStepView {
+                kind: "save",
+                name: "Ben Castillo".into(),
+                state: "done",
+            }],
+            finished: full,
+            unknown_added: 1,
+            changed: if full {
+                vec![contact_view(true)]
+            } else {
+                Vec::new()
+            },
+        };
+        all.extend([
+            (
+                "mail_contact_duplicates",
+                200,
+                to_value(cm::DuplicatesView {
+                    groups: vec![cm::DuplicateGroupView {
+                        reason: "email",
+                        likely: true,
+                        value: "ben@castillo.example".into(),
+                        contacts: vec![cm::DuplicateContactView {
+                            contact: contact_view(true).summary,
+                            book_name: "Personal".into(),
+                            phone: full.then(|| "+1 415 555 0134".into()),
+                            changed: full.then(|| "2026-10-03".into()),
+                        }],
+                        more: 0,
+                        hidden: false,
+                    }],
+                    hidden: 1,
+                    compared: 2,
+                    not_compared: 0,
+                    books: 1,
+                    synced_at: full.then_some(1_790_000_000),
+                }),
+                full,
+            ),
+            (
+                "mail_hide_duplicates",
+                200,
+                to_value(cm::HideDuplicatesView { changed: 1 }),
+                full,
+            ),
+            (
+                "mail_merge_preview",
+                200,
+                to_value(cm::MergePreviewView {
+                    sides: vec![cm::MergeSideView {
+                        contact: contact_view(true),
+                        lists: vec![contact_view(true).summary],
+                        personal: true,
+                        changed: full.then(|| "2026-10-03".into()),
+                    }],
+                    keep_id: "21".into(),
+                    blocked: full.then_some("read_only"),
+                }),
+                full,
+            ),
+            ("mail_merge_contacts", 200, to_value(run.clone()), full),
+            ("mail_merge_finish", 200, to_value(run), full),
+            (
+                "mail_merge_undo",
+                200,
+                to_value(cm::MergeUndoView {
+                    parts: vec![cm::UndoPartView {
+                        kind: "delete",
+                        name: "Benjamin Castillo".into(),
+                        state: "restored",
+                    }],
+                }),
+                full,
+            ),
+        ]);
+    }
+    all
+}
+
+fn merge_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_contact_duplicates",
+            json!({ "accountId": 1, "hidden": true }),
+        ),
+        (
+            "mail_hide_duplicates",
+            json!({ "request": to_value(cm::HideDuplicatesRequest { contact_ids: vec![21, 22], hide: true }) }),
+        ),
+        (
+            "mail_merge_preview",
+            json!({ "request": to_value(cm::MergePreviewRequest { contact_ids: vec![21, 22] }) }),
+        ),
+        (
+            "mail_merge_contacts",
+            json!({
+                "request": to_value(cm::MergeContactsRequest {
+                    keep_id: 21,
+                    other_ids: vec![22],
+                    revisions: vec![cm::MergeRevisionRequest {
+                        contact_id: 21,
+                        revision: "\"etag-1\"".into(),
+                    }],
+                    choices: cm::MergeChoicesRequest {
+                        name_id: Some(22),
+                        nickname_id: Some(21),
+                        company_id: Some(22),
+                        birthday_id: Some(22),
+                        note_id: Some(21),
+                        both_notes: true,
+                        photo_id: Some(22),
+                    },
+                    copy_only: true,
+                }),
+            }),
+        ),
+        ("mail_merge_finish", json!({ "mergeId": 12 })),
+        ("mail_merge_undo", json!({ "mergeId": 12 })),
+    ]
 }
 
 #[allow(clippy::too_many_lines)] // one result per contacts command

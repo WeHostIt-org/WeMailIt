@@ -63,6 +63,7 @@ mod calendar_meeting;
 mod calendar_write;
 mod contacts;
 mod contacts_lists;
+mod contacts_merge;
 mod contacts_write;
 mod dav;
 mod drafts;
@@ -7070,6 +7071,74 @@ owner_operations! {
     ///
     /// [`ErrorCode::NotFound`] for an unknown contact.
     ContactLists => fn contact_lists(contact: DavItemId) -> Vec<crate::contacts::ListMembership>;
+
+    /// The possible duplicates among the people of `account` (decision 8),
+    /// from the stored cards only (decision 9): the same email address or
+    /// phone number ("Likely"), or the same full name ("Possible"). Groups
+    /// marked Not The Same Person are counted, and answered (marked hidden)
+    /// with `hidden`.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown account,
+    /// [`ErrorCode::Internal`] if the store fails.
+    ContactDuplicates => fn contact_duplicates(account: AccountId, hidden: bool) -> crate::contacts::merge::Duplicates;
+
+    /// Marks (`hide`) the contacts given (2 to
+    /// [`crate::contacts::merge::MAX_HIDE_CONTACTS`], of one account) Not
+    /// The Same Person, or shows them again: remembered here, never written
+    /// to a card. Returns how many pairs changed.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for too few or too many contacts, or
+    /// contacts of several accounts, [`ErrorCode::NotFound`] for an unknown
+    /// contact.
+    HideDuplicates => fn hide_duplicates(contacts: Vec<DavItemId>, hide: bool) -> u32;
+
+    /// What merging `contacts` (2 to [`crate::contacts::merge::MAX_MERGE`])
+    /// starts from: each contact as stored, its lists, the one kept unless
+    /// another is picked, and why they cannot be merged, if so. Nothing is
+    /// asked of a server.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for too few or too many,
+    /// [`ErrorCode::NotFound`] for an unknown contact,
+    /// [`ErrorCode::Refused`] for a list.
+    MergePreview => fn merge_preview(contacts: Vec<DavItemId>) -> crate::contacts::merge::MergePreview;
+
+    /// Merges contacts into the kept one (decisions 12 to 16): copies
+    /// first, then the kept contact, the lists and the deletes, each only
+    /// over the version read. A newer version of any contact stops it before
+    /// anything is written ([`crate::contacts::merge::MergeResult::Changed`]).
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown contact,
+    /// [`ErrorCode::Refused`] for contacts of several accounts, a read-only
+    /// or list contact, a card WeMailIt does not change, or no room under
+    /// Recently Deleted; [`ErrorCode::Busy`] while a sync runs.
+    MergeContacts => fn merge_contacts(request: crate::contacts::merge::MergeRequest) -> crate::contacts::merge::MergeResult;
+
+    /// Tries the steps of merge `merge` that did not finish again.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or expired merge,
+    /// [`ErrorCode::Busy`] while a sync runs.
+    FinishMerge => fn finish_merge(merge: i64) -> crate::contacts::merge::MergeResult;
+
+    /// Undoes merge `merge` (decision 17): the merged-away contacts put back,
+    /// the lists and the kept contact as they were, each only over the
+    /// version the merge made; what changed since stays, its copy under
+    /// Recently Deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::NotFound`] for an unknown or expired merge,
+    /// [`ErrorCode::Busy`] while a sync runs.
+    UndoMerge => fn undo_merge(merge: i64) -> crate::contacts::merge::MergeUndo;
 
     /// The contacts sync of `account` for background sync
     /// ([`crate::background`]): the hosts run it after a background mail

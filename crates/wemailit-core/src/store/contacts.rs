@@ -572,7 +572,7 @@ const INDEX_UPSERT: &str = "ON CONFLICT (item_id) DO UPDATE SET \
 /// transaction). Copies with an id from `protect` on (those of the request
 /// running) are counted first, so they are never the ones dropped (the
 /// caller keeps them within the caps).
-fn purge_deleted(tx: &Conn, account: AccountId, now: i64, protect: i64) -> Result<()> {
+pub(super) fn purge_deleted(tx: &Conn, account: AccountId, now: i64, protect: i64) -> Result<()> {
     use crate::contacts::{
         DELETED_KEEP_SECS, MAX_DELETED_BYTES_PER_ACCOUNT, MAX_DELETED_PER_ACCOUNT,
     };
@@ -1550,14 +1550,21 @@ impl Store {
         )?;
         let mut values: Vec<Value> = vec![Value::Text(owner.as_str().to_owned())];
         let clause = visible_clause("d", visible, &mut values);
+        // A merge's copies show once their step happened: a merged-away
+        // contact once deleted, the kept one (as Undo Merge) once saved;
+        // its lists' copies never.
         let sql = format!(
             "SELECT d.id, d.name, d.email, d.collection_id, d.book_name, d.account_id, \
-                 d.deleted_at, d.is_list FROM contact_deleted d \
+                 d.deleted_at, d.is_list, d.merge_of, d.merge_role FROM contact_deleted d \
              JOIN accounts a ON a.id = d.account_id \
-             WHERE a.owner = ? AND {clause} ORDER BY d.deleted_at DESC, d.id DESC"
+             WHERE a.owner = ? AND {clause} \
+                 AND (d.merge_role = 0 OR (d.merge_role IN (1, 2) AND d.merge_done = 1)) \
+             ORDER BY d.deleted_at DESC, d.id DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            let merge_of: Option<i64> = r.get(8)?;
+            let role: i64 = r.get(9)?;
             Ok(crate::contacts::DeletedContact {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -1567,6 +1574,12 @@ impl Store {
                 account: AccountId(r.get(5)?),
                 deleted_at: r.get(6)?,
                 list: r.get(7)?,
+                merge: merge_of
+                    .filter(|_| role != 0)
+                    .map(|merge| crate::contacts::MergeMark {
+                        merge,
+                        kept: role == 2,
+                    }),
             })
         })?;
         Ok(rows.collect::<SqlResult<_>>()?)
@@ -1590,7 +1603,8 @@ impl Store {
         let sql = format!(
             "SELECT d.id, d.account_id, d.host, d.collection_id, d.href, d.raw \
              FROM contact_deleted d JOIN accounts a ON a.id = d.account_id \
-             WHERE d.id = ? AND a.owner = ? AND d.deleted_at >= ? AND {clause}"
+             WHERE d.id = ? AND a.owner = ? AND d.deleted_at >= ? AND {clause} \
+                 AND (d.merge_role = 0 OR (d.merge_role = 1 AND d.merge_done = 1))"
         );
         Ok(self
             .conn

@@ -606,12 +606,12 @@ impl Line<'_> {
 }
 
 /// Properties read for display.
-const SHOWN: &[&str] = &[
+pub(crate) const SHOWN: &[&str] = &[
     "FN", "N", "NICKNAME", "ORG", "TITLE", "EMAIL", "TEL", "ADR", "BDAY", "URL", "NOTE", "PHOTO",
 ];
 
 /// Properties that are bookkeeping, neither shown nor counted.
-const BOOKKEEPING: &[&str] = &[
+pub(crate) const BOOKKEEPING: &[&str] = &[
     "BEGIN",
     "END",
     "VERSION",

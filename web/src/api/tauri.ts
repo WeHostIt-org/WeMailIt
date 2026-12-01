@@ -48,6 +48,7 @@ import {
   type ContactsExportTarget,
   type ListChangeWire,
   type ListMemberRequestWire,
+  type MergeRequestWire,
   type ChooseDraftCopyRequestWire,
   type DraftsFolderRequestWire,
   type EventRangeRequest,
@@ -586,6 +587,63 @@ export class TauriMailExchange implements MailExchange {
 
   contactLists(contactId: string): Promise<Reply> {
     return this.call("mail_contact_lists", () => ({ contactId: id(contactId) }));
+  }
+
+  contactDuplicates(accountId: string, hidden: boolean): Promise<Reply> {
+    return this.call("mail_contact_duplicates", () => ({ accountId: id(accountId), hidden }));
+  }
+
+  hideDuplicates(request: { contactIds: string[]; hide: boolean }): Promise<Reply> {
+    return this.call("mail_hide_duplicates", () => ({
+      request: { contactIds: request.contactIds.map(id), hide: request.hide },
+    }));
+  }
+
+  mergePreview(request: { contactIds: string[] }): Promise<Reply> {
+    return this.call("mail_merge_preview", () => ({
+      request: { contactIds: request.contactIds.map(id) },
+    }));
+  }
+
+  mergeContacts(request: MergeRequestWire): Promise<Reply> {
+    return this.call("mail_merge_contacts", () => {
+      const c = request.choices ?? {};
+      const choice = (v: string | null | undefined) =>
+        v === undefined || v === null ? undefined : id(v);
+      const choices: Record<string, unknown> = {};
+      for (const [key, value] of [
+        ["nameId", c.nameId],
+        ["nicknameId", c.nicknameId],
+        ["companyId", c.companyId],
+        ["birthdayId", c.birthdayId],
+        ["noteId", c.noteId],
+        ["photoId", c.photoId],
+      ] as const) {
+        const v = choice(value);
+        if (v !== undefined) choices[key] = v;
+      }
+      if (c.bothNotes) choices.bothNotes = true;
+      return {
+        request: {
+          keepId: id(request.keepId),
+          otherIds: request.otherIds.map(id),
+          revisions: request.revisions.map((r) => ({
+            contactId: id(r.contactId),
+            revision: r.revision,
+          })),
+          choices,
+          copyOnly: request.copyOnly === true,
+        },
+      };
+    });
+  }
+
+  finishMerge(mergeId: string): Promise<Reply> {
+    return this.call("mail_merge_finish", () => ({ mergeId: id(mergeId) }));
+  }
+
+  undoMerge(mergeId: string): Promise<Reply> {
+    return this.call("mail_merge_undo", () => ({ mergeId: id(mergeId) }));
   }
 
   calendars(): Promise<Reply> {
