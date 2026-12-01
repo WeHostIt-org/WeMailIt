@@ -3986,7 +3986,7 @@ export class FakeServer implements ApiClients {
         "The message you are replying to or forwarding was not found.",
       );
     // Pictures in the text: new ones checked now, kept ones once the saved copy is known.
-    const fresh = fakePictures(body, html, null, "keptPictures", undefined);
+    const fresh = fakePictures(body, html, null, "keptPictures", undefined, false);
     if (fresh.invalid) return invalid;
     const keptPictures: unknown = body.keptPictures;
     if (keptPictures !== undefined && !Array.isArray(keptPictures)) return invalid;
@@ -6160,6 +6160,8 @@ function fakePictures(
   saved: FakeAttachment[] | null,
   keptField: string,
   keptValue: unknown,
+  /** false for a first look at the new pictures alone (the kept ones come later). */
+  whole = true,
 ): {
   problems: FieldProblem[];
   parts: FakeAttachment[];
@@ -6177,11 +6179,23 @@ function fakePictures(
     return { problems, parts, bytes, tooLarge, invalid: true };
   const given: unknown[] = Array.isArray(list) ? list : [];
   const keptList: unknown[] = Array.isArray(kept) ? kept : [];
-  if (given.length + keptList.length === 0)
-    return { problems, parts, bytes, tooLarge, invalid: false };
   const add = (field: string, code: string, message: string) => {
     problems.push({ field, code, message });
   };
+  // The engine's `Missing`: the text shows a picture of WeMailIt's own that the request
+  // does not carry, so a save or a send would lose it.
+  const missing = (carried: Set<string>) => {
+    if (whole && fakeOwnPictures(html).some((id) => !carried.has(id)))
+      add(
+        "pictures",
+        "not_found",
+        "A picture shown in the text was not sent with the message, so nothing was saved or sent. Insert it again, or remove it.",
+      );
+  };
+  if (given.length + keptList.length === 0) {
+    missing(new Set());
+    return { problems, parts, bytes, tooLarge, invalid: false };
+  }
   // The engine's order: the count first, answered with 413 like the other limits.
   if (given.length + keptList.length > FAKE_MAX_PICTURES) {
     add("pictures", "too_many", "A message can have at most 50 pictures in the text.");
@@ -6203,6 +6217,12 @@ function fakePictures(
     if (seen.has(part.contentId))
       add(`${keptField}[${String(i)}]`, "duplicate", "This picture is listed twice.");
     seen.add(part.contentId);
+    if (html !== null && !html.includes(`cid:${part.contentId}`))
+      add(
+        `${keptField}[${String(i)}]`,
+        "not_in_text",
+        "This picture is not in the text of the message.",
+      );
     bytes += part.size;
     parts.push({ ...part });
   }
@@ -6250,6 +6270,14 @@ function fakePictures(
       );
       continue;
     }
+    if (fakeMovingWebp(head)) {
+      add(
+        field,
+        "not_allowed",
+        "Moving WebP pictures cannot be put in the text. Attach this one as a file instead.",
+      );
+      continue;
+    }
     if (html !== null && !html.includes(`cid:${contentId}`))
       add(field, "not_in_text", "This picture is not in the text of the message.");
     bytes += size;
@@ -6263,7 +6291,26 @@ function fakePictures(
       contentId,
     });
   }
+  if (problems.length === 0) missing(seen);
   return { problems, parts, bytes, tooLarge, invalid: false };
+}
+
+/** The engine's `own_pictures_shown`: every `cid:` of WeMailIt's own the HTML shows. */
+function fakeOwnPictures(html: string | null): string[] {
+  if (html === null) return [];
+  return Array.from(html.matchAll(/cid:([0-9a-f]{32}@wemailit)/g), (m) => m[1] ?? "");
+}
+
+/** The engine's `moving_webp`: a WebP whose VP8X header says it is animated. */
+function fakeMovingWebp(head: Uint8Array): boolean {
+  const text = (from: number, to: number) => String.fromCharCode(...head.slice(from, to));
+  return (
+    head.length > 20 &&
+    text(0, 4) === "RIFF" &&
+    text(8, 12) === "WEBP" &&
+    text(12, 16) === "VP8X" &&
+    ((head[20] ?? 0) & 0x02) !== 0
+  );
 }
 
 /** Sieve's `:matches` (`*`, `?`, `\` escapes) as a whole-text pattern, ignoring case. */

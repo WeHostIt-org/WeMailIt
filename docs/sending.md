@@ -28,11 +28,20 @@ sends with the same engine on your computer.
   from the internet when the message is read. Before a picture is saved or sent, the
   engine removes its location and camera details without changing the picture: in JPEG
   the Exif (keeping only the orientation), XMP, IPTC, MPF, comments and anything after
-  the end of the image; in PNG every text, `eXIf` and time chunk (only the chunks that
-  draw the picture, and its colour and size information, are kept); in WebP the `EXIF`
-  and `XMP` chunks; in GIF comments and application data except the animation's
-  repeat count. A picture the engine cannot read safely is refused rather than sent with
-  its details. See [Pictures In The Text](mail-window.md#pictures-in-the-text).
+  the end of the image, and the small preview picture inside a JFIF header; in PNG every
+  text, `eXIf` and time chunk (only the chunks that draw the picture, and its colour and
+  size information, are kept); in WebP the `EXIF` and `XMP` chunks; in GIF comments,
+  plain-text blocks and application data except the animation's repeat count and its
+  colour profile. A picture whose details you chose to keep is still read to its end,
+  and nothing after the end of the image goes out. A picture the engine cannot read
+  safely is refused rather than sent with its details, and so is a moving (animated)
+  WebP picture, whose size cannot be read without decoding it: attach it as a file
+  instead. If the text shows a picture of WeMailIt's own that the request does not
+  carry, nothing is saved or sent (the picture would be lost); the refusal names
+  `pictures` with the code `not_found`. Only pictures in the text are changed:
+  attachments are sent as they are, details included, and the composer says so before
+  a picture becomes an attachment. See
+  [Pictures In The Text](mail-window.md#pictures-in-the-text).
 - **Keeps Bcc private.** Blind-copy recipients get the message but do not appear in
   it. Your own copy in _Sent_ lists them, so you can see who you sent it to.
 - **Threads replies.** A reply carries the information that lets your and your
@@ -322,8 +331,7 @@ store, to logs or to error messages.
   you try again yourself.
 - Encryption and signatures (PGP, S/MIME).
 - Sign-in with OAuth (for example Google or Microsoft 365 accounts that require it).
-- Pictures inside lists or quotes of a message you write: a picture is always its own
-  line in the text.
-- Choosing pictures in the text with the keyboard inside the text itself: the **N
-  pictures in the text** list is the keyboard's way to a picture.
+- Pictures inside a list item of a message you write: a picture is always its own line,
+  so a list is ended where a picture is put and goes on after it. Pictures inside a
+  quote stay in the quote.
 - Read receipts and delivery status notifications.

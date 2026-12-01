@@ -24,6 +24,7 @@ import {
   FilesMissingError,
   missingFiles,
   missingFilesText,
+  PicturesMissingError,
   savedFiles,
   splitSaved,
   savePlan,
@@ -102,6 +103,27 @@ function noteOf(note: DraftSavedWire["note"]): "newer" | "removed" | null {
  * A refused kept file or picture (`keptAttachments[i]`, `keptPictures[i]`, or the
  * `kept_file_missing` code).
  */
+/**
+ * The picture a refused field names (`pictures[i]` or `keptPictures[i]` of the request),
+ * as the person knows it: its description, else its file name. null for other fields.
+ */
+export function pictureNamed(
+  field: string,
+  plan: Pick<SavePlan, "request">,
+  draft: Pick<Draft, "pictures" | "server">,
+): string | null {
+  const m = /^(?:draft\.)?(keptPictures|pictures)\[(\d+)\]/.exec(field);
+  if (!m) return null;
+  const at = Number(m[2]);
+  const id =
+    m[1] === "pictures"
+      ? plan.request.pictures?.[at]?.contentId
+      : draft.server.pictures.find((s) => s.index === (plan.request.keptPictures ?? [])[at]?.index)
+          ?.id;
+  const p = draft.pictures.find((x) => x.id === id);
+  return p ? `The picture ${p.name}` : "A picture in the text";
+}
+
 function keptProblem(f: { field: string; code: string }): boolean {
   return (
     f.field.startsWith("keptAttachments") ||
@@ -448,7 +470,8 @@ export class DraftSaver {
       result = await client.saveDraft(draft.accountId, withManual(plan.request, opts.manual));
     } catch (err) {
       clearTimeout(slow);
-      if (err instanceof FilesMissingError) fail(err.message);
+      if (err instanceof FilesMissingError || err instanceof PicturesMissingError)
+        fail(err.message);
       else fail("An attached file could not be read. Remove it and attach it again.");
       return;
     }
@@ -595,7 +618,13 @@ export class DraftSaver {
           const kept = plan.request.keptAttachments;
           // Which kept files the server could not give (by their place in the request).
           const refused = new Set<number>();
+          // Which kept pictures the server refused (by their index in the saved copy).
+          const keptPics = plan.request.keptPictures ?? [];
+          const refusedPictures = new Set<number>();
           for (const f of result.fields) {
+            const pm = /^keptPictures\[(\d+)\]/.exec(f.field);
+            const pat = pm ? keptPics[Number(pm[1])]?.index : undefined;
+            if (pat !== undefined) refusedPictures.add(pat);
             const m = /^keptAttachments\[(\d+)\]/.exec(f.field);
             const at = m ? kept[Number(m[1])] : undefined;
             if (at !== undefined) refused.add(at);
@@ -626,7 +655,9 @@ export class DraftSaver {
               : keptGone
                 ? {
                     files: filesAfter(s),
-                    pictures: [],
+                    // Only the refused pictures go again with their bytes (when the page
+                    // has them; a save without them stops, see `PicturesMissingError`).
+                    pictures: s.pictures.filter((p) => !refusedPictures.has(p.index)),
                     forwardCopied:
                       s.forwardCopied && !s.files.some((f) => f.origin === "forward" && gone(f)),
                   }
@@ -655,14 +686,26 @@ export class DraftSaver {
             return;
           }
         }
-        fail(result.fields[0]?.message ?? "The server did not accept the draft.");
+        const first = result.fields[0];
+        const named = first ? pictureNamed(first.field, plan, draft) : null;
+        fail(
+          first
+            ? named
+              ? `${named}: ${first.message}`
+              : first.message
+            : "The server did not accept the draft.",
+        );
         return;
       }
       case "mailboxFull":
         fail("The mailbox is full, so the draft was not saved on the mail server.", "full");
         return;
       case "tooLarge":
-        fail("This draft is larger than the server saves. Remove some files.");
+        fail(
+          plan.pictureIds.length > 0
+            ? "This draft is larger than the server saves. Remove some files, or make the pictures in the text smaller."
+            : "This draft is larger than the server saves. Remove some files.",
+        );
         return;
       case "network":
         fail("The server did not answer.");

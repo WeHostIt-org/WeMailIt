@@ -30,6 +30,16 @@
 //!   out (XMP lives in an application extension). Every frame and its
 //!   graphic control extension is kept.
 //!
+//! The `JFIF` `APP0` keeps only its fixed fields: a thumbnail inside it (which
+//! can show the picture as it was before it was cropped) is left out and its
+//! size written as 0 × 0. The GIF plain-text extension (free text inside the
+//! file, which browsers do not draw) is left out too.
+//!
+//! When the person chose to keep the details ([`keep_details`]), the same walk
+//! is made: every metadata block is kept, but a picture that cannot be walked
+//! is still refused, and anything after the end of the image (the extra
+//! pictures `MPF` points at, appended data) is still left out.
+//!
 //! Anything that cannot be walked to the end (a truncated or malformed
 //! picture, more than [`MAX_STEPS`] blocks) answers `None`: the picture is
 //! then refused, never sent with its details.
@@ -41,17 +51,38 @@ pub(crate) const MAX_STEPS: u32 = 300_000;
 /// docs), or `None` when it is not a PNG, JPEG, GIF or WebP that can be
 /// walked to the end.
 pub(crate) fn remove_details(data: &[u8]) -> Option<Vec<u8>> {
+    walk(data, false)
+}
+
+/// The picture with its details kept but checked: walked to the end, with
+/// nothing after the end of the image. `None` as for [`remove_details`].
+pub(crate) fn keep_details(data: &[u8]) -> Option<Vec<u8>> {
+    walk(data, true)
+}
+
+fn walk(data: &[u8], keep: bool) -> Option<Vec<u8>> {
     if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        png(data)
+        png(data, keep)
     } else if data.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        jpeg(data)
+        jpeg(data, keep)
     } else if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") {
-        gif(data)
+        gif(data, keep)
     } else if data.len() >= 12 && data.starts_with(b"RIFF") && &data[8..12] == b"WEBP" {
-        webp(data)
+        webp(data, keep)
     } else {
         None
     }
+}
+
+/// Whether a WebP picture moves (`VP8X` with its animation flag). WeMailIt
+/// cannot read the size of a moving WebP picture without decoding it, so one
+/// is never put in the text.
+pub(crate) fn moving_webp(data: &[u8]) -> bool {
+    data.len() > 20
+        && data.starts_with(b"RIFF")
+        && data.get(8..12) == Some(b"WEBP".as_slice())
+        && data.get(12..16) == Some(b"VP8X".as_slice())
+        && data[20] & 0x02 != 0
 }
 
 fn step(steps: &mut u32) -> Option<()> {
@@ -147,7 +178,21 @@ fn jpeg_keeps(marker: u8, payload: &[u8]) -> bool {
     }
 }
 
-fn jpeg(d: &[u8]) -> Option<Vec<u8>> {
+/// The fixed fields of a `JFIF` `APP0` payload: identifier, version, units
+/// and densities, then the thumbnail's width and height.
+const JFIF_FIXED: usize = 14;
+
+/// A `JFIF` `APP0` segment without its thumbnail (written as 0 × 0).
+fn jfif_without_thumbnail(payload: &[u8]) -> Option<Vec<u8>> {
+    let fixed = payload.get(..JFIF_FIXED - 2)?;
+    let mut out = vec![0xFF, 0xE0];
+    out.extend_from_slice(&u16::try_from(JFIF_FIXED + 2).ok()?.to_be_bytes());
+    out.extend_from_slice(fixed);
+    out.extend_from_slice(&[0, 0]);
+    Some(out)
+}
+
+fn jpeg(d: &[u8], keep: bool) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(d.len());
     out.extend_from_slice(&[0xFF, 0xD8]);
     let mut orientation = None;
@@ -185,10 +230,15 @@ fn jpeg(d: &[u8]) -> Option<Vec<u8>> {
         }
         let end = at.checked_add(len)?;
         let payload = d.get(at + 2..end)?;
-        if marker == 0xE1 && orientation.is_none() {
+        if marker == 0xE1 && orientation.is_none() && !keep {
             orientation = exif_orientation(payload);
         }
-        if jpeg_keeps(marker, payload) {
+        if !keep && marker == 0xE0 && payload.starts_with(b"JFIF\0") {
+            out.extend_from_slice(&jfif_without_thumbnail(payload)?);
+            if first {
+                insert_at = out.len();
+            }
+        } else if keep || jpeg_keeps(marker, payload) {
             out.extend_from_slice(&[0xFF, marker]);
             out.extend_from_slice(d.get(at..end)?);
             if first && marker == 0xE0 {
@@ -235,7 +285,7 @@ const PNG_KEPT: &[&[u8; 4]] = &[
 /// Critical PNG chunks (an image cannot be shown without understanding them).
 const PNG_CRITICAL: &[&[u8; 4]] = &[b"IHDR", b"PLTE", b"IDAT", b"IEND"];
 
-fn png(d: &[u8]) -> Option<Vec<u8>> {
+fn png(d: &[u8], keep: bool) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(d.len());
     out.extend_from_slice(&d[..8]);
     let mut at = 8usize;
@@ -252,7 +302,7 @@ fn png(d: &[u8]) -> Option<Vec<u8>> {
         }
         first = false;
         let critical = kind[0].is_ascii_uppercase();
-        if PNG_CRITICAL.contains(&&kind) || PNG_KEPT.contains(&&kind) {
+        if PNG_CRITICAL.contains(&&kind) || PNG_KEPT.contains(&&kind) || (keep && !critical) {
             out.extend_from_slice(chunk);
         } else if critical {
             return None;
@@ -270,10 +320,14 @@ const WEBP_KEPT: &[&[u8; 4]] = &[
     b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP",
 ];
 
-fn webp(d: &[u8]) -> Option<Vec<u8>> {
+fn webp(d: &[u8], keep: bool) -> Option<Vec<u8>> {
     let riff = le32(d, 4)?;
     let end_all = riff.checked_add(8)?;
     let body = d.get(..end_all)?;
+    // A RIFF size under 4 leaves no room even for "WEBP".
+    if body.len() < 12 {
+        return None;
+    }
     let mut out = Vec::with_capacity(body.len());
     out.extend_from_slice(&body[..12]);
     let mut at = 12usize;
@@ -291,7 +345,7 @@ fn webp(d: &[u8]) -> Option<Vec<u8>> {
         if chunk.len() < 8 + len {
             return None;
         }
-        if WEBP_KEPT.contains(&&kind) {
+        if keep || WEBP_KEPT.contains(&&kind) {
             if &kind == b"VP8X" {
                 vp8x = Some(out.len());
             }
@@ -308,7 +362,7 @@ fn webp(d: &[u8]) -> Option<Vec<u8>> {
     if !image {
         return None;
     }
-    if let Some(place) = vp8x {
+    if let Some(place) = vp8x.filter(|_| !keep) {
         // Flags: bit 3 Exif, bit 2 XMP.
         let flags = out.get_mut(place + 8)?;
         *flags &= !0x0C;
@@ -320,7 +374,7 @@ fn webp(d: &[u8]) -> Option<Vec<u8>> {
 
 // -------------------------------------------------------------------- GIF
 
-fn gif(d: &[u8]) -> Option<Vec<u8>> {
+fn gif(d: &[u8], keep: bool) -> Option<Vec<u8>> {
     let mut steps = 0u32;
     // Data sub-blocks from `at` to the empty one: where they end.
     let mut blocks_end = |mut at: usize| -> Option<usize> {
@@ -348,18 +402,19 @@ fn gif(d: &[u8]) -> Option<Vec<u8>> {
             Some(0x21) => {
                 let label = *d.get(at + 1)?;
                 let end = blocks_end(at.checked_add(2)?)?;
-                let keep = match label {
-                    0xF9 | 0x01 => true,
-                    0xFF => {
-                        let id = d.get(at + 3..at + 14)?;
-                        *d.get(at + 2)? == 11
-                            && (id == b"NETSCAPE2.0"
-                                || id == b"ANIMEXTS1.0"
-                                || id == b"ICCRGBG1012")
-                    }
-                    _ => false,
-                };
-                if keep {
+                let kept = keep
+                    || match label {
+                        0xF9 => true,
+                        0xFF => {
+                            let id = d.get(at + 3..at + 14)?;
+                            *d.get(at + 2)? == 11
+                                && (id == b"NETSCAPE2.0"
+                                    || id == b"ANIMEXTS1.0"
+                                    || id == b"ICCRGBG1012")
+                        }
+                        _ => false,
+                    };
+                if kept {
                     out.extend_from_slice(d.get(at..end)?);
                 }
                 at = end;

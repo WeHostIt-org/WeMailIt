@@ -1940,10 +1940,15 @@ parts. A new picture's Content-ID is made by the client: 32 lowercase hex digits
 new copy, pictures first, with `contentId` for inline parts (`MailAttachment.contentId`,
 also in the reading body for inline parts); the web client finds its pictures in it by
 the Content-IDs it sent (`splitSaved`). Refusals name the place: `pictures[i]`,
-`keptPictures[i]` / `draft.keptPictures[i]`, or `pictures` for more than 50 or no HTML;
-codes `not_allowed` (not PNG/JPEG/GIF/WebP by its bytes), `too_large` (413: over 10 MiB,
-16,384 px a side or 100 megapixels by the header), `details_not_removed`, `not_in_text`,
-`invalid`, `duplicate`, `kept_file_missing`, `too_many`. Desktop commands
+`keptPictures[i]` / `draft.keptPictures[i]`, or `pictures` for more than 50, no HTML, or
+a picture the HTML shows that the request does not carry; codes `not_allowed` (not
+PNG/JPEG/GIF/WebP by its bytes, or a moving WebP), `too_large` (413: over 10 MiB, 16,384
+px a side or 100 megapixels by the header), `details_not_removed`, `not_in_text`,
+`invalid`, `duplicate`, `kept_file_missing`, `too_many`, `not_found` (on `pictures`: the
+HTML shows a `cid:…@wemailit` picture that is neither in `pictures` nor kept, so a save
+or send would lose it; checked even when both lists are empty). The web client never
+sends such a request: a picture of a reopened draft that is not loaded and not in the
+saved copy stops the save (`PicturesMissingError` in `draftRequest.ts`). Desktop commands
 (`mail_save_draft`, `mail_send`) take the same fields and answer the same way.
 `MailLimits` gains `maxPictureBytes` and `maxPictures`.
 

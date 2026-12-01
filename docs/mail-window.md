@@ -477,40 +477,61 @@ of the composer. What happens when a message is sent, and the limits, are descri
 A formatted message can show pictures in its text, sent inside the message (not loaded
 from the internet).
 
-- **Ways in.** **Insert Picture** (the picture button in the formatting bar) opens a file
-  picker; you can also paste a picture (a screenshot, for example) or drag pictures onto
-  the message. While files are dragged over a formatted message, two targets appear:
-  **Put In The Text** and **Attach** (any file, as it is). In Plain Text, dragged and
-  pasted files are attached.
+- **Ways in.** **Insert Picture** (the picture button in the formatting bar) opens a
+  menu: **From This Computer…** (a file picker) and **Paste Picture** (the picture on
+  the clipboard; where the browser does not allow that, the menu says to press Ctrl+V in
+  the text). You can also paste a picture (a screenshot, for example) or drag pictures
+  onto the message. While files are dragged over a formatted message, two targets
+  appear: **Drop To Put In The Text** (the picture goes where you drop it) and **Drop To
+  Attach** (any file, as it is). While a picture is being prepared, a "Preparing The
+  Picture…" box holds its place in the text. In Plain Text, dragged and pasted files are
+  attached.
+- **Pasted content.** Pictures inside pasted content that are already in the message
+  (cut and pasted within the composer) and pictures carried in the pasted content itself
+  are kept. Only pictures that would be loaded from the internet are left out, and a
+  note says how many.
 - **Types.** Only PNG, JPEG, GIF and WebP go in the text, decided by the file's own
-  bytes, not its name. Any other file (HEIC, TIFF, SVG, a PDF) is attached as a file
-  instead, and a note says so.
+  bytes, not its name. Moving (animated) WebP pictures are not put in the text. Any other
+  file (HEIC, TIFF, SVG, a PDF) is attached as a file instead, and a note says so.
 - **Limits.** Up to 10 MB per picture and 50 pictures per message; pictures count in the
-  message's 25 MB like attachments do. A picture over 10 MB is attached as a file, with a
-  note; past 50 pictures the rest are attached. A picture whose header says more than
-  16,384 pixels a side or 100 million pixels is not put in the text, with the reason. When
-  the message is over its limit and pictures could be smaller, the composer offers **Make
-  All Pictures Smaller**.
+  message's 25 MB like attachments do. A picture over 10 MB, or past the 50th, is not
+  attached by itself: a note offers **Attach As File** and says that its location and
+  camera details stay in it. A picture whose header says more than 16,384 pixels a side
+  or 100 million pixels (or whose size cannot be read) is not put in the text, with the
+  reason. The size line under the message counts the pictures in the text. When the
+  message is over its limit and pictures could be smaller, the composer offers **Make
+  All Pictures Smaller**; it keeps whatever you write meanwhile.
 - **Large photos.** A photo over 2 MB or 2560 pixels a side asks **This Photo Is Large**:
   **Make It Smaller** (at most 2048 pixels a side, done in your browser or the app before
   it goes in the text), **Keep Original Size** or **Cancel**. **Do Not Ask Again**
   remembers the answer on this device; **Settings → Mail → Pictures In Messages You
   Write** changes it back. GIF pictures are never made smaller (they could lose their
   animation). Make It Smaller is the only time WeMailIt changes the picture itself: JPEG
-  and WebP are saved again at high quality, PNG without loss.
+  and WebP are saved again at high quality, PNG without loss, turned the way the photo
+  was taken. When a photo would only be attached (every one over 10 MB at its original
+  size), the question says that its details stay and shows no location tick.
 - **Location and camera details** (Exif, XMP and similar: where and with what a photo
   was taken) are removed from every picture in the text when the draft is saved or the
   message is sent, unless you untick **Remove Location And Camera Details** in the large
   photo question or in Settings → Mail. A picture whose details cannot be removed safely
   is neither saved nor sent: the composer says so, and you can attach it as a file
   instead. Removing details never changes the picture itself. Attachments are never
-  changed.
-- **The picture bar.** Click a picture (or choose it in the **N pictures in the text**
-  list under the formatting bar, the keyboard's way in) to show its bar: **Small**,
-  **Medium**, **Large** and **Original** sizes (a picture is never wider than the text,
-  and never made larger than it is; there are no drag handles), **Description…**,
-  **Attach As File Instead** and **Remove Picture**. Delete or Backspace removes the
-  chosen picture too; **Undo** in the note, or Ctrl+Z, puts it back. Escape lets it go.
+  changed, so before a picture of the text becomes an attachment (Attach As File
+  Instead, Switch To Plain Text, over 10 MB or past 50 pictures) the composer says that
+  its details are not removed.
+- **The picture bar.** Click a picture, or reach it with the arrow keys from the line
+  next to it (or choose it in the **N pictures in the text** list under the formatting
+  bar), to show its bar: **Small**, **Medium**, **Large** and **Original** sizes (a
+  picture is never wider than the text, and never made larger than it is; there are no
+  drag handles), **Description…**, **Attach As File Instead** and **Remove Picture**. The
+  arrow keys move between the bar's buttons. Under the bar a line says what is read out
+  for the picture, and whether its details are kept. Delete or Backspace removes the
+  chosen picture, and so does Backspace at the start of the line after a picture or
+  Delete at the end of the line before it; **Undo** in the note, or Ctrl+Z, puts it back.
+  Escape lets it go, and typing goes on after it.
+- **Lists and quotes.** A picture is always a line of its own. A picture put inside a
+  quote stays in the quote; a picture put inside a list ends the list there, and the
+  list goes on after the picture.
 - **Description.** Optional. It starts from the file name without its extension when
   that is words ("beach_at-dusk.jpg" becomes "Beach at dusk"; "IMG_2041.jpg" gives
   none). People who listen to their mail hear it, and it shows when pictures are not
@@ -518,10 +539,13 @@ from the internet).
 - **Switching to Plain Text** with pictures in the text asks first: the pictures become
   attachments, and their descriptions stay in the text as "[Picture: description]".
 - **Forwarding** a message whose text shows pictures lists them under **Include
-  Attachments From The Original** as files; pictures under 50 KB (logos, signatures)
-  start unticked.
+  Attachments From The Original** as files, each marked **Picture Shown In The Text**;
+  pictures under 50 KB (logos, signatures) start unticked.
 - **Drafts.** A picture is uploaded once, with the next save; later saves and the send
   take it from the saved draft. A draft opened from Drafts shows its pictures again.
+  While one of its pictures is still loading, or could not be loaded, the draft is not
+  saved or sent and Switch To Plain Text waits: the composer says which picture, and
+  offers **Try Again**. Nothing is saved without it, so it is never lost.
 
 **While and after sending.** The composer shows "Sending To … Recipients…" and cannot
 be edited meanwhile. Then:

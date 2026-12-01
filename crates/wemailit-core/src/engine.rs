@@ -5631,6 +5631,13 @@ impl Scope {
             })
             .await?;
             check_draft(&draft, &self.inner().limits)?;
+        } else {
+            // No pictures: the text must not show one of WeMailIt's own either.
+            crate::compose::pictures::prepare_pictures(
+                Vec::new(),
+                Vec::new(),
+                draft.html.as_deref(),
+            )?;
         }
         if !draft.forward_attachments.is_empty() {
             // `threading_for` found the original in this account; `check_draft`

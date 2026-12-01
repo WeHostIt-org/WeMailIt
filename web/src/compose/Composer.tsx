@@ -57,6 +57,8 @@ import {
   messageBlocks,
   missingFiles,
   missingFilesText,
+  missingPicturesText,
+  NO_PICTURE_PLAN,
   pictureInputs,
   picturePlan,
   sentDraft,
@@ -410,6 +412,14 @@ export function Composer({
       draft.choosing === true,
   });
   const pictureInput = useRef<HTMLInputElement>(null);
+  /** After the description dialog: back to the button that opened it, else the text. */
+  const backToDescribe = () => {
+    window.setTimeout(() => {
+      const button = root.current?.querySelector<HTMLElement>(".pic-bar [data-describe]");
+      if (button) button.focus();
+      else editor.current?.focus();
+    }, 0);
+  };
 
   // A draft closed with Save Draft while offline is kept on this device, out of sight.
   if (!draft || draft.parked) return null;
@@ -429,7 +439,8 @@ export function Composer({
   const text = normaliseText(toText(blocks));
   const html = draft.format === "rich" ? toHtml(blocks, widthOf(draft)) : null;
   // The pictures in the text count in the message's size (decision 13).
-  const pictureBytes = html === null ? 0 : picturePlan(draft, blocks).bytes;
+  const plannedPictures = html === null ? NO_PICTURE_PLAN : picturePlan(draft, blocks);
+  const pictureBytes = plannedPictures.bytes;
   const textBytes =
     utf8Bytes(draft.subject) + utf8Bytes(text) + (html ? utf8Bytes(html) : 0) + pictureBytes;
   // A forward sends the original's attachments along (ticked by default); the server
@@ -438,6 +449,8 @@ export function Composer({
   // Only attachments the server can name by number (its attachment index) are offered;
   // the pictures of the original's text too, as files (decision 17).
   const origAttachments = forwardOffer(draft);
+  /** Of those, the pictures the original's text shows (labelled as pictures). */
+  const pictureIds = new Set((draft.context?.body?.pictureFiles ?? []).map((p) => p.id));
   const forwardedFiles: ForwardedFile[] = forwarding
     ? origAttachments
         .filter((a) => forwardIncluded(draft, a.id))
@@ -616,7 +629,33 @@ export function Composer({
             serverErrors[m[1] as Field] = `The server did not accept an address here: ${f.message}`;
           else if (f.field === "link.messageId")
             messages.push("The message you are replying to or forwarding is no longer available.");
-          else if (f.field.startsWith("draft.")) {
+          else if (/^(draft\.keptPictures|pictures)(\[|$)/.test(f.field)) {
+            // A picture of the text was refused: say which and why; the files are fine.
+            const keptAt = /^draft\.keptPictures\[(\d+)\]/.exec(f.field);
+            const keptIndex = keptAt
+              ? request.draft?.keptPictures?.[Number(keptAt[1])]?.index
+              : undefined;
+            const picId =
+              keptIndex !== undefined
+                ? current.server.pictures.find((s) => s.index === keptIndex)?.id
+                : (() => {
+                    const at = /^pictures\[(\d+)\]/.exec(f.field);
+                    return at ? request.pictures?.[Number(at[1])]?.contentId : undefined;
+                  })();
+            const p = current.pictures.find((x) => x.id === picId);
+            messages.push(
+              `Nothing was sent. ${p ? `The picture ${p.name}` : "A picture in the text"}: ${f.message}`,
+            );
+            // A kept picture the saved copy no longer has goes with its bytes next time.
+            if (keptIndex !== undefined && f.code === "kept_file_missing")
+              update(draftKey, (d) => ({
+                ...d,
+                server: {
+                  ...d.server,
+                  pictures: d.server.pictures.filter((s) => s.index !== keptIndex),
+                },
+              }));
+          } else if (f.field.startsWith("draft.")) {
             // The saved draft (or one of its files) is gone: nothing was sent. Files only
             // it held stay listed, marked, until attached again or removed; the text is
             // saved as a new draft from now on.
@@ -682,8 +721,9 @@ export function Composer({
 
   const trySend = async (opts: { skipSubject?: boolean; skipAttach?: boolean } = {}) => {
     // A reply or forward waits for its original (or for it to fail): sending earlier would
-    // leave out the quote without saying so.
-    if (busy || quotePending) return;
+    // leave out the quote without saying so. A picture being read or made smaller is not
+    // in the text yet: Send waits for it too.
+    if (busy || quotePending || pics.working) return;
     const to = fields.to.current?.commit() ?? draft.to;
     const cc = fields.cc.current?.commit() ?? draft.cc;
     const bcc = fields.bcc.current?.commit() ?? draft.bcc;
@@ -725,6 +765,17 @@ export function Composer({
       update(draftKey, (d) => ({
         ...d,
         banner: { kind: "invalid", messages: [`Nothing was sent. ${missingFilesText(missing)}`] },
+      }));
+      return;
+    }
+    // Pictures of the text that can be neither kept nor sent: never sent without them.
+    if (plannedPictures.missing.length > 0) {
+      update(draftKey, (d) => ({
+        ...d,
+        banner: {
+          kind: "invalid",
+          messages: [`Nothing was sent. ${missingPicturesText(plannedPictures.missing)}`],
+        },
       }));
       return;
     }
@@ -771,11 +822,23 @@ export function Composer({
     // go with their bytes (decision 18: the server sends them as multipart/related).
     const sentPictures =
       html === null
-        ? { kept: [], upload: [], ids: [], bytes: 0 }
+        ? NO_PICTURE_PLAN
         : picturePlan(
             { ...current, server: { ...current.server, ...(server ?? {}), savedCopyId } },
             blocks,
           );
+    // The save that ran meanwhile may have left a picture that only its copy held.
+    if (sentPictures.missing.length > 0) {
+      update(draftKey, (d) => ({
+        ...d,
+        status: "editing",
+        banner: {
+          kind: "invalid",
+          messages: [`Nothing was sent. ${missingPicturesText(sentPictures.missing)}`],
+        },
+      }));
+      return;
+    }
     let pictures: PictureInputWire[];
     try {
       pictures = await pictureInputs(sentPictures.upload);
@@ -893,15 +956,19 @@ export function Composer({
       className="btn btn-primary send"
       title={
         // On a phone a tap on a greyed Send shows why it waits (the title is the reason).
-        phone
-          ? quotePending
-            ? "Send is available once the original message has loaded for the quote."
-            : check && check.problems.length > 0
-              ? "Remove the attachments over the limit first."
-              : "Send"
-          : "Send (Ctrl+Enter)"
+        pics.working
+          ? "Send is available once the pictures being prepared are in the text."
+          : phone
+            ? quotePending
+              ? "Send is available once the original message has loaded for the quote."
+              : check && check.problems.length > 0
+                ? "Remove the attachments over the limit first."
+                : "Send"
+            : "Send (Ctrl+Enter)"
       }
-      aria-disabled={busy || quotePending || (check?.problems.length ?? 0) > 0 || undefined}
+      aria-disabled={
+        busy || quotePending || pics.working || (check?.problems.length ?? 0) > 0 || undefined
+      }
       {...(quotePending
         ? { "aria-describedby": `${id}-quotewait` }
         : check && check.problems.length > 0
@@ -961,9 +1028,11 @@ export function Composer({
     >
       {dragging > 0 && draft.format === "rich" && !busy && (
         <DropTargets
-          onText={(files) => {
+          onText={(files, at) => {
+            // Where it was dropped is where the pictures go (decision 8).
+            editor.current?.markDrop(at);
             setDragging(0);
-            pics.addPictureFiles(files);
+            pics.addPictureFiles(files, true);
           }}
           onAttach={(files) => {
             setDragging(0);
@@ -1481,6 +1550,9 @@ export function Composer({
           onInsertPicture={() => {
             pictureInput.current?.click();
           }}
+          onPastePicture={() => {
+            void pics.pastePicture();
+          }}
         />
       )}
 
@@ -1492,6 +1564,8 @@ export function Composer({
           <PictureNoteBar
             note={pics.note}
             onUndo={pics.undoRemove}
+            onAttach={pics.attachOffered}
+            onRetry={pics.retryLoad}
             onClose={() => {
               pics.setNote(null);
             }}
@@ -1532,6 +1606,10 @@ export function Composer({
           <PictureBar
             picture={chosenPicture}
             loaded={draft.pictures.some((p) => p.id === chosenPicture.id && p.blob !== null)}
+            keepDetails={pics.pictureOf(chosenPicture.id)?.keepDetails === true}
+            onKeepDetails={(keep) => {
+              pics.setKeepDetails(chosenPicture.id, keep);
+            }}
             onSize={(size) => {
               pics.setSize(chosenPicture.id, size);
             }}
@@ -1569,10 +1647,11 @@ export function Composer({
           onFiles={addFiles}
           pictures={pics.editorPictures}
           onPictureFiles={pics.addPictureFiles}
-          onLeftOut={(count) => {
-            pics.setNote({ kind: "leftOut", count });
+          onLeftOut={(remote, other) => {
+            pics.setNote({ kind: "leftOut", remote, other });
           }}
           onPictureSelect={pics.setChosen}
+          onPictureRemoved={pics.removedByKey}
         />
 
         {draft.kind === "reply" && ctx && (
@@ -1766,12 +1845,19 @@ export function Composer({
                     </label>
                     <span className="fsize">
                       {sizeLabel(a.sizeBytes)}
+                      {pictureIds.has(a.id) && " · Picture Shown In The Text"}
                       {over && <span id={`${id}-of${String(i)}-big`}> · Too Large</span>}
                     </span>
                   </div>
                 );
               })}
             </div>
+            {pictureIds.size > 0 && (
+              <p className="fwd-total">
+                The original&apos;s pictures are sent as files. Small pictures such as logos start
+                unticked.
+              </p>
+            )}
             <p className="fwd-total">
               {forwardedFiles.length} of {origAttachments.length} included
               {check
@@ -1801,6 +1887,9 @@ export function Composer({
           }}
           onInsertPicture={() => {
             pictureInput.current?.click();
+          }}
+          onPastePicture={() => {
+            void pics.pastePicture();
           }}
         />
       )}
@@ -1840,11 +1929,11 @@ export function Composer({
             const p = pics.describing;
             pics.setDescribing(null);
             if (p) pics.setDescription(p.id, alt);
-            editor.current?.focus();
+            backToDescribe();
           }}
           onCancel={() => {
             pics.setDescribing(null);
-            editor.current?.focus();
+            backToDescribe();
           }}
         />
       )}
@@ -1856,7 +1945,11 @@ export function Composer({
             pics.inText.length === 1
               ? "The picture becomes an attachment"
               : `The ${String(pics.inText.length)} pictures become attachments`
-          }, and ${pics.inText.length === 1 ? "its description stays" : "their descriptions stay"} in the text. Formatting is removed too.`}
+          }, and ${pics.inText.length === 1 ? "its description stays" : "their descriptions stay"} in the text. Formatting is removed too.${
+            pics.plainKeepsDetails
+              ? ` Attachments are sent as they are: location and camera details are not removed from ${pics.inText.length === 1 ? "it" : "them"}.`
+              : ""
+          }`}
           onCancel={() => {
             pics.answerPlain(false);
           }}
@@ -1879,6 +1972,36 @@ export function Composer({
             }}
           >
             Switch To Plain Text
+          </button>
+        </ConfirmDialog>
+      )}
+      {pics.attachAsking && (
+        <ConfirmDialog
+          title="Attach As A File?"
+          sheet={phone}
+          text={`${pics.attachAsking.name} is taken out of the text and attached as a file. Attachments are sent as they are: its location and camera details are not removed.`}
+          onCancel={() => {
+            pics.answerAttach(false);
+          }}
+        >
+          <button
+            type="button"
+            className="btn btn-ghost"
+            data-autofocus
+            onClick={() => {
+              pics.answerAttach(false);
+            }}
+          >
+            Keep It In The Text
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              pics.answerAttach(true);
+            }}
+          >
+            Attach As File
           </button>
         </ConfirmDialog>
       )}
@@ -1923,6 +2046,15 @@ export function Composer({
           </>
         )}
         <span className="spacer" />
+        {pics.inText.length > 0 && draft.format === "rich" && limits && check && (
+          // Pictures count towards the message limit with the attachments (decision 13).
+          <span className={check.overTotal ? "size-line over" : "size-line"}>
+            {pics.inText.length === 1
+              ? "1 picture in the text"
+              : `${String(pics.inText.length)} pictures in the text`}{" "}
+            · Message {sizeLabel(check.totalBytes)} of {sizeLabel(limits.maxMessageBytes)}
+          </span>
+        )}
         {draft.status === "editing" && !phone && (
           <span className="hint" aria-hidden="true">
             <span className="kbd">Ctrl+Enter</span>Send{" "}

@@ -58,9 +58,11 @@ const png = (name: string, w = 640, h = 480) =>
 const editorOf = (composer: HTMLElement) =>
   within(composer).getByRole("textbox", { name: "Message Body" });
 
-/** Insert Picture: the file picker for pictures. */
+/** Insert Picture → From This Computer…: the file picker for pictures. */
 function insertPicture(composer: HTMLElement, files: File[]) {
   fireEvent.click(within(composer).getByRole("button", { name: "Insert Picture" }));
+  const menu = within(composer).getByRole("menu", { name: "Insert Picture" });
+  fireEvent.click(within(menu).getByRole("menuitem", { name: "From This Computer…" }));
   const input = composer.querySelector<HTMLInputElement>('input[accept^="image/png"]');
   if (!input) throw new Error("no picture input");
   fireEvent.change(input, { target: { files } });
@@ -154,8 +156,9 @@ describe("putting a picture in the text", () => {
     fireEvent.dragEnter(composer, { dataTransfer: { types: ["Files"], files: [file] } });
     const text = composer.querySelector<HTMLElement>('[data-target="text"]');
     const attach = composer.querySelector<HTMLElement>('[data-target="attach"]');
-    expect(text).toHaveTextContent("Put In The Text");
-    expect(attach).toHaveTextContent("Attach");
+    expect(text).toHaveTextContent("Drop To Put In The Text");
+    expect(text).toHaveTextContent("Shown in the message where you drop it");
+    expect(attach).toHaveTextContent("Drop To Attach");
     if (!text) throw new Error("no target");
     fireEvent.drop(text, { dataTransfer: { types: ["Files"], files: [file] } });
     await onePicture(composer);
@@ -206,6 +209,10 @@ describe("the picture bar", () => {
     await waitFor(() => {
       expect(picturesShown(composer)[0]).toHaveAttribute("alt", "The harbour at dusk");
     });
+    // The keyboard is back on the button that opened the dialog.
+    await waitFor(() => {
+      expect(within(composer).getByRole("button", { name: "Description…" })).toHaveFocus();
+    });
   });
 
   it("removes a picture with Undo, and with the Delete key", async () => {
@@ -228,11 +235,55 @@ describe("the picture bar", () => {
     await onePicture(composer);
   });
 
-  it("attaches the picture as a file instead", async () => {
+  it("attaches the picture as a file instead, saying first that its details stay", async () => {
     const { composer, bar } = await chosenPicture();
     fireEvent.click(within(bar).getByRole("button", { name: "Attach As File Instead" }));
+    const ask = await screen.findByRole("alertdialog", { name: "Attach As A File?" });
+    expect(ask).toHaveTextContent("location and camera details are not removed");
+    // Nothing happens before the answer.
+    expect(picturesShown(composer)).toHaveLength(1);
+    fireEvent.click(within(ask).getByRole("button", { name: "Keep It In The Text" }));
+    expect(picturesShown(composer)).toHaveLength(1);
+    fireEvent.click(within(bar).getByRole("button", { name: "Attach As File Instead" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog", { name: "Attach As A File?" })).getByRole(
+        "button",
+        { name: "Attach As File" },
+      ),
+    );
     expect(await within(composer).findByText("harbour.png")).toBeInTheDocument();
     expect(picturesShown(composer)).toHaveLength(0);
+    // Ctrl+Z does not bring it back into the text: it is a file now (never sent twice).
+    fireEvent.keyDown(editorOf(composer), { key: "z", ctrlKey: true });
+    expect(picturesShown(composer)).toHaveLength(0);
+  });
+
+  it("says what is read out under the chosen picture, and that kept details are sent", async () => {
+    setPictureSettings({ largePhotos: "ask", removeDetails: false });
+    const { composer, bar } = await chosenPicture();
+    expect(
+      within(composer).getByText(
+        'Description: "Harbour". Read out to people who cannot see the picture.',
+      ),
+    ).toBeInTheDocument();
+    expect(bar).toBeInTheDocument();
+    expect(
+      within(composer).getByText("Its location and camera details are kept and sent with it."),
+    ).toBeInTheDocument();
+    fireEvent.click(within(composer).getByRole("button", { name: "Remove Them" }));
+    await waitFor(() => {
+      expect(within(composer).queryByText(/are kept and sent with it/)).toBeNull();
+    });
+  });
+
+  it("moves between the bar's buttons with the arrow keys", async () => {
+    const { bar } = await chosenPicture();
+    const small = within(bar).getByRole("button", { name: "Small" });
+    small.focus();
+    fireEvent.keyDown(small, { key: "ArrowRight" });
+    expect(within(bar).getByRole("button", { name: "Medium" })).toHaveFocus();
+    fireEvent.keyDown(document.activeElement ?? small, { key: "End" });
+    expect(within(bar).getByRole("button", { name: "Remove Picture" })).toHaveFocus();
   });
 
   it("lets the picture go with Escape", async () => {
@@ -344,7 +395,9 @@ describe("saving and sending pictures", () => {
     expect(fake.transmitted).toHaveLength(1);
   });
 
-  it("sends a picture never saved with its bytes", async () => {
+  it("sends the picture with the message, by bytes or from the saved copy", async () => {
+    // Whether an autosave ran first decides which; that a picture never saved goes with its
+    // bytes is checked without timing in draftPictures.test.ts.
     const { fake, composer } = await openComposer();
     write(composer, "bea@example.net", "Boat");
     insertPicture(composer, [png("boat.png")]);
@@ -352,7 +405,144 @@ describe("saving and sending pictures", () => {
     fireEvent.click(within(composer).getByRole("button", { name: "Send" }));
     await screen.findByText("Message Sent");
     const [request] = fake.sent(SEND_PATH) as SendRequestWire[];
-    if (request?.draft) expect(request.draft.keptPictures ?? []).toHaveLength(1);
-    else expect(request?.pictures).toHaveLength(1);
+    const carried = (request?.pictures?.length ?? 0) + (request?.draft?.keptPictures?.length ?? 0);
+    expect(carried).toBe(1);
+  });
+});
+
+describe("keeping what was written", () => {
+  it("keeps the composer's own picture when it is cut and pasted, and says nothing about the internet", async () => {
+    const { composer } = await openComposer();
+    insertPicture(composer, [png("harbour.png")]);
+    const img = await onePicture(composer);
+    const id = img.getAttribute("data-picture") ?? "";
+    const src = img.getAttribute("src") ?? "";
+    // The browser cut it already; the clipboard holds its markup.
+    img.closest(".pic-line")?.remove();
+    fireEvent.input(editorOf(composer));
+    fireEvent.paste(editorOf(composer), {
+      clipboardData: {
+        getData: (t: string) =>
+          t === "text/html"
+            ? `<p>Before</p><img data-picture="${id}" src="${src}" alt="Harbour">`
+            : "",
+        files: [],
+      },
+    });
+    const back = await onePicture(composer);
+    expect(back.getAttribute("data-picture")).toBe(id);
+    expect(within(composer).queryByText(/from the internet/)).toBeNull();
+  });
+
+  it("puts a picture carried inside pasted content in the text from its own bytes", async () => {
+    const { composer } = await openComposer();
+    let binary = "";
+    for (const b of pngBytes(30, 20)) binary += String.fromCharCode(b);
+    fireEvent.paste(editorOf(composer), {
+      clipboardData: {
+        getData: (t: string) =>
+          t === "text/html"
+            ? `<p>Chart</p><img src="data:image/png;base64,${btoa(binary)}" alt="Sales chart"><img src="https://tracker.example/p.gif">`
+            : "Chart",
+        files: [],
+      },
+    });
+    const img = await onePicture(composer);
+    expect(img).toHaveAttribute("alt", "Sales chart");
+    expect(img.getAttribute("data-picture")).toMatch(/^[0-9a-f]{32}@wemailit$/);
+    expect(
+      await within(composer).findByText(/A picture from the internet was left out/),
+    ).toBeInTheDocument();
+  });
+
+  it("offers the 51st picture as a file, saying its details stay, and attaches it only when asked", async () => {
+    const { composer } = await openComposer();
+    insertPicture(
+      composer,
+      Array.from({ length: 51 }, (_, i) => png(`p${String(i)}.png`, 10, 10)),
+    );
+    const note = await within(composer).findByText(/up to 50 pictures in its text/);
+    expect(note).toHaveTextContent("location and camera details are not removed");
+    expect(picturesShown(composer)).toHaveLength(50);
+    expect(within(composer).queryByText("p50.png")).toBeNull();
+    fireEvent.click(within(composer).getByRole("button", { name: "Attach As File" }));
+    expect(await within(composer).findByText("p50.png")).toBeInTheDocument();
+  });
+
+  it("never attaches a photo over 10 MB without saying so first", async () => {
+    setPictureSettings({ largePhotos: "original", removeDetails: true });
+    const { composer } = await openComposer();
+    const big = new File([pngBytes(4000, 3000), new Uint8Array(11 * 1024 * 1024)], "big.png", {
+      type: "image/png",
+    });
+    insertPicture(composer, [big]);
+    const note = await within(composer).findByText(/big\.png is over 10 MB/);
+    expect(note).toHaveTextContent("location and camera details are not removed");
+    expect(within(composer).queryByRole("listitem", { name: /big\.png/ })).toBeNull();
+    expect(composer.querySelector(".attach-strip")).toBeNull();
+  });
+
+  it("hides the location tick for a photo that would only be attached", async () => {
+    const { composer } = await openComposer();
+    const big = new File([pngBytes(4000, 3000), new Uint8Array(11 * 1024 * 1024)], "big.png", {
+      type: "image/png",
+    });
+    insertPicture(composer, [big]);
+    const dialog = await screen.findByRole("dialog", { name: "This Photo Is Large" });
+    expect(within(dialog).queryByRole("checkbox", { name: /Remove Location/ })).toBeNull();
+    expect(dialog).toHaveTextContent("its location and camera details are not removed");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  });
+
+  it("chooses a picture with the arrow keys and removes it with Backspace, with Undo", async () => {
+    const { composer } = await openComposer();
+    insertPicture(composer, [png("harbour.png")]);
+    const img = await onePicture(composer);
+    const line = img.closest(".pic-line");
+    const after = line?.nextElementSibling;
+    if (!after) throw new Error("no line after the picture");
+    // The caret at the start of the line after the picture.
+    const range = document.createRange();
+    range.setStart(after, 0);
+    range.collapse(true);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    fireEvent.keyDown(editorOf(composer), { key: "ArrowUp" });
+    expect(
+      await within(composer).findByRole("toolbar", { name: "Picture: Harbour" }),
+    ).toBeInTheDocument();
+    expect(img).toHaveFocus();
+    fireEvent.keyDown(img, { key: "ArrowDown" });
+    await waitFor(() => {
+      expect(within(composer).queryByRole("toolbar", { name: /^Picture/ })).toBeNull();
+    });
+    // Backspace at the start of the line after it removes it, with a note and Undo.
+    window.getSelection()?.removeAllRanges();
+    const again = document.createRange();
+    again.setStart(after, 0);
+    again.collapse(true);
+    window.getSelection()?.addRange(again);
+    fireEvent.keyDown(editorOf(composer), { key: "Backspace" });
+    await waitFor(() => {
+      expect(picturesShown(composer)).toHaveLength(0);
+    });
+    fireEvent.click(within(composer).getByRole("button", { name: "Undo" }));
+    await onePicture(composer);
+  });
+
+  it("shows how many pictures are in the text in the size line", async () => {
+    const { composer } = await openComposer();
+    insertPicture(composer, [png("a.png"), png("b.png")]);
+    await waitFor(() => {
+      expect(picturesShown(composer)).toHaveLength(2);
+    });
+    expect(within(composer).getByText(/^2 pictures in the text · Message/)).toBeInTheDocument();
+  });
+
+  it("explains Paste Picture when the clipboard cannot be read from the menu", async () => {
+    const { composer } = await openComposer();
+    fireEvent.click(within(composer).getByRole("button", { name: "Insert Picture" }));
+    fireEvent.click(within(composer).getByRole("menuitem", { name: /Paste Picture/ }));
+    expect(await within(composer).findByText(/press Ctrl\+V/)).toBeInTheDocument();
   });
 });

@@ -298,6 +298,111 @@ async fn a_refused_picture_saves_and_sends_nothing() {
         }
     ));
     assert_eq!(f.smtp.messages().len(), 0);
+
+    // With a saved copy: a refused save and a refused send leave it as it was.
+    let saved = f
+        .save(
+            None,
+            Draft {
+                pictures: vec![gps_photo(CID)],
+                ..draft(&[CID])
+            },
+        )
+        .await
+        .unwrap();
+    let before = f.drafts();
+    assert_eq!(before.len(), 1);
+    f.save(
+        Some(&saved),
+        Draft {
+            pictures: vec![heic.clone()],
+            ..draft(&[CID])
+        },
+    )
+    .await
+    .unwrap_err();
+    f.engine
+        .send_message(
+            f.account.id,
+            Draft {
+                saved_copy: Some(saved.message_id),
+                saved_draft_id: Some(saved.draft_id.clone()),
+                pictures: vec![heic],
+                ..draft(&[CID])
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        f.drafts(),
+        before,
+        "the saved copy is still there, unchanged"
+    );
+    assert_eq!(f.smtp.messages().len(), 0);
+}
+
+/// The text shows a picture of WeMailIt's own and the request carries it
+/// neither with its bytes nor from the saved copy: nothing is saved or sent,
+/// so the only copy that holds it is never replaced.
+#[tokio::test]
+async fn a_picture_the_request_does_not_carry_is_never_lost() {
+    let f = setup().await;
+    let saved = f
+        .save(
+            None,
+            Draft {
+                pictures: vec![gps_photo(CID)],
+                ..draft(&[CID])
+            },
+        )
+        .await
+        .unwrap();
+    let before = f.drafts();
+    let err = f.save(Some(&saved), draft(&[CID])).await.unwrap_err();
+    assert_eq!(
+        err,
+        Error::PictureRefused {
+            kept: false,
+            place: 0,
+            problem: PictureProblem::Missing
+        }
+    );
+    let mail = f.engine.client_error(&err);
+    assert_eq!(mail.code, ErrorCode::InvalidInput);
+    assert_eq!(mail.field, Some(crate::error::PICTURES_FIELD));
+    // One of two carried is not enough either.
+    f.save(
+        Some(&saved),
+        Draft {
+            pictures: vec![gps_photo(CID2)],
+            ..draft(&[CID, CID2])
+        },
+    )
+    .await
+    .unwrap_err();
+    let err = f
+        .engine
+        .send_message(
+            f.account.id,
+            Draft {
+                saved_copy: Some(saved.message_id),
+                saved_draft_id: Some(saved.draft_id.clone()),
+                ..draft(&[CID])
+            },
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        Error::PictureRefused {
+            problem: PictureProblem::Missing,
+            ..
+        }
+    ));
+    assert_eq!(f.drafts(), before);
+    assert_eq!(f.smtp.messages().len(), 0);
 }
 
 /// A kept picture the saved copy does not have (an index of a file, or out

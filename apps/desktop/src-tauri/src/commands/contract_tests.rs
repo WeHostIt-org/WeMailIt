@@ -766,11 +766,12 @@ fn body(full: bool) -> MessageBodyView {
         }),
         attachments: vec![MailAttachmentView {
             index: 0,
+            // As the real views give it: a Content-ID only on an inline picture.
             content_id: full.then(|| "0123456789abcdef0123456789abcdef@wemailit".into()),
-            filename: full.then(|| "a.pdf".into()),
-            content_type: "application/pdf".into(),
+            filename: full.then(|| "a.png".into()),
+            content_type: if full { "image/png" } else { "application/pdf" }.into(),
             size: 10,
-            inline: false,
+            inline: full,
             forwardable: true,
         }],
     }
@@ -2908,11 +2909,12 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
 fn attachment(full: bool) -> MailAttachmentView {
     MailAttachmentView {
         index: 0,
+        // As the real views give it: a Content-ID only on an inline picture.
         content_id: full.then(|| "0123456789abcdef0123456789abcdef@wemailit".into()),
-        filename: full.then(|| "plan.pdf".into()),
-        content_type: "application/pdf".into(),
+        filename: full.then(|| "plan.png".into()),
+        content_type: if full { "image/png" } else { "application/pdf" }.into(),
         size: 10,
-        inline: false,
+        inline: full,
         forwardable: true,
     }
 }

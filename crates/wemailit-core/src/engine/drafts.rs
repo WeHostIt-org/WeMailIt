@@ -447,7 +447,8 @@ async fn ready_pictures(
     html: Option<String>,
 ) -> Result<Vec<crate::compose::pictures::OutgoingPicture>> {
     if kept.is_empty() && new.is_empty() {
-        return Ok(Vec::new());
+        // No bytes to walk: only the check that the text shows none of its own.
+        return crate::compose::pictures::prepare_pictures(kept, new, html.as_deref());
     }
     blocking(move || crate::compose::pictures::prepare_pictures(kept, new, html.as_deref())).await
 }

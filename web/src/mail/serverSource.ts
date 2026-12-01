@@ -199,11 +199,13 @@ export function listed(a: MailAttachmentWire): boolean {
 
 /**
  * A picture in the original's text that a forward offers as a file (decision 17): an
- * inline part with a Content-ID, from a server that forwards it.
+ * inline picture part (`image/…`) with a Content-ID, from a server that forwards it. An
+ * inline PDF or contact card with a Content-ID (Apple Mail sends those) is a file.
  */
 export function inText(a: MailAttachmentWire): boolean {
   const contentId: unknown = (a as { contentId?: unknown }).contentId;
-  return a.inline && typeof contentId === "string" && contentId !== "" && a.forwardable;
+  const picture = a.contentType.split(";")[0]?.trim().toLowerCase().startsWith("image/") === true;
+  return a.inline && picture && typeof contentId === "string" && contentId !== "" && a.forwardable;
 }
 
 /** The id is the server's `index`, the download route's. */

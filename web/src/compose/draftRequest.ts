@@ -211,17 +211,31 @@ export interface PicturePlan {
   ids: string[];
   /** Their bytes together (they count in the message's size). */
   bytes: number;
+  /**
+   * Pictures that can be neither kept nor sent: of a draft opened from Drafts, their
+   * bytes not loaded (still loading, or failed), and no saved copy that holds them. A
+   * save or a send without them would lose them, so neither is made.
+   */
+  missing: DraftPicture[];
 }
+
+export const NO_PICTURE_PLAN: PicturePlan = {
+  kept: [],
+  upload: [],
+  ids: [],
+  bytes: 0,
+  missing: [],
+};
 
 /**
  * The text's pictures: those in the saved copy are kept from it by index, the others go
- * with their bytes. A picture with neither (one of a draft opened from Drafts that could
- * not be loaded and is no longer in any saved copy) cannot be carried and is left out.
+ * with their bytes. A picture with neither is `missing` (never left out silently).
  */
 export function picturePlan(draft: Draft, blocks: Block[]): PicturePlan {
   const kept: KeptPictureWire[] = [];
   const upload: DraftPicture[] = [];
   const ids: string[] = [];
+  const missing: DraftPicture[] = [];
   let bytes = 0;
   for (const p of textPictures(draft, blocks)) {
     const saved =
@@ -231,11 +245,37 @@ export function picturePlan(draft: Draft, blocks: Block[]): PicturePlan {
     if (saved)
       kept.push(p.keepDetails ? { index: saved.index, keepDetails: true } : { index: saved.index });
     else if (p.blob) upload.push(p);
-    else continue;
+    else {
+      missing.push(p);
+      continue;
+    }
     ids.push(p.id);
     bytes += p.size;
   }
-  return { kept, upload, ids, bytes };
+  return { kept, upload, ids, bytes, missing };
+}
+
+/** Thrown by `savePlan` when pictures of the text cannot be carried (`missing`). */
+export class PicturesMissingError extends Error {
+  readonly pictures: DraftPicture[];
+  constructor(pictures: DraftPicture[]) {
+    super(missingPicturesText(pictures));
+    this.name = "PicturesMissingError";
+    this.pictures = pictures;
+  }
+}
+
+/** "Harbour.jpg is still loading …": which pictures, and what to do. */
+export function missingPicturesText(pictures: DraftPicture[]): string {
+  const names = pictures.map((p) => p.name);
+  const many = names.length > 1;
+  const list = many
+    ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}`
+    : (names[0] ?? "A picture");
+  const loading = pictures.some((p) => !p.failed);
+  return loading
+    ? `${list} ${many ? "are" : "is"} still loading from the saved draft. WeMailIt saves and sends this message once ${many ? "they are" : "it is"} here, so ${many ? "they are" : "it is"} not lost.`
+    : `${list} could not be loaded from the saved draft, so this message is not saved or sent yet: without ${many ? "them" : "it"}, ${many ? "they" : "it"} would be lost. Try loading ${many ? "them" : "it"} again, or remove ${many ? "them" : "it"} from the text.`;
 }
 
 /** The pictures sent with their bytes, as the request has them. */
@@ -309,8 +349,8 @@ export async function savePlan(
   const blocks = messageBlocks(draft, now);
   const text = normaliseText(toText(blocks));
   const html = draft.format === "rich" ? toHtml(blocks, widthOf(draft)) : null;
-  const pictures =
-    html === null ? { kept: [], upload: [], ids: [], bytes: 0 } : picturePlan(draft, blocks);
+  const pictures = html === null ? NO_PICTURE_PLAN : picturePlan(draft, blocks);
+  if (pictures.missing.length > 0) throw new PicturesMissingError(pictures.missing);
   const pictureUploads = await pictureInputs(pictures.upload);
   const kept = keptFiles(draft);
   const keptLocal = new Set(kept.flatMap((f) => (f.localId === undefined ? [] : [f.localId])));
@@ -450,6 +490,8 @@ export function openedDraft(
   const shown = parts.filter(
     (p, i) => inText.has(p.id) && parts.findIndex((q) => q.id === p.id) === i,
   );
+  // Not marked clean: another program's copy (or one saved with details kept) may still
+  // hold them, so Attach As File Instead asks first, as for any picture.
   const pictures: DraftPicture[] = shown.map(({ a, id, type }) => ({
     id,
     name: safeFileName(a.filename ?? "picture"),

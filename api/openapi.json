@@ -7854,7 +7854,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` (see `fields`: as for a send, and `draftId` `invalid`, `keptAttachments[i]` `kept_file_missing` for a file the saved copy no longer has (also with `savedCopyId` `not_found` when the saved copy itself is gone), `keptAttachments` `not_allowed` or `duplicate`; for pictures in the text `pictures[i]` `not_allowed` (not PNG, JPEG, GIF or WebP), `details_not_removed`, `not_in_text`, `duplicate`, `pictures[i].contentId` `invalid`, `keptPictures[i]` `kept_file_missing` or `duplicate`); nothing was saved or removed, `mail_action_refused` (the Drafts folder is read-only) or `mail_authentication_failed`",
+            "description": "`validation_failed` (see `fields`: as for a send, and `draftId` `invalid`, `keptAttachments[i]` `kept_file_missing` for a file the saved copy no longer has (also with `savedCopyId` `not_found` when the saved copy itself is gone), `keptAttachments` `not_allowed` or `duplicate`; for pictures in the text `pictures[i]` `not_allowed` (not PNG, JPEG, GIF or WebP, or a moving WebP), `details_not_removed`, `not_in_text`, `duplicate`, `pictures[i].contentId` `invalid`, `keptPictures[i]` `kept_file_missing`, `not_in_text` or `duplicate`, `pictures` `not_found` (the HTML shows a `cid:…@wemailit` picture the request does not carry, which the save would lose)); nothing was saved or removed, `mail_action_refused` (the Drafts folder is read-only) or `mail_authentication_failed`",
             "content": {
               "application/json": {
                 "schema": {

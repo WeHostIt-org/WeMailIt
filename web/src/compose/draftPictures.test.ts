@@ -9,13 +9,16 @@ import { type Draft, emptyDraft, NEW_DRAFT, NO_SERVER } from "./composeState.ts"
 import {
   forwardedIds,
   forwardIncluded,
+  missingPicturesText,
   openedDraft,
   picturePlan,
+  PicturesMissingError,
   savePlan,
   sentDraft,
   splitSaved,
   toggleForward,
 } from "./draftRequest.ts";
+import { pictureNamed } from "./draftSaver.ts";
 import type { Block } from "./editorModel.ts";
 import type { DraftPicture } from "./inlinePictures.ts";
 
@@ -105,9 +108,35 @@ describe("the pictures a save carries", () => {
     expect(plain.request).not.toHaveProperty("pictures");
   });
 
-  it("cannot carry a picture that never loaded and is in no saved copy", () => {
-    const lost = draft({ pictures: [picture(A, { blob: null, url: null })] });
-    expect(picturePlan(lost, lost.body)).toMatchObject({ kept: [], upload: [], ids: [] });
+  it("never saves or sends without a picture it cannot carry, and says which", async () => {
+    // Of a draft opened from Drafts, not loaded, and no saved copy holds it any more.
+    const lost = draft({ pictures: [picture(A, { blob: null, url: null, failed: true })] });
+    const plan = picturePlan(lost, lost.body);
+    expect(plan).toMatchObject({ kept: [], upload: [], ids: [] });
+    expect(plan.missing.map((p) => p.id)).toEqual([A]);
+    const err = await savePlan(lost, account, new Date(0)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PicturesMissingError);
+    expect(missingPicturesText(plan.missing)).toMatch(
+      /harbour\.png could not be loaded from the saved draft.*would be lost/,
+    );
+    // Still loading: said so, and nothing is saved until it is here.
+    const loading = draft({ pictures: [picture(A, { blob: null, url: null })] });
+    expect(missingPicturesText(picturePlan(loading, loading.body).missing)).toMatch(
+      /still loading/,
+    );
+    // Kept by the saved copy, it needs no bytes here.
+    const kept = draft({
+      pictures: [picture(A, { blob: null, url: null })],
+      server: { ...NO_SERVER, savedCopyId: "m-1", pictures: [{ id: A, index: 3 }] },
+    });
+    expect(picturePlan(kept, kept.body)).toMatchObject({ kept: [{ index: 3 }], missing: [] });
+  });
+
+  it("sends a picture never saved with its bytes, not by index", async () => {
+    const plan = await savePlan(draft(), account, new Date(0));
+    expect(plan.request.keptPictures).toBeUndefined();
+    expect(plan.request.pictures?.map((p) => p.contentId)).toEqual([A]);
+    expect(picturePlan(draft(), draft().body)).toMatchObject({ kept: [], missing: [] });
   });
 
   it("finds the saved pictures in the answer by the Content-IDs it carried", () => {
@@ -179,6 +208,14 @@ describe("a draft opened from Drafts", () => {
     expect(d.server.files.map((f) => f.name)).toEqual(["plan.pdf", "logo.svg"]);
     // Sent unchanged from the copy, nothing uploaded again.
     expect(picturePlan(d, d.body)).toMatchObject({ kept: [{ index: 0 }], upload: [] });
+  });
+
+  it("names a refused picture by its file name", () => {
+    const d = openedDraft(opened(), NEW_DRAFT, "drafts", [account]);
+    const plan = { request: { keptPictures: [{ index: 0 }], pictures: [] } } as never;
+    expect(pictureNamed("keptPictures[0]", plan, d)).toBe("The picture h.png");
+    expect(pictureNamed("draft.keptPictures[0]", plan, d)).toBe("The picture h.png");
+    expect(pictureNamed("keptAttachments[0]", plan, d)).toBeNull();
   });
 });
 

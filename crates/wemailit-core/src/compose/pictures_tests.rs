@@ -3,10 +3,10 @@
 
 use mail_parser::MessageParser;
 
-use super::picture_details::remove_details;
+use super::picture_details::{keep_details, moving_webp, remove_details};
 use super::pictures::{
-    check_pictures, new_content_id_ok, picture_refusal, prepare_pictures, KeptPicture,
-    OutgoingPicture, PictureProblem, MAX_PICTURES_IN_TEXT, MAX_PICTURE_BYTES,
+    check_pictures, new_content_id_ok, own_pictures_shown, picture_refusal, prepare_pictures,
+    KeptPicture, OutgoingPicture, PictureProblem, MAX_PICTURES_IN_TEXT, MAX_PICTURE_BYTES,
 };
 use super::{compose, compose_draft, ComposeEnv, Draft, DraftHeaders, Threading};
 use crate::error::Error;
@@ -284,6 +284,60 @@ fn gif_comments_and_xmp_are_removed_and_the_loop_kept() {
 }
 
 #[test]
+fn a_webp_with_a_riff_size_under_four_is_refused_without_a_panic() {
+    for size in 0u32..=3 {
+        let mut d = b"RIFF".to_vec();
+        d.extend_from_slice(&size.to_le_bytes());
+        d.extend_from_slice(b"WEBPVP8L\x05\0\0\0\x2F\x01\x80\0\0");
+        assert_eq!(remove_details(&d), None, "RIFF size {size}");
+        assert_eq!(keep_details(&d), None, "RIFF size {size}");
+    }
+}
+
+#[test]
+fn the_thumbnail_inside_jfif_is_removed() {
+    // A 2 x 1 thumbnail: six bytes of colour after the fixed fields.
+    let mut jfif = JFIF[..12].to_vec();
+    jfif.extend_from_slice(&[2, 1]);
+    jfif.extend_from_slice(b"SECRET");
+    let mut jpeg = vec![0xFF, 0xD8];
+    jpeg.extend(seg(0xE0, &jfif));
+    jpeg.extend(jpeg_coding());
+    jpeg.extend_from_slice(&[0xFF, 0xD9]);
+    let cleaned = remove_details(&jpeg).unwrap();
+    assert_no_secrets(&cleaned);
+    let mut expected = vec![0xFF, 0xD8];
+    expected.extend(seg(0xE0, JFIF));
+    expected.extend(jpeg_coding());
+    expected.extend_from_slice(&[0xFF, 0xD9]);
+    assert_eq!(cleaned, expected);
+    // Too short to hold the fixed fields: refused.
+    let mut short = vec![0xFF, 0xD8];
+    short.extend(seg(0xE0, b"JFIF\0\x01"));
+    short.extend(jpeg_coding());
+    short.extend_from_slice(&[0xFF, 0xD9]);
+    assert_eq!(remove_details(&short), None);
+}
+
+#[test]
+fn the_gif_plain_text_extension_is_removed() {
+    let mut head = b"GIF89a\x01\x00\x01\x00\x80\x00\x00".to_vec();
+    head.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+    let frame = b"\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00".to_vec();
+    let mut gif = head.clone();
+    // Label 0x01: a 12-byte header block, then the text.
+    gif.extend_from_slice(b"\x21\x01\x0C\0\0\0\0\x01\0\x01\0\x01\x01\x01\x00\x06SECRET\x00");
+    gif.extend(&frame);
+    gif.push(0x3B);
+    let cleaned = remove_details(&gif).unwrap();
+    assert_no_secrets(&cleaned);
+    let mut expected = head;
+    expected.extend(frame);
+    expected.push(0x3B);
+    assert_eq!(cleaned, expected);
+}
+
+#[test]
 fn other_formats_are_never_cleaned() {
     // HEIC (ftyp box), TIFF, SVG, BMP: not pictures for the text.
     for data in [
@@ -339,7 +393,81 @@ fn prepared_pictures_lose_their_details_unless_kept() {
         ..picture(phone_jpeg(6))
     };
     let out = prepare_pictures(Vec::new(), vec![kept], Some(&html)).unwrap();
-    assert_eq!(out[0].data, phone_jpeg(6));
+    // Kept on purpose: every metadata block stays, but nothing after the end
+    // of the image goes out.
+    let whole = phone_jpeg(6);
+    assert_eq!(out[0].data, whole[..whole.len() - b"SECRET-TRAILER".len()]);
+    assert!(contains(&out[0].data, b"SECRET-HOME-51.5N"));
+}
+
+#[test]
+fn a_picture_whose_details_are_kept_is_still_walked() {
+    let html = html_for(CID);
+    let whole = phone_jpeg(6);
+    let cut = OutgoingPicture {
+        keep_details: true,
+        ..picture(whole[..whole.len() - 20].to_vec())
+    };
+    assert_eq!(
+        problem_of(prepare_pictures(Vec::new(), vec![cut], Some(&html)).unwrap_err()),
+        (false, 0, PictureProblem::DetailsNotRemoved)
+    );
+    // Data after a PNG's end is left out too; its text chunks stay.
+    let (sig, ihdr, idat, iend) = png_parts();
+    let mut png = sig;
+    png.extend(&ihdr);
+    png.extend(chunk(b"tEXt", b"Location\0Harbour"));
+    png.extend(&idat);
+    png.extend(&iend);
+    let mut appended = png.clone();
+    appended.extend_from_slice(b"SECRET-AFTER-END");
+    assert_eq!(keep_details(&appended).unwrap(), png);
+}
+
+#[test]
+fn a_moving_webp_picture_is_refused_as_moving() {
+    let vp8x = riff(b"VP8X", &[0x02, 0, 0, 0, 1, 0, 0, 2, 0, 0]);
+    let anim = riff(b"ANIM", &[0, 0, 0, 0, 0, 0]);
+    let frame = riff(b"ANMF", &[0; 20]);
+    let moving = webp_of(&[vp8x, anim, frame]);
+    assert!(moving_webp(&moving));
+    let html = html_for(CID);
+    assert_eq!(
+        problem_of(prepare_pictures(Vec::new(), vec![picture(moving)], Some(&html)).unwrap_err()),
+        (false, 0, PictureProblem::Moving)
+    );
+    let (_, field) = picture_refusal(false, 0, PictureProblem::Moving, "keptPictures");
+    assert_eq!(field.code, "not_allowed");
+    assert!(field.message.contains("Moving WebP"));
+}
+
+#[test]
+fn a_picture_the_text_shows_but_the_request_lacks_is_refused() {
+    const OTHER: &str = "fedcba9876543210fedcba9876543210@wemailit";
+    let both = format!("{}<img src=\"cid:{OTHER}\">", html_for(CID));
+    assert_eq!(
+        own_pictures_shown(&both),
+        vec![CID.to_owned(), OTHER.to_owned()]
+    );
+    // One of the two pictures was left out of the request: never lost silently.
+    assert_eq!(
+        problem_of(
+            prepare_pictures(Vec::new(), vec![picture(phone_jpeg(1))], Some(&both)).unwrap_err()
+        ),
+        (false, 0, PictureProblem::Missing)
+    );
+    // No picture at all in the request, but the text shows one.
+    assert_eq!(
+        problem_of(prepare_pictures(Vec::new(), Vec::new(), Some(&both)).unwrap_err()),
+        (false, 0, PictureProblem::Missing)
+    );
+    // Another program's Content-ID is not WeMailIt's own: not checked here.
+    let foreign = "<img src=\"cid:part1.abc@example.org\">";
+    let prepared = prepare_pictures(Vec::new(), Vec::new(), Some(foreign)).unwrap();
+    assert_eq!(prepared.len(), 0);
+    let (_, field) = picture_refusal(false, 0, PictureProblem::Missing, "keptPictures");
+    assert_eq!(field.field, "pictures");
+    assert_eq!(field.code, "not_found");
 }
 
 fn problem_of(err: Error) -> (bool, usize, PictureProblem) {

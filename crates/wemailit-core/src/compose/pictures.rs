@@ -96,8 +96,15 @@ pub enum PictureProblem {
     /// Its header declares more than [`MAX_PICTURE_SIDE`] or
     /// [`MAX_PICTURE_PIXELS`], or cannot be read.
     TooManyPixels,
-    /// Its location and camera details could not be removed.
+    /// Its location and camera details could not be removed, or (details
+    /// kept) it could not be walked to its end.
     DetailsNotRemoved,
+    /// A moving (animated) WebP picture: its size cannot be read without
+    /// decoding it, so it is never put in the text (the composer says so too).
+    Moving,
+    /// The HTML shows a picture of WeMailIt's own (`cid:…@wemailit`) that the
+    /// request does not carry: sending or saving it would lose the picture.
+    Missing,
     /// The HTML does not show it.
     NotInText,
     /// A new picture's Content-ID is not one the composer makes.
@@ -148,7 +155,9 @@ pub fn picture_refusal(
     kept_prefix: &str,
 ) -> (bool, SendFieldError) {
     let field = match (problem, kept) {
-        (PictureProblem::TooMany | PictureProblem::NoHtml, _) => "pictures".to_owned(),
+        (PictureProblem::TooMany | PictureProblem::NoHtml | PictureProblem::Missing, _) => {
+            "pictures".to_owned()
+        }
         (_, true) => format!("{kept_prefix}[{place}]"),
         (_, false) => format!("pictures[{place}]"),
     };
@@ -181,6 +190,19 @@ pub fn picture_refusal(
             "details_not_removed",
             "The location and camera details of this picture could not be removed, so it was \
              not put in the message. Attach it as a file instead."
+                .to_owned(),
+        ),
+        PictureProblem::Moving => (
+            false,
+            "not_allowed",
+            "Moving WebP pictures cannot be put in the text. Attach this one as a file instead."
+                .to_owned(),
+        ),
+        PictureProblem::Missing => (
+            false,
+            "not_found",
+            "A picture shown in the text was not sent with the message, so nothing was saved \
+             or sent. Insert it again, or remove it."
                 .to_owned(),
         ),
         PictureProblem::NotInText => (
@@ -292,6 +314,9 @@ fn prepare_one(
     if picture.data.len() > MAX_PICTURE_BYTES {
         return Err(refused(kept, place, PictureProblem::TooLarge));
     }
+    if super::picture_details::moving_webp(&picture.data) {
+        return Err(refused(kept, place, PictureProblem::Moving));
+    }
     match crate::html::image::declared(&picture.data) {
         Some((w, h))
             if w > 0
@@ -304,12 +329,14 @@ fn prepare_one(
     if !html.contains(&format!("cid:{}", picture.content_id)) {
         return Err(refused(kept, place, PictureProblem::NotInText));
     }
+    // Walked either way: with its details kept, a picture is still checked to
+    // its end, and nothing after the end of the image goes out.
     let data = if picture.keep_details {
-        picture.data
+        super::picture_details::keep_details(&picture.data)
     } else {
         super::picture_details::remove_details(&picture.data)
-            .ok_or_else(|| refused(kept, place, PictureProblem::DetailsNotRemoved))?
-    };
+    }
+    .ok_or_else(|| refused(kept, place, PictureProblem::DetailsNotRemoved))?;
     let extension = match kind {
         "image/png" => "png",
         "image/gif" => "gif",
@@ -343,6 +370,10 @@ pub(crate) fn prepare_pictures(
     html: Option<&str>,
 ) -> Result<Vec<OutgoingPicture>> {
     if kept.is_empty() && new.is_empty() {
+        // The text may still show a picture of WeMailIt's own: never lost.
+        if html.is_some_and(|h| !own_pictures_shown(h).is_empty()) {
+            return Err(refused(false, 0, PictureProblem::Missing));
+        }
         return Ok(Vec::new());
     }
     let Some(html) = html else {
@@ -361,7 +392,32 @@ pub(crate) fn prepare_pictures(
             out.push(prepare_one(picture, html, is_kept, place)?);
         }
     }
+    if own_pictures_shown(html)
+        .iter()
+        .any(|id| !seen.contains(id.as_str()))
+    {
+        return Err(refused(false, 0, PictureProblem::Missing));
+    }
     Ok(out)
+}
+
+/// The Content-IDs of WeMailIt's own pictures (`cid:` + 32 hex digits +
+/// `@wemailit`) the HTML shows. A client that leaves one out of the request
+/// would otherwise save or send a message with that picture lost.
+pub(crate) fn own_pictures_shown(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(at) = rest.find("cid:") {
+        rest = &rest[at + 4..];
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '@'))
+            .unwrap_or(rest.len());
+        let id = &rest[..end];
+        if new_content_id_ok(id) && !out.iter().any(|x| x == id) {
+            out.push(id.to_owned());
+        }
+    }
+    out
 }
 
 /// A picture as a request carries it (server and desktop app alike), before

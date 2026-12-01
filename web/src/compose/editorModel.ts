@@ -17,8 +17,11 @@
  *
  * Pictures put in the text are the one kind of image the model holds: an `img` is kept
  * only when it names one of the draft's own pictures (`PictureOptions`), and the editor
- * shows it from a `data:` URL made from the draft's bytes. Pasted HTML is read without
- * those options, so its pictures (from the internet) are always left out.
+ * shows it from a `data:` URL made from the draft's bytes. In pasted HTML a picture
+ * carried inside it (`data:image/…`) becomes a new picture of the draft, read and checked
+ * from those bytes (`adopt`); a picture on the internet is never fetched and is left out
+ * (`dropped`). A picture is a line of its own, never inside a list item: one found in a
+ * list item ends the list there and follows that item.
  */
 
 import { type PictureSize, SIZE_WIDTH } from "./inlinePictures.ts";
@@ -60,6 +63,18 @@ export interface PictureBlock {
  */
 export interface PictureOptions {
   known: (id: string) => boolean;
+  /**
+   * Pasted content only: a picture inside it (`data:image/…`), read from its own bytes;
+   * answers the new picture's Content-ID, or null when it cannot go in the text.
+   */
+  adopt?: (src: string, alt: string) => string | null;
+  /** Pasted content only: a picture that was left out, and whether it is on the internet. */
+  dropped?: (remote: boolean) => void;
+}
+
+/** Whether a picture's address is on the internet (it would be fetched to be shown). */
+function isRemote(src: string): boolean {
+  return /^(https?:)?\/\//i.test(src.trim());
 }
 
 /** The longest description kept (the engine has no limit; a description is a line). */
@@ -81,31 +96,44 @@ function pictureSizeOf(el: Element): PictureSize {
   return "original";
 }
 
-/** The picture an `img` names: the editor's own (`data-picture`) or a saved `cid:`. */
+/**
+ * The picture an `img` names: the editor's own (`data-picture`), a saved `cid:`, or (in
+ * pasted content, `adopt`) a picture carried inside it as a `data:` address. Every other
+ * picture is left out and, when pasted, reported (`dropped`).
+ */
 function pictureOf(el: Element, opts: PictureOptions | undefined): PictureBlock | null {
   if (!opts) return null;
-  let id = el.getAttribute("data-picture");
-  if (id === null) {
-    const src = (el.getAttribute("src") ?? "").trim();
-    if (!/^cid:/i.test(src)) return null;
-    try {
-      id = decodeURIComponent(src.slice(4));
-    } catch {
-      return null;
-    }
-  }
-  if (!safeContentId(id) || !opts.known(id)) return null;
   const alt = normaliseText(el.getAttribute("alt") ?? "")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, MAX_DESCRIPTION);
+  const src = (el.getAttribute("src") ?? "").trim();
+  let id = el.getAttribute("data-picture");
+  if (id !== null && !(safeContentId(id) && opts.known(id))) id = null;
+  if (id === null && /^cid:/i.test(src)) {
+    try {
+      const cid = decodeURIComponent(src.slice(4));
+      if (safeContentId(cid) && opts.known(cid)) id = cid;
+    } catch {
+      // Not a Content-ID: left out below.
+    }
+  }
+  // Pasted from another draft or another program: its own bytes, never the network.
+  if (id === null && opts.adopt && /^data:image\//i.test(src)) id = opts.adopt(src, alt);
+  if (id === null) {
+    opts.dropped?.(isRemote(src));
+    return null;
+  }
   return { kind: "picture", id, alt, size: pictureSizeOf(el) };
 }
 
-/** How many pictures pasted HTML holds (all left out, decision 15). */
-export function picturesIn(html: string): number {
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  return doc.body.querySelectorAll("img, picture, svg image").length;
+/** The pictures inside an element, as pictures (the others are reported and left out). */
+function picturesInside(el: Element, opts: PictureOptions | undefined): PictureBlock[] {
+  if (!opts) return [];
+  return Array.from(el.querySelectorAll("img")).flatMap((img) => {
+    const p = pictureOf(img, opts);
+    return p ? [p] : [];
+  });
 }
 
 const SAFE_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
@@ -350,11 +378,19 @@ function walkBlocks(
     if (child.nodeType !== 1) continue;
     const el = child as Element;
     const tag = el.localName;
-    if (tag === "img") {
-      const picture = pictureOf(el, opts);
+    // A picture still being prepared holds nothing yet (its picture replaces it).
+    if (el.hasAttribute("data-preparing")) continue;
+    if (tag === "img" || tag === "picture") {
+      const img = tag === "img" ? el : el.querySelector("img");
+      const picture = img ? pictureOf(img, opts) : null;
       if (picture) b.add(picture);
       continue;
     }
+    if (tag === "svg" && opts?.dropped)
+      for (const image of Array.from(el.querySelectorAll("image")))
+        opts.dropped(
+          isRemote(image.getAttribute("href") ?? image.getAttribute("xlink:href") ?? ""),
+        );
     if (DROP.has(tag)) continue;
     if (depth > MAX_DEPTH) {
       b.text(normaliseText(el.textContent), marks);
@@ -366,15 +402,35 @@ function walkBlocks(
       continue;
     }
     if (tag === "ul" || tag === "ol") {
-      const items = Array.from(el.children)
-        .map((li) => inlinesOf(li, marks, depth + 1))
-        .filter((item) => item.length > 0);
+      const kind = tag === "ul" ? "bullets" : "numbers";
+      // A list item holds text only: a picture in one ends the list there and stands on
+      // its own line after that item, and the list goes on after it (nothing is lost, and
+      // the editor shows it the same way, see `liftPictures`).
+      let items: Inline[][] = [];
+      let any = false;
+      const endList = () => {
+        if (items.length > 0) b.add({ kind, items });
+        items = [];
+      };
+      for (const li of Array.from(el.children)) {
+        const item = inlinesOf(li, marks, depth + 1);
+        if (item.length > 0) {
+          items.push(item);
+          any = true;
+        }
+        const pictures = picturesInside(li, opts);
+        if (pictures.length > 0) {
+          any = true;
+          endList();
+          for (const p of pictures) b.add(p);
+        }
+      }
       // Text directly inside the list (not in an item) becomes an item too.
-      if (items.length === 0) {
+      if (!any) {
         const loose = inlinesOf(el, marks, depth + 1);
         if (loose.length > 0) items.push(loose);
       }
-      if (items.length > 0) b.add({ kind: tag === "ul" ? "bullets" : "numbers", items });
+      endList();
       continue;
     }
     if (tag === "blockquote") {
@@ -387,6 +443,7 @@ function walkBlocks(
     if (tag === "li") {
       const item = inlinesOf(el, marks, depth + 1);
       if (item.length > 0) b.add({ kind: "bullets", items: [item] });
+      for (const p of picturesInside(el, opts)) b.add(p);
       continue;
     }
     if (BLOCK.has(tag)) {
@@ -543,10 +600,11 @@ function blocksHtml(blocks: Block[], widthOf?: WidthOf): string {
         case "picture": {
           if (!safeContentId(b.id)) return "";
           const width = pictureWidth(b, widthOf);
-          // Never wider than the text, whatever size was chosen.
+          // Never wider than the text, whatever size was chosen. The class keeps the size
+          // chosen when the draft is opened again (a small picture's width says nothing).
           return `<div><img src="cid:${escapeHtml(b.id)}" alt="${escapeHtml(b.alt)}"${
             width === null ? "" : ` width="${String(width)}"`
-          } style="max-width:100%;height:auto"></div>`;
+          } class="pic--${b.size}" style="max-width:100%;height:auto"></div>`;
         }
         case "paragraph":
           return b.content.length === 0 ? "<div><br></div>" : `<div>${inlineHtml(b.content)}</div>`;

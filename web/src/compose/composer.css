@@ -948,16 +948,36 @@
   cursor: pointer;
 }
 
+/* A size never draws a picture larger than it is: as the sent HTML (`pictureWidth`). */
 .editor .pic--small {
-  width: var(--pic-small);
+  max-width: min(100%, var(--pic-small));
 }
 
 .editor .pic--medium {
-  width: var(--pic-medium);
+  max-width: min(100%, var(--pic-medium));
 }
 
 .editor .pic--large {
-  width: var(--pic-large);
+  max-width: min(100%, var(--pic-large));
+}
+
+/* "Preparing The Picture…": where a picture will be, while it is read or made smaller. */
+.editor .pic-preparing {
+  display: grid;
+  place-items: center;
+  max-width: var(--pic-medium);
+  min-height: calc(var(--avatar-lg) * 2);
+  border: var(--border-width) dashed var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+  user-select: none;
+}
+
+.editor .pic:focus-visible {
+  outline: var(--border-width-strong) solid var(--color-focus);
+  outline-offset: var(--space-1);
 }
 
 .editor .pic--loading {
@@ -984,6 +1004,62 @@
   width: var(--border-width);
   align-self: stretch;
   background: var(--color-divider);
+}
+
+/* "1 picture in the text · Message 0.6 MB of 25 MB" (decision 13). */
+.cmp-actions .size-line {
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.cmp-actions .size-line.over {
+  color: var(--color-danger);
+}
+
+/* Insert Picture's menu (decision 7). */
+.pic-menu .menu-sep {
+  height: var(--border-width);
+  margin: var(--space-2) var(--space-0);
+  background: var(--color-divider);
+}
+
+.pic-menu .menu-item__key {
+  margin-left: auto;
+  padding-left: var(--space-4);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.pic-menu__help {
+  max-width: calc(var(--menu-min-w) * 1.6);
+  margin: var(--space-0);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.pic-bar-wrap .pic-bar {
+  border-bottom: none;
+}
+
+.pic-bar-wrap {
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+/* The line under the chosen picture: what is read out (decision 10). */
+.pic-desc-hint {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-0);
+  padding: var(--space-0) var(--space-4) var(--space-2);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.pic-desc-hint.pic-kept {
+  color: var(--color-text);
 }
 
 .pic-list__label {

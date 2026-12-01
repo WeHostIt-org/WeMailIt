@@ -1127,6 +1127,11 @@ describe("contract with api/openapi.json", () => {
       keptPictures: [{ index: part?.index ?? -1 }],
     });
     if (second.kind !== "saved") throw new Error(second.kind);
+    // A moving WebP (VP8X, animation flag) is refused, as the engine refuses it.
+    const webp = new Uint8Array(30);
+    webp.set([0x52, 0x49, 0x46, 0x46, 22, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]);
+    webp.set([0x56, 0x50, 0x38, 0x58, 10, 0, 0, 0, 0x02], 12);
+    const movingBase64 = btoa(String.fromCharCode(...webp));
     const kept = second.saved.attachments.find((a) => a.contentId === cid);
     expect(kept).toBeDefined();
     // Refusals name the picture by its place.
@@ -1140,6 +1145,9 @@ describe("contract with api/openapi.json", () => {
       [{ pictures: [{ ...picture, contentBase64: btoa("<svg/>") }] }, "pictures[0]", "not_allowed"],
       [{ pictures: [picture], html: "<p>No picture</p>" }, "pictures[0]", "not_in_text"],
       [{ keptPictures: [{ index: 99 }] }, "keptPictures[0]", "kept_file_missing"],
+      [{ pictures: [{ ...picture, contentBase64: movingBase64 }] }, "pictures[0]", "not_allowed"],
+      // The text shows the picture, and the request carries it neither way: never lost.
+      [{}, "pictures", "not_found"],
     ];
     for (const [extra, field, code] of refused)
       expect(
