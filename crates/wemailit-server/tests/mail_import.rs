@@ -1995,18 +1995,186 @@ async fn an_engine_made_store_reads_the_same_after_the_import() {
         assert_eq!(want, got, "{what}");
     }
 
-    // Nothing of the mail or the password in the log.
+    assert_import_logs_nothing_personal();
+    drop(fakes);
+}
+
+/// Nothing of the mail or the password in the log; the import's own lines
+/// carry no address, subject, body, contact or calendar text.
+fn assert_import_logs_nothing_personal() {
     let text = log_text();
     assert!(
         !text.contains(ADA_PASSWORD),
         "a mailbox password was logged"
     );
-    for line in text
-        .lines()
-        .filter(|l| l.contains("old mail store") || l.contains("imported"))
-    {
-        assert!(!line.contains("cr\u{e8}me"), "mail text was logged");
-        assert!(!line.contains("Okaf"), "a contact was logged");
+    for line in text.lines().filter(|l| {
+        l.contains("wemailit_server::import")
+            || l.contains("old mail store")
+            || l.contains("imported")
+    }) {
+        assert!(!line.contains('@'), "an address was logged: {line}");
+        for word in [
+            "cr\u{e8}me",
+            "Caf\u{e9}",
+            "Zo\u{eb}",
+            "Brouillon",
+            "Quarterly",
+            "numbers are",
+        ] {
+            assert!(!line.contains(word), "mail text was logged: {line}");
+        }
+        for word in ["Okaf", "Mira", "Design Team", "Stand-up"] {
+            assert!(
+                !line.contains(word),
+                "a contact or event was logged: {line}"
+            );
+        }
     }
+}
+
+/// The SQLite file of the engine-made store in `dir` (not `mail.db`: the
+/// server must not import it while the engine writes it).
+fn engine_store(dir: &Path) -> PathBuf {
+    dir.join("engine-store.sqlite")
+}
+
+/// A store the real SQLite engine wrote through the server's API (synced
+/// mail with accents and a cached body, a saved draft, an address book with
+/// a list, a calendar with a series and its reminder, the search index its
+/// triggers filled) becomes `mail.db`; the next start imports it into
+/// PostgreSQL: every row arrives as the PostgreSQL store writes it, the
+/// search documents are built anew, and Ada sees exactly the same lists,
+/// conversations, bodies, searches (accents, phrases), contacts, calendars
+/// and draft through the API. (Vacation Reply lives in the mail server's
+/// Sieve script, not in the store.)
+#[tokio::test]
+async fn a_store_the_sqlite_engine_wrote_reads_the_same_after_the_import() {
+    logs();
+    let dav = ada_dav().await;
+    let dir = TempDir::new();
+    let file = engine_store(dir.path());
+    let (fakes, s) = mailfake::start_full(
+        wemailit_core::testing::FakeSmtpOptions::default(),
+        Some(&dav),
+        {
+            let file = file.clone();
+            move |o| MailOptions {
+                test_hooks: o.test_hooks.with_sqlite_store(file),
+                ..o
+            }
+        },
+        |b| b.dir(dir),
+    )
+    .await;
+    fakes.imap.add_message(
+        "INBOX",
+        "<cafe@example.org>",
+        "Caf\u{e9} cr\u{e8}me with Zo\u{eb}",
+        "Rendez-vous chez Zo\u{eb} pour un caf\u{e9} cr\u{e8}me.",
+    );
+    let mut c = s.client();
+    let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    let account = accounts[0]["id"].as_str().unwrap().to_owned();
+    let r = c
+        .send(
+            Method::POST,
+            &format!("/api/v1/mail/accounts/{account}/sync"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    sync_at(
+        &mut c,
+        &format!("/api/v1/mail/accounts/{account}/contacts/sync"),
+    )
+    .await;
+    sync_at(
+        &mut c,
+        &format!("/api/v1/mail/accounts/{account}/calendars/sync"),
+    )
+    .await;
+    let saved = c
+        .post(
+            &format!("/api/v1/mail/accounts/{account}/drafts"),
+            &json!({ "subject": "Brouillon cr\u{e8}me", "text": "Pour Zo\u{eb}." }),
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let draft = saved.json()["messageId"].as_str().unwrap().to_owned();
+
+    // Read once, so every body is cached; then what Ada sees.
+    what_ada_sees(&mut c, &account, &draft).await;
+    let before = what_ada_sees(&mut c, &account, &draft).await;
+    for (q, at_least) in [("search creme", 1), ("search \"caf\u{e9} cr\u{e8}me\"", 1)] {
+        let found = before
+            .iter()
+            .find(|(k, _)| k == q)
+            .map(|(_, v)| v["total"].as_i64().unwrap_or(0))
+            .unwrap();
+        assert!(found >= at_least, "{q} finds the accented message");
+    }
+    drop(c);
+
+    // The server stops. Its store was the SQLite file all along: the mail
+    // schema was never used.
+    let dir = s.into_dir();
+    assert_eq!(relations(&dir), 0, "the SQLite engine kept the store");
+    // The engine's file becomes `mail.db`, as an older server left it (its
+    // write-ahead log folded in first, so the expected rows can be read).
+    {
+        let conn = Connection::open(&file).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, i64::try_from(latest()).unwrap());
+        let searchable: i64 = conn
+            .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert!(searchable >= 2, "the synced mail is in the file");
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+    }
+    for suffix in ["-wal", "-shm"] {
+        let side = PathBuf::from(format!("{}{suffix}", file.display()));
+        if side.exists() {
+            std::fs::remove_file(side).unwrap();
+        }
+    }
+    std::fs::rename(&file, db_path(dir.path())).unwrap();
+    let expected = expected_rows(dir.path());
+    let messages_before = i64::try_from(expected[3].len()).unwrap();
+
+    // The next start, on PostgreSQL, imports it.
+    let s = TestServer::builder()
+        .mail(options_for(&fakes, &dav))
+        .dir(dir)
+        .build();
+    assert!(!db_path(s.dir.path()).exists());
+    assert_eq!(
+        mail_number(
+            &s.dir,
+            "SELECT count(*) FROM import_log WHERE source = 'mail.db'"
+        ),
+        1
+    );
+    assert_tables(&expected, &s.dir);
+    assert_eq!(
+        mail_number(&s.dir, "SELECT count(*) FROM message_search"),
+        messages_before
+    );
+
+    let mut c = s.client();
+    let r = c.login_mailbox(ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let after = what_ada_sees(&mut c, &account, &draft).await;
+    assert_eq!(before.len(), after.len());
+    for ((what, want), (_, got)) in before.iter().zip(&after) {
+        assert_eq!(want, got, "{what}");
+    }
+
+    assert_import_logs_nothing_personal();
     drop(fakes);
 }

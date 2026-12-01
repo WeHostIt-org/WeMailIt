@@ -297,8 +297,13 @@ impl AppState {
             options.mail_schema,
             mail_database.redacted()
         );
+        // Test builds only: a test that needs a store written by the SQLite
+        // engine may open one instead (always PostgreSQL in a release build).
         let mut engine_options = EngineOptions::new(
-            StoreLocation::Postgres(mail_database),
+            options
+                .mail
+                .test_hooks
+                .store_location(StoreLocation::Postgres(mail_database)),
             Arc::new(MailSecrets::new(
                 db.clone(),
                 keys.clone(),

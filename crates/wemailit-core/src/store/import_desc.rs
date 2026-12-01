@@ -701,6 +701,7 @@ mod tests {
     /// the same tables, columns (names, kinds, order in PostgreSQL), keys,
     /// identity columns and `AUTOINCREMENT`.
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn the_table_list_matches_both_schemas() {
         // SQLite: the engine's own migrations.
         let lite = Connection::open_in_memory().unwrap();
@@ -758,7 +759,7 @@ mod tests {
             pk.sort_unstable();
             let pk: Vec<&str> = pk.into_iter().map(|(_, n)| n).collect();
             if t.name == "message_refs" {
-                assert!(pk.is_empty());
+                assert_eq!(pk, Vec::<&str>::new(), "SQLite primary key of message_refs");
             } else {
                 assert_eq!(pk, t.key, "SQLite primary key of {}", t.name);
             }
@@ -846,7 +847,11 @@ mod tests {
                 )
                 .unwrap();
             if t.name == "message_refs" {
-                assert!(pk.is_empty());
+                assert_eq!(
+                    pk,
+                    Vec::<String>::new(),
+                    "PostgreSQL primary key of message_refs"
+                );
             } else {
                 assert_eq!(pk, t.key, "PostgreSQL primary key of {}", t.name);
             }
