@@ -170,6 +170,30 @@ export function resultText(
   return parts.filter(Boolean).join(" · ");
 }
 
+/**
+ * What the merge does to lists (decision 15), as the Result row says it: the lists naming a
+ * merged-away contact that will point to the kept one, and those it cannot change (shared read
+ * only), which keep naming the merged-away contact. "" when no list names one.
+ */
+export function listsText(sides: readonly MergeSideWire[], keepId: string): string {
+  const changed = new Set<string>();
+  const stuck = new Set<string>();
+  for (const s of sides) {
+    if (s.contact.summary.id === keepId) continue;
+    for (const l of s.lists) (l.readOnly ? stuck : changed).add(l.id);
+  }
+  for (const id of stuck) changed.delete(id);
+  const parts = [
+    changed.size > 0
+      ? `${plural(changed.size, "list points", "lists point")} to the kept contact`
+      : "",
+    stuck.size > 0
+      ? `${plural(stuck.size, "list is", "lists are")} shared read only and cannot be changed`
+      : "",
+  ];
+  return parts.filter(Boolean).join(" · ");
+}
+
 /** "Same email address", "Same phone number", "Same name". */
 export function reasonText(reason: DuplicateGroupWire["reason"]): string {
   return reason === "email"
@@ -195,7 +219,8 @@ export function stepText(step: MergeStepWire, keptName: string): string {
       return `${name} could not be saved: ${failure(step.state)}`;
     case "list":
       if (step.state === "done") return `Pointed ${name} to the merged contact`;
-      if (step.state === "skipped") return `${name} already named the merged contact`;
+      if (step.state === "skipped")
+        return `${name} could not be changed (${skippedWhy(step.reason)}), so it still names the merged-away contact`;
       if (step.state === "changed")
         return `${name} changed on the server meanwhile, so it was not changed`;
       return `${name} was not changed: ${failure(step.state)}`;
@@ -205,6 +230,22 @@ export function stepText(step: MergeStepWire, keptName: string): string {
         return `${name} changed on the server meanwhile, so it is still in your address book`;
       if (step.state === "gone") return `${name} was already gone from the mail server`;
       return `${name} is still in your address book: ${failure(step.state)}`;
+  }
+}
+
+/** Why a list was left as it is, as words. */
+function skippedWhy(reason: MergeStepWire["reason"]): string {
+  switch (reason) {
+    case "read_only":
+      return "it is shared with you read only";
+    case "no_version":
+      return "the mail server gave no version to change it over";
+    case "too_large":
+      return "it is too large for WeMailIt to change";
+    case "no_address":
+      return "the merged contact has no email address for it to use";
+    default:
+      return "WeMailIt does not change lists written this way";
   }
 }
 
@@ -221,8 +262,14 @@ function failure(state: MergeStepWire["state"]): string {
   }
 }
 
-/** A step that ended well (done, or nothing to do). */
-export const stepOk = (s: MergeStepWire): boolean => s.state === "done" || s.state === "skipped";
+/**
+ * A step that ended well. A list left as it is (`skipped`) is a warning, never ticked: it
+ * still names a contact that is gone.
+ */
+export const stepOk = (s: MergeStepWire): boolean => s.state === "done";
+
+/** A step that did not stop the merge but left something as it was (a list not changed). */
+export const stepWarn = (s: MergeStepWire): boolean => s.state === "skipped";
 
 /** What Undo put back and what it could not, as one note. */
 export function undoText(parts: readonly MergeUndoPartWire[]): string {

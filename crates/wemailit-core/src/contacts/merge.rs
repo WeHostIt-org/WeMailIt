@@ -533,8 +533,39 @@ pub enum StepState {
     Unavailable,
     /// Not tried: a step before it did not finish.
     NotTried,
-    /// A list WeMailIt does not change: left as it is.
+    /// A list WeMailIt could not change: left as it is, still naming the
+    /// merged-away contact ([`MergeStep::reason`] says why). Never counted
+    /// as done.
     Skipped,
+}
+
+/// Why a merge left a list as it is ([`StepState::Skipped`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepReason {
+    /// The list is in a book shared read only.
+    ReadOnly,
+    /// The server gave the list no version to write over.
+    NoVersion,
+    /// The list is past what WeMailIt changes (members, size).
+    TooLarge,
+    /// The list is written in a way WeMailIt does not change.
+    NotEditable,
+    /// The list (of another address book) names the contact by address, and
+    /// the merged contact has no address for it: the member stays as it was.
+    NoAddress,
+}
+
+impl StepReason {
+    /// The wire name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepReason::ReadOnly => "read_only",
+            StepReason::NoVersion => "no_version",
+            StepReason::TooLarge => "too_large",
+            StepReason::NotEditable => "not_editable",
+            StepReason::NoAddress => "no_address",
+        }
+    }
 }
 
 impl StepState {
@@ -560,6 +591,8 @@ pub struct MergeStep {
     pub name: String,
     /// How it ended.
     pub state: StepState,
+    /// Why a list was left as it is ([`StepState::Skipped`] only).
+    pub reason: Option<StepReason>,
 }
 
 /// A merge that started writing ([`MergeResult::Run`]).

@@ -2348,7 +2348,15 @@ export interface MergeStepWire {
   /** The contact or list (empty for the copies). */
   name: string;
   state: "done" | "changed" | "gone" | "unavailable" | "not_tried" | "skipped";
+  /**
+   * Why a list was not changed (`skipped`): it still names the merged-away contact. `null` for
+   * every other step.
+   */
+  reason: MergeStepReason | null;
 }
+
+/** Why a merge left a list as it is. */
+export type MergeStepReason = "read_only" | "no_version" | "too_large" | "not_editable" | "no_address";
 
 /** Wire: `MergeResultView`. */
 export type MergeResultWire =

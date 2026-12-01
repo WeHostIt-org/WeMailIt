@@ -41,7 +41,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use wemailit_core::contacts::merge::{
     DuplicateGroup, Duplicates, MergeChoices, MergePreview, MergeRequest, MergeResult, MergeRun,
-    MergeUndo, StepKind, StepState, UndoState, MAX_HIDE_CONTACTS, MAX_MERGE, MIN_MERGE,
+    MergeUndo, StepKind, StepReason, StepState, UndoState, MAX_HIDE_CONTACTS, MAX_MERGE,
+    MIN_MERGE,
 };
 use wemailit_core::{AccountId, DavItemId};
 
@@ -287,8 +288,27 @@ pub enum MergeStepState {
     Unavailable,
     /// Not tried: a step before it did not finish.
     NotTried,
-    /// A list WeMailIt does not change: left as it is.
+    /// A list WeMailIt could not change: left as it is, still naming the
+    /// merged-away contact (`reason` says why). Not done: show it as a
+    /// warning.
     Skipped,
+}
+
+/// Why a merge left a list as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeStepReason {
+    /// The list is in a book shared read only.
+    ReadOnly,
+    /// The mail server gave the list no version to write over.
+    NoVersion,
+    /// The list is past what WeMailIt changes.
+    TooLarge,
+    /// The list is written in a way WeMailIt does not change.
+    NotEditable,
+    /// The list (of another address book) names the contact by address and
+    /// the merged contact has none for it: that member stays as it was.
+    NoAddress,
 }
 
 /// One step and how it ended. `name` is the mail server's text.
@@ -301,6 +321,8 @@ pub struct MergeStepView {
     pub name: String,
     /// How it ended.
     pub state: MergeStepState,
+    /// `skipped`: why the list was left as it is; `null` otherwise.
+    pub reason: Option<MergeStepReason>,
 }
 
 /// How a merge ended.
@@ -521,6 +543,16 @@ fn state_name(s: StepState) -> MergeStepState {
     }
 }
 
+fn reason_of(r: StepReason) -> MergeStepReason {
+    match r {
+        StepReason::ReadOnly => MergeStepReason::ReadOnly,
+        StepReason::NoVersion => MergeStepReason::NoVersion,
+        StepReason::TooLarge => MergeStepReason::TooLarge,
+        StepReason::NotEditable => MergeStepReason::NotEditable,
+        StepReason::NoAddress => MergeStepReason::NoAddress,
+    }
+}
+
 fn run_view(run: MergeRun) -> MergeResultView {
     MergeResultView {
         outcome: MergeOutcomeName::Merged,
@@ -533,6 +565,7 @@ fn run_view(run: MergeRun) -> MergeResultView {
                 kind: kind_name(s.kind),
                 name: s.name,
                 state: state_name(s.state),
+                reason: s.reason.map(reason_of),
             })
             .collect(),
         finished: run.finished,

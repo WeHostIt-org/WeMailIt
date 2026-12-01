@@ -26489,6 +26489,17 @@
           "delete"
         ]
       },
+      "MergeStepReason": {
+        "type": "string",
+        "description": "Why a merge left a list as it is.",
+        "enum": [
+          "read_only",
+          "no_version",
+          "too_large",
+          "not_editable",
+          "no_address"
+        ]
+      },
       "MergeStepState": {
         "type": "string",
         "description": "How a step ended.",
@@ -26517,6 +26528,17 @@
           "name": {
             "type": "string",
             "description": "The contact or list it is about (empty for the copies)."
+          },
+          "reason": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MergeStepReason",
+                "description": "`skipped`: why the list was left as it is; `null` otherwise."
+              }
+            ]
           },
           "state": {
             "$ref": "#/components/schemas/MergeStepState",

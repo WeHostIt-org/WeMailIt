@@ -1652,6 +1652,10 @@ a.sheet-item {
   color: var(--color-danger);
 }
 
+.c-steps li.warn .icon {
+  color: var(--color-warning-text);
+}
+
 .c-steps-now {
   display: flex;
   align-items: flex-start;

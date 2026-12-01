@@ -7,7 +7,9 @@ import {
   defaultPicks,
   joinedCounts,
   phoneKey,
+  stepOk,
   stepText,
+  stepWarn,
   undoText,
   valueOf,
 } from "./mergeModel.ts";
@@ -105,12 +107,24 @@ describe("merge model", () => {
   });
 
   it("says each step and what Undo could not put back", () => {
-    expect(stepText({ kind: "delete", name: "Ben", state: "unavailable" }, "Benjamin")).toBe(
-      "Ben is still in your address book: the contacts service did not answer.",
-    );
-    expect(stepText({ kind: "save", name: "", state: "done" }, "Benjamin")).toBe(
+    expect(
+      stepText({ kind: "delete", name: "Ben", state: "unavailable", reason: null }, "Benjamin"),
+    ).toBe("Ben is still in your address book: the contacts service did not answer.");
+    expect(stepText({ kind: "save", name: "", state: "done", reason: null }, "Benjamin")).toBe(
       "Saved the merged contact, Benjamin",
     );
+    // A list the merge could not change is a warning with its reason, never ticked.
+    const skipped = {
+      kind: "list" as const,
+      name: "Team",
+      state: "skipped" as const,
+      reason: "read_only" as const,
+    };
+    expect(stepText(skipped, "Benjamin")).toBe(
+      "Team could not be changed (it is shared with you read only), so it still names the merged-away contact",
+    );
+    expect(stepOk(skipped)).toBe(false);
+    expect(stepWarn(skipped)).toBe(true);
     expect(undoText([{ kind: "save", name: "Ben", state: "restored" }])).toBe(
       "The merge was undone: every contact and list is as it was.",
     );

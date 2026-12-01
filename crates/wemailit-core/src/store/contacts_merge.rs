@@ -83,7 +83,17 @@ pub(crate) struct MergeRow {
     pub merge_etag: Option<String>,
     pub body: Option<Vec<u8>>,
     pub done: bool,
+    /// The step's write was sent (or about to be): when not `done`, it may
+    /// have happened, its answer lost.
+    pub tried: bool,
+    /// Undo started on the merge (the kept contact's row says).
+    pub undoing: bool,
 }
+
+/// How long an operation on a merge holds it without a sign of life before
+/// another may take it (it renews its claim before each step; a step's
+/// write is bounded well below this).
+pub(crate) const MERGE_BUSY_SECS: i64 = 300;
 
 /// A person of an account compared for duplicates: id, item key, card.
 pub(crate) type PersonCard = (DavItemId, String, Vec<u8>);
@@ -215,11 +225,13 @@ impl Store {
     /// none: every card must still be the version read and its book
     /// current, and they must fit the limits together (older copies are
     /// dropped for room as usual, never these). `copies[0]` is the kept
-    /// contact: the merge's id is its copy's.
+    /// contact: the merge's id is its copy's, and the merge is claimed for
+    /// the operation `claim` ([`Store::claim_merge`]).
     pub(crate) fn keep_merge_copies(
         &mut self,
         owner: &OwnerId,
         copies: &[MergeCopy<'_>],
+        claim: &str,
         at: i64,
     ) -> Result<MergeKept> {
         let Some(first) = copies.first() else {
@@ -287,8 +299,9 @@ impl Store {
             )?;
             if merge.is_none() {
                 tx.execute(
-                    "UPDATE contact_deleted SET merge_of = ?1 WHERE id = ?1",
-                    [id],
+                    "UPDATE contact_deleted SET merge_of = ?1, merge_busy = ?2, \
+                         merge_busy_at = ?3 WHERE id = ?1",
+                    params![id, claim, at],
                 )?;
                 merge = Some(id);
             }
@@ -318,7 +331,8 @@ impl Store {
         let clause = visible_clause("d", visible, &mut values);
         let sql = format!(
             "SELECT d.id, d.merge_of, d.merge_role, d.account_id, d.host, d.collection_id, \
-                 d.href, d.name, d.raw, d.copy_etag, d.merge_etag, d.merge_body, d.merge_done \
+                 d.href, d.name, d.raw, d.copy_etag, d.merge_etag, d.merge_body, d.merge_done, \
+                 d.merge_tried, d.merge_undo \
              FROM contact_deleted d JOIN accounts a ON a.id = d.account_id \
              WHERE d.merge_of = ? AND a.owner = ? AND d.deleted_at >= ? AND d.merge_role > 0 \
                  AND {clause} ORDER BY d.id"
@@ -341,6 +355,8 @@ impl Store {
                     merge_etag: r.get(10)?,
                     body: r.get(11)?,
                     done: r.get(12)?,
+                    tried: r.get(13)?,
+                    undoing: r.get(14)?,
                 },
             ))
         })?;
@@ -355,18 +371,93 @@ impl Store {
         Ok(out)
     }
 
-    /// Marks step `row` of a merge of account `account` done, with the
-    /// version it made (for a write).
+    /// Marks step `row` of a merge of account `account` done at `at`, with
+    /// the version it made (for a write). A merged-away contact's delete
+    /// starts the 30 days of every copy of its merge again (review L9): a
+    /// contact deleted by Try Again late stays in Recently Deleted for the
+    /// whole time, and the merge's copies stay together.
     pub(crate) fn merge_step_done(
         &mut self,
         account: AccountId,
         row: i64,
         made: Option<&str>,
+        at: i64,
+    ) -> Result<()> {
+        let tx = super::sql::write_tx(&self.conn)?;
+        let deleted: Option<(i64, Option<i64>)> = tx
+            .query_row(
+                "UPDATE contact_deleted SET merge_done = 1, merge_etag = ?3 \
+                 WHERE id = ?1 AND account_id = ?2 RETURNING merge_role, merge_of",
+                params![row, account.0, made],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((role, Some(merge))) = deleted {
+            if role == MergeRole::MergedAway.code() {
+                tx.execute(
+                    "UPDATE contact_deleted SET deleted_at = ?3 \
+                     WHERE merge_of = ?1 AND account_id = ?2",
+                    params![merge, account.0, at],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Marks step `row` of a merge of account `account` tried: set before
+    /// its write is sent, so a lost answer is never taken for "not done".
+    pub(crate) fn merge_step_tried(&mut self, account: AccountId, row: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE contact_deleted SET merge_tried = 1 WHERE id = ?1 AND account_id = ?2",
+            params![row, account.0],
+        )?;
+        Ok(())
+    }
+
+    /// Claims merge `merge` of account `account` for the operation `claim`
+    /// at `now` (or renews its claim): `false` when another operation holds
+    /// it (seen alive within [`MERGE_BUSY_SECS`]). One statement, so two
+    /// windows, sessions or server processes never both get it, on either
+    /// back end.
+    pub(crate) fn claim_merge(
+        &mut self,
+        account: AccountId,
+        merge: i64,
+        claim: &str,
+        now: i64,
+    ) -> Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE contact_deleted SET merge_busy = ?3, merge_busy_at = ?4 \
+             WHERE id = ?1 AND merge_of = ?1 AND account_id = ?2 AND merge_role = 2 \
+                 AND (merge_busy IS NULL OR merge_busy = ?3 OR merge_busy_at < ?5)",
+            params![merge, account.0, claim, now, now - MERGE_BUSY_SECS],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Gives up the claim `claim` on merge `merge` (nothing if another holds
+    /// it, or the merge is gone).
+    pub(crate) fn release_merge_claim(
+        &mut self,
+        account: AccountId,
+        merge: i64,
+        claim: &str,
     ) -> Result<()> {
         self.conn.execute(
-            "UPDATE contact_deleted SET merge_done = 1, merge_etag = ?3 \
-             WHERE id = ?1 AND account_id = ?2",
-            params![row, account.0, made],
+            "UPDATE contact_deleted SET merge_busy = NULL, merge_busy_at = NULL \
+             WHERE id = ?1 AND account_id = ?2 AND merge_busy = ?3",
+            params![merge, account.0, claim],
+        )?;
+        Ok(())
+    }
+
+    /// Marks merge `merge` of account `account` as being undone: Try Again
+    /// is refused from then on.
+    pub(crate) fn merge_undo_started(&mut self, account: AccountId, merge: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE contact_deleted SET merge_undo = 1 WHERE merge_of = ?1 AND account_id = ?2",
+            params![merge, account.0],
         )?;
         Ok(())
     }

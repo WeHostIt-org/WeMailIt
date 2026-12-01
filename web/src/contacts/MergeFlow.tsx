@@ -4,7 +4,7 @@
 // as text only. Nothing is ever deleted for good: the server keeps a copy of every
 // contact under Recently Deleted before it writes, and a merge can be undone.
 
-import { useCallback, useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 
 import type {
   ContactWire,
@@ -23,6 +23,7 @@ import {
   asked,
   choicesOf,
   defaultPicks,
+  listsText,
   MERGE_FIELDS,
   MERGE_MAX,
   nameOf,
@@ -30,6 +31,7 @@ import {
   resultText,
   stepOk,
   stepText,
+  stepWarn,
   undoText,
   valueOf,
   type MergeField,
@@ -464,7 +466,9 @@ type Stage =
   | { kind: "blocked" }
   | { kind: "choose" }
   | { kind: "busy" }
-  | { kind: "half"; run: Extract<MergeResultWire, { outcome: "merged" }> };
+  | { kind: "half"; run: Extract<MergeResultWire, { outcome: "merged" }> }
+  /** Merged, but a list could not be changed: said, never ticked (decision 15). */
+  | { kind: "warned"; run: Extract<MergeResultWire, { outcome: "merged" }>; done: MergeDone };
 
 /**
  * Merge (view 4): choose the kept contact and the single-value fields, then the server
@@ -562,14 +566,16 @@ export function MergeDialog({
       return;
     }
     if (r.finished) {
-      onDone({
+      const done: MergeDone = {
         mergeId: r.mergeId,
         contact: r.contact,
         keptName: r.contact ? nameOf(r.contact) : keptName,
         others: others.map(nameOf),
         copyOnly,
         unknownAdded: r.unknownAdded,
-      });
+      };
+      if (r.steps.some(stepWarn)) setStage({ kind: "warned", run: r, done });
+      else onDone(done);
       return;
     }
     setStage({ kind: "half", run: r });
@@ -595,8 +601,13 @@ export function MergeDialog({
     }
   };
 
+  // One operation at a time: a second click in the same render sees the flag (the server
+  // also answers "already in progress" to another window's).
+  const running = useRef(false);
+
   const again = async () => {
-    if (stage.kind !== "half" || blocked) return;
+    if (stage.kind !== "half" || blocked || running.current) return;
+    running.current = true;
     const run = stage.run;
     setError(null);
     setStage({ kind: "busy" });
@@ -605,26 +616,35 @@ export function MergeDialog({
     } catch (e) {
       setError(errorText(e));
       setStage({ kind: "half", run });
+    } finally {
+      running.current = false;
     }
   };
 
   const undo = async () => {
-    if (stage.kind !== "half" || blocked) return;
-    const run = stage.run;
+    if ((stage.kind !== "half" && stage.kind !== "warned") || blocked || running.current) return;
+    running.current = true;
+    const back = stage;
     setError(null);
     setStage({ kind: "busy" });
     try {
-      onUndone(undoText(await client.undoMerge(run.mergeId)));
+      onUndone(undoText(await client.undoMerge(back.run.mergeId)));
     } catch (e) {
       setError(errorText(e));
-      setStage({ kind: "half", run });
+      setStage(back);
+    } finally {
+      running.current = false;
     }
   };
 
   const close = () => {
-    // Never closed while the server writes; a half-done merge stays undoable from
-    // Recently Deleted (Undo Merge on the kept contact).
+    // Never closed while the server writes. A merge left half done stays under Recently
+    // Deleted with Try Again and Undo Merge.
     if (stage.kind === "busy") return;
+    if (stage.kind === "warned") {
+      onDone(stage.done);
+      return;
+    }
     onClose();
   };
 
@@ -687,15 +707,18 @@ export function MergeDialog({
     );
   }
 
-  if (stage.kind === "busy" || stage.kind === "half") {
-    const run = stage.kind === "half" ? stage.run : null;
+  if (stage.kind === "busy" || stage.kind === "half" || stage.kind === "warned") {
+    const run = stage.kind === "busy" ? null : stage.run;
+    const warned = stage.kind === "warned";
     return (
       <Modal titleId={`${id}-t`} onClose={close} wide>
         <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
           {run
-            ? run.steps.some((s) => s.kind === "save" && s.state === "done")
-              ? "Merged, But One Step Did Not Finish"
-              : "The Merge Did Not Finish"
+            ? warned
+              ? "Merged, But Some Lists Were Not Changed"
+              : run.steps.some((s) => s.kind === "save" && s.state === "done")
+                ? "Merged, But One Step Did Not Finish"
+                : "The Merge Did Not Finish"
             : copyOnly
               ? "Copying Details…"
               : "Merging…"}
@@ -703,7 +726,10 @@ export function MergeDialog({
         {run ? (
           <ol className="c-steps" aria-live="polite">
             {run.steps.map((s, i) => (
-              <li key={`${s.kind}-${String(i)}`} className={stepOk(s) ? "done" : "bad"}>
+              <li
+                key={`${s.kind}-${String(i)}`}
+                className={stepOk(s) ? "done" : stepWarn(s) ? "warn" : "bad"}
+              >
                 <Icon name={stepOk(s) ? "checkCircle" : "alert"} size="sm" />
                 <span>{stepText(s, keptName)}</span>
               </li>
@@ -721,8 +747,9 @@ export function MergeDialog({
             <Icon name="info" />
             <div>
               <p>
-                Nothing was lost: copies of every contact as it was are kept under Recently Deleted.
-                You may see both contacts until the last step works.
+                {warned
+                  ? "The lists above still name the merged-away contact; change them by hand if you want. Copies of every contact as it was are kept under Recently Deleted."
+                  : "Copies of every contact as it was are kept under Recently Deleted until the merge is finished or undone. You may see both contacts until the last step works; the merge stays under Recently Deleted with Try Again and Undo Merge if you close this."}
               </p>
             </div>
           </div>
@@ -745,17 +772,23 @@ export function MergeDialog({
             >
               Undo The Merge
             </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={blocked !== null}
-              title={blocked ?? undefined}
-              onClick={() => {
-                void again();
-              }}
-            >
-              Try The Last Step Again
-            </button>
+            {warned ? (
+              <button type="button" className="btn btn-primary" data-autofocus onClick={close}>
+                Done
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={blocked !== null}
+                title={blocked ?? undefined}
+                onClick={() => {
+                  void again();
+                }}
+              >
+                Try The Last Step Again
+              </button>
+            )}
           </div>
         )}
       </Modal>
@@ -896,8 +929,8 @@ export function MergeDialog({
                 <th scope="row">Result</th>
                 <td colSpan={contacts.length}>
                   {resultText(sides, kept?.summary.id ?? "", picks)}
-                  {!copyOnly && sides.some((s) => s.lists.length > 0) && (
-                    <span className="c-mg-both"> · every list now points to the kept contact</span>
+                  {!copyOnly && listsText(sides, kept?.summary.id ?? "") !== "" && (
+                    <span className="c-mg-both"> · {listsText(sides, kept?.summary.id ?? "")}</span>
                   )}
                 </td>
               </tr>
@@ -1065,7 +1098,7 @@ function PhoneChoices({
   const contacts = sides.map((s) => s.contact);
   const keepable = contacts.filter(canKeep);
   const shown = fields.filter((f) => asked(contacts, f));
-  const lists = new Set(sides.flatMap((s) => s.lists.map((l) => l.id))).size;
+  const lists = listsText(sides, keepId);
   return (
     <div className="c-mg-phone">
       {keepable.length > 1 && (
@@ -1122,9 +1155,7 @@ function PhoneChoices({
       <div className="c-mg-choice">
         <span className="c-mg-legend">Kept From All</span>
         <span>{resultText(sides, keepId, picks)}</span>
-        {lists > 0 && (
-          <span>{plural(lists, "list points", "lists point")} to the kept contact</span>
-        )}
+        {lists !== "" && <span>{lists}</span>}
       </div>
     </div>
   );

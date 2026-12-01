@@ -155,7 +155,7 @@ describe("TauriMailClient", () => {
       outcome: "merged",
       mergeId: "4",
       contact: null,
-      steps: [{ kind: "copies", name: "", state: "done" }],
+      steps: [{ kind: "copies", name: "", state: "done", reason: null }],
       finished: true,
       unknownAdded: 0,
       changed: [],

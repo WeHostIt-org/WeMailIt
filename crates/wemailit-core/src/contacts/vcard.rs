@@ -174,6 +174,12 @@ pub(crate) fn member_line_key(line: &Line<'_>, vlist: bool) -> Option<String> {
 /// The email address a member line names, if any: a `mailto:` member, or a
 /// SOGo `CARD` line's `EMAIL` (lower case, for comparing).
 pub(crate) fn member_line_address(line: &Line<'_>, vlist: bool) -> Option<String> {
+    member_line_email(line, vlist).map(|a| a.to_lowercase())
+}
+
+/// The email address a member line names, as written (trimmed): a
+/// `mailto:` member, or a SOGo `CARD` line's `EMAIL`.
+pub(crate) fn member_line_email(line: &Line<'_>, vlist: bool) -> Option<String> {
     let m = if vlist {
         if line.name != "CARD" {
             return None;
@@ -189,7 +195,7 @@ pub(crate) fn member_line_address(line: &Line<'_>, vlist: bool) -> Option<String
         CardMember::Address(a)
         | CardMember::Reference {
             address: Some(a), ..
-        } => Some(a.trim().to_lowercase()),
+        } => Some(a.trim().to_owned()),
         _ => None,
     }
 }

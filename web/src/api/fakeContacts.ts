@@ -1632,7 +1632,7 @@ export class FakeContacts {
       lists: [],
       away: [],
     };
-    const steps: MergeStepWire[] = [{ kind: "copies", name: "", state: "done" }];
+    const steps: MergeStepWire[] = [{ kind: "copies", name: "", state: "done", reason: null }];
     of.deleted.unshift({
       id: `d${kept.id}-${String(now)}-m`,
       card: merge.keptBefore,
@@ -1645,12 +1645,22 @@ export class FakeContacts {
       kept.version = (kept.version ?? 1) + 1;
       merge.keptMade = kept.version;
     }
-    steps.push({ kind: "save", name: kept.card.formattedName, state: "done" });
+    steps.push({ kind: "save", name: kept.card.formattedName, state: "done", reason: null });
     if (!copyOnly) {
       const awayUids = new Set(others.map((o) => o.uid).filter((u) => u !== undefined));
       for (const l of of.cards.filter(
         (x) => isList(x) && (x.members ?? []).some((m) => "uid" in m && awayUids.has(m.uid)),
       )) {
+        if (this.readOnly(of, l)) {
+          // A list shared read only still names the merged-away contact (decision 15).
+          steps.push({
+            kind: "list",
+            name: l.card.formattedName,
+            state: "skipped",
+            reason: "read_only",
+          });
+          continue;
+        }
         const before = l.members ?? [];
         const replacement: FakeMember | null =
           l.bookId === kept.bookId && kept.uid !== undefined
@@ -1672,7 +1682,7 @@ export class FakeContacts {
           before,
           made: l.version,
         });
-        steps.push({ kind: "list", name: l.card.formattedName, state: "done" });
+        steps.push({ kind: "list", name: l.card.formattedName, state: "done", reason: null });
       }
       const stop = this.mergeStopNext;
       this.mergeStopNext = false;
@@ -1692,6 +1702,7 @@ export class FakeContacts {
           kind: "delete",
           name: o.card.formattedName,
           state: stop ? "unavailable" : "done",
+          reason: null,
         });
       }
     }
@@ -1713,6 +1724,7 @@ export class FakeContacts {
       contact: kept ? this.contactView(of, kept) : null,
       steps,
       finished: steps.every((s) => s.state === "done" || s.state === "skipped"),
+      // A skipped list does not stop the merge; it is said, never ticked.
       unknownAdded: Math.max(0, unknownAdded),
       changed: [],
     };
@@ -1725,9 +1737,14 @@ export class FakeContacts {
     if (down) return down;
     const kept = of.cards.find((c) => c.id === merge.keptId);
     const steps: MergeStepWire[] = [
-      { kind: "copies", name: "", state: "done" },
-      { kind: "save", name: kept?.card.formattedName ?? "", state: "done" },
-      ...merge.lists.map((l) => ({ kind: "list" as const, name: l.name, state: "done" as const })),
+      { kind: "copies", name: "", state: "done", reason: null },
+      { kind: "save", name: kept?.card.formattedName ?? "", state: "done", reason: null },
+      ...merge.lists.map((l) => ({
+        kind: "list" as const,
+        name: l.name,
+        state: "done" as const,
+        reason: null,
+      })),
     ];
     for (const copyId of merge.away) {
       const copy = of.deleted.find((d) => d.id === copyId);
@@ -1736,7 +1753,12 @@ export class FakeContacts {
         of.cards = of.cards.filter((c) => c.id !== copy.card.id);
         copy.mergePending = false;
       }
-      steps.push({ kind: "delete", name: copy.card.card.formattedName, state: "done" });
+      steps.push({
+        kind: "delete",
+        name: copy.card.card.formattedName,
+        state: "done",
+        reason: null,
+      });
     }
     this.recount(of);
     return ok(this.mergeRun(of, merge, steps, 0));

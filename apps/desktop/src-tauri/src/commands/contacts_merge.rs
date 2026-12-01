@@ -240,6 +240,8 @@ pub struct MergeStepView {
     pub name: String,
     /// How it ended.
     pub state: &'static str,
+    /// `skipped`: why the list was left as it is.
+    pub reason: Option<&'static str>,
 }
 
 /// The server's `MergeResultView`.
@@ -382,6 +384,7 @@ fn run_view(run: MergeRun) -> MergeResultView {
                 kind: s.kind.as_str(),
                 name: s.name,
                 state: s.state.as_str(),
+                reason: s.reason.map(|r| r.as_str()),
             })
             .collect(),
         finished: run.finished,

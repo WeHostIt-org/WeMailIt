@@ -34,7 +34,8 @@ use super::edit::{
     escape, fold, head_end, problem, refused_char, Applied, FieldProblem, NotEditable, PRODID,
 };
 use super::vcard::{
-    file_key, is_vlist, member_line_address, member_line_key, parse_line, read_card, uid_key,
+    file_key, is_vlist, member_line_address, member_line_email, member_line_key, parse_line,
+    read_card, uid_key,
     usable_address, CardKind, CardVersion, ReadCard, MAX_MEMBERS,
 };
 use crate::model::DavItemId;
@@ -478,6 +479,30 @@ pub fn card_uid(raw: &[u8]) -> Option<String> {
         let value = line.value.trim().to_owned();
         uid_key(&value).map(|_| value)
     })
+}
+
+/// Each member line of the list `raw`: its key, and the email address it
+/// names as written (a SOGo `CARD` line's `EMAIL`, a `mailto:` member);
+/// `None` for a line naming a card only (by `UID`). Empty for a card that is
+/// not a list WeMailIt reads.
+pub fn member_addresses(raw: &[u8]) -> Vec<(String, Option<String>)> {
+    let Some(doc) = ListDoc::parse(raw) else {
+        return Vec::new();
+    };
+    doc.content()
+        .filter_map(|i| {
+            let line = parse_line(&doc.lines.get(i)?.text)?;
+            let key = member_line_key(&line, doc.vlist)?;
+            Some((key, member_line_email(&line, doc.vlist)))
+        })
+        .collect()
+}
+
+/// Whether the list `raw` names members by vCard `UID` (vCard 4 `MEMBER`,
+/// Apple's `X-ADDRESSBOOKSERVER-MEMBER`) rather than SOGo's `CARD` lines,
+/// which carry the address used.
+pub fn names_by_uid(raw: &[u8]) -> bool {
+    !is_vlist(raw)
 }
 
 /// The file name of the item at `href` (its last part, percent-decoded), if

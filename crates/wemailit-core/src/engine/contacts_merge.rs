@@ -12,36 +12,56 @@
 //!   Deleted, all or none, with what each step writes (the merge's
 //!   journal); (2) the kept contact is saved (`If-Match`); (3) each list
 //!   that named a merged-away contact is pointed to the kept one
-//!   (`If-Match`); (4) the merged-away contacts are deleted (`If-Match`).
-//!   A step that fails stops the merge: the steps before it stay, the answer
-//!   says which, and [`Scope::finish_merge`] tries the rest again. When the
-//!   kept contact changed before anything was written, the copies go again
-//!   and nothing is merged.
-//! - **Undo** (decision 17, [`Scope::undo_merge`]): every part put back as
-//!   it was, each only over the version the merge made (a merged-away
-//!   contact where nothing is); a part changed since stays as it is and its
-//!   copy stays under Recently Deleted.
+//!   (`If-Match`), with the address it used; (4) the merged-away contacts are
+//!   deleted (`If-Match`). A step that fails stops the merge: the steps
+//!   before it stay, the answer says which, and [`Scope::finish_merge`]
+//!   tries the rest again. When the kept contact changed before anything was
+//!   written, the copies go again and nothing is merged.
+//! - **Uncertain steps** (review H1): a step is marked tried before its
+//!   write is sent. A tried step that is not done may have happened (a
+//!   timeout, a lost answer): before Try Again or Undo acts on it, the card
+//!   is read back from the server and the step decided from what is there.
+//! - **One operation at a time** (review M1): the merge, Try Again and Undo
+//!   each claim the merge in the store first ([`crate::store`]'s
+//!   `claim_merge`, one statement on either back end); a second one is told
+//!   it is in progress.
+//! - **Undo** (decision 17, [`Scope::undo_merge`]): every part read back
+//!   from the server first; put back as it was, each only over the version
+//!   read (a merged-away contact where nothing is). A copy under Recently
+//!   Deleted is removed only once the server was just seen to hold that very
+//!   contact as it was; a part changed since stays as it is and its copy
+//!   stays under Recently Deleted.
 
 use std::collections::{BTreeMap, HashSet};
 
 use super::contacts::unix_now;
 use super::contacts_write::{blocking, fetch_one, refused, Put};
 use super::Scope;
-use crate::contacts::edit::{FieldProblem, NotEditable, MAX_CARD_BYTES};
-use crate::contacts::lists::{self, ListChange, MemberLine};
+use crate::contacts::edit::{Applied, FieldProblem, NotEditable, MAX_CARD_BYTES};
+use crate::contacts::lists::{self, ListChange, ListRefused, MemberLine};
 use crate::contacts::merge::{
     self, candidate, find_groups, merged_card, pair, revised, Built, DuplicateContact,
     DuplicateGroup, Duplicates, MergeBlock, MergePreview, MergeRequest, MergeResult, MergeRun,
-    MergeSide, MergeStep, MergeUndo, Source, StepKind, StepState, UndoPart, UndoState,
-    MAX_DUPLICATE_CONTACTS, MAX_GROUPS, MAX_GROUP_CONTACTS, MAX_HIDE_CONTACTS, MAX_MERGE,
-    MIN_MERGE,
+    MergeSide, MergeStep, MergeUndo, Source, StepKind, StepReason, StepState, UndoPart,
+    UndoState, MAX_DUPLICATE_CONTACTS, MAX_GROUPS, MAX_GROUP_CONTACTS, MAX_HIDE_CONTACTS,
+    MAX_MERGE, MIN_MERGE,
 };
+use crate::contacts::vcard::{read_card, ReadCard};
 use crate::contacts::ContactCard;
 use crate::dav::client::{Condition, DavSession, WriteOutcome};
-use crate::dav::path_key;
+use crate::dav::sync::{self, Fetched};
+use crate::dav::{path_key, DavKind};
 use crate::error::{Error, Result};
 use crate::model::{AccountId, DavCollectionId, DavItemId};
 use crate::store::{MergeCopy, MergeKept, MergeRole, MergeRow, WritableContact};
+
+/// The answer to an operation on a merge another one is running on.
+const MERGE_BUSY: &str = "This merge is already being finished or undone, perhaps in another \
+                          window. Wait a moment, then look under Recently Deleted again";
+
+/// The answer to Try Again on a merge whose Undo started.
+const MERGE_UNDOING: &str = "This merge is being undone, so it is not finished now. Use Undo \
+                             Merge under Recently Deleted to put the rest back";
 
 fn problem(field: &str, code: &'static str, message: &str) -> FieldProblem {
     FieldProblem {
@@ -66,12 +86,56 @@ fn unique(ids: &[DavItemId]) -> Vec<DavItemId> {
     out
 }
 
+/// A random claim for one operation on a merge.
+fn claim_token() -> String {
+    crate::contacts::edit::new_uid().unwrap_or_else(|_| format!("op-{}", unix_now()))
+}
+
+/// Whether two card texts are the same card: byte for byte, or the same
+/// lines once line ends and spaces at line ends are set aside (a server may
+/// write its own line ends).
+pub(crate) fn same_card(a: &[u8], b: &[u8]) -> bool {
+    if a == b {
+        return true;
+    }
+    let lines = |x: &[u8]| -> Vec<Vec<u8>> {
+        x.split(|c| *c == b'\n')
+            .map(|l| l.trim_ascii_end().to_vec())
+            .filter(|l| !l.is_empty())
+            .collect()
+    };
+    lines(a) == lines(b)
+}
+
 /// How one write of a merge ended.
 enum Wrote {
     Done(Option<String>),
     Changed,
     Gone,
     Unavailable,
+}
+
+/// What the server holds at a merge row's place, read back.
+enum Probe {
+    /// The card there now.
+    Present(Fetched),
+    /// The server answered that nothing is there.
+    Missing,
+    /// Not known (no answer, or an answer that did not say).
+    Unknown,
+}
+
+/// What becomes of a merge row's copy after Undo looked at its part.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settle {
+    /// The server was just seen to hold the contact as it was: the copy
+    /// goes.
+    Remove,
+    /// The part stays as it is now: the copy becomes an ordinary one under
+    /// Recently Deleted (with Restore).
+    Release,
+    /// Not known yet: the copy stays with the merge for Undo Merge again.
+    Keep,
 }
 
 impl Scope {
@@ -416,85 +480,15 @@ impl Scope {
             Built::Refused(why) => return Err(refused(why)),
         };
 
-        // The lists that name a merged-away contact (decision 15): pointed
-        // to the kept contact (a list of another address book of the
-        // account names it by address).
-        let mut list_copies: Vec<(WritableContact, Vec<u8>)> = Vec::new();
-        let mut skipped: Vec<MergeStep> = Vec::new();
-        if !request.copy_only {
-            let mut plan: BTreeMap<i64, Vec<String>> = BTreeMap::new();
-            for o in others {
-                for m in self.contact_lists(o.id).await? {
-                    let Some(key) = m.key else { continue };
-                    // A plain-address member names the kept contact anyway:
-                    // its addresses are joined.
-                    if key.starts_with("c:") || key.starts_with("f:") {
-                        plan.entry(m.list.id.0).or_default().push(key);
-                    }
-                }
-            }
+        let (list_copies, skipped) = if request.copy_only {
+            (Vec::new(), Vec::new())
+        } else {
             let merged_raw = kept_body.clone().unwrap_or_else(|| kept.raw.clone());
-            let (kept_href, kept_book) = (kept.href.clone(), kept.book);
-            let kept_line = blocking(move || {
-                let card = crate::contacts::vcard::read_card(&merged_raw, false);
-                let (email, name) = match card {
-                    crate::contacts::vcard::ReadCard::Card(c) => (
-                        c.emails.first().map(|e| e.address.clone()),
-                        crate::contacts::display_name(&c),
-                    ),
-                    crate::contacts::vcard::ReadCard::Unreadable(_) => (None, String::new()),
-                };
-                (
-                    lists::card_uid(&merged_raw),
-                    lists::file_name(&kept_href),
-                    email,
-                    name,
-                )
-            })
-            .await?;
-            for (list_id, remove) in plan {
-                let Ok(list) = self.writable(DavItemId(list_id)).await else {
-                    continue;
-                };
-                let (uid, file, email, name) = kept_line.clone();
-                let add = if list.book == kept_book {
-                    vec![MemberLine::Card {
-                        uid,
-                        file,
-                        email,
-                        name,
-                    }]
-                } else if let Some(address) = email {
-                    vec![MemberLine::Address { address, name }]
-                } else {
-                    Vec::new()
-                };
-                let change = ListChange {
-                    name: None,
-                    add,
-                    remove,
-                };
-                let raw = list.raw.clone();
-                let applied = blocking(move || lists::apply_change(&raw, &change, now)).await?;
-                match applied {
-                    Ok(crate::contacts::edit::Applied::Changed(body))
-                        if body.len() <= MAX_CARD_BYTES
-                            && list.etag.is_some()
-                            && !list.read_only =>
-                    {
-                        list_copies.push((list, body));
-                    }
-                    Ok(crate::contacts::edit::Applied::Unchanged) => {}
-                    _ => skipped.push(MergeStep {
-                        kind: StepKind::List,
-                        name: list.name.clone(),
-                        state: StepState::Skipped,
-                    }),
-                }
-            }
-        }
+            self.plan_lists(kept, others, merged_raw, now).await?
+        };
 
-        // (1) Copies first: all or none (the kept contact's first).
+        // (1) Copies first: all or none (the kept contact's first), the
+        // merge claimed for this operation at once.
         let owner = self.owner.clone();
         let to_copy: Vec<(WritableContact, MergeRole, Option<Vec<u8>>)> = {
             let mut v = vec![(kept.clone(), MergeRole::Kept, kept_body.clone())];
@@ -508,6 +502,8 @@ impl Scope {
             }
             v
         };
+        let token = claim_token();
+        let claim = token.clone();
         let kept_copies = self
             .db()
             .call(move |s| {
@@ -519,7 +515,7 @@ impl Scope {
                         body: body.clone(),
                     })
                     .collect();
-                s.keep_merge_copies(&owner, &copies, now)
+                s.keep_merge_copies(&owner, &copies, &claim, now)
             })
             .await?;
         let merge = match kept_copies {
@@ -533,23 +529,235 @@ impl Scope {
             }
             MergeKept::Changed => return Ok(MergeResult::Changed(self.cards_now(&ids).await)),
         };
-        if kept_body.is_none() {
+        let account = kept.account;
+        let mut result = if kept_body.is_none() {
             // Nothing to save on the kept card: that step is done.
-            let account = kept.account;
-            self.db()
-                .call(move |s| s.merge_step_done(account, merge, None))
-                .await?;
-        }
-        let mut result = self.run_merge(merge, skipped, Some(&ids)).await?;
-        if let MergeResult::Run(run) = &mut result {
+            match self
+                .db()
+                .call(move |s| s.merge_step_done(account, merge, None, now))
+                .await
+            {
+                Ok(()) => self.run_merge(merge, skipped, Some(&ids), &token).await,
+                Err(e) => Err(e),
+            }
+        } else {
+            self.run_merge(merge, skipped, Some(&ids), &token).await
+        };
+        self.unclaim(account, merge, token).await;
+        if let Ok(MergeResult::Run(run)) = &mut result {
             run.unknown_added = unknown_added;
         }
-        Ok(result)
+        result
+    }
+
+    /// The lists that name a merged-away contact (decision 15) and what
+    /// each becomes: pointed to the kept contact with the address it used
+    /// (review M5); the lists that cannot be changed, said with the reason
+    /// (review M4). A member of a list of another address book is named by
+    /// address; when the merged card has none for it, that member stays as
+    /// it was (never removed with nothing in its place).
+    #[allow(clippy::too_many_lines)] // one list at a time, in order
+    async fn plan_lists(
+        &self,
+        kept: &WritableContact,
+        others: &[WritableContact],
+        merged_raw: Vec<u8>,
+        now: i64,
+    ) -> Result<(Vec<(WritableContact, Vec<u8>)>, Vec<MergeStep>)> {
+        // List id → its name, and each member to point elsewhere with the
+        // merged-away contact's first address (what a list naming the card
+        // by UID sends to).
+        let mut plan: BTreeMap<i64, (String, Vec<(String, Option<String>)>)> = BTreeMap::new();
+        for o in others {
+            for m in self.contact_lists(o.id).await? {
+                let Some(key) = m.key else { continue };
+                // A plain-address member names the kept contact anyway: its
+                // addresses are joined.
+                if key.starts_with("c:") || key.starts_with("f:") {
+                    plan.entry(m.list.id.0)
+                        .or_insert_with(|| (m.list.name.clone(), Vec::new()))
+                        .1
+                        .push((key, o.email.clone()));
+                }
+            }
+        }
+        let kept_href = kept.href.clone();
+        let (uid, file, emails, name) = blocking(move || {
+            let (emails, name) = match read_card(&merged_raw, false) {
+                ReadCard::Card(c) => (
+                    c.emails.iter().map(|e| e.address.clone()).collect::<Vec<_>>(),
+                    crate::contacts::display_name(&c),
+                ),
+                ReadCard::Unreadable(_) => (Vec::new(), String::new()),
+            };
+            (
+                lists::card_uid(&merged_raw),
+                lists::file_name(&kept_href),
+                emails,
+                name,
+            )
+        })
+        .await?;
+        // The merged card's own writing of an address, when it has it.
+        let has = |a: &str| {
+            emails
+                .iter()
+                .find(|e| e.trim().eq_ignore_ascii_case(a.trim()))
+                .cloned()
+        };
+        let first = emails.first().cloned();
+        let mut copies: Vec<(WritableContact, Vec<u8>)> = Vec::new();
+        let mut skipped: Vec<MergeStep> = Vec::new();
+        for (list_id, (list_name, members)) in plan {
+            let skip = |reason: StepReason| MergeStep {
+                kind: StepKind::List,
+                name: list_name.clone(),
+                state: StepState::Skipped,
+                reason: Some(reason),
+            };
+            let Ok(list) = self.writable(DavItemId(list_id)).await else {
+                skipped.push(skip(StepReason::NotEditable));
+                continue;
+            };
+            if list.read_only {
+                skipped.push(skip(StepReason::ReadOnly));
+                continue;
+            }
+            if list.etag.is_none() {
+                skipped.push(skip(StepReason::NoVersion));
+                continue;
+            }
+            let raw = list.raw.clone();
+            let (used, by_uid) =
+                blocking(move || (lists::member_addresses(&raw), lists::names_by_uid(&raw)))
+                    .await?;
+            let same_book = list.book == kept.book;
+            let mut add: Vec<MemberLine> = Vec::new();
+            let mut remove: Vec<String> = Vec::new();
+            let mut stuck = false;
+            for (key, their_first) in members {
+                // The address the list used: its line's own (SOGo), else
+                // the merged-away contact's first.
+                let line_address = used
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .and_then(|(_, a)| a.clone());
+                // The merged card's writing of it when it has it (it is
+                // joined), else as the list wrote it: the list keeps sending
+                // to the same address either way.
+                let wanted = line_address.or(their_first);
+                let address = wanted.as_deref().and_then(has).or(wanted);
+                let same_as_first = match (&address, &first) {
+                    (Some(a), Some(f)) => a.eq_ignore_ascii_case(f),
+                    (None, _) => true,
+                    _ => false,
+                };
+                let line = if same_book && (!by_uid || same_as_first) {
+                    // The kept card itself (a SOGo line with the address
+                    // used; a UID line sends to its first address, the same).
+                    MemberLine::Card {
+                        uid: uid.clone(),
+                        file: file.clone(),
+                        email: address.clone().or_else(|| first.clone()),
+                        name: name.clone(),
+                    }
+                } else if let Some(address) = address {
+                    // By address: the same address the list sent to.
+                    MemberLine::Address {
+                        address,
+                        name: name.clone(),
+                    }
+                } else {
+                    stuck = true;
+                    continue;
+                };
+                remove.push(key);
+                add.push(line);
+            }
+            if !remove.is_empty() {
+                let change = ListChange {
+                    name: None,
+                    add,
+                    remove,
+                };
+                let raw = list.raw.clone();
+                let applied = blocking(move || lists::apply_change(&raw, &change, now)).await?;
+                match applied {
+                    Ok(Applied::Changed(body)) if body.len() <= MAX_CARD_BYTES => {
+                        copies.push((list, body));
+                    }
+                    Ok(Applied::Unchanged) => {}
+                    Ok(Applied::Changed(_))
+                    | Err(ListRefused::NotEditable(NotEditable::TooLarge)) => {
+                        skipped.push(skip(StepReason::TooLarge));
+                        continue;
+                    }
+                    Err(ListRefused::Invalid(problems))
+                        if problems.iter().any(|p| p.code == "too_many") =>
+                    {
+                        skipped.push(skip(StepReason::TooLarge));
+                        continue;
+                    }
+                    Err(_) => {
+                        skipped.push(skip(StepReason::NotEditable));
+                        continue;
+                    }
+                }
+            }
+            if stuck {
+                skipped.push(skip(StepReason::NoAddress));
+            }
+        }
+        Ok((copies, skipped))
     }
 
     /// [`OwnerHandle::finish_merge`](crate::OwnerHandle::finish_merge).
     pub(crate) async fn finish_merge(&self, merge: i64) -> Result<MergeResult> {
-        self.run_merge(merge, Vec::new(), None).await
+        let rows = self.merge_rows(merge).await?;
+        if rows.iter().any(|r| r.undoing) {
+            return Err(Error::Refused(MERGE_UNDOING.into()));
+        }
+        let account = rows.first().map_or(AccountId(0), |r| r.account);
+        let token = self.claim(account, merge).await?;
+        let result = self.run_merge(merge, Vec::new(), None, &token).await;
+        self.unclaim(account, merge, token).await;
+        result
+    }
+
+    /// Claims merge `merge` of `account` for one operation (review M1);
+    /// "busy" when another holds it.
+    async fn claim(&self, account: AccountId, merge: i64) -> Result<String> {
+        let token = claim_token();
+        let claim = token.clone();
+        let now = unix_now();
+        let mine = self
+            .db()
+            .call(move |s| s.claim_merge(account, merge, &claim, now))
+            .await?;
+        if mine {
+            Ok(token)
+        } else {
+            Err(Error::Busy(MERGE_BUSY.into()))
+        }
+    }
+
+    /// Renews the claim `token` before a step (another operation could take
+    /// a claim not renewed for a while).
+    async fn renew(&self, account: AccountId, merge: i64, token: &str) {
+        let claim = token.to_owned();
+        let now = unix_now();
+        let _ = self
+            .db()
+            .call(move |s| s.claim_merge(account, merge, &claim, now))
+            .await;
+    }
+
+    /// Gives the claim `token` up.
+    async fn unclaim(&self, account: AccountId, merge: i64, token: String) {
+        let _ = self
+            .db()
+            .call(move |s| s.release_merge_claim(account, merge, &token))
+            .await;
     }
 
     /// The rows of merge `merge` (the owner's, still kept); "not found" when
@@ -570,15 +778,16 @@ impl Scope {
     }
 
     /// Runs the steps of merge `merge` not done yet, in order, stopping at
-    /// the first that fails. `skipped` are lists left as they are (the first
-    /// run only); `fresh` the contacts of a merge that wrote nothing yet:
-    /// when its kept contact changed meanwhile, the merge is dropped and the
-    /// contacts as they are now answered.
+    /// the first that fails, under the claim `token`. `skipped` are lists
+    /// left as they are (the first run only); `fresh` the contacts of a merge
+    /// that wrote nothing yet: when its kept contact changed meanwhile, the
+    /// merge is dropped and the contacts as they are now answered.
     async fn run_merge(
         &self,
         merge: i64,
         skipped: Vec<MergeStep>,
         fresh: Option<&[DavItemId]>,
+        token: &str,
     ) -> Result<MergeResult> {
         let rows = self.merge_rows(merge).await?;
         let rank = |r: &MergeRow| match r.role {
@@ -592,9 +801,10 @@ impl Scope {
             kind: StepKind::Copies,
             name: String::new(),
             state: StepState::Done,
+            reason: None,
         }];
         let mut stopped = false;
-        let mut wrote_any = rows.iter().any(|r| r.done && r.body.is_some());
+        let mut wrote_any = rows.iter().any(|r| (r.done || r.tried) && r.body.is_some());
         for row in &ordered {
             let kind = match row.role {
                 MergeRole::Kept => StepKind::Save,
@@ -606,15 +816,13 @@ impl Scope {
             } else if row.done {
                 StepState::Done
             } else {
-                let wrote = match row.role {
-                    MergeRole::Kept | MergeRole::List => self.write_step(row).await,
-                    MergeRole::MergedAway => self.delete_step(row).await,
-                };
+                self.renew(row.account, merge, token).await;
+                let wrote = self.step(row).await?;
                 match wrote {
                     Wrote::Done(made) => {
-                        let (account, id) = (row.account, row.id);
+                        let (account, id, now) = (row.account, row.id, unix_now());
                         self.db()
-                            .call(move |s| s.merge_step_done(account, id, made.as_deref()))
+                            .call(move |s| s.merge_step_done(account, id, made.as_deref(), now))
                             .await?;
                         wrote_any = true;
                         StepState::Done
@@ -629,7 +837,8 @@ impl Scope {
                 && !wrote_any
             {
                 if let Some(ids) = fresh {
-                    // Nothing was written: the copies go again.
+                    // Nothing was written (a refused write, never an
+                    // uncertain one): the copies go again.
                     let account = row.account;
                     self.db()
                         .call(move |s| s.drop_merge(account, merge))
@@ -644,6 +853,7 @@ impl Scope {
                 kind,
                 name: row.name.clone(),
                 state,
+                reason: None,
             });
         }
         // Lists left as they are show with the lists, before the deletes.
@@ -671,6 +881,112 @@ impl Scope {
         }))
     }
 
+    /// One step not done: a step tried before is first read back from the
+    /// server (it may have happened); otherwise it is marked tried, then
+    /// written.
+    async fn step(&self, row: &MergeRow) -> Result<Wrote> {
+        if row.tried {
+            if let Some(known) = self.settle_step(row).await {
+                return Ok(known);
+            }
+        }
+        let (account, id) = (row.account, row.id);
+        self.db()
+            .call(move |s| s.merge_step_tried(account, id))
+            .await?;
+        Ok(match row.role {
+            MergeRole::Kept | MergeRole::List => self.write_step(row).await,
+            MergeRole::MergedAway => self.delete_step(row).await,
+        })
+    }
+
+    /// What became of a step tried before whose outcome is not known, from
+    /// what the server holds now; `None` when it did not happen (it is sent
+    /// again, over the version copied).
+    async fn settle_step(&self, row: &MergeRow) -> Option<Wrote> {
+        let Some(copied) = row.copy_etag.as_deref() else {
+            return Some(Wrote::Changed);
+        };
+        match (row.role, self.probe(row).await) {
+            (_, Probe::Unknown) => Some(Wrote::Unavailable),
+            (MergeRole::MergedAway, Probe::Missing) => {
+                // The delete happened.
+                self.forget_at(row).await;
+                Some(Wrote::Done(None))
+            }
+            (MergeRole::Kept | MergeRole::List, Probe::Missing) => {
+                self.forget_at(row).await;
+                Some(Wrote::Gone)
+            }
+            (role, Probe::Present(item)) => {
+                if item.etag.as_deref() == Some(copied) {
+                    // Still the version copied: the write did not happen.
+                    return None;
+                }
+                let written = row.body.as_deref();
+                let applied =
+                    role != MergeRole::MergedAway && written.is_some_and(|b| same_card(&item.body, b));
+                let made = item.etag.clone();
+                self.store_fetched(row, item).await;
+                if applied {
+                    // The write happened; its answer was lost.
+                    Some(Wrote::Done(made))
+                } else {
+                    Some(Wrote::Changed)
+                }
+            }
+        }
+    }
+
+    /// Reads the card at `row`'s place back from the server.
+    async fn probe(&self, row: &MergeRow) -> Probe {
+        let book = match self.contacts_book(row.book).await {
+            Ok(book) if book.host == row.host => book,
+            _ => return Probe::Unknown,
+        };
+        let href = row.href.clone();
+        let key = path_key(&href);
+        let book_href = book.public.href.clone();
+        let read = self
+            .in_session(row.account, &row.host, async |session: &mut DavSession| {
+                sync::fetch(
+                    session,
+                    DavKind::Contacts,
+                    &book_href,
+                    std::slice::from_ref(&href),
+                )
+                .await
+            })
+            .await;
+        match read {
+            Ok(batch) => {
+                if let Some(item) = batch.items.into_iter().find(|i| path_key(&i.href) == key) {
+                    Probe::Present(item)
+                } else if batch.gone.contains(&key) {
+                    Probe::Missing
+                } else {
+                    Probe::Unknown
+                }
+            }
+            Err(e) => {
+                tracing::info!(
+                    owner = %self.owner,
+                    account = %row.account,
+                    error = %e,
+                    "a merged card could not be read back"
+                );
+                Probe::Unknown
+            }
+        }
+    }
+
+    /// Stores a card read back at `row`'s place (what the server keeps).
+    async fn store_fetched(&self, row: &MergeRow, item: Fetched) {
+        if let Ok(book) = self.contacts_book(row.book).await {
+            let _ = self.store_card(&book, item).await;
+        }
+    }
+
     /// The contact stored at `row`'s place now, if any.
     async fn card_at(&self, row: &MergeRow) -> Option<ContactCard> {
         let owner = self.owner.clone();
@@ -696,7 +1012,9 @@ impl Scope {
     }
 
     /// `PUT`s `body` at `row`'s place under `condition`, storing what the
-    /// server keeps.
+    /// server keeps. The version made is the `PUT`'s own `ETag`, or the one
+    /// read back only when that card is what was written (review L3: never
+    /// someone else's version in between).
     async fn put_over(&self, row: &MergeRow, body: Vec<u8>, condition: Condition) -> Wrote {
         let book = match self.contacts_book(row.book).await {
             Ok(book) if !book.public.read_only && book.host == row.host => book,
@@ -718,9 +1036,12 @@ impl Scope {
             }
         };
         let made = match &put {
-            Put::Done { etag, fetched } => etag
-                .clone()
-                .or_else(|| fetched.as_ref().and_then(|f| f.etag.clone())),
+            Put::Done { etag, fetched } => etag.clone().or_else(|| {
+                fetched
+                    .as_ref()
+                    .filter(|f| same_card(&f.body, &body))
+                    .and_then(|f| f.etag.clone())
+            }),
             _ => None,
         };
         let gone = matches!(put, Put::Gone);
@@ -806,8 +1127,21 @@ impl Scope {
 
     /// [`OwnerHandle::undo_merge`](crate::OwnerHandle::undo_merge).
     pub(crate) async fn undo_merge(&self, merge: i64) -> Result<MergeUndo> {
+        let first = self.merge_rows(merge).await?;
+        let account = first.first().map_or(AccountId(0), |r| r.account);
+        let token = self.claim(account, merge).await?;
+        let result = self.undo_claimed(merge, account, &token).await;
+        self.unclaim(account, merge, token).await;
+        result
+    }
+
+    /// Undo, under the claim `token`.
+    async fn undo_claimed(&self, merge: i64, account: AccountId, token: &str) -> Result<MergeUndo> {
+        self.db()
+            .call(move |s| s.merge_undo_started(account, merge))
+            .await?;
+        // Read again under the claim: what an operation before did counts.
         let rows = self.merge_rows(merge).await?;
-        let account = rows.first().map_or(AccountId(0), |r| r.account);
         let rank = |r: &MergeRow| match r.role {
             MergeRole::MergedAway => 0,
             MergeRole::List => 1,
@@ -816,64 +1150,38 @@ impl Scope {
         let mut ordered: Vec<&MergeRow> = rows.iter().collect();
         ordered.sort_by_key(|r| (rank(r), r.id));
         let mut parts = Vec::with_capacity(ordered.len());
-        let mut drop_rows: Vec<i64> = Vec::new();
-        let mut release: Vec<i64> = Vec::new();
+        let mut settled: Vec<(i64, Settle)> = Vec::new();
         for row in ordered {
-            let (kind, state) = match row.role {
-                MergeRole::MergedAway => {
-                    let state = if row.done {
-                        // Put back where nothing is.
-                        match self
-                            .put_over(row, row.raw.clone(), Condition::IfNoneMatchAny)
-                            .await
-                        {
-                            Wrote::Done(_) => UndoState::Restored,
-                            Wrote::Changed => UndoState::Exists,
-                            Wrote::Gone => UndoState::Gone,
-                            Wrote::Unavailable => UndoState::Unavailable,
-                        }
-                    } else {
-                        UndoState::Untouched
-                    };
-                    (StepKind::Delete, state)
-                }
-                MergeRole::List | MergeRole::Kept => {
-                    let state = match (&row.body, row.done, &row.merge_etag) {
-                        (None, _, _) | (_, false, _) => UndoState::Untouched,
-                        (Some(_), true, None) => UndoState::Changed,
-                        (Some(_), true, Some(made)) => {
-                            match self
-                                .put_over(row, row.raw.clone(), Condition::IfMatch(made.clone()))
-                                .await
-                            {
-                                Wrote::Done(_) => UndoState::Restored,
-                                Wrote::Changed => UndoState::Changed,
-                                Wrote::Gone => UndoState::Gone,
-                                Wrote::Unavailable => UndoState::Unavailable,
-                            }
-                        }
-                    };
-                    let kind = if row.role == MergeRole::Kept {
-                        StepKind::Save
-                    } else {
-                        StepKind::List
-                    };
-                    (kind, state)
-                }
-            };
-            match state {
-                UndoState::Restored | UndoState::Untouched => drop_rows.push(row.id),
-                // Tried again later with Undo Merge.
-                UndoState::Unavailable => {}
-                UndoState::Changed | UndoState::Gone | UndoState::Exists => release.push(row.id),
+            self.renew(account, merge, token).await;
+            let (state, mut settle) = self.undo_part(row).await;
+            // The kept contact's row holds the merge together: it stays
+            // until every other part is settled (review L2), and is looked
+            // at again by the next Undo Merge.
+            if row.role == MergeRole::Kept && settled.iter().any(|(_, s)| *s == Settle::Keep) {
+                settle = Settle::Keep;
             }
+            settled.push((row.id, settle));
+            let kind = match row.role {
+                MergeRole::MergedAway => StepKind::Delete,
+                MergeRole::List => StepKind::List,
+                MergeRole::Kept => StepKind::Save,
+            };
             parts.push(UndoPart {
                 kind,
                 name: row.name.clone(),
                 state,
             });
         }
-        let gone: HashSet<i64> = drop_rows.iter().copied().collect();
+        let gone: HashSet<i64> = settled
+            .iter()
+            .filter(|(_, s)| *s == Settle::Remove)
+            .map(|(id, _)| *id)
+            .collect();
+        let release: Vec<i64> = settled
+            .iter()
+            .filter(|(_, s)| *s == Settle::Release)
+            .map(|(id, _)| *id)
+            .collect();
         self.db()
             .call(move |s| {
                 for id in &gone {
@@ -886,5 +1194,102 @@ impl Scope {
             })
             .await?;
         Ok(MergeUndo { parts, account })
+    }
+
+    /// Undoes one part of a merge from what the server holds now (read back
+    /// first, review H1): its state, and what becomes of its copy.
+    async fn undo_part(&self, row: &MergeRow) -> (UndoState, Settle) {
+        let probe = self.probe(row).await;
+        let as_it_was = |item: &Fetched| {
+            same_card(&item.body, &row.raw)
+                || (item.etag.is_some() && item.etag.as_deref() == row.copy_etag.as_deref())
+        };
+        match (row.role, probe) {
+            (_, Probe::Unknown) => (UndoState::Unavailable, Settle::Keep),
+            (MergeRole::MergedAway, Probe::Present(item)) => {
+                if as_it_was(&item) {
+                    // There as it was: never deleted, or put back by an
+                    // Undo whose answer was lost.
+                    let state = if row.done || row.tried {
+                        UndoState::Restored
+                    } else {
+                        UndoState::Untouched
+                    };
+                    (state, Settle::Remove)
+                } else {
+                    self.store_fetched(row, item).await;
+                    (UndoState::Exists, Settle::Release)
+                }
+            }
+            (MergeRole::MergedAway, Probe::Missing) => {
+                if !row.done && !row.tried {
+                    // Never deleted by the merge: someone else did.
+                    return (UndoState::Gone, Settle::Release);
+                }
+                // Deleted (perhaps by a write whose answer was lost): put
+                // back where nothing is.
+                let wrote = self
+                    .put_over(row, row.raw.clone(), Condition::IfNoneMatchAny)
+                    .await;
+                self.after_restore(row, wrote, UndoState::Exists).await
+            }
+            (MergeRole::Kept | MergeRole::List, Probe::Missing) => {
+                (UndoState::Gone, Settle::Release)
+            }
+            (MergeRole::Kept | MergeRole::List, Probe::Present(item)) => {
+                if as_it_was(&item) {
+                    let state = if row.body.is_some() && (row.done || row.tried) {
+                        UndoState::Restored
+                    } else {
+                        UndoState::Untouched
+                    };
+                    return (state, Settle::Remove);
+                }
+                let merged = row
+                    .body
+                    .as_deref()
+                    .is_some_and(|b| same_card(&item.body, b))
+                    || (item.etag.is_some() && item.etag == row.merge_etag);
+                match item.etag.clone() {
+                    Some(etag) if merged => {
+                        // What the merge wrote: put back over this very
+                        // version.
+                        let wrote = self
+                            .put_over(row, row.raw.clone(), Condition::IfMatch(etag))
+                            .await;
+                        self.after_restore(row, wrote, UndoState::Changed).await
+                    }
+                    _ => {
+                        self.store_fetched(row, item).await;
+                        (UndoState::Changed, Settle::Release)
+                    }
+                }
+            }
+        }
+    }
+
+    /// The outcome of putting `row`'s copy back: restored (its copy removed
+    /// only once the server is seen to hold it as it was), `refused` on a
+    /// `412`, gone, or not known (the copy stays with the merge).
+    async fn after_restore(&self, row: &MergeRow, wrote: Wrote, refused: UndoState) -> (UndoState, Settle) {
+        match wrote {
+            Wrote::Done(_) => {
+                let verified = matches!(
+                    self.probe(row).await,
+                    Probe::Present(item) if same_card(&item.body, &row.raw)
+                );
+                (
+                    UndoState::Restored,
+                    if verified {
+                        Settle::Remove
+                    } else {
+                        Settle::Release
+                    },
+                )
+            }
+            Wrote::Changed => (refused, Settle::Release),
+            Wrote::Gone => (UndoState::Gone, Settle::Release),
+            Wrote::Unavailable => (UndoState::Unavailable, Settle::Keep),
+        }
     }
 }

@@ -382,6 +382,293 @@ async fn a_merge_stopped_half_way_is_finished_or_undone() {
     assert_eq!(copies[0].merge, None, "released as an ordinary copy");
 }
 
+/// The next `method` of `path` is applied by the server, but its answer is
+/// lost (`503`).
+fn lose(env: &Env, method: &str, path: &str) {
+    env.dav
+        .with(|s| s.lose_answer.push((method.to_owned(), path.to_owned())));
+}
+
+/// Every card is as it was before the merge, and no copy is left behind.
+async fn all_back(env: &Env, b: &Books) {
+    assert_eq!(on_server(env, &b.personal, "ben.vcf").unwrap(), BEN);
+    assert_eq!(on_server(env, &b.personal, "benjamin.vcf").unwrap(), BENJAMIN);
+    assert_eq!(on_server(env, &b.personal, "family.vcf").unwrap(), FAMILY);
+    let copies = env.handle.deleted_contacts().await.unwrap();
+    assert!(copies.is_empty(), "{copies:?}");
+}
+
+/// Review H1: the delete of Benjamin reaches the server and is applied, but
+/// its answer is lost. Undo reads the server first and puts Benjamin back;
+/// nothing is lost, and Try Again afterwards has nothing to do.
+#[tokio::test]
+async fn a_delete_applied_but_not_answered_is_undone_without_loss() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let (ben, benjamin) = people(&env).await;
+    let req = request(&env, ben, &[benjamin]).await;
+    lose(&env, "DELETE", &format!("{}benjamin.vcf", b.personal));
+
+    let half = run(env.handle.merge_contacts(req).await.unwrap());
+    assert!(!half.finished);
+    assert_eq!(
+        steps(&half).last(),
+        Some(&(StepKind::Delete, StepState::Unavailable))
+    );
+    assert!(
+        on_server(&env, &b.personal, "benjamin.vcf").is_none(),
+        "the server did delete it"
+    );
+
+    let undone = env.handle.undo_merge(half.merge).await.unwrap();
+    assert!(
+        undone.parts.iter().all(|p| p.state == UndoState::Restored),
+        "{undone:?}"
+    );
+    all_back(&env, &b).await;
+    assert!(env.handle.finish_merge(half.merge).await.is_err());
+    all_back(&env, &b).await;
+}
+
+/// Review H1, the other order: Try Again sees the delete happened (nothing
+/// is sent twice), then Undo puts everything back.
+#[tokio::test]
+async fn a_delete_applied_but_not_answered_is_finished_then_undone() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let (ben, benjamin) = people(&env).await;
+    let req = request(&env, ben, &[benjamin]).await;
+    lose(&env, "DELETE", &format!("{}benjamin.vcf", b.personal));
+    let half = run(env.handle.merge_contacts(req).await.unwrap());
+    assert!(!half.finished);
+
+    env.dav.clear_log();
+    let finished = run(env.handle.finish_merge(half.merge).await.unwrap());
+    assert!(finished.finished, "{finished:?}");
+    assert!(writes(&env).is_empty(), "read back, not sent again");
+    assert_eq!(env.handle.deleted_contacts().await.unwrap().len(), 2);
+
+    let undone = env.handle.undo_merge(half.merge).await.unwrap();
+    assert!(
+        undone.parts.iter().all(|p| p.state == UndoState::Restored),
+        "{undone:?}"
+    );
+    all_back(&env, &b).await;
+}
+
+/// Review H1: the save of Ben is applied but its answer is lost. Try Again
+/// recognises the merged card on the server (no 412 for ever) and goes on;
+/// Undo then puts everything back.
+#[tokio::test]
+async fn a_save_applied_but_not_answered_is_recognised_then_undone() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let (ben, benjamin) = people(&env).await;
+    let req = request(&env, ben, &[benjamin]).await;
+    lose(&env, "PUT", &format!("{}ben.vcf", b.personal));
+
+    let half = run(env.handle.merge_contacts(req).await.unwrap());
+    assert!(!half.finished);
+    assert_eq!(
+        steps(&half).get(1),
+        Some(&(StepKind::Save, StepState::Unavailable))
+    );
+    assert!(text(&on_server(&env, &b.personal, "ben.vcf").unwrap()).contains("ben@home.example"));
+
+    env.dav.clear_log();
+    let finished = run(env.handle.finish_merge(half.merge).await.unwrap());
+    assert!(finished.finished, "{finished:?}");
+    let w = writes(&env);
+    assert!(w.iter().all(|x| x.1 != "ben.vcf"), "Ben not written twice: {w:?}");
+    assert!(on_server(&env, &b.personal, "benjamin.vcf").is_none());
+
+    let undone = env.handle.undo_merge(half.merge).await.unwrap();
+    assert!(
+        undone.parts.iter().all(|p| p.state == UndoState::Restored),
+        "{undone:?}"
+    );
+    all_back(&env, &b).await;
+}
+
+/// Review H1, the other order: Undo right after the lost answer puts Ben
+/// back; Benjamin and the list were never touched, and are seen to be there
+/// as they were before their copies go.
+#[tokio::test]
+async fn a_save_applied_but_not_answered_is_undone_first() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let (ben, benjamin) = people(&env).await;
+    let req = request(&env, ben, &[benjamin]).await;
+    lose(&env, "PUT", &format!("{}ben.vcf", b.personal));
+    let half = run(env.handle.merge_contacts(req).await.unwrap());
+    assert!(!half.finished);
+
+    let undone = env.handle.undo_merge(half.merge).await.unwrap();
+    let state = |kind: StepKind| {
+        undone
+            .parts
+            .iter()
+            .find(|p| p.kind == kind)
+            .map(|p| p.state)
+    };
+    assert_eq!(state(StepKind::Save), Some(UndoState::Restored));
+    assert_eq!(state(StepKind::Delete), Some(UndoState::Untouched));
+    assert_eq!(state(StepKind::List), Some(UndoState::Untouched));
+    all_back(&env, &b).await;
+    assert!(env.handle.finish_merge(half.merge).await.is_err());
+    all_back(&env, &b).await;
+}
+
+/// Review H1: when the server cannot be read, Undo removes no copy.
+#[tokio::test]
+async fn undo_keeps_every_copy_while_the_server_cannot_be_read() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let (ben, benjamin) = people(&env).await;
+    let req = request(&env, ben, &[benjamin]).await;
+    lose(&env, "DELETE", &format!("{}benjamin.vcf", b.personal));
+    let half = run(env.handle.merge_contacts(req).await.unwrap());
+    env.dav
+        .canned("REPORT", &b.personal, Canned::status(503));
+    let undone = env.handle.undo_merge(half.merge).await.unwrap();
+    assert!(
+        undone
+            .parts
+            .iter()
+            .all(|p| p.state == UndoState::Unavailable),
+        "{undone:?}"
+    );
+    assert!(on_server(&env, &b.personal, "benjamin.vcf").is_none());
+    // Try Again is refused once Undo started; Undo Merge goes on later.
+    assert!(env.handle.finish_merge(half.merge).await.is_err());
+    env.dav.with(|s| s.canned.clear());
+    let undone = env.handle.undo_merge(half.merge).await.unwrap();
+    assert!(
+        undone.parts.iter().all(|p| p.state == UndoState::Restored),
+        "{undone:?}"
+    );
+    all_back(&env, &b).await;
+}
+
+/// Review M1: two operations on one merge at once: the second is told the
+/// merge is in progress, and nothing is lost.
+#[tokio::test]
+async fn one_operation_runs_on_a_merge_at_a_time() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let (ben, benjamin) = people(&env).await;
+    let req = request(&env, ben, &[benjamin]).await;
+    let delete_path = format!("{}benjamin.vcf", b.personal);
+    env.dav
+        .canned("DELETE", &delete_path, Canned::status(503));
+    let half = run(env.handle.merge_contacts(req).await.unwrap());
+    env.dav.canned(
+        "DELETE",
+        &delete_path,
+        Canned {
+            status: 503,
+            delay: Some(std::time::Duration::from_millis(1500)),
+            ..Canned::default()
+        },
+    );
+    let (finish, undo) = tokio::join!(
+        env.handle.finish_merge(half.merge),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            env.handle.undo_merge(half.merge).await
+        }
+    );
+    assert!(finish.is_ok(), "{finish:?}");
+    let busy = undo.unwrap_err();
+    assert_eq!(busy.code, crate::error::ErrorCode::Busy, "{busy:?}");
+    env.dav.with(|s| s.canned.clear());
+    let undone = env.handle.undo_merge(half.merge).await.unwrap();
+    assert!(
+        undone
+            .parts
+            .iter()
+            .all(|p| matches!(p.state, UndoState::Restored | UndoState::Untouched)),
+        "{undone:?}"
+    );
+    all_back(&env, &b).await;
+}
+
+/// Reviews M4 and M5: a list of the merged-away contact's own (other) book
+/// names the kept contact by the address it used; a SOGo list keeps the
+/// address of its line; a member with no address to point to stays as it
+/// was, and the list is said not to be changed.
+#[tokio::test]
+async fn lists_of_another_book_keep_their_addresses_and_never_lose_a_member() {
+    let env = env(DavState::default()).await;
+    let b = books(&env).await;
+    let other = env
+        .dav
+        .add_collection(DavKind::Contacts, "other", "Other");
+    // Benjamin's twin in Other, a SOGo list naming it at his home address,
+    // an Apple list naming it by UID, and Nobody (no address) with a list.
+    const TWIN: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:twin-1\r\nFN:Ben Castillo\r\nEMAIL:ben@home.example\r\nEMAIL:ben@castillo.example\r\nEND:VCARD\r\n";
+    const SOGO: &[u8] = b"BEGIN:VLIST\r\nUID:club.vlf\r\nVERSION:1.0\r\nFN:Club\r\nCARD;EMAIL=Ben@Home.example;FN=Ben:twin.vcf\r\nEND:VLIST\r\n";
+    const APPLE: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:team-1\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nFN:Team\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:twin-1\r\nEND:VCARD\r\n";
+    const NOBODY: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:nobody-1\r\nFN:Nobody Here\r\nTEL:+44 20 7946 0181\r\nEND:VCARD\r\n";
+    const QUIET: &[u8] = b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:quiet-1\r\nX-ADDRESSBOOKSERVER-KIND:group\r\nFN:Quiet\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:nobody-1\r\nEND:VCARD\r\n";
+    for (name, card) in [
+        ("twin.vcf", TWIN),
+        ("club.vlf", SOGO),
+        ("team.vcf", APPLE),
+        ("nobody.vcf", NOBODY),
+        ("quiet.vcf", QUIET),
+    ] {
+        env.dav.put_item(&other, name, card);
+    }
+    sync_contacts_now(&env).await;
+    let ben = find(&env, "ben@castillo.example").await;
+    let page = env
+        .handle
+        .contacts(ContactQuery {
+            limit: 50,
+            ..ContactQuery::default()
+        })
+        .await
+        .unwrap();
+    let twin = page
+        .items
+        .iter()
+        .find(|c| c.email.as_deref() == Some("ben@home.example"))
+        .unwrap()
+        .id;
+    let nobody = page
+        .items
+        .iter()
+        .find(|c| c.name == "Nobody Here")
+        .unwrap()
+        .id;
+
+    let req = request(&env, ben, &[twin, nobody]).await;
+    let done = run(env.handle.merge_contacts(req).await.unwrap());
+    assert!(done.finished, "{done:?}");
+    let skipped: Vec<_> = done
+        .steps
+        .iter()
+        .filter(|s| s.state == StepState::Skipped)
+        .map(|s| (s.name.as_str(), s.reason))
+        .collect();
+    assert_eq!(
+        skipped,
+        [("Quiet", Some(crate::contacts::merge::StepReason::NoAddress))]
+    );
+    // The SOGo list sends to the same address, now by address.
+    let club = text(&on_server(&env, &other, "club.vlf").unwrap());
+    assert!(club.contains("EMAIL=\"ben@home.example\""), "{club}");
+    assert!(!club.contains("twin.vcf"), "{club}");
+    // The Apple list names the same first address the twin had.
+    let team = text(&on_server(&env, &other, "team.vcf").unwrap());
+    assert!(team.contains("mailto:ben@home.example"), "{team}");
+    assert!(!team.contains("twin-1"), "{team}");
+    // Quiet keeps its member: nothing replaces it.
+    assert_eq!(on_server(&env, &other, "quiet.vcf").unwrap(), QUIET);
+    assert!(on_server(&env, &b.personal, "ben.vcf").is_some());
+}
+
 #[tokio::test]
 async fn read_only_contacts_are_not_merged_but_their_details_can_be_copied() {
     let env = env(DavState::default()).await;
