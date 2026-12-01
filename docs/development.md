@@ -2353,6 +2353,7 @@ for one route of the server and returns that route's result shape:
 | `mail_calendar_event_update` | `{eventId, request: UpdateEventRequest}` | `EventSaveView` | `PUT /mail/calendars/events/{id}` |
 | `mail_calendar_event_delete` | `{eventId, request: DeleteEventRequest}` | `EventDeleteView` | `POST /mail/calendars/events/{id}/delete` |
 | `mail_calendar_event_transfer` | `{eventId, request: TransferEventRequest}` | `EventTransferView` | `POST /mail/calendars/events/{id}/transfer` |
+| `mail_calendar_event_split` | `{eventId, request: SplitSeriesRequest}` | `SeriesSplitView` | `POST /mail/calendars/events/{id}/split` |
 | `mail_calendar_transfers` | `{}` | `OpenTransfersView` | `GET /mail/calendars/transfers` |
 | `mail_calendar_transfer_resolve` | `{transferId, request: ResolveTransferRequest}` | `TransferResolvedView` | `POST /mail/calendars/transfers/{transferId}` |
 | `mail_calendar_deleted` | `{}` | `DeletedEventView[]` | `GET /mail/calendars/deleted` |
@@ -6697,6 +6698,67 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   account (WeMailIt falls back to copy, check, remove when it does not), which answer
   SOGo gives when `MOVE` is not supported, and which compared properties SOGo rewrites
   (a copy it rewrites is `copy_differs`, and the original stays).
+
+### Series Split (This One And All After It)
+
+- **Engine, pure** (`calendar/split.rs`, a child of `calendar/edit.rs` so it uses the
+  editor's helpers): `split_series(raw, key, occurrence, uid, now, own)` gives the
+  original shortened and the new series. The original ends before the occurrence: a
+  `COUNT` series gets `COUNT` = the days before it; otherwise `UNTIL` is the day before
+  as a `DATE` (all-day), the local time a second before (floating), or the UTC instant a
+  second before with `Z` (UTC and zoned: the zone's own offset on that day, so a change
+  of the clocks is followed). The new series has a new UID, `DTSTART` = the occurrence
+  (its parameters kept), `DTEND` the same length (whole days for all-day), the `COUNT`
+  that was left, a new `DTSTAMP`, `SEQUENCE` 0 and new `CREATED`/`LAST-MODIFIED` when
+  present. Days changed or left out before the occurrence stay with the original; from
+  it on they go to the new series (a `DATE` in a timed series compared by day). The
+  change is then made with `edit::apply` on the new series (series scope, so its changed
+  and left-out days move with a new start). Refused: an override key, no rule, the first
+  day (the engine changes the whole series instead), a time that is not one of its days
+  or was left out (`not_an_occurrence`); `RDATE`, `EXRULE`, several `RRULE`s, a rule that
+  cannot be read or expanded (`rule_unsupported`); someone else's meeting, a cancelled
+  event. `split_fields` keeps the new series' own repeat when the repeat was not changed,
+  and its `COUNT`/`UNTIL` when only other parts of the repeat were. Tests:
+  `calendar/split_tests.rs` (a zoned series across a change of the clocks, `COUNT`,
+  floating, all-day, UTC, the refusals, changed days moving with the new start).
+- **Engine** (`engine/calendar_split.rs`, a child of `engine/calendar_transfer.rs`):
+  `split_calendar_series(event, occurrence, revision, base, fields, gate)`. The checks
+  first (read-only, no version, a stale revision → `Changed`, too large), then a series
+  with people invited is refused (`SPLIT_MEETING`: a new series would send them new
+  invitations). The first day goes to `update_calendar_event` (the whole series). Then
+  `base` must be what the series reads as (else `Changed`), the new series' fields are
+  checked, and one database call records the split in `calendar_transfers` (from = to =
+  the calendar, `to_href` the new item, `sent` its body, `way` = `split:<occurrence>`, no
+  migration) together with a Recently Deleted copy of the series as it was (hidden while
+  the split runs; none → `CopyNotKept`, nothing written). The new series is written first
+  (`If-None-Match: *`; a name taken is refused; no answer → re-read) and read back and
+  compared; only then is the original shortened (`If-Match` the version read; `412` →
+  `original_changed`; no answer → re-read: gone from the split day on counts as done).
+  Only a split that ends half done stays recorded, with its copy. In the record, "source"
+  means the original still has the days from the split on (`still_holds`) and "target"
+  the new series is there; **Finish The Split** (`remove_original`) writes the shortened
+  original over `from_etag`, and a finished split answers `TransferResolved::Split`
+  (`moved` on the wire). Tests: `dav/calendar_split_tests.rs`.
+- **Server**: `POST /mail/calendars/events/{eventId}/split` (`split_calendar_series`,
+  `SplitSeriesRequest` → `SeriesSplitView`: `split`, `half_done` with `transfer`,
+  `changed` with `current`, `gone`, `copy_not_kept`); audited as
+  `mail.calendar_event_changed` with `scope: split`. `OpenTransferView.splitAt` is the
+  occurrence for a split, null for a move.
+- **Desktop**: `mail_calendar_event_split` (`commands/calendar_write.rs`).
+- **Web**: `splitSeries` (optional in `CalendarMethods`). `eventDrag.ts` has `fromDay`
+  (the series' fields from one of its days), `isFirstDay` and `SPLIT_MEETING_TEXT`.
+  Moving (`eventMoves.ts`) reads the series and the day and offers **This One And All
+  After It** only for a later day, not changed on its own, of a series without people
+  (with people: hidden, and the question says why); the series rules for a change of
+  day apply to it too. The editor (`CalendarView.tsx`, `RepeatQuestion`) offers it the
+  same way and opens the series' editor from that day (`split` on `EventEditor`), whose
+  Save splits. Half Done of a split (`SplitHalfDone` in `EventMove.tsx`) says what is
+  known and offers **Finish The Split** only when the server says it is safe. The fake
+  mirrors the route (`halfDone`, `noDeletedCopy`, `changedElsewhere`, `failWrites`).
+  Tests: `EventMove.test.tsx`, `CalendarWrite.test.tsx`, the contract and Tauri tests.
+- **Needs a real SOGo test**: that SOGo keeps a series' days changed on their own when
+  the original's `UNTIL` is shortened, how it shows a split series to other devices, and
+  whether its answers to the new series' `PUT` carry an `ETag`.
 ## API Contract
 
 The OpenAPI document is generated from the server code with `utoipa` and committed as

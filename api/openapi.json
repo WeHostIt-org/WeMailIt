@@ -10637,6 +10637,154 @@
         ]
       }
     },
+    "/mail/calendars/events/{eventId}/split": {
+      "post": {
+        "tags": [
+          "mail"
+        ],
+        "summary": "\"This One And All After It\": splits a repeating event at one of its\noccurrences. The new series (from that day on, with the change in\n`fields`) is written first, read back and compared with what was sent;\nonly then is the original ended before that day (only over the version\n`revision`). The split is recorded first and a copy of the series kept\nunder Recently Deleted until it is finished, so one that stops half way\nis `half_done` and listed with the open moves. A meeting with people is\nnever split (`mail_action_refused`, with the reason).",
+        "operationId": "split_calendar_series",
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "description": "The series' event id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SplitSeriesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "How it ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeriesSplitView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`invalid_body` (also for unknown fields)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "`unauthenticated`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such event of yours",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "`payload_too_large`: a body over 256 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "`unsupported_media_type`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: field problems (as for a change; `revision`); or `mail_action_refused`: a meeting with people, a read-only calendar, a series WeMailIt does not split (extra days, a rule it cannot work out), a day not of the series",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "`rate_limited` (60 calendar changes a minute) or `mail_busy`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`mail_server_unavailable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "`mail_server_timeout`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "csrf": [],
+            "session": []
+          }
+        ]
+      }
+    },
     "/mail/calendars/events/{eventId}/transfer": {
       "post": {
         "tags": [
@@ -25774,6 +25922,14 @@
             "type": "string",
             "description": "Where the event is, as read just now: `both`, `target_only`,\n`source_only`, `neither` or `unknown` (a calendar could not be read)."
           },
+          "splitAt": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A series split by \"This One And All After It\": the occurrence it\nwas split at (frame seconds, as an occurrence key); `null` for a\nmove. Then both calendars are the series' own; the original is the\nseries as it was, and `place` says whether it still has the days from\nthe split on (`source`) and whether the new series is there\n(`target`): `target_only` is a finished split. `remove_original`\nends the original before that day (Finish The Split); `keep_both`\nleaves both series as they are."
+          },
           "startedAt": {
             "type": "integer",
             "format": "int64",
@@ -28712,6 +28868,48 @@
         },
         "additionalProperties": false
       },
+      "SeriesSplitView": {
+        "type": "object",
+        "description": "How splitting a series (\"This One And All After It\") ended.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EventEditorView",
+                "description": "`changed`: the version there now."
+              }
+            ]
+          },
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`split`: the new series here (`null` until the next sync when it\ncould not be stored here)."
+          },
+          "outcome": {
+            "type": "string",
+            "description": "`split` (the new series written and checked, the original ended\nbefore the day; the first occurrence: the whole series changed);\n`half_done` (not finished, or not known whether it was: `transfer`\nsays what is known and what can be done); `changed` (changed on the\nmail server since it was read: nothing was done; `current` the series\nthere now); `gone`; `copy_not_kept` (no copy could be kept under\nRecently Deleted, so nothing was done)."
+          },
+          "transfer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OpenTransferView",
+                "description": "`half_done`: the split as recorded (also listed by\n`GET /mail/calendars/transfers` until it is resolved)."
+              }
+            ]
+          }
+        }
+      },
       "SessionInfo": {
         "type": "object",
         "description": "Session timing and how it was signed in.",
@@ -29179,6 +29377,36 @@
           "learn_spam",
           "learn_ham"
         ]
+      },
+      "SplitSeriesRequest": {
+        "type": "object",
+        "description": "\"This One And All After It\": a series split at one of its occurrences.",
+        "required": [
+          "occurrence",
+          "revision",
+          "base",
+          "fields"
+        ],
+        "properties": {
+          "base": {
+            "$ref": "#/components/schemas/EventFieldsView",
+            "description": "The series' fields as read (its editor with no occurrence)."
+          },
+          "fields": {
+            "$ref": "#/components/schemas/EventFieldsView",
+            "description": "The new series' fields: its start and end those of the occurrence\n(with the change), the rest as the series' or as edited. A repeat\nleft as in `base` keeps what is left of it (a count counts on)."
+          },
+          "occurrence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The occurrence (frame seconds: the number after `@` in its key). The\nseries' first one changes the whole series."
+          },
+          "revision": {
+            "type": "string",
+            "description": "The `revision` of the series as read."
+          }
+        },
+        "additionalProperties": false
       },
       "SsoButton": {
         "type": "object",
@@ -30035,7 +30263,7 @@
         "properties": {
           "outcome": {
             "type": "string",
-            "description": "`moved` (the move is finished), `closed` (forgotten as it is), `open`\n(still open: `transfer` as it is now)."
+            "description": "`moved` (the move, or the split, is finished), `closed` (forgotten as it is), `open`\n(still open: `transfer` as it is now)."
           },
           "transfer": {
             "oneOf": [

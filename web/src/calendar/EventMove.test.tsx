@@ -608,6 +608,78 @@ describe("moving events: the questions", () => {
     });
   });
 
+  const moveSwimming = async (key: string) => {
+    const swim = await eventButton("Swimming");
+    swim.focus();
+    fireEvent.keyDown(swim, { key: "m" });
+    fireEvent.keyDown(document.activeElement ?? swim, { key });
+    fireEvent.keyDown(document.activeElement ?? swim, { key: "Enter" });
+    return screen.findByRole("alertdialog", { name: "Move A Repeating Event" });
+  };
+  const splits = (fake: FakeServer) =>
+    fake.exchanges.filter((e) => e.method === "POST" && e.path.endsWith("/split"));
+
+  it("the three choices in order; This One And All After It splits the series there", async () => {
+    const { fake, client, now } = await signedIn();
+    show(client, now);
+    const ask = await moveSwimming("ArrowDown");
+    const radios = within(ask)
+      .getAllByRole("radio")
+      .map((r) => r.closest("label")?.textContent ?? "");
+    expect(
+      radios.map((t) => /^(Only This One|This One And All After It|All Events)/.exec(t)?.[1]),
+    ).toEqual(["Only This One", "This One And All After It", "All Events"]);
+    fireEvent.click(within(ask).getByRole("radio", { name: /^This One And All After It/ }));
+    fireEvent.click(within(ask).getByRole("button", { name: "Move" }));
+    await toastSays(/^“Swimming” moved to Friday \d+ \S+ 17:45, and the days after it with it\./);
+    expect(splits(fake)[0]?.request).toMatchObject({
+      occurrence: expect.any(Number) as number,
+      base: { startTime: "17:30" },
+      fields: { startTime: "17:45", repeat: { kind: "rule", frequency: "weekly" } },
+    });
+    // Nothing is changed with a PUT of the series or the day.
+    expect(puts(fake, "e11")).toHaveLength(0);
+    // The original now ends before that day; the new series starts on it.
+    const series = await fake.mail.eventEditor?.("e11");
+    expect(series?.fields?.repeat).toMatchObject({
+      kind: "rule",
+      until: expect.any(String) as string,
+    });
+  });
+
+  it("a split that stops half way: Finish The Split ends the original", async () => {
+    const { fake, client, now } = await signedIn();
+    show(client, now);
+    fake.calendar.halfDone = "removal_unanswered";
+    const ask = await moveSwimming("ArrowDown");
+    fireEvent.click(within(ask).getByRole("radio", { name: /^This One And All After It/ }));
+    fireEvent.click(within(ask).getByRole("button", { name: "Move" }));
+    const half = await screen.findByRole("alertdialog", { name: "The Split Is Not Finished" });
+    expect(half.textContent).toMatch(/has a new series from .+ on, and the original series/);
+    fake.calendar.halfDone = null;
+    fireEvent.click(within(half).getByRole("button", { name: "Finish The Split" }));
+    await toastSays(/^“Swimming” is split now/);
+    expect(choices(fake)).toEqual(["remove_original"]);
+  });
+
+  it("split at the series' first day: the whole series changes", async () => {
+    const fakeFirst = await signedIn();
+    const s = await fakeFirst.fake.mail.eventEditor?.("e11");
+    const first = await fakeFirst.fake.mail.splitSeries?.("e11", {
+      occurrence: Math.floor(
+        new Date(`${s?.fields?.startDate ?? ""}T${s?.fields?.startTime ?? ""}`).getTime() / 1000,
+      ),
+      revision: s?.revision ?? "",
+      base: s?.fields ?? ({} as never),
+      fields: { ...(s?.fields ?? ({} as never)), summary: "Swimming Lessons" },
+    });
+    expect(first?.outcome).toBe("split");
+    expect(first?.eventId).toBe("e11");
+    expect((await fakeFirst.fake.mail.eventEditor?.("e11"))?.fields?.summary).toBe(
+      "Swimming Lessons",
+    );
+  });
+
   it("a meeting you organize: nothing is sent without the choice", async () => {
     const { fake, client, now } = await signedIn();
     show(client, now);

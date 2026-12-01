@@ -26,6 +26,7 @@ import type {
   OccurrenceWire,
   OpenTransferWire,
   ReminderWire,
+  SeriesSplitWire,
 } from "./types.ts";
 import { editProblems, instantOf, knownZone, sameFields, wallText } from "../calendar/eventEdit.ts";
 
@@ -689,6 +690,10 @@ const NOT_EDITABLE: Record<EventNotEditable, string> = {
   not_kept: "This event shows here after the next sync; change it then. Nothing was changed",
   not_an_occurrence: "This day is no longer part of the series. Nothing was changed",
 };
+
+/** The engine's `SPLIT_MEETING`, without the final full stop. */
+const SPLIT_MEETING =
+  "This series has people invited. Splitting it would make a new series, and the calendar server would send them new invitations and changes, so WeMailIt does not split meetings. Change only this one or all events in the series instead. Nothing was changed";
 
 /** Control characters the server refuses (line breaks only in notes; never tabs). */
 function hasControls(text: string, multiline: boolean): boolean {
@@ -1450,7 +1455,11 @@ export class FakeCalendar {
       }
       if (!open.t.canRemove) return ok({ outcome: "open", transfer: { ...open.t } });
       const original = open.t.originalEventId;
-      of.events = of.events.filter((x) => x.id !== original && x.seriesOf !== original);
+      const series = of.events.find((x) => x.id === original);
+      if (typeof open.t.splitAt === "number") {
+        // Finish The Split: the original ends before the day it was split at.
+        if (series) this.endBefore(of, series, this.dayOfStart(of, open.t.splitAt));
+      } else of.events = of.events.filter((x) => x.id !== original && x.seriesOf !== original);
       this.recount(of);
       this.openMoves.splice(at, 1);
       return ok({ outcome: "moved", transfer: null });
@@ -1741,6 +1750,8 @@ export class FakeCalendar {
     }
     if (method === "POST" && parts.length === 4 && parts[3] === "transfer")
       return e ? this.transfer(of, e, record) : notFound;
+    if (method === "POST" && parts.length === 4 && parts[3] === "split")
+      return e ? this.split(of, e, record) : notFound;
     if (method === "POST" && parts.length === 4 && parts[3] === "answer") {
       // Round three: answering an invitation in the calendar. The event first.
       if (!e) return notFound;
@@ -2363,6 +2374,156 @@ export class FakeCalendar {
     const moved = copies(false, null);
     this.recount(of);
     return answer({ outcome: "moved", eventId: moved.id, way });
+  }
+
+  /** The day (after the Monday) of the local instant `at`. */
+  private dayOfStart(of: CalendarOf, at: number): number {
+    const d = new Date(at * 1000);
+    const day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000;
+    return Math.round((day - of.monday) / 86_400);
+  }
+
+  /** Ends the series `e` before day `n` (COUNT: the days before it; else UNTIL the day before). */
+  private endBefore(of: CalendarOf, e: FakeEvent, n: number): void {
+    const rule = e.rule ?? {
+      frequency: "weekly" as const,
+      interval: 1,
+      byDay: (e.weekdays ?? []).map((x) => WEEKDAYS[x] ?? "MO"),
+      byMonthDay: [],
+      byMonth: [],
+      bySetPos: [],
+      count: null,
+      untilDate: null,
+    };
+    if (rule.count) {
+      let before = 0;
+      for (let k = e.day; k < n; k++)
+        if (this.planned(of, e, k, addDays(of.monday, k))) before += 1;
+      e.rule = { ...rule, count: before };
+    } else e.rule = { ...rule, count: null, untilDate: dateKey(addDays(of.monday, n - 1)) };
+    // The days left out or changed from the split on are the new series' now.
+    e.exceptions = (e.exceptions ?? []).filter((d) => d < n);
+    e.changedDays = (e.changedDays ?? []).filter((d) => d < n);
+    e.rev = (e.rev ?? 1) + 1;
+  }
+
+  /**
+   * POST calendars/events/{id}/split, as the server: "This One And All After It". The event
+   * first (404), then the body, the revision, the refusals (read-only, a meeting, not one of
+   * the series' days), a stale revision, the first day (the whole series), `base`, the fields;
+   * then the new series is written and the original ends before the day.
+   */
+  private split(of: CalendarOf, e: FakeEvent, record: Record<string, unknown> | null): Answer {
+    const known = ["occurrence", "revision", "base", "fields"];
+    if (
+      !record ||
+      Object.keys(record).some((k) => !known.includes(k)) ||
+      typeof record.occurrence !== "number" ||
+      typeof record.revision !== "string" ||
+      !isFields(record.base) ||
+      !isFields(record.fields)
+    )
+      return err(400, "invalid_body", "The request body could not be read.");
+    if (record.revision === "" || record.revision.length > 1024)
+      return fields("revision", "revision", "Open the event again, then save.");
+    const answer = (a: Partial<SeriesSplitWire> & { outcome: SeriesSplitWire["outcome"] }) =>
+      ok({ eventId: null, transfer: null, current: null, ...a });
+    const why = this.notEditableOf(of, e);
+    if (why) return this.refusal(why);
+    if (this.roleOf(of, e) !== "none") return err(422, "mail_action_refused", `${SPLIT_MEETING}.`);
+    const n = this.dayOfOccurrence(of, e, record.occurrence);
+    if (n === null || e.seriesOf) return this.refusal("not_an_occurrence");
+    if (this.changedElsewhere.delete(e.id)) {
+      e.rev = (e.rev ?? 1) + 1;
+      e.summary = `${e.summary} (Changed Elsewhere)`;
+    }
+    const stored = this.editorOf(of, e, null);
+    if (record.revision !== stored.revision) return answer({ outcome: "changed", current: stored });
+    const next = withAttendees(record.fields);
+    const base = withAttendees(record.base);
+    if (!stored.fields || !sameFields(base, stored.fields))
+      return answer({ outcome: "changed", current: stored });
+    // The series' first day: the whole series changes (as Save on the series).
+    let first = e.day;
+    while (first < n && !this.occursOn(of, e, first, addDays(of.monday, first))) first += 1;
+    if (n === first) {
+      const problem = this.problems(next, base, stored, of.owner);
+      if (problem) return problem;
+      if (this.failWrites !== null) return this.writeFailure();
+      this.apply(of, e, next, true);
+      e.rev = (e.rev ?? 1) + 1;
+      this.recount(of);
+      return answer({ outcome: "split", eventId: e.id });
+    }
+    const problem = this.problems(next, null, null, of.owner);
+    if (problem) return problem;
+    if (this.failWrites !== null) return this.writeFailure();
+    if (this.noDeletedCopy) return answer({ outcome: "copy_not_kept" });
+    // The new series first: the days from the split on, with the change.
+    const fresh: FakeEvent = {
+      ...e,
+      id: `e${String(this.nextEvent++)}`,
+      exceptions: (e.exceptions ?? []).filter((d) => d >= n),
+      changedDays: (e.changedDays ?? []).filter((d) => d >= n),
+      rev: 1,
+    };
+    if (e.rule?.count) {
+      let before = 0;
+      for (let k = e.day; k < n; k++)
+        if (this.planned(of, e, k, addDays(of.monday, k))) before += 1;
+      fresh.rule = { ...e.rule, count: Math.max(1, e.rule.count - before) };
+    }
+    this.apply(of, fresh, { ...next, repeat: this.splitRepeat(base, next, fresh) }, true);
+    // The days left out or changed move with the new series' start (whole days here).
+    const shift = fresh.day - n;
+    fresh.exceptions = (fresh.exceptions ?? []).map((d) => d + shift);
+    fresh.changedDays = (fresh.changedDays ?? []).map((d) => d + shift);
+    for (const o of of.events)
+      if (o.seriesOf === e.id && o.originalDay !== undefined && o.originalDay >= n) {
+        o.seriesOf = fresh.id;
+        o.originalDay += shift;
+      }
+    of.events.push(fresh);
+    if (this.halfDone) {
+      // The new series is there; the original still has the days from the split on.
+      const cal = of.calendars.find((c) => c.id === e.calendarId);
+      const t: OpenTransferWire = {
+        id: `t${String(this.nextMove++)}`,
+        account: cal?.accountId ?? "",
+        fromCalendarId: e.calendarId,
+        toCalendarId: e.calendarId,
+        summary: e.summary,
+        why: this.halfDone,
+        place: "both",
+        originalEventId: e.id,
+        eventId: fresh.id,
+        canRemove: this.halfDone === "not_removed" || this.halfDone === "removal_unanswered",
+        deletedId: null,
+        startedAt: this.clock(),
+        splitAt: record.occurrence,
+      };
+      this.openMoves.push({ owner: of.owner, t });
+      this.recount(of);
+      return answer({ outcome: "half_done", transfer: { ...t } });
+    }
+    this.endBefore(of, e, n);
+    this.recount(of);
+    return answer({ outcome: "split", eventId: fresh.id });
+  }
+
+  /**
+   * The new series' repeat (as the engine's `split_fields`): unchanged, the series' own (its
+   * COUNT is what is left); a changed rule keeps the new series' end unless that changed too.
+   */
+  private splitRepeat(base: EventFieldsWire, next: EventFieldsWire, fresh: FakeEvent) {
+    const own = this.repeatOf(fresh);
+    if (JSON.stringify(base.repeat) === JSON.stringify(next.repeat)) return own;
+    const b = base.repeat;
+    const r = next.repeat;
+    if (r.kind !== "rule" || b.kind !== "rule" || own.kind !== "rule") return r;
+    if ((r.count ?? null) !== (b.count ?? null) || (r.until ?? null) !== (b.until ?? null))
+      return r;
+    return { ...r, count: own.count ?? null, until: own.until ?? null };
   }
 
   private writeFailure(): Answer {

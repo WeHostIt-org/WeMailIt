@@ -267,3 +267,36 @@ export function retimedFields(f: EventFieldsWire, c: TimeChange): EventFieldsWir
   }
   return repeatFollowingStart(f, after);
 }
+
+/**
+ * Why This One And All After It is not offered for a series with people invited: a split
+ * makes a new series, and the calendar server would send them new invitations.
+ */
+export const SPLIT_MEETING_TEXT =
+  "This series has people invited, so This One And All After It is not offered: splitting it would make a new series and send them new invitations. Change only this one or all events in the series.";
+
+/**
+ * The series' fields started at one of its days (This One And All After It): the times of
+ * `day` (that day's editor), the rest (repeat, people, text) the series'.
+ */
+export function fromDay(series: EventFieldsWire, day: EventFieldsWire): EventFieldsWire {
+  return {
+    ...series,
+    allDay: day.allDay,
+    startDate: day.startDate,
+    startTime: day.startTime,
+    endDate: day.endDate,
+    endTime: day.endTime,
+    startZone: day.startZone,
+    endZone: day.endZone,
+  };
+}
+
+/** `day` is the series' first day: This One And All After It is then the whole series. */
+export function isFirstDay(series: EventFieldsWire, day: EventFieldsWire): boolean {
+  return (
+    series.startDate === day.startDate &&
+    series.startTime === day.startTime &&
+    series.allDay === day.allDay
+  );
+}
