@@ -1,13 +1,15 @@
 //! The SQLite schema of the old server database (`<data dir>/server.db`),
 //! kept only to read such a file: the server keeps its own data in
-//! PostgreSQL now (see [`crate::store`]). The import of an old file (a later
-//! step) brings a copy of it to the last SQLite version with [`migrate`]
-//! before copying its rows.
+//! PostgreSQL now (see [`crate::store`]). The import of an old file
+//! ([`crate::import::server`]) brings a copy of it to the last SQLite version
+//! with [`migrate`] before copying its rows.
 //!
 //! Never change an entry: these are the migrations old servers ran.
 
 use anyhow::{Context, Result};
 use wemailit_sql::rusqlite::Connection;
+
+use crate::import::sqlite;
 
 /// File name of the old server database inside the data directory.
 pub const DB_FILE_NAME: &str = "server.db";
@@ -512,31 +514,75 @@ CREATE TABLE mail_sync_choices (
 ",
 ];
 
-/// Brings an old server database (a copy: this writes to it) to the last
-/// SQLite version, as the old server did at start, with foreign keys on.
+/// Checks an old file's schema version: 0 (a file made but never set up) up
+/// to the last one this build knows. Returns it as a count of migrations.
 ///
 /// # Errors
 ///
-/// SQLite errors, or a file newer than this build knows.
-pub fn migrate(conn: &mut Connection) -> Result<()> {
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+/// A file newer than this build knows (or with a negative version).
+pub fn check_version(version: i64) -> Result<usize> {
     let known = i64::try_from(MIGRATIONS.len())?;
     anyhow::ensure!(
-        version <= known,
+        (0..=known).contains(&version),
         "the old server database has schema version {version}, newer than this server \
          ({known}); upgrade WeMailIt"
     );
-    for (i, sql) in MIGRATIONS
-        .iter()
-        .enumerate()
-        .skip(usize::try_from(version)?)
-    {
-        let tx = conn.transaction()?;
+    Ok(usize::try_from(version)?)
+}
+
+/// The schema an old server made at `version`: the first `version`
+/// migrations run on an empty in-memory database (as the old server ran
+/// them), read back from `sqlite_master`. The import compares an old file
+/// with it before anything in the file runs
+/// ([`crate::import::check_structure`]).
+///
+/// # Errors
+///
+/// A version this build does not know, or SQLite errors.
+pub fn schema_at(version: i64) -> Result<Vec<crate::import::SchemaEntry>> {
+    let count = check_version(version)?;
+    let mut conn = Connection::open_in_memory().map_err(sqlite)?;
+    run(&mut conn, 0, count)?;
+    crate::import::schema_of(&conn)
+}
+
+/// Brings an old server database (a copy: this writes to it) to the last
+/// SQLite version, as the old server did at start, with foreign keys on.
+///
+/// SQLite errors are rendered by [`crate::import::sqlite`]: a class and the
+/// result code, never SQLite's own text, which can quote the file's schema.
+///
+/// # Errors
+///
+/// SQLite errors, or a file newer than this build knows (or with a negative
+/// version).
+pub fn migrate(conn: &mut Connection) -> Result<()> {
+    let from = check_version(user_version(conn)?)?;
+    run(conn, from, MIGRATIONS.len())
+}
+
+/// Runs migrations `from..to` (one transaction each), foreign keys on.
+fn run(conn: &mut Connection, from: usize, to: usize) -> Result<()> {
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(sqlite)?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().take(to).skip(from) {
+        let tx = conn.transaction().map_err(sqlite)?;
         tx.execute_batch(sql)
-            .with_context(|| format!("migration {} failed", i + 1))?;
-        tx.pragma_update(None, "user_version", i64::try_from(i + 1)?)?;
-        tx.commit()?;
+            .map_err(sqlite)
+            .with_context(|| format!("migration {} of the old database failed", i + 1))?;
+        tx.pragma_update(None, "user_version", i64::try_from(i + 1)?)
+            .map_err(sqlite)?;
+        tx.commit().map_err(sqlite)?;
     }
     Ok(())
+}
+
+/// The schema version of an old server database (`PRAGMA user_version`).
+///
+/// # Errors
+///
+/// SQLite errors.
+pub fn user_version(conn: &Connection) -> Result<i64> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(sqlite)
 }

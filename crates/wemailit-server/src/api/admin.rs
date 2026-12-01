@@ -482,7 +482,7 @@ fn withdraw_old_trust(
 /// when the server that checks their passwords changed, a method turned off):
 /// drops the mailbox passwords that were waiting for them at once, instead of at
 /// the next timed sweep.
-async fn drop_orphaned_mailbox_passwords(state: &AppState) {
+pub(super) async fn drop_orphaned_mailbox_passwords(state: &AppState) {
     if let Err(e) = super::two_step::sweep_deferred_mailboxes(state).await {
         tracing::warn!(error = %e, "dropping waiting mailbox passwords failed");
     }

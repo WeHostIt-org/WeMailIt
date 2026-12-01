@@ -31,6 +31,9 @@
 //! | `two_step_settings` | One row: ask after Mailbox Login / single sign-on, trusted browsers allowed |
 //! | `audit_log` | Security-relevant events; never contains secrets; capped by [`AuditLimits`] |
 //! | `mail_sync_choices` | Per person: how often their mail syncs by itself (Settings → Mail: `every5`, `every15`, `every30`, `manual`); no row is the default, `every5` |
+//! | `person_states` | Per person: last active, WeMailIt sign-in blocked (when, by whom), what WeMailIt last did to their mailbox sign-in in Mailcow (see [`people`]) |
+//! | `devices` | Linked desktop apps: SHA-256 of the device token, name, platform, version, mail account count, check-ins, lock and unlink (never deleted) |
+//! | `device_link_requests` | A desktop app's request to be linked or signed in again: SHA-256 of its poll token, approval by a signed-in person, 10-minute expiry |
 //!
 //! Times are integer Unix seconds (`BIGINT`), hashes and ciphertexts `BYTEA`, flags
 //! `BOOLEAN`. Secrets in this schema are hashes, HMACs or AES-256-GCM ciphertexts;
@@ -61,6 +64,8 @@ use crate::settings::{
     NewPeoplePolicy, SsoProviderType,
 };
 use crate::store_pg_schema::PG_MIGRATIONS;
+
+pub mod people;
 
 /// The schema the server uses when none is configured.
 pub const DEFAULT_SCHEMA: &str = "server";
@@ -215,6 +220,7 @@ impl Db {
         let config = server_config(config);
         let conn = off_runtime(|| -> Result<Conn> {
             let conn = connect(&config, audit_limits)?;
+            check_encoding(&conn)?;
             // Servers starting at once take turns for the migration.
             conn.set_lock_timeout(Some(wemailit_sql::DEFAULT_LOCK_TIMEOUT))?;
             migrate(&conn, &schema)?;
@@ -354,7 +360,7 @@ impl DbInner {
 
 /// Runs `f` on a plain scoped thread: the PostgreSQL client must not run on an
 /// async runtime worker thread, and this is safe from any thread.
-fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+pub(crate) fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| match s.spawn(f).join() {
         Ok(v) => v,
         Err(panic) => std::panic::resume_unwind(panic),
@@ -379,12 +385,29 @@ fn connect(config: &PgConfig, audit_limits: AuditLimits) -> Result<Conn> {
     Ok(conn)
 }
 
-fn known_version() -> Result<i32> {
+pub(crate) fn known_version() -> Result<i32> {
     Ok(i32::try_from(PG_MIGRATIONS.len())?)
 }
 
+/// Refuses a database whose encoding is not UTF-8: the server stores
+/// names, addresses and settings in every language, and PostgreSQL would
+/// refuse such text row by row with a conversion error.
+///
+/// # Errors
+///
+/// Another encoding (the message says what to do), or database errors.
+pub(crate) fn check_encoding(conn: &Conn) -> Result<()> {
+    let encoding: String = conn.query_row("SHOW server_encoding", [], |r| r.get(0))?;
+    anyhow::ensure!(
+        encoding.eq_ignore_ascii_case("UTF8"),
+        "the PostgreSQL database uses the {encoding} encoding; WeMailIt needs UTF8. Create the \
+         database with ENCODING 'UTF8' (see docs/install.md) and point WEMAILIT_DATABASE_URL at it"
+    );
+    Ok(())
+}
+
 /// The schema version (0 when the version table is empty).
-fn schema_version(conn: &Conn) -> Result<i32> {
+pub(crate) fn schema_version(conn: &Conn) -> Result<i32> {
     Ok(conn.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM schema_version",
         [],
@@ -468,6 +491,46 @@ fn check_schema_is_the_servers(conn: &Conn, schema: &str, version: i32) -> Resul
     Ok(())
 }
 
+/// The advisory key the migrations of `schema` (and the import of an old
+/// `server.db` into it, [`crate::import`]) run under, after checking the name.
+pub(crate) fn migrate_lock_key(schema: &str) -> Result<i64> {
+    check_schema_name(schema)?;
+    Ok(wemailit_sql::lock_key(&format!(
+        "wemailit.server.migrate/{schema}"
+    )))
+}
+
+/// Inside a transaction holding [`migrate_lock_key`]: creates the schema when
+/// it does not exist, refuses one that another role owns (or that holds
+/// objects another role owns), and creates the version table if needed. See
+/// [`migrate`].
+pub(crate) fn prepare_schema(tx: &Conn, schema: &str) -> Result<()> {
+    check_schema_name(schema)?;
+    match schema_owner_is_me(tx, schema)? {
+        None => tx.batch(&format!("CREATE SCHEMA \"{schema}\""))?,
+        Some(true) => {}
+        Some(false) => anyhow::bail!(
+            "the database schema \"{schema}\" belongs to another role; the server only \
+             uses a schema its own database user owns. Let that user own it (ALTER SCHEMA \
+             \"{schema}\" OWNER TO ...), or choose another WEMAILIT_DATABASE_SCHEMA"
+        ),
+    }
+    let others = objects_owned_by_others(tx, schema)?;
+    anyhow::ensure!(
+        others == 0,
+        "the database schema \"{schema}\" holds {others} tables or functions that belong \
+         to another role; the server only uses a schema whose contents its own database \
+         user owns"
+    );
+    tx.batch(&format!(
+        "CREATE TABLE IF NOT EXISTS \"{schema}\".schema_version (
+             version INT PRIMARY KEY,
+             applied_at BIGINT NOT NULL
+         );"
+    ))?;
+    Ok(())
+}
+
 /// Creates the schema (only when it does not exist: `CREATE SCHEMA` needs the
 /// database's `CREATE` privilege even with `IF NOT EXISTS`, which a role given
 /// a schema of its own need not have) and its version table if needed, then
@@ -478,34 +541,86 @@ fn check_schema_is_the_servers(conn: &Conn, schema: &str, version: i32) -> Resul
 /// otherwise create `server` first, or tables that look like the server's, and
 /// read or drop what the server stores there. The schema name is checked
 /// before it is put into the SQL.
+///
+/// A schema not in use yet is set up only while holding the import lock
+/// ([`wait_for_import_lock`]): a server importing an old `server.db` into it
+/// holds that lock until its import is done, so this server waits and then
+/// finds the imported data, instead of making an empty schema next to an old
+/// file being imported (and offering First Time Setup).
 fn migrate(conn: &Conn, schema: &str) -> Result<()> {
+    let fresh = !(has_version_table(conn, schema)? && schema_version(conn)? > 0);
+    if !fresh {
+        return migrate_locked(conn, schema);
+    }
+    wait_for_import_lock(conn, schema, IMPORT_WAIT_LOG)?;
+    migrate_locked(conn, schema)?;
+    release_import_lock(conn, schema)
+}
+
+/// How often a server waiting for another's import says so in the log.
+pub(crate) const IMPORT_WAIT_LOG: Duration = Duration::from_secs(30);
+
+/// The session advisory key of the import of an old `server.db` into
+/// `schema` ([`crate::import::server`]), after checking the name.
+pub(crate) fn import_lock_key(schema: &str) -> Result<i64> {
     check_schema_name(schema)?;
-    let lock = wemailit_sql::lock_key(&format!("wemailit.server.migrate/{schema}"));
+    Ok(wemailit_sql::lock_key(&format!(
+        "wemailit.server.import/{schema}"
+    )))
+}
+
+/// Takes the import lock of `schema` for this session (released by
+/// [`release_import_lock`] or when the connection closes, also on a crash),
+/// waiting as long as another server holds it: an import of a large old file
+/// can take minutes, and giving up would leave this server unable to start.
+/// While waiting, an info line every `log_every` says why.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) fn wait_for_import_lock(conn: &Conn, schema: &str, log_every: Duration) -> Result<()> {
+    let key = import_lock_key(schema)?;
+    let mut logged: Option<Instant> = None;
+    loop {
+        let got: bool = conn
+            .query_row("SELECT pg_try_advisory_lock(?1)", params![key], |r| {
+                r.get(0)
+            })
+            .context("cannot take the import lock of the server database")?;
+        if got {
+            return Ok(());
+        }
+        if logged.is_none_or(|at| at.elapsed() >= log_every) {
+            tracing::info!(
+                schema,
+                "another WeMailIt server is importing an old server database into this \
+                 database schema; waiting for it to finish"
+            );
+            logged = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Releases what [`wait_for_import_lock`] took.
+///
+/// # Errors
+///
+/// Database errors.
+pub(crate) fn release_import_lock(conn: &Conn, schema: &str) -> Result<()> {
+    let key = import_lock_key(schema)?;
+    conn.query_row("SELECT pg_advisory_unlock(?1)", params![key], |r| {
+        r.get::<bool>(0)
+    })?;
+    Ok(())
+}
+
+fn migrate_locked(conn: &Conn, schema: &str) -> Result<()> {
+    let lock = migrate_lock_key(schema)?;
     let known = known_version()?;
     loop {
         let tx = conn.write_immediate(lock)?;
-        match schema_owner_is_me(&tx, schema)? {
-            None => tx.batch(&format!("CREATE SCHEMA \"{schema}\""))?,
-            Some(true) => {}
-            Some(false) => anyhow::bail!(
-                "the database schema \"{schema}\" belongs to another role; the server only \
-                 uses a schema its own database user owns. Let that user own it (ALTER SCHEMA \
-                 \"{schema}\" OWNER TO ...), or choose another WEMAILIT_DATABASE_SCHEMA"
-            ),
-        }
-        let others = objects_owned_by_others(&tx, schema)?;
-        anyhow::ensure!(
-            others == 0,
-            "the database schema \"{schema}\" holds {others} tables or functions that belong \
-             to another role; the server only uses a schema whose contents its own database \
-             user owns"
-        );
-        tx.batch(&format!(
-            "CREATE TABLE IF NOT EXISTS \"{schema}\".schema_version (
-                 version INT PRIMARY KEY,
-                 applied_at BIGINT NOT NULL
-             );"
-        ))?;
+        prepare_schema(&tx, schema)?;
         let version = schema_version(&tx)?;
         check_schema_is_the_servers(&tx, schema, version)?;
         anyhow::ensure!(
@@ -707,6 +822,7 @@ pub fn purge_expired(conn: &Conn, now: i64) -> Result<()> {
         params![now],
     )?;
     delete_expired_relink_allowances(conn, now)?;
+    people::delete_expired_link_requests(conn, now)?;
     // After the pending sign-ins: a provisional person whose sign-in is gone goes
     // too, which releases their claim; then expired, unclaimed invitations.
     delete_orphan_provisional_people(conn, now)?;
@@ -1093,6 +1209,7 @@ pub fn insert_session(conn: &Conn, s: &NewSession<'_>, now: i64) -> Result<()> {
              ORDER BY created_at DESC, seq DESC LIMIT ?2)",
         params![s.user_id, MAX_SESSIONS_PER_USER],
     )?;
+    people::touch_last_active(conn, s.user_id, now)?;
     Ok(())
 }
 
@@ -1167,6 +1284,7 @@ fn session_if_live(conn: &Conn, hash: &[u8], now: i64, touch: bool) -> Result<Op
             "UPDATE sessions SET last_seen_at = ?2 WHERE token_hash = ?1",
             params![hash, now],
         )?;
+        people::touch_last_active(conn, u.0, now)?;
         last_seen_at = now;
     }
     Ok(Some(Session {
@@ -4600,7 +4718,7 @@ pub fn reseal_two_step(
     Ok(())
 }
 
-fn has_version_table(conn: &Conn, schema: &str) -> Result<bool> {
+pub(crate) fn has_version_table(conn: &Conn, schema: &str) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM pg_tables
                          WHERE schemaname::text = ?1 AND tablename = 'schema_version')",

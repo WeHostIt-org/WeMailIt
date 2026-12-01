@@ -11,10 +11,12 @@
 //! - [`api`]: the JSON API under `/api/v1`, route access classes, CSRF, handlers.
 //! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
 //!   password store, owners and the connect policy.
+//! - [`mailcow_control`]: what WeMailIt asks of Mailcow (block or allow mailbox
+//!   sign-in); this build only has "Mailcow control is not set up".
 //! - [`background`]: background mail sync for people who use WeMailIt now.
 //! - [`store`]: the server's own data in PostgreSQL (users, sessions, settings, audit
 //!   log); [`store_pg_schema`] makes its tables, [`legacy_sqlite`] describes the old
-//!   SQLite file.
+//!   SQLite file and [`import`] carries an old `server.db` over at start.
 //! - [`crypto`]: master key ring, encryption of stored secrets, tokens.
 //! - [`password`]: Argon2id hashing and the password policy.
 //! - [`settings`]: the configuration types and their validation.
@@ -33,8 +35,10 @@ pub mod clock;
 pub mod config;
 pub mod crypto;
 pub mod headers;
+pub mod import;
 pub mod legacy_sqlite;
 pub mod mail;
+pub mod mailcow_control;
 pub mod net;
 pub mod oidc;
 pub mod password;
@@ -100,6 +104,8 @@ pub struct ServerOptions {
     pub mail: MailOptions,
     /// Single sign-on limits.
     pub sso: oidc::OidcOptions,
+    /// What WeMailIt can do in Mailcow (Block Person, the People page).
+    pub mailcow: Arc<dyn mailcow_control::MailcowControl>,
 }
 
 impl std::fmt::Debug for ServerOptions {
@@ -132,6 +138,7 @@ impl ServerOptions {
             audit_limits: AuditLimits::default(),
             mail: MailOptions::default(),
             sso: oidc::OidcOptions::default(),
+            mailcow: Arc::new(mailcow_control::NotSetUp),
         }
     }
 }
@@ -174,6 +181,8 @@ struct Inner {
     deferred_mailboxes: api::two_step::DeferredMailboxes,
     /// Single sign-on: sign-ins in progress, cached provider documents, client.
     oidc: oidc::Oidc,
+    /// Mailcow control.
+    mailcow: Arc<dyn mailcow_control::MailcowControl>,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -232,9 +241,21 @@ impl AppState {
     /// sealed with a key that is not in `keys`.
     pub fn open(options: ServerOptions, keys: Keyring) -> Result<Self> {
         create_data_dir(&options.data_dir)?;
-        refuse_unimported_sqlite(&options)?;
-        let db = Db::open_with(&options.database, options.audit_limits)?;
         let now = options.clock.now();
+        // Before anything else touches the schema: an old `server.db` next
+        // to an empty schema is imported, or the server refuses to start
+        // (never a fresh setup next to data that is not imported). A schema
+        // already in use without an import of the file keeps its data and the
+        // file is ignored with a warning; one holding an import of another
+        // state of the file refuses to start (the operator chooses).
+        import::server::import_at_start(
+            &options.data_dir,
+            &options.database,
+            now,
+            &import::server::ImportOptions::default(),
+        )?;
+        let db = Db::open_with(&options.database, options.audit_limits)?;
+        import::server::remind(&db, &options.data_dir, now);
 
         db.call_sync(|conn| rotate_secrets(conn, &keys, now))?;
         // Inside the write lock: another process on the same schema must not
@@ -292,6 +313,7 @@ impl AppState {
                 sent_copies: Mutex::new(api::send::SentCopyRegistry::default()),
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
+                mailcow: options.mailcow,
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -322,6 +344,11 @@ impl AppState {
             state.announce_setup_code(&code);
         }
         Ok(state)
+    }
+
+    /// What WeMailIt can do in Mailcow.
+    pub fn mailcow(&self) -> &dyn mailcow_control::MailcowControl {
+        self.inner.mailcow.as_ref()
     }
 
     /// The server database.
@@ -793,51 +820,6 @@ fn tighten_existing_dir(dir: &Path) {
 
 #[cfg(not(unix))]
 fn tighten_existing_dir(_dir: &Path) {}
-
-/// Refuses to start on a data directory that still holds the old SQLite server
-/// database (`server.db`) while the PostgreSQL schema is new: starting would
-/// begin with an empty server (setup again, nobody signed up) and leave the old
-/// data behind. The import of that file comes with a later version; until then
-/// such a server keeps running the version before this one. Once the schema
-/// holds data the old file is only noted.
-fn refuse_unimported_sqlite(options: &ServerOptions) -> Result<()> {
-    let old = options.data_dir.join(legacy_sqlite::DB_FILE_NAME);
-    // Fails closed: a path that cannot be checked (permissions, a broken
-    // mount) may well hide the old file, so that refuses to start too.
-    let exists = std::fs::symlink_metadata(&old).map_or_else(
-        |e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Ok(false)
-            } else {
-                Err(anyhow::anyhow!(
-                    "cannot check whether the data directory holds an old server database ({}): {}",
-                    old.display(),
-                    e.kind()
-                ))
-            }
-        },
-        |_| Ok(true),
-    )?;
-    if !exists {
-        return Ok(());
-    }
-    if store::schema_in_use(&options.database)? {
-        tracing::warn!(
-            file = %old.display(),
-            "an old server database file is in the data directory; this server uses \
-             PostgreSQL and ignores it. It still holds password hashes, sealed mail \
-             passwords and authenticator secrets: keep it where only the server's \
-             administrators can read it"
-        );
-        return Ok(());
-    }
-    anyhow::bail!(
-        "the data directory holds an old server database ({}), and the PostgreSQL schema \
-         has no server data yet. This version cannot import it: keep running the previous \
-         version for now",
-        old.display()
-    )
-}
 
 /// Re-seals authenticator secrets sealed with a previous key (inside the
 /// caller's transaction). Fails on an unknown key id. Returns how many.
