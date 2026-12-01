@@ -306,7 +306,15 @@ async fn wrong_codes_are_refused_counted_and_cancel_the_request() {
     let r = sam.post(&path, &code_body(&req)).await;
     assert_eq!(r.status, StatusCode::CONFLICT);
     assert_eq!(poll(&s, &req).await.json()["status"], "denied");
-    assert!(actions(&s).contains(&"device.link_cancelled_wrong_codes".to_owned()));
+    let acts = actions(&s);
+    assert!(acts.contains(&"device.link_cancelled_wrong_codes".to_owned()));
+    // Every wrong code is recorded (with the count, never the code).
+    assert_eq!(
+        acts.iter()
+            .filter(|a| *a == "device.link_wrong_code")
+            .count(),
+        4
+    );
     let devices: i64 = s.dir.sql(|c| {
         c.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
             .unwrap()
@@ -399,6 +407,11 @@ async fn cancel_wrong_tokens_and_expiry() {
     )
     .await;
     s.clock.advance(601);
+    // The browser page agrees with the app: expired, not "approved".
+    assert_eq!(
+        sam.get(&format!("/api/v1/device-links/{id}")).await.json()["state"],
+        "expired"
+    );
     assert_eq!(poll(&s, &req).await.json()["status"], "expired");
     let devices: i64 = s.dir.sql(|c| {
         c.query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))
@@ -448,7 +461,9 @@ async fn racing_polls_hand_out_one_device_token() {
     assert_eq!(devices, 3);
 }
 
-/// Two browsers answer the same request at once: one wins.
+/// Two browsers answer the same request at once, one with Link This App (and
+/// the right code), one with Cancel: exactly one wins, the other is told the
+/// request is no longer waiting, and the app's poll matches the winner.
 #[tokio::test]
 async fn racing_approve_and_cancel_decide_once() {
     let s = TestServer::new();
@@ -456,17 +471,35 @@ async fn racing_approve_and_cancel_decide_once() {
     s.add_user(SAM, USER_PASSWORD).await;
     let mut tab1 = signed_in(&s, SAM, USER_PASSWORD).await;
     let mut tab2 = signed_in(&s, SAM, USER_PASSWORD).await;
-    let req = new_request(&s).await;
-    let id = req["requestId"].as_str().unwrap();
-    let approve = format!("/api/v1/device-links/{id}/approve");
-    let deny = format!("/api/v1/device-links/{id}/deny");
-    let empty = json!({});
-    let (r1, r2) = tokio::join!(tab1.post(&approve, &empty), tab2.post(&deny, &empty));
-    let ok = [r1.status, r2.status]
-        .iter()
-        .filter(|s| **s == StatusCode::OK)
-        .count();
-    assert_eq!(ok, 1);
+    let (mut approved, mut denied) = (0, 0);
+    for _ in 0..6 {
+        let req = new_request(&s).await;
+        let id = req["requestId"].as_str().unwrap();
+        let approve = format!("/api/v1/device-links/{id}/approve");
+        let deny = format!("/api/v1/device-links/{id}/deny");
+        let (code, empty) = (code_body(&req), json!({}));
+        let (r1, r2) = tokio::join!(tab1.post(&approve, &code), tab2.post(&deny, &empty));
+        let mut statuses = [r1.status, r2.status];
+        statuses.sort();
+        assert_eq!(
+            statuses,
+            [StatusCode::OK, StatusCode::CONFLICT],
+            "{} / {}",
+            r1.body,
+            r2.body
+        );
+        let polled = poll(&s, &req).await.json()["status"].clone();
+        if r1.status == StatusCode::OK {
+            assert_eq!(r1.json()["state"], "approved");
+            assert_eq!(polled, "linked");
+            approved += 1;
+        } else {
+            assert_eq!(r2.json()["state"], "denied");
+            assert_eq!(polled, "denied");
+            denied += 1;
+        }
+    }
+    assert_eq!(approved + denied, 6);
 }
 
 /// Two tabs approve the same request with the right code at once: one wins,
@@ -899,16 +932,95 @@ async fn device_routes_need_a_valid_device_token() {
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
     let r = app_send(&s, Method::GET, "/api/v1/admin/devices", None, Some(&token)).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED);
-    // Bad check-in values.
-    let r = app_send(
-        &s,
-        Method::POST,
-        "/api/v1/device/check-in",
-        Some(&json!({ "deviceName": "X", "platform": "W", "appVersion": "1", "mailAccounts": -1 })),
-        Some(&token),
+}
+
+/// The check-in's details never stop the verdict: unknown fields, a long or
+/// empty name, a count out of range or a body that is not JSON still learn
+/// `locked` or `unlinked`; an active app's details are shortened, clamped or
+/// kept, and the answer says which.
+#[tokio::test]
+async fn bad_check_in_details_never_hide_the_verdict() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let (token, device) = link(&s, &mut sam).await;
+    let send = |body: Option<Value>| {
+        let token = token.clone();
+        let s = &s;
+        async move {
+            app_send(
+                s,
+                Method::POST,
+                "/api/v1/device/check-in",
+                body.as_ref(),
+                Some(&token),
+            )
+            .await
+        }
+    };
+    let long_name = "M".repeat(80);
+    let odd = json!({ "deviceName": long_name, "platform": "", "appVersion": 7,
+                      "mailAccounts": 5000, "osBuild": "26200.1" });
+
+    // Active: stored shortened and clamped; the empty and wrong-typed ones kept.
+    let r = send(Some(odd.clone())).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["status"], "active");
+    let notes: Vec<(String, String)> = v["adjustedDetails"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            (
+                n["field"].as_str().unwrap().to_owned(),
+                n["adjustment"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            ("deviceName".to_owned(), "shortened".to_owned()),
+            ("platform".to_owned(), "ignored".to_owned()),
+            ("appVersion".to_owned(), "ignored".to_owned()),
+            ("mailAccounts".to_owned(), "clamped".to_owned()),
+        ]
+    );
+    let list = a.get("/api/v1/admin/devices").await.json();
+    assert_eq!(list["devices"][0]["name"], "M".repeat(64));
+    assert_eq!(list["devices"][0]["platform"], "Windows 11");
+    assert_eq!(list["devices"][0]["appVersion"], "0.9.0");
+    assert_eq!(list["devices"][0]["mailAccounts"], 1000);
+    // A clean check-in says nothing extra.
+    assert!(check_in(&s, &token)
+        .await
+        .json()
+        .get("adjustedDetails")
+        .is_none());
+
+    // Locked: still told so, whatever the body.
+    a.post(&format!("/api/v1/admin/devices/{device}/lock"), &json!({}))
+        .await;
+    for body in [Some(odd.clone()), Some(json!("not an object")), None] {
+        let whole_body_ignored = body.as_ref().is_none_or(|b| !b.is_object());
+        // `None`: no body and no content type at all.
+        let r = send(body).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(r.json()["status"], "locked", "{}", r.body);
+        if whole_body_ignored {
+            assert_eq!(r.json()["adjustedDetails"][0]["field"], "body");
+        }
+    }
+
+    // Unlinked: told so too.
+    a.post(
+        &format!("/api/v1/admin/devices/{device}/unlink"),
+        &json!({}),
     )
     .await;
-    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(send(Some(odd)).await.json()["status"], "unlinked");
 }
 
 #[tokio::test]
@@ -992,6 +1104,235 @@ async fn link_requests_are_rate_limited_per_address() {
         .status;
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+fn link_requests_stored(s: &TestServer) -> i64 {
+    s.dir.sql(|c| {
+        c.query_row("SELECT COUNT(*) FROM device_link_requests", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    })
+}
+
+/// The every-minute housekeeping deletes link requests a day after they
+/// expired (until then a late poll is told `expired`); the rest stay.
+#[tokio::test]
+async fn the_housekeeping_deletes_expired_link_requests() {
+    let s = TestServer::new();
+    let _ = s.set_up().await;
+    let old = new_request(&s).await;
+    s.clock.advance(600 + 24 * 3600 - 1);
+    let fresh = new_request(&s).await;
+    s.state.housekeeping_pass().await;
+    assert_eq!(link_requests_stored(&s), 2, "kept until a day after expiry");
+    assert_eq!(poll(&s, &old).await.json()["status"], "expired");
+    s.clock.advance(1);
+    s.state.housekeeping_pass().await;
+    assert_eq!(link_requests_stored(&s), 1);
+    assert_eq!(poll(&s, &old).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(poll(&s, &fresh).await.json()["status"], "waiting");
+}
+
+/// Lock and Unlock are refused on a device that unlinks at its next check-in
+/// (the unlink wins there), and nothing is recorded for them.
+#[tokio::test]
+async fn lock_and_unlock_are_refused_while_unlinking() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let (token, device) = link(&s, &mut sam).await;
+    a.post(&format!("/api/v1/admin/devices/{device}/lock"), &json!({}))
+        .await;
+    let r = a
+        .post(
+            &format!("/api/v1/admin/devices/{device}/unlink"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for change in ["unlock", "lock"] {
+        let r = a
+            .post(
+                &format!("/api/v1/admin/devices/{device}/{change}"),
+                &json!({}),
+            )
+            .await;
+        assert_eq!(
+            (r.status, r.json()["message"].as_str()),
+            (
+                StatusCode::CONFLICT,
+                Some("This device unlinks at its next check-in.")
+            ),
+            "{change}"
+        );
+    }
+    let acts = actions(&s);
+    assert_eq!(acts.iter().filter(|x| *x == "device.locked").count(), 1);
+    assert!(!acts.contains(&"device.unlocked".to_owned()));
+    let list = a.get("/api/v1/admin/devices").await.json();
+    assert_eq!(list["devices"][0]["status"], "unlink_pending");
+    assert_eq!(check_in(&s, &token).await.json()["status"], "unlinked");
+}
+
+/// Sign In Again only for an app that needs it; a sign-in request whose
+/// device is unlinked before the app collects it links nothing, and the
+/// browser page and the app both say `denied`. Wrong codes count on a sign-in
+/// request as on a link request.
+#[tokio::test]
+async fn signing_in_again_edges() {
+    let s = TestServer::new();
+    let mut a = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let (token, device) = link(&s, &mut sam).await;
+    let ask = |token: String| {
+        let s = &s;
+        async move {
+            app_send(
+                s,
+                Method::POST,
+                "/api/v1/device/sign-in-requests",
+                None,
+                Some(&token),
+            )
+            .await
+        }
+    };
+    // An active app does not need it; nor does one an administrator locked.
+    let r = ask(token.clone()).await;
+    assert_eq!(
+        (r.status, r.json()["message"].as_str()),
+        (
+            StatusCode::CONFLICT,
+            Some("This app does not need to sign in again.")
+        )
+    );
+    a.post(&format!("/api/v1/admin/devices/{device}/lock"), &json!({}))
+        .await;
+    assert_eq!(ask(token.clone()).await.status, StatusCode::CONFLICT);
+    a.post(
+        &format!("/api/v1/admin/devices/{device}/unlock"),
+        &json!({}),
+    )
+    .await;
+
+    // Blocked and allowed again: now it does.
+    let block = format!("/api/v1/admin/people/{}/block", id_of(SAM));
+    a.post(
+        &block,
+        &json!({ "blockSignIn": true, "blockMailcow": false }),
+    )
+    .await;
+    a.post(
+        &format!("/api/v1/admin/people/{}/unblock", id_of(SAM)),
+        &json!({}),
+    )
+    .await;
+    let r = ask(token.clone()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let req = r.json();
+    let id = req["requestId"].as_str().unwrap().to_owned();
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let approve = format!("/api/v1/device-links/{id}/approve");
+    let wrong = other_code(req["code"].as_str().unwrap());
+    let r = sam.post(&approve, &json!({ "code": wrong })).await;
+    assert_eq!(r.json()["fields"][0]["code"], "wrong_code", "{}", r.body);
+    let wrong_codes: i64 = s.dir.sql(|c| {
+        c.query_row(
+            "SELECT wrong_codes FROM device_link_requests WHERE kind = 'sign_in'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(wrong_codes, 1);
+    let r = sam.post(&approve, &code_body(&req)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Unlinked before the app collects: nothing is linked or renewed.
+    a.post(
+        &format!("/api/v1/admin/devices/{device}/unlink"),
+        &json!({}),
+    )
+    .await;
+    assert_eq!(poll(&s, &req).await.json()["status"], "denied");
+    assert_eq!(
+        sam.get(&format!("/api/v1/device-links/{id}")).await.json()["state"],
+        "denied"
+    );
+    assert_eq!(poll(&s, &req).await.json()["status"], "denied");
+    // The old token still only learns it is unlinked.
+    assert_eq!(check_in(&s, &token).await.json()["status"], "unlinked");
+    assert!(!actions(&s).contains(&"device.signed_in_again".to_owned()));
+}
+
+/// The lock screen of a blocked person's app names the administrator who
+/// blocked them, while that administrator can still sign in.
+#[tokio::test]
+async fn a_blocked_persons_lock_screen_names_who_blocked_them() {
+    let s = TestServer::new();
+    let _ = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    s.add_user(INES, USER_PASSWORD).await;
+    s.dir.sql(|c| {
+        c.execute(
+            "UPDATE users SET role = 'administrator' WHERE email = ?1",
+            wemailit_sql::params![INES],
+        )
+        .unwrap();
+    });
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let (token, _) = link(&s, &mut sam).await;
+    let mut ines = signed_in(&s, INES, USER_PASSWORD).await;
+    let r = ines
+        .post(
+            &format!("/api/v1/admin/people/{}/block", id_of(SAM)),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = check_in(&s, &token).await.json();
+    assert_eq!(v["reason"], "person_blocked");
+    assert_eq!(v["administratorContact"], INES);
+    // Once Ines cannot sign in either, another administrator is named.
+    s.dir.sql(|c| {
+        c.execute(
+            "UPDATE users SET disabled = TRUE WHERE email = ?1",
+            wemailit_sql::params![INES],
+        )
+        .unwrap();
+    });
+    let v = check_in(&s, &token).await.json();
+    assert_eq!(v["administratorContact"], ADMIN_EMAIL);
+}
+
+/// An app that has not checked in for a day shows as not seen.
+#[tokio::test]
+async fn an_app_not_seen_for_a_day_says_so() {
+    let s = TestServer::new();
+    let _ = s.set_up().await;
+    s.add_user(SAM, USER_PASSWORD).await;
+    let mut sam = signed_in(&s, SAM, USER_PASSWORD).await;
+    let (token, _) = link(&s, &mut sam).await;
+    s.clock.advance(24 * 3600 - 1);
+    let mut a2 = signed_in(&s, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert_eq!(
+        a2.get("/api/v1/admin/devices").await.json()["devices"][0]["status"],
+        "active"
+    );
+    s.clock.advance(1);
+    let mut a3 = signed_in(&s, ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    assert_eq!(
+        a3.get("/api/v1/admin/devices").await.json()["devices"][0]["status"],
+        "not_seen"
+    );
+    check_in(&s, &token).await;
+    assert_eq!(
+        a3.get("/api/v1/admin/devices").await.json()["devices"][0]["status"],
+        "active"
+    );
 }
 
 #[tokio::test]

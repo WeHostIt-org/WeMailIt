@@ -21,9 +21,11 @@ POST /device-links
 { "deviceName": "PERSON-DESK", "platform": "Windows 11", "appVersion": "0.9.0" }
 ```
 
-Public, limited per client address (`429 rate_limited` with `Retry-After`). Each
-text is required, at most 64 characters (32 for `appVersion`) and without control
-characters (`422 validation_failed`).
+Public, limited per client address (10 in 15 minutes, `429 rate_limited` with
+`Retry-After`; `POST /device/sign-in-requests` counts against the same budget).
+Each text is required, at most 64 characters (32 for `appVersion`) and without
+control characters (`422 validation_failed`). Fields the server does not know
+are ignored, so a newer app can send more.
 
 `201` answers:
 
@@ -83,8 +85,9 @@ POST /device-links/{requestId}/poll
 Answers `status`:
 
 - `waiting`: poll again after `pollSeconds`;
-- `denied`: cancelled in the browser, by five wrong codes, or the approving
-  person was blocked;
+- `denied`: cancelled in the browser, by five wrong codes, the approving
+  person was blocked, or (signing in again) the device was unlinked before the
+  app collected it; the browser page then says the same;
 - `expired`: too late, or already collected; start again;
 - `linked`: `deviceToken` (given once), `deviceId` and `person` (`name`,
   `email`) are included.
@@ -114,7 +117,15 @@ Authorization: Bearer <deviceToken>
 ```
 
 `mailAccounts` is how many mail accounts the app has (0 to 1000), never which.
-The answer:
+
+The details are read best effort, after the verdict is decided: nothing in the
+body can stop the app from being told `locked` or `unlinked`. A detail that is
+missing, empty, of the wrong type or with control characters is ignored (the
+stored value is kept), a text too long is shortened, a count out of range is
+clamped, unknown fields are ignored, and a body that is not a JSON object is
+ignored as a whole. The answer lists what was not stored as sent in
+`adjustedDetails` (`field` and `adjustment`: `shortened`, `clamped` or
+`ignored`; left out when there is nothing to say). The answer:
 
 | Field | Meaning |
 |---|---|
@@ -126,6 +137,19 @@ The answer:
 | `checkInSeconds` | Check in again after this (300) |
 | `offlineLimitSeconds` | Lock after this long without reaching the server (7 days) |
 | `offlineWarningSeconds` | Start the countdown this long before the limit (3 days) |
+| `adjustedDetails` | Details not stored as sent (see above); only when there are some |
+
+What the app does with each answer of a check-in:
+
+| Answer | The app |
+|---|---|
+| `200` | Did reach the server: does what `status` says and restarts the offline countdown from `serverTime` |
+| `401 unauthenticated` | The server does not know this token any more (it was replaced by Sign In Again on another copy of the app, or the server's data was reset). Lock at once, as for `locked`, with "This server no longer knows this app": the way back is to link again (step 1), which makes a new device. Sign In Again cannot help: it needs a token the server knows |
+| `429 rate_limited` | Wait `Retry-After` seconds and check in again; this did not reach the server for the offline countdown |
+| `413`, `5xx`, or no answer | Did not reach the server: keep the last state, keep counting down, try again at the next check-in |
+
+The server no longer answers `422` at check-in: a body it cannot use is
+ignored (see above).
 
 Lock, Unlink and Block are read on every request, so they apply at the next
 check-in. The server stores the name, platform, version and account count only
@@ -143,10 +167,14 @@ POST /device/sign-in-requests
 Authorization: Bearer <deviceToken>
 ```
 
-It answers like `POST /device-links` (step 1); the app opens the page, shows the
-code for the person to type in the browser, and polls the same way. Only that device's person can approve it, and
-collecting it replaces the device token (the old one stops working). An unlinked
-app is refused (`409 conflict`).
+It answers like `POST /device-links` (step 1) and shares its per-address limit;
+the app opens the page, shows the code for the person to type in the browser,
+and polls the same way. Only that device's person can approve it, and
+collecting it replaces the device token (the old one stops working). Refused
+(`409 conflict`) for an unlinked app, one that unlinks at its next check-in,
+and one that was not told `sign_in_required` or `person_blocked` (it does not
+need to sign in again). If the device is unlinked before the app collects the
+token, the poll says `denied` and nothing changes.
 
 ## What Remains For The Desktop App
 

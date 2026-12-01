@@ -17,10 +17,21 @@
 //!
 //! - Administrators only (the route class), never from a recovery sign-in,
 //!   for reading as for changing.
-//! - An administrator cannot block themselves, and the last administrator who
-//!   can sign in cannot be blocked: checked inside [`store::write_tx`], which
-//!   serialises every writer, so two administrators blocking each other at
-//!   once leave one of them able to sign in.
+//! - An administrator cannot block themselves, and the one who blocks must be
+//!   an administrator who can sign in, read again inside [`store::write_tx`]
+//!   (which serialises every writer). Together these keep at least one
+//!   administrator able to sign in: whoever blocks is one, and is not the one
+//!   blocked. Two administrators blocking each other at once: the second
+//!   transaction finds its actor blocked (or its session gone) and is refused.
+//!   This build has no other way to take sign-in or the administrator role
+//!   away, so there is no separate "last administrator" rule; one is needed
+//!   with a role change or a system actor.
+//! - Blocking an already blocked person is refused (`409`) and records
+//!   nothing, unless the Mailcow block is asked too.
+//! - Mailcow changes of one person run one at a time (a per-person lock), and
+//!   every Mailcow call of a request shares one time budget
+//!   ([`crate::mailcow_control::MailcowLimits`]): past it, the change is
+//!   recorded as not known yet.
 //! - Block, Unblock and the Mailcow changes need a fresh "Confirm It Is You"
 //!   when the administrator has two-step verification on (decision 9).
 //! - Blocking ends every session (web, Mailbox Login, single sign-on), refuses
@@ -84,6 +95,9 @@ pub enum MailcowStateView {
     ChangesAllowed,
     /// Set up, but Mailcow did not answer the last check.
     NotAnswering,
+    /// Mailcow refused the saved API key: nothing can be read or changed until
+    /// it is tested or replaced on Administration · Mailcow.
+    KeyRefused,
 }
 
 impl From<MailcowState> for MailcowStateView {
@@ -93,6 +107,7 @@ impl From<MailcowState> for MailcowStateView {
             MailcowState::ReadOnly => Self::ReadOnly,
             MailcowState::ChangesAllowed => Self::ChangesAllowed,
             MailcowState::NotAnswering => Self::NotAnswering,
+            MailcowState::KeyRefused => Self::KeyRefused,
         }
     }
 }
@@ -246,7 +261,9 @@ pub struct ActivityView {
     pub target: Option<String>,
 }
 
-/// The audit actions shown in Recent Activity (`store::people::PANEL_ACTIONS`).
+/// The audit actions shown in Recent Activity
+/// (`store_pg_schema::PANEL_ACTIONS_SQL`, checked against [`Self::ALL`] by a
+/// unit test).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 #[allow(missing_docs)]
 pub enum ActivityAction {
@@ -256,6 +273,11 @@ pub enum ActivityAction {
     PersonBlocked,
     #[serde(rename = "person.unblocked")]
     PersonUnblocked,
+    /// Block In Mailcow asked by Block Person without blocking WeMailIt sign-in
+    /// now (not chosen, or already blocked); the outcome follows as
+    /// `person.mailcow_*`.
+    #[serde(rename = "person.mailcow_block_asked")]
+    MailcowBlockAsked,
     #[serde(rename = "person.mailcow_blocked")]
     MailcowBlocked,
     #[serde(rename = "person.mailcow_block_failed")]
@@ -276,6 +298,10 @@ pub enum ActivityAction {
     DeviceLinkApproved,
     #[serde(rename = "device.link_cancelled")]
     DeviceLinkCancelled,
+    /// A wrong code typed for a link request (never the code); the fifth is
+    /// `device.link_cancelled_wrong_codes` instead.
+    #[serde(rename = "device.link_wrong_code")]
+    DeviceLinkWrongCode,
     #[serde(rename = "device.link_cancelled_wrong_codes")]
     DeviceLinkCancelledWrongCodes,
     #[serde(rename = "device.locked")]
@@ -299,35 +325,72 @@ pub enum ActivityAction {
 }
 
 impl ActivityAction {
+    /// Every action the panel shows, in the order of
+    /// `store_pg_schema::PANEL_ACTIONS_SQL`.
+    pub const ALL: [Self; 25] = [
+        Self::PersonAdded,
+        Self::PersonBlocked,
+        Self::PersonUnblocked,
+        Self::MailcowBlockAsked,
+        Self::MailcowBlocked,
+        Self::MailcowBlockFailed,
+        Self::MailcowBlockUnknown,
+        Self::MailcowAllowed,
+        Self::MailcowAllowFailed,
+        Self::MailcowAllowUnknown,
+        Self::DeviceLinked,
+        Self::DeviceSignedInAgain,
+        Self::DeviceLinkApproved,
+        Self::DeviceLinkCancelled,
+        Self::DeviceLinkWrongCode,
+        Self::DeviceLinkCancelledWrongCodes,
+        Self::DeviceLocked,
+        Self::DeviceUnlocked,
+        Self::DeviceUnlinked,
+        Self::DeviceUnlinkDelivered,
+        Self::DeviceCheckedInAfterLock,
+        Self::SignedIn,
+        Self::TwoStepTurnedOn,
+        Self::TwoStepTurnedOff,
+        Self::TwoStepReset,
+    ];
+
+    /// The audit action (the serialised name).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PersonAdded => "person.added",
+            Self::PersonBlocked => "person.blocked",
+            Self::PersonUnblocked => "person.unblocked",
+            Self::MailcowBlockAsked => "person.mailcow_block_asked",
+            Self::MailcowBlocked => "person.mailcow_blocked",
+            Self::MailcowBlockFailed => "person.mailcow_block_failed",
+            Self::MailcowBlockUnknown => "person.mailcow_block_unknown",
+            Self::MailcowAllowed => "person.mailcow_allowed",
+            Self::MailcowAllowFailed => "person.mailcow_allow_failed",
+            Self::MailcowAllowUnknown => "person.mailcow_allow_unknown",
+            Self::DeviceLinked => "device.linked",
+            Self::DeviceSignedInAgain => "device.signed_in_again",
+            Self::DeviceLinkApproved => "device.link_approved",
+            Self::DeviceLinkCancelled => "device.link_cancelled",
+            Self::DeviceLinkWrongCode => "device.link_wrong_code",
+            Self::DeviceLinkCancelledWrongCodes => "device.link_cancelled_wrong_codes",
+            Self::DeviceLocked => "device.locked",
+            Self::DeviceUnlocked => "device.unlocked",
+            Self::DeviceUnlinked => "device.unlinked",
+            Self::DeviceUnlinkDelivered => "device.unlink_delivered",
+            Self::DeviceCheckedInAfterLock => "device.checked_in_after_lock",
+            Self::SignedIn => "auth.signed_in",
+            Self::TwoStepTurnedOn => "two_step.turned_on",
+            Self::TwoStepTurnedOff => "two_step.turned_off",
+            Self::TwoStepReset => "two_step.reset",
+        }
+    }
+
     /// The variant for an audit action, or None for one the panel does not show.
     #[must_use]
     pub fn parse(action: &str) -> Option<Self> {
-        Some(match action {
-            "person.added" => Self::PersonAdded,
-            "person.blocked" => Self::PersonBlocked,
-            "person.unblocked" => Self::PersonUnblocked,
-            "person.mailcow_blocked" => Self::MailcowBlocked,
-            "person.mailcow_block_failed" => Self::MailcowBlockFailed,
-            "person.mailcow_block_unknown" => Self::MailcowBlockUnknown,
-            "person.mailcow_allowed" => Self::MailcowAllowed,
-            "person.mailcow_allow_failed" => Self::MailcowAllowFailed,
-            "person.mailcow_allow_unknown" => Self::MailcowAllowUnknown,
-            "device.linked" => Self::DeviceLinked,
-            "device.signed_in_again" => Self::DeviceSignedInAgain,
-            "device.link_approved" => Self::DeviceLinkApproved,
-            "device.link_cancelled" => Self::DeviceLinkCancelled,
-            "device.link_cancelled_wrong_codes" => Self::DeviceLinkCancelledWrongCodes,
-            "device.locked" => Self::DeviceLocked,
-            "device.unlocked" => Self::DeviceUnlocked,
-            "device.unlinked" => Self::DeviceUnlinked,
-            "device.unlink_delivered" => Self::DeviceUnlinkDelivered,
-            "device.checked_in_after_lock" => Self::DeviceCheckedInAfterLock,
-            "auth.signed_in" => Self::SignedIn,
-            "two_step.turned_on" => Self::TwoStepTurnedOn,
-            "two_step.turned_off" => Self::TwoStepTurnedOff,
-            "two_step.reset" => Self::TwoStepReset,
-            _ => return None,
-        })
+        Self::ALL.into_iter().find(|a| a.as_str() == action)
     }
 }
 
@@ -379,14 +442,19 @@ impl From<MailcowSignIn> for MailcowSignInView {
 pub enum MailcowFailureView {
     /// Mailcow control is not set up.
     NotSetUp,
-    /// Mailcow is set up read-only.
+    /// Mailcow is set up read-only, or changes are switched off.
     ReadOnly,
-    /// Mailcow did not answer.
+    /// The change was sent and Mailcow did not answer in time: whether it was
+    /// done is not known.
     NotAnswering,
-    /// Mailcow refused the change.
+    /// Mailcow could not be reached, so nothing was sent: it was not done.
+    Unreachable,
+    /// Mailcow refused the change (or the saved key).
     Refused,
     /// Mailcow has no such mailbox.
     NoSuchMailbox,
+    /// The mailbox is turned off in Mailcow; WeMailIt changed nothing.
+    TurnedOff,
 }
 
 impl From<MailcowFailure> for MailcowFailureView {
@@ -395,21 +463,16 @@ impl From<MailcowFailure> for MailcowFailureView {
             MailcowFailure::NotSetUp => Self::NotSetUp,
             MailcowFailure::ReadOnly => Self::ReadOnly,
             MailcowFailure::NotAnswering => Self::NotAnswering,
+            MailcowFailure::Unreachable => Self::Unreachable,
             MailcowFailure::Refused => Self::Refused,
             MailcowFailure::NoSuchMailbox => Self::NoSuchMailbox,
+            MailcowFailure::TurnedOff => Self::TurnedOff,
         }
     }
 }
 
 fn failure_from_str(s: &str) -> Option<MailcowFailureView> {
-    Some(match s {
-        "not_set_up" => MailcowFailureView::NotSetUp,
-        "read_only" => MailcowFailureView::ReadOnly,
-        "not_answering" => MailcowFailureView::NotAnswering,
-        "refused" => MailcowFailureView::Refused,
-        "no_such_mailbox" => MailcowFailureView::NoSuchMailbox,
-        _ => return None,
-    })
+    MailcowFailure::parse(s).map(Into::into)
 }
 
 /// One person's panel.
@@ -438,8 +501,7 @@ pub struct PersonDetail {
     pub devices: Vec<DeviceView>,
     /// Recent Activity (newest first).
     pub activity: Vec<ActivityView>,
-    /// Why Block Person is not offered, if it is not (yourself, the last
-    /// administrator).
+    /// Why Block Person is not offered, if it is not (yourself).
     pub block_refusal: Option<String>,
 }
 
@@ -578,10 +640,20 @@ struct MailcowView {
     mailboxes: Option<mc::MailcowMailboxes>,
 }
 
-async fn mailcow_view(state: &AppState, read: bool) -> MailcowView {
-    let status = mc::status(state.mailcow()).await;
-    let mailboxes = if read && status.state.can_read() {
-        mc::mailboxes(state.mailcow()).await.ok()
+/// Mailcow's status (`known`, when this request already asked for it, or asked
+/// now) and its mailbox list, within the request's `budget`: past it, the list
+/// is left out and the page says "unknown" where it would be needed.
+async fn mailcow_view(
+    state: &AppState,
+    budget: &mc::Budget,
+    known: Option<mc::MailcowStatus>,
+) -> MailcowView {
+    let status = match known {
+        Some(s) => s,
+        None => mc::status(state.mailcow(), budget).await,
+    };
+    let mailboxes = if status.state.can_read() {
+        mc::mailboxes(state.mailcow(), budget).await.ok()
     } else {
         None
     };
@@ -654,24 +726,14 @@ fn summary(p: &PersonRow, mailboxes: Option<&mc::MailcowMailboxes>) -> PersonSum
     }
 }
 
-/// Why `target` cannot be blocked by `actor`, if they cannot.
-fn block_refusal(
-    conn: &Conn,
-    actor_id: i64,
-    target: &store::User,
-) -> anyhow::Result<Option<String>> {
-    if target.id == actor_id {
-        return Ok(Some(
-            "You cannot block yourself. Another administrator can.".to_owned(),
-        ));
-    }
-    if pp::is_active_administrator(target) && pp::other_active_administrators(conn, target.id)? == 0
-    {
-        return Ok(Some(
-            "This is the only administrator who can sign in, so they cannot be blocked.".to_owned(),
-        ));
-    }
-    Ok(None)
+const BLOCK_YOURSELF: &str = "You cannot block yourself. Another administrator can.";
+
+/// Why `target` cannot be blocked by `actor`, if they cannot: only themselves.
+/// No "last administrator" rule is needed here: the actor is an administrator
+/// who can sign in (checked again inside the write transaction) and is not the
+/// target, so one always remains (see the module text).
+fn block_refusal(actor_id: i64, target: &store::User) -> Option<String> {
+    (target.id == actor_id).then(|| BLOCK_YOURSELF.to_owned())
 }
 
 fn person_detail(
@@ -715,7 +777,7 @@ fn person_detail(
     let block_refusal = if p.user.disabled {
         None
     } else {
-        block_refusal(conn, you, &p.user)?
+        block_refusal(you, &p.user)
     };
     Ok(PersonDetail {
         person: summary(p, mailboxes),
@@ -783,8 +845,16 @@ fn no_longer_administrator() -> AppError {
     )
 }
 
-async fn person_response(state: &AppState, you: i64, user_id: String) -> ApiResult<PersonResponse> {
-    let view = mailcow_view(state, true).await;
+/// A person's panel, with Mailcow read within `budget` (reusing `known`, the
+/// status this request already has).
+async fn person_response(
+    state: &AppState,
+    budget: &mc::Budget,
+    known: Option<mc::MailcowStatus>,
+    you: i64,
+    user_id: String,
+) -> ApiResult<PersonResponse> {
+    let view = mailcow_view(state, budget, known).await;
     let now = state.clock().now();
     let mailboxes = view.mailboxes.clone();
     let detail = state
@@ -827,7 +897,7 @@ pub async fn people(
     current: CurrentSession,
 ) -> ApiResult<Json<PeopleResponse>> {
     refuse_recovery(&current)?;
-    let view = mailcow_view(&state, true).await;
+    let view = mailcow_view(&state, &state.mailcow_budget(), None).await;
     let rows = state.db().call(|c| pp::people(c)).await?;
     let sync = view.mailboxes.as_ref().map(|list| {
         let known: std::collections::HashSet<&str> =
@@ -880,8 +950,9 @@ pub async fn person(
     Path(user_id): Path<String>,
 ) -> ApiResult<Json<PersonResponse>> {
     refuse_recovery(&current)?;
+    let budget = state.mailcow_budget();
     Ok(Json(
-        person_response(&state, current.session.user.id, user_id).await?,
+        person_response(&state, &budget, None, current.session.user.id, user_id).await?,
     ))
 }
 
@@ -949,13 +1020,14 @@ pub async fn add_person(
     let (Some(email), true) = (email, fields.is_empty()) else {
         return Err(AppError::validation(fields));
     };
-    let status = mc::status(state.mailcow()).await;
+    let budget = state.mailcow_budget();
+    let status = mc::status(state.mailcow(), &budget).await;
     if !status.state.can_read() {
         return Err(conflict(
-            "Mailcow is not set up or not answering, so its mailboxes cannot be read.",
+            "Mailcow is not set up, not answering, or refuses the saved key, so its mailboxes cannot be read.",
         ));
     }
-    let list = mc::mailboxes(state.mailcow())
+    let list = mc::mailboxes(state.mailcow(), &budget)
         .await
         .map_err(|_| conflict("Mailcow did not answer. Try again in a moment."))?;
     if !list.mailboxes.iter().any(|m| m.address == email) {
@@ -986,7 +1058,7 @@ pub async fn add_person(
             Ok(Ok((public_id, current.session.user.id)))
         })
         .await??;
-    let res = person_response(&state, added.1, added.0).await?;
+    let res = person_response(&state, &budget, Some(status), added.1, added.0).await?;
     Ok((StatusCode::CREATED, Json(res)))
 }
 
@@ -1047,8 +1119,8 @@ pub struct BlockResponse {
     pub person: PersonResponse,
 }
 
-/// Checks done before anything changes: the person exists, is not you, and
-/// (blocking sign-in) is not the last administrator who can sign in.
+/// The person a Block or Mailcow change acts on, once it is known they exist
+/// and are not you.
 struct Target {
     id: i64,
     public_id: String,
@@ -1067,17 +1139,20 @@ fn mailcow_pending(block: bool) -> MailcowSignIn {
     }
 }
 
-/// Asks Mailcow, then records what happened. The caller has already written
-/// [`mailcow_pending`] for the person. Too slow ([`MailcowFailure::NotAnswering`])
-/// is recorded as not known, never as failed: Mailcow may have done it.
+/// Asks Mailcow, then records what happened. The caller holds the person's
+/// Mailcow lock and has already written [`mailcow_pending`] for the person.
+/// Too slow ([`MailcowFailure::NotAnswering`], including the end of the
+/// request's budget) is recorded as not known, never as failed: Mailcow may
+/// have done it.
 async fn mailcow_change(
     state: &AppState,
+    budget: &mc::Budget,
     current: &CurrentSession,
     ip: &str,
     target: &Target,
     block: bool,
 ) -> ApiResult<(MailcowOutcome, Option<MailcowFailure>)> {
-    let result = mc::set_sign_in_blocked(state.mailcow(), &target.email, block).await;
+    let result = mc::set_sign_in_blocked(state.mailcow(), budget, &target.email, block).await;
     let now = state.clock().now();
     let (stored, action, failure) = match (block, result) {
         (true, Ok(())) => (MailcowSignIn::Blocked, "person.mailcow_blocked", None),
@@ -1134,16 +1209,111 @@ async fn mailcow_change(
     Ok((outcome, failure))
 }
 
-/// Refuses a Mailcow change Mailcow does not allow.
-async fn require_mailcow_changes(state: &AppState) -> ApiResult<()> {
-    let status = mc::status(state.mailcow()).await;
+/// Refuses a Mailcow change Mailcow does not allow (`status` is the one this
+/// request asked for).
+fn require_mailcow_changes(status: mc::MailcowStatus) -> ApiResult<()> {
     match status.state {
         MailcowState::ChangesAllowed | MailcowState::NotAnswering => Ok(()),
         MailcowState::ReadOnly => Err(conflict(
             "Mailcow is set up read-only. An administrator can allow changes on Administration · Mailcow.",
         )),
         MailcowState::NotSetUp => Err(conflict("Mailcow is not set up.")),
+        MailcowState::KeyRefused => Err(conflict(
+            "Mailcow refused the saved API key. Test or replace it on Administration · Mailcow.",
+        )),
     }
+}
+
+/// Waits for the person's Mailcow lock within the request's budget.
+async fn lock_person(
+    state: &AppState,
+    budget: &mc::Budget,
+    person: &str,
+) -> ApiResult<tokio::sync::OwnedMutexGuard<()>> {
+    state
+        .mailcow_person_locks()
+        .lock(person, budget.deadline())
+        .await
+        .ok_or_else(|| {
+            conflict(
+                "Another Mailcow change for this person is still running. Try again in a moment.",
+            )
+        })
+}
+
+/// Block Person's read-decide-write, in one write transaction: the actor is
+/// still an administrator, the target is not themselves, and a person already
+/// blocked is refused when only WeMailIt sign-in is asked (no second record).
+fn block_in_tx(
+    c: &Conn,
+    cur: &CurrentSession,
+    ip: &str,
+    user_id: &str,
+    body: &BlockInput,
+    now: i64,
+) -> anyhow::Result<ApiResult<(Target, pp::BlockCounts)>> {
+    let tx = store::write_tx(c)?;
+    if !actor_still_administrator(&tx, cur)? {
+        return Ok(Err(no_longer_administrator()));
+    }
+    let Some(target) = store::user_by_public_id(&tx, user_id)? else {
+        return Ok(Err(not_found("person")));
+    };
+    if let Some(why) = block_refusal(cur.session.user.id, &target) {
+        return Ok(Err(conflict(&why)));
+    }
+    let mut counts = pp::BlockCounts::default();
+    if body.block_sign_in {
+        counts = pp::block_sign_in(&tx, target.id, &cur.session.user.email, now)?;
+        if counts.already && !body.block_mailcow {
+            // Nothing to do: no second record (the transaction is dropped).
+            return Ok(Err(conflict("This person is already blocked.")));
+        }
+    }
+    if body.block_mailcow {
+        pp::set_mailcow_sign_in(&tx, target.id, mailcow_pending(true), None, now)?;
+    }
+    let blocked_now = body.block_sign_in && !counts.already;
+    // `person.blocked` only when WeMailIt sign-in was blocked now; a Mailcow
+    // block alone is its own action, so Recent Activity never says "blocked"
+    // for something that did not block WeMailIt sign-in.
+    let action = if blocked_now {
+        ActivityAction::PersonBlocked
+    } else {
+        ActivityAction::MailcowBlockAsked
+    };
+    let wemailit = if !body.block_sign_in {
+        "not_asked"
+    } else if counts.already {
+        "already_blocked"
+    } else {
+        "blocked"
+    };
+    audit_admin(
+        &tx,
+        cur,
+        ip,
+        action.as_str(),
+        serde_json::json!({
+            "target": target.email,
+            "targetId": target.public_id,
+            "wemailit": wemailit,
+            "sessionsEnded": counts.sessions_ended,
+            "devicesLocked": counts.devices_locked,
+            "mailPasswordsDeleted": counts.mail_passwords_deleted,
+            "mailcow": if body.block_mailcow { "asked" } else { "not_asked" },
+        }),
+        now,
+    )?;
+    tx.commit()?;
+    Ok(Ok((
+        Target {
+            id: target.id,
+            public_id: target.public_id,
+            email: target.email,
+        },
+        counts,
+    )))
 }
 
 /// Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every
@@ -1154,12 +1324,17 @@ async fn require_mailcow_changes(state: &AppState) -> ApiResult<()> {
 /// kept with all their data; nothing is deleted in Mailcow. With
 /// `blockMailcow`, sign-in to the mailbox is then blocked in Mailcow too
 /// (`active: 2`: mail still arrives; it is not instant, open sessions and
-/// about five minutes of cached sign-in remain). Refused for yourself and for
-/// the last administrator who can sign in. Needs a fresh "Confirm It Is You"
-/// when you have two-step verification on. Recorded as `person.blocked`, and
-/// the Mailcow outcome as `person.mailcow_blocked`,
-/// `person.mailcow_block_failed`, or `person.mailcow_block_unknown` when
-/// Mailcow did not answer in time (outcome `unknown`: it may have done it).
+/// about five minutes of cached sign-in remain). Refused for yourself, and for
+/// a person already blocked when only WeMailIt sign-in is asked. Needs a fresh
+/// "Confirm It Is You" when you have two-step verification on. Recorded as
+/// `person.blocked` when WeMailIt sign-in is blocked now, otherwise (only the
+/// Mailcow block asked, or the person was already blocked) as
+/// `person.mailcow_block_asked`; the Mailcow outcome then as
+/// `person.mailcow_blocked`, `person.mailcow_block_failed`, or
+/// `person.mailcow_block_unknown` when Mailcow did not answer in time
+/// (outcome `unknown`: it may have done it). Every Mailcow call of the request
+/// shares one time limit (20 seconds by default), so the answer comes in time
+/// even when Mailcow hangs.
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/block",
@@ -1172,7 +1347,7 @@ async fn require_mailcow_changes(state: &AppState) -> ApiResult<()> {
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: yourself, the last administrator, Mailcow does not allow changes, or neither part asked", body = ApiError),
+        (status = 409, description = "`conflict`: yourself, already blocked, Mailcow does not allow changes, another Mailcow change for the person still runs, or neither part asked", body = ApiError),
     )
 )]
 pub async fn block(
@@ -1188,64 +1363,23 @@ pub async fn block(
     if !body.block_sign_in && !body.block_mailcow {
         return Err(conflict("Choose what to block."));
     }
-    if body.block_mailcow {
-        require_mailcow_changes(&state).await?;
-    }
+    let budget = state.mailcow_budget();
+    let (known, person_lock) = if body.block_mailcow {
+        // One status call for the whole request: the answer's panel reuses it.
+        let status = mc::status(state.mailcow(), &budget).await;
+        require_mailcow_changes(status)?;
+        (
+            Some(status),
+            Some(lock_person(&state, &budget, &user_id).await?),
+        )
+    } else {
+        (None, None)
+    };
     let ip = ip.to_string();
-    let (cur, ip2) = (current.clone(), ip.clone());
+    let (cur, ip2, asked) = (current.clone(), ip.clone(), body.clone());
     let (target, counts) = state
         .db()
-        .call(move |c| {
-            let tx = store::write_tx(c)?;
-            if !actor_still_administrator(&tx, &cur)? {
-                return Ok(Err(no_longer_administrator()));
-            }
-            let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
-                return Ok(Err(not_found("person")));
-            };
-            if target.id == cur.session.user.id {
-                return Ok(Err(conflict(
-                    "You cannot block yourself. Another administrator can.",
-                )));
-            }
-            let mut counts = pp::BlockCounts::default();
-            if body.block_sign_in {
-                if let Some(why) = block_refusal(&tx, cur.session.user.id, &target)? {
-                    return Ok(Err(conflict(&why)));
-                }
-                counts = pp::block_sign_in(&tx, target.id, &cur.session.user.email, now)?;
-            }
-            if body.block_mailcow {
-                pp::set_mailcow_sign_in(&tx, target.id, mailcow_pending(true), None, now)?;
-            }
-            audit_admin(
-                &tx,
-                &cur,
-                &ip2,
-                "person.blocked",
-                serde_json::json!({
-                    "target": target.email,
-                    "targetId": target.public_id,
-                    "wemailit": if !body.block_sign_in { "not_asked" }
-                                else if counts.already { "already_blocked" }
-                                else { "blocked" },
-                    "sessionsEnded": counts.sessions_ended,
-                    "devicesLocked": counts.devices_locked,
-                    "mailPasswordsDeleted": counts.mail_passwords_deleted,
-                    "mailcow": if body.block_mailcow { "asked" } else { "not_asked" },
-                }),
-                now,
-            )?;
-            tx.commit()?;
-            Ok(Ok((
-                Target {
-                    id: target.id,
-                    public_id: target.public_id,
-                    email: target.email,
-                },
-                counts,
-            )))
-        })
+        .call(move |c| block_in_tx(c, &cur, &ip2, &user_id, &asked, now))
         .await??;
     if body.block_sign_in && !counts.already {
         // The trigger ended the person's pending sign-ins: drop the mailbox
@@ -1260,11 +1394,19 @@ pub async fn block(
         );
     }
     let (mailcow, failure) = if body.block_mailcow {
-        mailcow_change(&state, &current, &ip, &target, true).await?
+        mailcow_change(&state, &budget, &current, &ip, &target, true).await?
     } else {
         (MailcowOutcome::NotAsked, None)
     };
-    let person = person_response(&state, current.session.user.id, target.public_id).await?;
+    drop(person_lock);
+    let person = person_response(
+        &state,
+        &budget,
+        known,
+        current.session.user.id,
+        target.public_id,
+    )
+    .await?;
     Ok(Json(BlockResponse {
         outcome: BlockOutcome {
             signed_in_blocked: body.block_sign_in && !counts.already,
@@ -1334,8 +1476,9 @@ pub async fn unblock(
             Ok(Ok(target.public_id))
         })
         .await??;
+    let budget = state.mailcow_budget();
     Ok(Json(
-        person_response(&state, current.session.user.id, public_id).await?,
+        person_response(&state, &budget, None, current.session.user.id, public_id).await?,
     ))
 }
 
@@ -1349,7 +1492,10 @@ async fn mailcow_route(
     refuse_recovery(&current)?;
     let now = state.clock().now();
     require_proof_if_two_step(&current, now)?;
-    require_mailcow_changes(&state).await?;
+    let budget = state.mailcow_budget();
+    let status = mc::status(state.mailcow(), &budget).await;
+    require_mailcow_changes(status)?;
+    let person_lock = lock_person(&state, &budget, &user_id).await?;
     let cur = current.clone();
     let target = state
         .db()
@@ -1362,9 +1508,18 @@ async fn mailcow_route(
                 return Ok(Err(not_found("person")));
             };
             if block && target.id == cur.session.user.id {
-                return Ok(Err(conflict(
-                    "You cannot block yourself. Another administrator can.",
-                )));
+                return Ok(Err(conflict(BLOCK_YOURSELF)));
+            }
+            if !block {
+                // Read in the transaction, under the person's lock: what
+                // WeMailIt last did in Mailcow.
+                let done = pp::person(&tx, &target.public_id)?
+                    .map_or(MailcowSignIn::Unchanged, |p| p.mailcow_sign_in);
+                if !done.can_allow() {
+                    return Ok(Err(conflict(
+                        "WeMailIt has not blocked sign-in in Mailcow for this person. A block made in Mailcow itself is changed in Mailcow.",
+                    )));
+                }
             }
             pp::set_mailcow_sign_in(&tx, target.id, mailcow_pending(block), None, now)?;
             tx.commit()?;
@@ -1376,8 +1531,16 @@ async fn mailcow_route(
         })
         .await??;
     let (mailcow, failure) =
-        mailcow_change(&state, &current, &ip.to_string(), &target, block).await?;
-    let person = person_response(&state, current.session.user.id, target.public_id).await?;
+        mailcow_change(&state, &budget, &current, &ip.to_string(), &target, block).await?;
+    drop(person_lock);
+    let person = person_response(
+        &state,
+        &budget,
+        Some(status),
+        current.session.user.id,
+        target.public_id,
+    )
+    .await?;
     Ok(Json(BlockResponse {
         outcome: BlockOutcome {
             signed_in_blocked: false,
@@ -1406,7 +1569,7 @@ async fn mailcow_route(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: yourself, or Mailcow does not allow changes", body = ApiError),
+        (status = 409, description = "`conflict`: yourself, Mailcow does not allow changes, or another Mailcow change for the person still runs", body = ApiError),
     )
 )]
 pub async fn mailcow_block(
@@ -1419,8 +1582,11 @@ pub async fn mailcow_block(
 }
 
 /// Allow Sign-In In Mailcow Again (`active: 1`). Only when Mailcow allows
-/// changes. Recorded as `person.mailcow_allowed`,
-/// `person.mailcow_allow_failed` or `person.mailcow_allow_unknown`.
+/// changes, and only after WeMailIt blocked (or tried to block or allow) the
+/// mailbox's sign-in: never from `unchanged` or `block_failed`, so a block made
+/// in Mailcow itself is not lifted from here. Recorded as
+/// `person.mailcow_allowed`, `person.mailcow_allow_failed` or
+/// `person.mailcow_allow_unknown`.
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/mailcow/allow",
@@ -1432,7 +1598,7 @@ pub async fn mailcow_block(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: Mailcow does not allow changes", body = ApiError),
+        (status = 409, description = "`conflict`: Mailcow does not allow changes, WeMailIt has not blocked it, or another Mailcow change for the person still runs", body = ApiError),
     )
 )]
 pub async fn mailcow_allow(
@@ -1511,6 +1677,10 @@ async fn change_device(
             let Some(d) = pp::device(&tx, &device_id)? else {
                 return Ok(Err(not_found("device")));
             };
+            if change != DeviceChange::Unlink && d.unlink_requested_at.is_some() {
+                // The unlink wins at the next check-in: a lock would do nothing.
+                return Ok(Err(conflict("This device unlinks at its next check-in.")));
+            }
             let by = &current.session.user.email;
             let (changed, action, refusal) = match change {
                 DeviceChange::Lock => (
@@ -1574,7 +1744,7 @@ async fn change_device(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: already locked", body = ApiError),
+        (status = 409, description = "`conflict`: already locked, or it unlinks at its next check-in", body = ApiError),
     )
 )]
 pub async fn lock_device(
@@ -1599,7 +1769,7 @@ pub async fn lock_device(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in) or `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: not locked, or the person is blocked", body = ApiError),
+        (status = 409, description = "`conflict`: not locked, the person is blocked, or it unlinks at its next check-in", body = ApiError),
     )
 )]
 pub async fn unlock_device(
@@ -1636,4 +1806,40 @@ pub async fn unlink_device(
     Path(device_id): Path<String>,
 ) -> ApiResult<Json<DevicesResponse>> {
     change_device(state, ip, current, device_id, DeviceChange::Unlink).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One list of panel actions: the enum, its serialised names, the parser
+    /// and the SQL list of the query and the partial index agree.
+    #[test]
+    fn panel_actions_are_one_list() {
+        let sql: Vec<String> = ActivityAction::ALL
+            .iter()
+            .map(|a| format!("'{}'", a.as_str()))
+            .collect();
+        assert_eq!(
+            crate::store_pg_schema::PANEL_ACTIONS_SQL,
+            sql.join(", "),
+            "PANEL_ACTIONS_SQL differs from ActivityAction::ALL"
+        );
+        for a in ActivityAction::ALL {
+            assert_eq!(serde_json::to_value(a).unwrap(), a.as_str());
+            assert_eq!(ActivityAction::parse(a.as_str()), Some(a));
+        }
+        assert_eq!(ActivityAction::parse("mail.contact_created"), None);
+    }
+
+    #[test]
+    fn mailcow_failures_have_a_view_for_every_stored_value() {
+        for f in MailcowFailure::ALL {
+            assert_eq!(
+                serde_json::to_value(MailcowFailureView::from(f)).unwrap(),
+                f.as_str()
+            );
+            assert_eq!(failure_from_str(f.as_str()), Some(f.into()));
+        }
+    }
 }

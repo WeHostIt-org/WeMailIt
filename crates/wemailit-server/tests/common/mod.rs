@@ -172,9 +172,16 @@ pub struct Builder {
     mail: Option<wemailit_server::mail::MailOptions>,
     sso_max_people: Option<u32>,
     mailcow: Option<Arc<dyn wemailit_server::mailcow_control::MailcowControl>>,
+    mailcow_limits: Option<wemailit_server::mailcow_control::MailcowLimits>,
 }
 
 impl Builder {
+    /// How long Mailcow may take (short limits test the timeouts for real).
+    pub fn mailcow_limits(mut self, l: wemailit_server::mailcow_control::MailcowLimits) -> Self {
+        self.mailcow_limits = Some(l);
+        self
+    }
+
     /// Mail engine options (for example test hooks that trust a fake IMAP server).
     pub fn mail(mut self, m: wemailit_server::mail::MailOptions) -> Self {
         self.mail = Some(m);
@@ -264,6 +271,9 @@ impl Builder {
         if let Some(m) = self.mailcow {
             options.mailcow = m;
         }
+        if let Some(l) = self.mailcow_limits {
+            options.mailcow_limits = l;
+        }
         if !self.sink_to_log {
             let c = codes.clone();
             options.setup_code_sink =
@@ -331,6 +341,7 @@ impl TestServer {
             mail: None,
             sso_max_people: None,
             mailcow: None,
+            mailcow_limits: None,
         }
     }
 
