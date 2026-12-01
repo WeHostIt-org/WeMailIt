@@ -29,12 +29,23 @@
 //!   uses Administration · Mailcow's gate (`api::mailcow::require_change`:
 //!   not the recovery sign-in, a key not refused, read-write, the switch on,
 //!   Confirm It Is You for Mailcow in this session); the default (for fakes)
-//!   checks the status and asks for a fresh confirmation when the
-//!   administrator has two-step verification on.
+//!   asks for a fresh confirmation when the administrator has two-step
+//!   verification on. A refusal is a [`Gate::Refused`] with its failure class,
+//!   so Block Person can still block in WeMailIt and report the Mailcow half
+//!   as not done.
 //! - [`MailcowControl::bounds_itself`]: the adapter's calls have their own
-//!   time limits (the client's per-request limits), so a change is never cut
-//!   off from outside after it may have been sent; other implementations are
-//!   cut off at [`MailcowLimits::call`].
+//!   time limits (a bounded wait for the mailbox's lock, then the client's
+//!   per-request limits), so a change is never cut off from outside after it
+//!   may have been sent; other implementations are cut off at
+//!   [`MailcowLimits::call`].
+//!
+//! **Changes outlive their request.** People runs "ask Mailcow, then record
+//! the outcome" as its own task ([`ChangeTasks`]): the server's 30-second
+//! request limit, or a client that goes away, drops the handler but never the
+//! task, so a change Mailcow made is always recorded (and a refused key is
+//! always counted). The handler waits for the task within the request's
+//! budget and otherwise answers "not known yet". The worst case of one task is
+//! [`CHANGE_WORST_CASE`]; shutdown waits that long for running tasks.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -51,7 +62,10 @@ use crate::api::error::ApiResult;
 /// A boxed future, so the trait stays object safe without `async_trait`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// How long Mailcow may take.
+/// How long Mailcow may take. The defaults keep every People request under
+/// the server's 30-second request limit (`serve::REQUEST_TIMEOUT`): the
+/// request's own budget (20 s), then at most [`ANSWER_READS`] for the panel of
+/// the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MailcowLimits {
     /// One read (status, the mailbox list), before it counts as "not
@@ -59,21 +73,41 @@ pub struct MailcowLimits {
     /// itself. One request of the Mailcow client takes at most 20 seconds
     /// (5 s waiting for its turn, 5 s for a free slot, 10 s for the request).
     pub call: Duration,
-    /// Every Mailcow call of one request together (status, the change, the
-    /// mailbox list for the answer). The adapter's change (a read and a write,
-    /// at most 40 seconds) is never cut off; the reads after it get what is
-    /// left, and past it the panel says "unknown" where it needs Mailcow.
+    /// How long one People request waits for Mailcow in all (status, the
+    /// person's lock, the change). A change still running then goes on in
+    /// its task and the answer says "not known yet; the result will appear
+    /// shortly".
     pub request: Duration,
 }
 
 impl Default for MailcowLimits {
     fn default() -> Self {
         Self {
-            call: Duration::from_secs(25),
-            request: Duration::from_secs(50),
+            call: Duration::from_secs(10),
+            request: Duration::from_secs(20),
         }
     }
 }
+
+/// The panel in the answer of a Mailcow change is read within this (one call
+/// and the request together), after the change's own budget.
+pub const ANSWER_READS: Duration = Duration::from_secs(5);
+
+/// How long a Try Again or Allow waits for another Mailcow change of the same
+/// person (Block Person does not wait: it blocks in WeMailIt and reports the
+/// Mailcow half as busy).
+pub const PERSON_LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// How long the adapter waits for a mailbox's lock (held by Administration ·
+/// Mailcow's changes and by a password being set through a link, each bounded
+/// by the client's limits) before it gives up with nothing sent
+/// ([`MailcowFailure::Busy`]).
+pub const MAILBOX_LOCK_WAIT: Duration = Duration::from_secs(15);
+
+/// The longest one People change task can take: the mailbox's lock
+/// ([`MAILBOX_LOCK_WAIT`]), a read and a write of at most 20 seconds each, and
+/// the database writes around them.
+pub const CHANGE_WORST_CASE: Duration = Duration::from_secs(60);
 
 /// The time one request has left for Mailcow (see [`MailcowLimits`]).
 #[derive(Debug, Clone, Copy)]
@@ -161,12 +195,18 @@ pub enum MailcowFailure {
     /// The mailbox is turned off in Mailcow (`active: 0`): WeMailIt changes
     /// nothing about it.
     TurnedOff,
+    /// Another Mailcow change for this person or mailbox was still running:
+    /// nothing was sent; Try Again.
+    Busy,
+    /// Mailcow changes need Confirm It Is You in this session first: nothing
+    /// was sent; confirm, then Try Again.
+    ConfirmRequired,
 }
 
 impl MailcowFailure {
     /// Every class, in the order of the `CHECK` list of
     /// [`crate::store_pg_schema::PEOPLE_AND_DEVICES`].
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::NotSetUp,
         Self::ReadOnly,
         Self::NotAnswering,
@@ -175,6 +215,8 @@ impl MailcowFailure {
         Self::KeyRefused,
         Self::NoSuchMailbox,
         Self::TurnedOff,
+        Self::Busy,
+        Self::ConfirmRequired,
     ];
 
     /// The stored and API value.
@@ -188,6 +230,8 @@ impl MailcowFailure {
             Self::KeyRefused => "key_refused",
             Self::NoSuchMailbox => "no_such_mailbox",
             Self::TurnedOff => "turned_off",
+            Self::Busy => "busy",
+            Self::ConfirmRequired => "confirm_required",
         }
     }
 
@@ -222,6 +266,73 @@ impl PersonLocks {
             .clone();
         tokio::time::timeout_at(deadline, m.lock_owned()).await.ok()
     }
+
+    /// `person`'s lock if nobody holds it now (no waiting).
+    pub fn try_lock(&self, person: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let m = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(person.to_owned())
+            .or_default()
+            .clone();
+        m.try_lock_owned().ok()
+    }
+}
+
+/// More permits than tasks can ever run at once; [`ChangeTasks::finish`]
+/// takes them all.
+const TASK_PERMITS: u32 = 1 << 20;
+
+/// People's Mailcow change tasks (see the module text), so shutdown can wait
+/// for them.
+#[derive(Debug)]
+pub struct ChangeTasks(Arc<tokio::sync::Semaphore>);
+
+impl Default for ChangeTasks {
+    fn default() -> Self {
+        Self(Arc::new(tokio::sync::Semaphore::new(TASK_PERMITS as usize)))
+    }
+}
+
+impl ChangeTasks {
+    /// Runs `task` on its own: dropping the returned handle (the request was
+    /// cut off) does not stop it.
+    pub fn spawn<F>(&self, task: F) -> tokio::task::JoinHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let permit = self.0.clone().try_acquire_owned().ok();
+        tokio::spawn(async move {
+            let _running = permit;
+            task.await
+        })
+    }
+
+    /// Waits up to `within` until no task runs. `false` when some still ran.
+    pub async fn finish(&self, within: Duration) -> bool {
+        matches!(
+            tokio::time::timeout(within, self.0.acquire_many(TASK_PERMITS)).await,
+            Ok(Ok(_))
+        )
+    }
+}
+
+/// What the change gate decided.
+#[derive(Debug)]
+pub enum Gate {
+    /// The change may be asked.
+    Open,
+    /// Refused: nothing may be sent. `failure` is the class Block Person
+    /// reports for its Mailcow half; `error` is the answer of a route that
+    /// only changes Mailcow (`403 confirm_required`, `409 mailcow_*`).
+    Refused {
+        /// The class.
+        failure: MailcowFailure,
+        /// The API error.
+        error: crate::api::error::AppError,
+    },
 }
 
 /// The last status check.
@@ -281,18 +392,23 @@ pub trait MailcowControl: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// The API error to answer (`403 confirm_required`, `409 mailcow_*`, ...).
+    /// An unexpected failure (the database); a refusal is [`Gate::Refused`].
     fn gate_change<'a>(
         &'a self,
         current: &'a CurrentSession,
         _ip: IpAddr,
         now: i64,
-    ) -> BoxFuture<'a, ApiResult<()>> {
+    ) -> BoxFuture<'a, ApiResult<Gate>> {
         Box::pin(async move {
             if current.session.user.two_step_enabled {
-                crate::api::account::require_proof(current, now)?;
+                if let Err(error) = crate::api::account::require_proof(current, now) {
+                    return Ok(Gate::Refused {
+                        failure: MailcowFailure::ConfirmRequired,
+                        error,
+                    });
+                }
             }
-            Ok(())
+            Ok(Gate::Open)
         })
     }
 

@@ -199,6 +199,8 @@ struct Inner {
     mailcow_limits: mailcow_control::MailcowLimits,
     /// One Mailcow change at a time per person.
     mailcow_person_locks: mailcow_control::PersonLocks,
+    /// People's Mailcow changes that run on after their request.
+    mailcow_change_tasks: mailcow_control::ChangeTasks,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -333,6 +335,7 @@ impl AppState {
                 people_mailcow: options.people_mailcow,
                 mailcow_limits: options.mailcow_limits,
                 mailcow_person_locks: mailcow_control::PersonLocks::default(),
+                mailcow_change_tasks: mailcow_control::ChangeTasks::default(),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -388,6 +391,27 @@ impl AppState {
         &self.inner.mailcow_person_locks
     }
 
+    /// How long Mailcow may take.
+    pub fn mailcow_limits(&self) -> mailcow_control::MailcowLimits {
+        self.inner.mailcow_limits
+    }
+
+    /// People's Mailcow changes: each runs as its own task, so a request that is
+    /// cut off (its time limit, or the client went away) cannot stop a change
+    /// that may have been sent before its outcome is recorded.
+    pub fn mailcow_change_tasks(&self) -> &mailcow_control::ChangeTasks {
+        &self.inner.mailcow_change_tasks
+    }
+
+    /// At shutdown, after the last request: waits up to `within` for People's
+    /// Mailcow changes still running to record their outcome. `false` when some
+    /// did not finish in time: they are then abandoned, and the person stays
+    /// "asked, outcome not known" (with Try Again), as written before Mailcow
+    /// was asked.
+    pub async fn finish_mailcow_changes(&self, within: std::time::Duration) -> bool {
+        self.inner.mailcow_change_tasks.finish(within).await
+    }
+
     /// The server database.
     pub fn db(&self) -> &Db {
         &self.inner.db
@@ -398,8 +422,8 @@ impl AppState {
         &self.inner.keys
     }
 
-    /// Mailcow control's runtime (transport and guard).
-    pub(crate) fn mailcow(&self) -> &mailcow::Runtime {
+    /// Mailcow control's runtime (transport, guard and the per-mailbox locks).
+    pub fn mailcow(&self) -> &mailcow::Runtime {
         &self.inner.mailcow
     }
 

@@ -20,7 +20,11 @@ const BASE: &str = "/api/v1/admin/mailcow";
 /// A set-up server whose Mail Server is the fake (on a private network), and
 /// the administrator's client.
 async fn ready(fake: &FakeMailcow) -> TestServer {
-    let s = fake.server();
+    set_up(fake, fake.server()).await
+}
+
+/// `s` set up, with the fake as its Mail Server.
+async fn set_up(fake: &FakeMailcow, s: TestServer) -> TestServer {
     let mut c = s.client();
     c.start_setup(&s.code()).await;
     let r = c
@@ -2000,6 +2004,8 @@ async fn a_page_with_one_failed_item_still_loads_and_marks_it() {
 const LEE: &str = "lee.chen@example.com";
 const INTERN: &str = "old.intern@example.com";
 const NOBODY: &str = "nobody@example.com";
+/// A person whose mailbox Mailcow already has blocked (`active: 2`).
+const PRIYA: &str = "priya.nair@example.com";
 
 fn pid(email: &str) -> String {
     format!("u-{}", email.replace(['@', '.'], "-"))
@@ -2052,12 +2058,12 @@ fn people_row<'a>(list: &'a Value, email: &str) -> &'a Value {
 async fn people_block_in_mailcow_in_each_state() {
     let fake = FakeMailcow::start().await;
     let s = ready(&fake).await;
-    for who in [LEE, INTERN, NOBODY] {
+    for who in [LEE, INTERN, NOBODY, PRIYA] {
         s.add_user(who, USER_PASSWORD).await;
     }
     let mut c = admin(&s).await;
 
-    // Not set up: People says so, and the Mailcow block is refused.
+    // Not set up: People says so, and the Mailcow block alone is refused.
     let v = c.get("/api/v1/admin/people").await.json();
     assert_eq!(v["mailcow"]["state"], "not_set_up");
     assert_eq!(v["mailcow"]["canBlock"], false);
@@ -2067,6 +2073,11 @@ async fn people_block_in_mailcow_in_each_state() {
         (r.status, r.code().as_str()),
         (StatusCode::CONFLICT, "mailcow_not_set_up")
     );
+    // With WeMailIt sign-in too, Mailcow never stops the WeMailIt block.
+    let v = people_block(&mut c, PRIYA, true).await.json();
+    assert_eq!(v["outcome"]["signedInBlocked"], true, "{v}");
+    assert_eq!(v["outcome"]["mailcow"], "failed");
+    assert_eq!(v["outcome"]["mailcowFailure"], "not_set_up");
 
     // Read-only key, then changes off: read, never changed.
     for (key, changes, code) in [
@@ -2082,8 +2093,15 @@ async fn people_block_in_mailcow_in_each_state() {
         fake.clear_seen();
         let r = people_block(&mut c, LEE, false).await;
         assert_eq!((r.status, r.code().as_str()), (StatusCode::CONFLICT, code));
-        assert!(fake.seen().is_empty(), "{:?}", fake.seen());
+        // Priya is blocked in WeMailIt already: the Mailcow half is asked again
+        // and reported not done, with its reason.
+        let v = people_block(&mut c, PRIYA, true).await.json();
+        assert_eq!(v["outcome"]["signedInBlocked"], false, "{v}");
+        assert_eq!(v["outcome"]["mailcow"], "failed");
+        assert_eq!(v["outcome"]["mailcowFailure"], "read_only");
+        assert!(no_change_sent(&fake), "{:?}", fake.seen());
     }
+    assert_eq!(fake.active(PRIYA), 2, "never changed");
 
     // Changes allowed: done, and recorded once (by People).
     connect(&mut c, &fake, RW_KEY, true).await;
@@ -2097,7 +2115,8 @@ async fn people_block_in_mailcow_in_each_state() {
     assert_eq!(v["outcome"]["mailcow"], "done");
     assert_eq!(v["detail"]["person"]["mailbox"], "sign_in_blocked");
     assert_eq!(fake.active(LEE), 2);
-    assert_eq!(audit_count(&s, "person.blocked"), 1);
+    // Priya's, then Lee's.
+    assert_eq!(audit_count(&s, "person.blocked"), 2);
     assert_eq!(audit_count(&s, "person.mailcow_blocked"), 1);
     assert_eq!(audit_count(&s, "mailcow.mailbox.sign_in_blocked"), 0);
 
@@ -2143,6 +2162,9 @@ async fn people_block_in_mailcow_in_each_state() {
     fake.trouble(|t| t.refuse_all = true);
     let v = people_mailcow(&mut c, LEE, "block").await.json();
     assert_eq!(v["outcome"]["mailcowFailure"], "key_refused", "{v}");
+    // The answer of the request in which the key was refused already shows it.
+    assert_eq!(v["mailcow"]["state"], "key_refused", "{v}");
+    assert_eq!(v["mailcow"]["canBlock"], false);
     let v = c.get("/api/v1/admin/people").await.json();
     assert_eq!(v["mailcow"]["state"], "key_refused");
     assert_eq!(v["mailcow"]["canBlock"], false);
@@ -2167,7 +2189,7 @@ async fn people_mailcow_changes_need_the_mailcow_confirmation() {
     let mut other = admin(&s).await;
     fake.clear_seen();
     for r in [
-        people_block(&mut other, LEE, true).await,
+        people_block(&mut other, LEE, false).await,
         people_mailcow(&mut other, LEE, "block").await,
     ] {
         assert_eq!(
@@ -2184,6 +2206,14 @@ async fn people_mailcow_changes_need_the_mailcow_confirmation() {
         "active",
         "nothing was blocked"
     );
+    // With WeMailIt sign-in too: WeMailIt sign-in is blocked; the Mailcow half
+    // waits for the confirmation.
+    let v = people_block(&mut other, LEE, true).await.json();
+    assert_eq!(v["outcome"]["signedInBlocked"], true, "{v}");
+    assert_eq!(v["outcome"]["mailcow"], "failed");
+    assert_eq!(v["outcome"]["mailcowFailure"], "confirm_required");
+    assert!(no_change_sent(&fake), "{:?}", fake.seen());
+    assert_eq!(fake.active(LEE), 1);
     // Confirmed once: the change goes through, and the session is remembered.
     let before = audit_count(&s, "mailcow.confirmed");
     other.confirm_password(ADMIN_PASSWORD).await;
@@ -2195,8 +2225,10 @@ async fn people_mailcow_changes_need_the_mailcow_confirmation() {
     assert_eq!(audit_count(&s, "mailcow.confirmed"), before + 1);
 }
 
-/// Block Person with the Mailcow box withdraws the mailbox's open Reset
-/// Password links before Mailcow is asked.
+/// Block Person withdraws the mailbox's open Reset Password links in its own
+/// transaction: with the Mailcow box (`sign_in_blocked`), and without it
+/// (`person_blocked`: a blocked person cannot set a mailbox password through
+/// an older link).
 #[tokio::test]
 async fn people_block_withdraws_open_reset_links() {
     let fake = FakeMailcow::start().await;
@@ -2207,49 +2239,191 @@ async fn people_block_withdraws_open_reset_links() {
     let token = make_link(&mut c, LEE, false).await;
     let mut p = s.client();
     assert_eq!(check(&mut p, &token).await, StatusCode::OK);
+    // WeMailIt sign-in only: nothing reaches Mailcow, the link goes.
+    fake.clear_seen();
+    let r = c
+        .post(
+            &format!("/api/v1/admin/people/{}/block", pid(LEE)),
+            &json!({ "blockSignIn": true, "blockMailcow": false }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"]["mailcow"], "not_asked", "{}", r.body);
+    assert!(no_change_sent(&fake), "{:?}", fake.seen());
+    assert_eq!(check(&mut p, &token).await, StatusCode::NOT_FOUND);
+    assert_eq!(withdrawn_reason(&s, LEE), ["person_blocked"]);
+    assert_eq!(fake.active(LEE), 1);
+    // With the Mailcow box.
+    let r = c
+        .post(
+            &format!("/api/v1/admin/people/{}/unblock", pid(LEE)),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let token = make_link(&mut c, LEE, false).await;
+    assert_eq!(check(&mut p, &token).await, StatusCode::OK);
     let r = people_block(&mut c, LEE, true).await;
     assert_eq!(r.json()["outcome"]["mailcow"], "done", "{}", r.body);
     assert_eq!(check(&mut p, &token).await, StatusCode::NOT_FOUND);
     assert_eq!(
+        withdrawn_reason(&s, LEE),
+        ["person_blocked", "sign_in_blocked"]
+    );
+    assert_eq!(
         audit_count(&s, "mailcow.mailbox.password_link_withdrawn"),
-        1
+        2
     );
     assert_eq!(fake.active(LEE), 2);
 }
 
-/// The request is cut off after Block Person committed and while Mailcow is
-/// asked: "asked, outcome not known" stays, never "unchanged"; the adapter's
-/// change is not cut off from inside by People's time limit.
-#[tokio::test]
-async fn a_people_block_cut_off_while_mailcow_is_asked_leaves_pending() {
-    let fake = FakeMailcow::start().await;
-    let s = ready(&fake).await;
-    s.add_user(LEE, USER_PASSWORD).await;
-    let mut c = admin(&s).await;
-    connect(&mut c, &fake, RW_KEY, true).await;
+/// Nothing but reads reached Mailcow since `clear_seen`.
+fn no_change_sent(fake: &FakeMailcow) -> bool {
+    fake.seen().iter().all(|r| r.method == "GET")
+}
+
+/// Why each of the mailbox's links was withdrawn, in name order.
+fn withdrawn_reason(s: &TestServer, mailbox: &str) -> Vec<String> {
+    let mailbox = mailbox.to_owned();
+    s.dir.sql(move |c| {
+        c.query_map(
+            "SELECT withdrawn_reason FROM mailcow_password_links
+              WHERE mailbox = ?1 AND withdrawn_reason IS NOT NULL ORDER BY withdrawn_reason",
+            wemailit_sql::params![mailbox],
+            |r| r.get(0),
+        )
+        .unwrap()
+    })
+}
+
+/// Waits (at most 15 s) until the audit log has `n` rows with this action.
+async fn wait_for_rows(s: &TestServer, action: &str, n: i64) {
+    for _ in 0..300 {
+        if audit_count(s, action) >= n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("fewer than {n} {action} rows");
+}
+
+/// Sends `path` and drops the request as soon as Mailcow is contacted (as
+/// when the administrator's connection drops).
+async fn drop_once_asked(c: &mut Client<'_>, fake: &FakeMailcow, path: &str, body: &Value) {
     fake.clear_seen();
-    fake.trouble(|t| t.slow = Some(std::time::Duration::from_secs(30)));
-    let path = format!("/api/v1/admin/people/{}/block", pid(LEE));
-    let body = json!({ "blockSignIn": true, "blockMailcow": true });
     tokio::select! {
-        r = c.post(&path, &body) => panic!("answered: {}", r.body),
+        r = c.post(path, body) => panic!("answered: {}", r.body),
         () = async {
             while fake.seen().is_empty() {
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         } => {}
     }
-    // The request future is dropped here, as when the connection drops.
-    fake.trouble(|t| t.slow = None);
-    assert_eq!(mailcow_sign_in(&s, LEE), "block_pending");
-    let v = c
-        .get(&format!("/api/v1/admin/people/{}", pid(LEE)))
-        .await
-        .json();
-    assert_eq!(v["detail"]["person"]["status"], "blocked");
-    assert_eq!(v["detail"]["mailcowSignIn"], "block_pending");
-    // Try Again finishes it.
-    let v = people_mailcow(&mut c, LEE, "block").await.json();
-    assert_eq!(v["outcome"]["mailcow"], "done", "{v}");
+}
+
+/// The request is cut off after Block Person committed and while Mailcow is
+/// asked: the change is its own task, so it still finishes, records its
+/// outcome once, and a 401 in it still counts for the refused-key guard.
+#[tokio::test]
+async fn a_people_change_cut_off_while_mailcow_is_asked_still_records_the_outcome() {
+    let fake = FakeMailcow::start().await;
+    let s = ready(&fake).await;
+    s.add_user(LEE, USER_PASSWORD).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    fake.trouble(|t| t.slow = Some(std::time::Duration::from_millis(500)));
+    let path = format!("/api/v1/admin/people/{}/block", pid(LEE));
+    let body = json!({ "blockSignIn": true, "blockMailcow": true });
+    drop_once_asked(&mut c, &fake, &path, &body).await;
+    // The request future is dropped here.
+    wait_for_rows(&s, "person.mailcow_blocked", 1).await;
     assert_eq!(mailcow_sign_in(&s, LEE), "blocked");
+    assert_eq!(audit_count(&s, "person.blocked"), 1);
+    assert_eq!(audit_count(&s, "person.mailcow_blocked"), 1);
+    assert_eq!(audit_count(&s, "person.mailcow_block_unknown"), 0);
+    assert_eq!(fake.active(LEE), 2);
+
+    // A 401 while the request is gone: the key is marked refused all the same.
+    fake.trouble(|t| t.refuse_all = true);
+    let allow = format!("/api/v1/admin/people/{}/mailcow/allow", pid(LEE));
+    drop_once_asked(&mut c, &fake, &allow, &json!({})).await;
+    assert_eq!(audit_count(&s, "person.mailcow_allow_asked"), 1);
+    wait_for_rows(&s, "person.mailcow_allow_failed", 1).await;
+    fake.trouble(|t| {
+        t.refuse_all = false;
+        t.slow = None;
+    });
+    let v = c.get("/api/v1/admin/people").await.json();
+    assert_eq!(v["mailcow"]["state"], "key_refused", "{v}");
+    assert_eq!(mailcow_sign_in(&s, LEE), "allow_failed");
+    assert_eq!(fake.active(LEE), 2);
+    assert!(
+        s.state
+            .finish_mailcow_changes(std::time::Duration::from_secs(5))
+            .await
+    );
+}
+
+/// Another change of the same mailbox holds its lock past the request's
+/// budget: the answer says "running", and the outcome is recorded when the
+/// change gets its turn.
+#[tokio::test]
+async fn a_change_still_running_answers_running_and_records_later() {
+    let fake = FakeMailcow::start().await;
+    let s = set_up(
+        &fake,
+        fake.server_with_limits(wemailit_server::mailcow_control::MailcowLimits {
+            call: std::time::Duration::from_secs(1),
+            request: std::time::Duration::from_secs(1),
+        }),
+    )
+    .await;
+    s.add_user(LEE, USER_PASSWORD).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let held = s
+        .state
+        .mailcow()
+        .lock_mailbox_until(
+            LEE,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+    let v = people_mailcow(&mut c, LEE, "block").await.json();
+    assert_eq!(v["outcome"]["mailcow"], "running", "{v}");
+    assert_eq!(v["detail"]["mailcowSignIn"], "block_pending");
+    assert_eq!(audit_count(&s, "person.mailcow_block_asked"), 1);
+    drop(held);
+    wait_for_rows(&s, "person.mailcow_blocked", 1).await;
+    assert_eq!(mailcow_sign_in(&s, LEE), "blocked");
+    assert_eq!(fake.active(LEE), 2);
+}
+
+/// A Mailcow mailbox whose username differs from the person's address only in
+/// case is their mailbox: listed with them (not as a mailbox without an
+/// account), and blocked through People.
+#[tokio::test]
+async fn a_mixed_case_mailbox_matches_its_person() {
+    const MIXED: &str = "Mixed.Case@example.com";
+    const PERSON: &str = "mixed.case@example.com";
+    let fake = FakeMailcow::start().await;
+    fake.add_mailbox(MIXED, "Mixed Case");
+    let s = ready(&fake).await;
+    s.add_user(PERSON, USER_PASSWORD).await;
+    let mut c = admin(&s).await;
+    connect(&mut c, &fake, RW_KEY, true).await;
+    let v = c.get("/api/v1/admin/people").await.json();
+    assert_eq!(people_row(&v, PERSON)["mailbox"], "not_linked", "{v}");
+    assert!(
+        v["sync"]["withoutAccount"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| !m["address"].as_str().unwrap().eq_ignore_ascii_case(PERSON)),
+        "{v}"
+    );
+    let v = people_block(&mut c, PERSON, true).await.json();
+    assert_eq!(v["outcome"]["mailcow"], "done", "{v}");
+    assert_eq!(v["detail"]["person"]["mailbox"], "sign_in_blocked");
+    assert_eq!(fake.active(MIXED), 2);
 }

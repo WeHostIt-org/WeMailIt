@@ -332,6 +332,14 @@ async fn serve(config: Config) -> Result<()> {
         "wemailit-server listening"
     );
     let served = wemailit_server::serve::serve(listener, app, limits, shutdown_signal()).await;
+    // People's Mailcow changes that outlived their request record their outcome
+    // first (each is bounded; see mailcow_control::CHANGE_WORST_CASE).
+    if !state
+        .finish_mailcow_changes(wemailit_server::mailcow_control::CHANGE_WORST_CASE)
+        .await
+    {
+        tracing::warn!("a Mailcow sign-in change was still running at shutdown; its person stays \"not known\"");
+    }
     // Before the engine goes: background syncs end with the server.
     if let Some(background) = background {
         background.stop().await;

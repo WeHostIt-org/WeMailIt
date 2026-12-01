@@ -745,7 +745,7 @@ export class FakeMailcow {
 
   /** Adds a mailbox if Mailcow has none with this address (development data). */
   ensureMailbox(address: string, name: string): void {
-    if (this.mailboxes.some((b) => b.address === address)) return;
+    if (this.mailboxes.some((b) => b.address.toLowerCase() === address.toLowerCase())) return;
     this.mailboxes.push({
       address,
       name,
@@ -759,6 +759,32 @@ export class FakeMailcow {
   }
 
   /**
+   * People's Block Person (in WeMailIt, with or without the Mailcow box): the mailbox's
+   * open Reset Password links are withdrawn in the same step, so a blocked person cannot
+   * set a mailbox password through an older link. Needs no gate: nothing is sent to
+   * Mailcow. Returns how many.
+   */
+  peopleWithdrawLinks(caller: MailcowCaller, address: string, why: string): number {
+    const box = this.mailboxes.find((b) => b.address.toLowerCase() === address.toLowerCase());
+    const mailbox = box?.address ?? address;
+    let n = 0;
+    for (const l of this.links.values())
+      if (l.mailbox.toLowerCase() === mailbox.toLowerCase() && !l.used && l.expiresAt > this.now) {
+        l.used = true;
+        n += 1;
+      }
+    if (n > 0)
+      this.record(caller.email, "mailcow.mailbox.password_link_withdrawn", {
+        target: mailbox,
+        via: "people",
+        result: "done",
+        count: n,
+        why,
+      });
+    return n;
+  }
+
+  /**
    * Block Sign-In / Allow Sign-In from People (after `gate`): `null` when done (or
    * already so), else the failure class. A block withdraws the mailbox's open links
    * first. People records the outcome; nothing is recorded here for the change.
@@ -768,7 +794,8 @@ export class FakeMailcow {
     address: string,
     block: boolean,
   ): PeopleMailcowFailure | null {
-    const box = this.mailboxes.find((b) => b.address === address);
+    // Mailcow's addresses are compared without case (`same_mailbox`), the local part too.
+    const box = this.mailboxes.find((b) => b.address.toLowerCase() === address.toLowerCase());
     if (box && block) this.withdrawLinks(caller, box.address, "sign_in_blocked");
     else if (box) this.linkBlocks.delete(box.address);
     const c = this.connection;

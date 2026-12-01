@@ -1715,6 +1715,71 @@ describe("contract with api/openapi.json", () => {
     );
   });
 
+  it.each([
+    ["read_only", "read_only"],
+    ["not_set_up", "not_set_up"],
+    ["key_refused", "key_refused"],
+    ["not_answering", "unreachable"],
+  ] as const)(
+    "administration: people, Mailcow %s never stops the WeMailIt block",
+    async (state, failure) => {
+      const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
+      fake.confirmMailcowForSession();
+      fake.peopleState.mailcow = state;
+      const { people } = fake;
+      await fake.auth.getSession();
+      const page = await people.people();
+      expect(page.mailcow.canBlock).toBe(false);
+      const uid = page.people.find((p) => p.email === FAKE_USER.email)?.id ?? "";
+      // The Mailcow block alone: refused, nothing done.
+      expect(await people.block(uid, false, true)).toMatchObject({ kind: "refused" });
+      // With WeMailIt sign-in: blocked in WeMailIt; the Mailcow half is not done.
+      expect(await people.block(uid, true, true)).toMatchObject({
+        kind: "ok",
+        outcome: { signedInBlocked: true, mailcow: "failed", mailcowFailure: failure },
+        panel: { detail: { mailcowSignIn: "block_failed", person: { status: "blocked" } } },
+      });
+      expect(fake.peopleState.mailcowCalls).toEqual([]);
+    },
+  );
+
+  it("administration: people, Block Person without the Mailcow confirmation", async () => {
+    const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
+    const { people } = fake;
+    await fake.auth.getSession();
+    const page = await people.people();
+    const uid = page.people.find((p) => p.email === FAKE_USER.email)?.id ?? "";
+    expect(await people.block(uid, false, true)).toEqual({ kind: "confirmRequired" });
+    expect(await people.block(uid, true, true)).toMatchObject({
+      kind: "ok",
+      outcome: { signedInBlocked: true, mailcow: "failed", mailcowFailure: "confirm_required" },
+    });
+    expect(fake.peopleState.mailcowCalls).toEqual([]);
+  });
+
+  it("administration: people, a mixed-case Mailcow mailbox is the person's", async () => {
+    const fake = new FakeServer({ start: "signedIn", mailcow: "readWrite" });
+    fake.confirmMailcowForSession();
+    fake.mailcowServer.ensureMailbox("Mixed.Case@example.test", "Mixed Case");
+    const { people } = fake;
+    await fake.auth.getSession();
+    let page = await people.people();
+    expect(page.sync?.withoutAccount.map((m) => m.address)).toContain("Mixed.Case@example.test");
+    const added = await people.addPerson("mixed.case@example.test", "Mixed Case");
+    expect(added).toMatchObject({ kind: "ok" });
+    page = await people.people();
+    expect(page.sync?.withoutAccount.map((m) => m.address)).not.toContain(
+      "Mixed.Case@example.test",
+    );
+    const person = page.people.find((p) => p.email === "mixed.case@example.test");
+    expect(person?.mailbox).toBe("not_linked");
+    expect(await people.block(person?.id ?? "", true, true)).toMatchObject({
+      kind: "ok",
+      outcome: { mailcow: "done" },
+      panel: { detail: { person: { mailbox: "sign_in_blocked" } } },
+    });
+  });
+
   it("administration: people, block, Mailcow, devices and linking match", async () => {
     const fake = new FakeServer({
       start: "signedIn",

@@ -437,28 +437,38 @@ describe("administration: people, risky paths", () => {
     expect(statuses(fake, path)).toEqual([403, 403, 200]);
   });
 
-  it("asks Confirm It Is You before the first Mailcow change of a session, even without two-step verification; Cancel changes nothing", async () => {
+  it("blocks in WeMailIt without the Mailcow confirmation, then asks for it before the Mailcow half; Cancel changes nothing", async () => {
     const { fake } = await openPeople(undefined, {}, false);
     await openPerson(FAKE_USER.name);
     const path = `/admin/people/${idOf(fake, FAKE_USER.name)}/block`;
     click("Block Person", await blockDialog());
+    // Mailcow never stops the WeMailIt block: Partly Done, nothing sent to Mailcow.
+    expect(await screen.findByText("Partly Done.")).toBeVisible();
+    expect(statuses(fake, path)).toEqual([200]);
+    expect(fake.peopleState.mailcowCalls).toEqual([]);
+    const p = panel();
+    expect(within(p).getByText(/Not Blocked In Mailcow:/).parentElement).toHaveTextContent(
+      "Confirm It Is You is needed before WeMailIt changes Mailcow",
+    );
+    expect(within(row(FAKE_USER.name)).getByText("Blocked")).toBeVisible();
+    // Try Again asks for the confirmation; Cancel sends nothing.
+    click("Try Again: Block In Mailcow", p);
     let confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
     click("Cancel", confirm);
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "Confirm It Is You" })).toBeNull();
     });
-    // Administration · Mailcow's gate refused before anything was blocked.
-    expect(statuses(fake, path)).toEqual([403]);
     expect(fake.peopleState.mailcowCalls).toEqual([]);
-    expect(within(row(FAKE_USER.name)).getByText("Active")).toBeVisible();
-    // Confirmed once: the block goes through, and Allow asks nothing more this session.
-    click("Block Person", await blockDialog());
+    // Confirmed once: the Mailcow block goes through, and Allow asks nothing more.
+    click("Try Again: Block In Mailcow", panel());
     confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
     fireEvent.change(within(confirm).getByLabelText("Password"), {
       target: { value: FAKE_ADMIN.password },
     });
     click("Continue", confirm);
-    await screen.findByText(/^Test Person Is Blocked\./);
+    expect(
+      await screen.findByText(`Sign-in to ${FAKE_USER.email} is blocked in Mailcow.`),
+    ).toBeVisible();
     fake.now += 301;
     click("Allow Sign-In In Mailcow Again", panel());
     expect(

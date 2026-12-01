@@ -244,6 +244,15 @@ pub fn normalise_address(typed: &str) -> String {
     }
 }
 
+/// Whether two addresses name the same mailbox when matching a Mailcow
+/// mailbox to a WeMailIt person: compared without case, the local part too.
+/// Mailcow's database compares usernames without case and WeMailIt keeps
+/// addresses in lower case, so a mailbox Mailcow lists as `John@example.com`
+/// is the person `john@example.com`.
+pub fn same_mailbox(a: &str, b: &str) -> bool {
+    normalise_address(a).eq_ignore_ascii_case(&normalise_address(b))
+}
+
 // ---------------------------------------------------------------------------
 // Write bodies
 // ---------------------------------------------------------------------------
@@ -411,6 +420,9 @@ pub enum KeyRefusal {
 }
 
 impl KeyRefusal {
+    /// Every refusal (the `CHECK` list of `mailcow_control.key_refused_reason`).
+    pub const ALL: [Self; 2] = [Self::WrongKey, Self::AddressNotAllowed];
+
     /// Reads a 401 body.
     pub fn of(body: &[u8]) -> Self {
         let msg = serde_json::from_slice::<Value>(body)

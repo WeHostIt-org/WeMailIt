@@ -461,7 +461,7 @@ FOR EACH ROW EXECUTE FUNCTION sso_identity_linked();
 ///   the mailbox's sign-in, when a request started using it (`claimed_at`: two
 ///   requests at once cannot both set a password), when it was used, and when
 ///   and why it was withdrawn (Withdraw Link, Block Sign-In, Turn Off, a newer
-///   link, the connection removed or moved). Withdrawn rows are kept, not
+///   link, the connection removed or moved, the person blocked in WeMailIt). Withdrawn rows are kept, not
 ///   deleted. Never a password.
 /// - `mailcow_link_blocks`: mailboxes whose sign-in block WeMailIt set for a
 ///   password link (Add Mailbox, or Reset Password with the block ticked) and
@@ -505,7 +505,7 @@ CREATE TABLE mailcow_password_links (
     claimed_at BIGINT,
     withdrawn_at BIGINT,
     withdrawn_reason TEXT CHECK (withdrawn_reason IN ('withdrawn', 'sign_in_blocked',
-        'turned_off', 'replaced', 'connection_removed', 'address_changed')),
+        'turned_off', 'replaced', 'connection_removed', 'address_changed', 'person_blocked')),
     CHECK ((withdrawn_at IS NULL) = (withdrawn_reason IS NULL))
 );
 CREATE INDEX mailcow_password_links_by_mailbox ON mailcow_password_links (mailbox);
@@ -526,6 +526,7 @@ macro_rules! panel_actions_sql {
         "'person.added', 'person.blocked', 'person.unblocked', 'person.mailcow_block_asked', \
          'person.mailcow_blocked', 'person.mailcow_block_failed', 'person.mailcow_block_unknown', \
          'person.mailcow_allowed', 'person.mailcow_allow_failed', 'person.mailcow_allow_unknown', \
+         'person.mailcow_allow_asked', \
          'device.linked', 'device.signed_in_again', 'device.link_approved', \
          'device.link_cancelled', 'device.link_wrong_code', 'device.link_cancelled_wrong_codes', \
          'device.locked', 'device.unlocked', 'device.unlinked', 'device.unlink_delivered', \
@@ -579,7 +580,7 @@ CREATE TABLE person_states (
     mailcow_sign_in TEXT NOT NULL DEFAULT 'unchanged'
         CHECK (mailcow_sign_in IN ('unchanged', 'blocked', 'block_failed', 'allow_failed', 'block_pending', 'allow_pending')),
     mailcow_failure TEXT
-        CHECK (mailcow_failure IN ('not_set_up', 'read_only', 'not_answering', 'unreachable', 'refused', 'key_refused', 'no_such_mailbox', 'turned_off')),
+        CHECK (mailcow_failure IN ('not_set_up', 'read_only', 'not_answering', 'unreachable', 'refused', 'key_refused', 'no_such_mailbox', 'turned_off', 'busy', 'confirm_required')),
     mailcow_changed_at BIGINT
 );
 

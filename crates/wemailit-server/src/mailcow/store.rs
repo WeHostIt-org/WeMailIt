@@ -22,7 +22,11 @@ pub enum KeyAccess {
 }
 
 impl KeyAccess {
-    fn as_str(self) -> &'static str {
+    /// Every value (the `CHECK` list of `mailcow_control.key_access`).
+    pub const ALL: [Self; 2] = [Self::ReadOnly, Self::ReadWrite];
+
+    /// The stored value.
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "read_only",
             Self::ReadWrite => "read_write",
@@ -342,9 +346,24 @@ pub enum Withdrawal {
     ConnectionRemoved,
     /// The connection was saved with another address.
     AddressChanged,
+    /// The person with this address was blocked in WeMailIt (Block Person,
+    /// with or without the Mailcow block): a blocked person must not set a
+    /// new mailbox password through an older link.
+    PersonBlocked,
 }
 
 impl Withdrawal {
+    /// Every reason (the `CHECK` list of `mailcow_password_links.withdrawn_reason`).
+    pub const ALL: [Self; 7] = [
+        Self::Withdrawn,
+        Self::SignInBlocked,
+        Self::TurnedOff,
+        Self::Replaced,
+        Self::ConnectionRemoved,
+        Self::AddressChanged,
+        Self::PersonBlocked,
+    ];
+
     /// As stored and audited.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -354,6 +373,7 @@ impl Withdrawal {
             Self::Replaced => "replaced",
             Self::ConnectionRemoved => "connection_removed",
             Self::AddressChanged => "address_changed",
+            Self::PersonBlocked => "person_blocked",
         }
     }
 }
@@ -365,7 +385,9 @@ pub const CLAIM_SECONDS: i64 = 60;
 /// Withdraws a mailbox's open links (also one a request is using right now:
 /// that request then finds it withdrawn). The rows are kept. Returns how many.
 /// An administrator's Block Sign-In or Turn Off also forgets the link block:
-/// from then on the block is the administrator's, and no link lifts it.
+/// from then on the block is the administrator's, and no link lifts it. The
+/// mailbox is matched without case (a person's address against the address
+/// Mailcow gave the link; see `client::same_mailbox`).
 ///
 /// # Errors
 ///
@@ -376,7 +398,8 @@ pub fn withdraw_links(conn: &Conn, mailbox: &str, why: Withdrawal, now: i64) -> 
     }
     Ok(conn.execute(
         "UPDATE mailcow_password_links SET withdrawn_at = ?2, withdrawn_reason = ?3
-          WHERE mailbox = ?1 AND used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ?2",
+          WHERE lower(mailbox) = lower(?1) AND used_at IS NULL AND withdrawn_at IS NULL
+            AND expires_at > ?2",
         params![mailbox, now, why.as_str()],
     )?)
 }
@@ -460,7 +483,7 @@ pub fn link_blocks(conn: &Conn) -> Result<std::collections::HashSet<String>> {
 /// Database errors.
 pub fn clear_link_block(conn: &Conn, mailbox: &str) -> Result<()> {
     conn.execute(
-        "DELETE FROM mailcow_link_blocks WHERE mailbox = ?1",
+        "DELETE FROM mailcow_link_blocks WHERE lower(mailbox) = lower(?1)",
         params![mailbox],
     )?;
     Ok(())

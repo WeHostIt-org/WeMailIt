@@ -29,6 +29,8 @@ function mailcowWhy(state: MailcowState): string | null {
       return "Not available: Mailcow is not set up. Without it, someone who knows the mail password can still sign in to the mailbox from other mail apps.";
     case "key_refused":
       return "Not available: Mailcow refuses the API key WeMailIt has. An administrator can enter a new key on Administration · Mailcow.";
+    case "not_answering":
+      return "Not available now: Mailcow did not answer the last check. Try again once it answers.";
     default:
       return null;
   }

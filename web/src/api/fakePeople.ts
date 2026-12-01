@@ -80,6 +80,8 @@ export interface PeopleMailcowLink {
   gate(caller: PeopleCaller): PeopleAnswer | null;
   /** Block or allow sign-in: null when done (or already so), else why not. */
   setSignIn(caller: PeopleCaller, address: string, block: boolean): MailcowFailure | null;
+  /** Withdraws the mailbox's open Reset Password links (Block Person); how many. */
+  withdrawLinks(caller: PeopleCaller, address: string, why: string): number;
 }
 
 interface Extra {
@@ -153,8 +155,32 @@ export function normaliseAddress(address: string): string {
   return at < 0 ? t : `${t.slice(0, at)}@${t.slice(at + 1).toLowerCase()}`;
 }
 
-/** The same mailbox, compared as the server compares them (`normalise_address`). */
-const sameAddress = (a: string, b: string) => normaliseAddress(a) === normaliseAddress(b);
+/**
+ * The same mailbox, compared as the server compares them (`same_mailbox`): without regard
+ * to case in the local part as well as the domain.
+ */
+const sameAddress = (a: string, b: string) => mailboxKey(a) === mailboxKey(b);
+function mailboxKey(address: string): string {
+  return address.trim().toLowerCase();
+}
+
+/** Why the gate's answer refuses a Mailcow change, as People stores it (`gate_failure`). */
+function gateFailure(answer: PeopleAnswer): MailcowFailure {
+  const code = isObject(answer.body) ? answer.body.code : null;
+  switch (code) {
+    case "confirm_required":
+      return "confirm_required";
+    case "mailcow_not_set_up":
+      return "not_set_up";
+    case "mailcow_read_only_key":
+    case "mailcow_changes_off":
+      return "read_only";
+    case "mailcow_key_refused":
+      return "key_refused";
+    default:
+      return "unreachable";
+  }
+}
 
 /** Letters and digits only, upper case (as the server compares). */
 const normalizeCode = (s: string) => s.replace(/[^0-9a-z]/gi, "").toUpperCase();
@@ -314,8 +340,9 @@ export class FakePeople {
     return this.mailcow === "read_only" || this.mailcow === "changes_allowed";
   }
 
+  /** Only when Mailcow allows changes (not when WeMailIt cannot tell). */
   private canBlock(): boolean {
-    return this.mailcow === "changes_allowed" || this.mailcow === "not_answering";
+    return this.mailcow === "changes_allowed";
   }
 
   private status() {
@@ -448,7 +475,7 @@ export class FakePeople {
           Number(b.role === "administrator") - Number(a.role === "administrator") ||
           a.name.localeCompare(b.name),
       );
-    const taken = new Set(people.map((p) => normaliseAddress(p.email)));
+    const taken = new Set(people.map((p) => mailboxKey(p.email)));
     const boxes = this.readBoxes();
     return {
       mailcow: this.status(),
@@ -458,7 +485,7 @@ export class FakePeople {
             readAt: this.now,
             mailboxes: boxes.length,
             withoutAccount: boxes
-              .filter((m) => !taken.has(normaliseAddress(m.address)))
+              .filter((m) => !taken.has(mailboxKey(m.address)))
               .map(({ address, name, createdAt }) => ({ address, name, createdAt })),
           }
         : null,
@@ -520,9 +547,43 @@ export class FakePeople {
     return unknown ? "unknown" : failure ? "failed" : "done";
   }
 
-  /** Administration · Mailcow's gate, as the server's People routes call it. */
-  private mailcowGate(caller: PeopleCaller): PeopleAnswer | null {
-    return this.link.gate(caller);
+  /**
+   * Administration · Mailcow's gate, then Mailcow's status, as the server's People
+   * routes call them (`mailcow_gate`): null to go ahead, else the refusal (People's
+   * class, and the answer of a route that only changes Mailcow).
+   */
+  private mailcowGate(
+    caller: PeopleCaller,
+  ): { failure: MailcowFailure; answer: PeopleAnswer } | null {
+    const refused = this.link.gate(caller);
+    if (refused) return { failure: gateFailure(refused), answer: refused };
+    switch (this.mailcow) {
+      case "changes_allowed":
+        return null;
+      case "not_answering":
+        return {
+          failure: "unreachable",
+          answer: conflict(
+            "WeMailIt cannot tell now whether Mailcow allows changes. Try again in a moment.",
+          ),
+        };
+      case "read_only":
+        return {
+          failure: "read_only",
+          answer: conflict(
+            "Mailcow is set up read-only. An administrator can allow changes on Administration · Mailcow.",
+          ),
+        };
+      case "not_set_up":
+        return { failure: "not_set_up", answer: conflict("Mailcow is not set up.") };
+      case "key_refused":
+        return {
+          failure: "key_refused",
+          answer: conflict(
+            "Mailcow refused the saved API key. Test or replace it on Administration · Mailcow.",
+          ),
+        };
+    }
   }
 
   /** `/admin/people*` and `/admin/devices*`. */
@@ -570,11 +631,18 @@ export class FakePeople {
         if (block && target.id === you.id)
           return conflict("You cannot block yourself. Another administrator can.");
         const refused = this.mailcowGate(caller);
-        if (refused) return refused;
+        if (refused) return refused.answer;
         if (!block && !ALLOWABLE.has(this.extra(target.id).mailcowSignIn))
           return conflict(
             "WeMailIt has not blocked sign-in in Mailcow for this person. A block made in Mailcow itself is changed in Mailcow.",
           );
+        if (block) this.link.withdrawLinks(caller, target.email, "sign_in_blocked");
+        // The "asked" row first: a change Mailcow makes always has a record.
+        this.record(
+          you.email,
+          block ? "person.mailcow_block_asked" : "person.mailcow_allow_asked",
+          target.email,
+        );
         const mailcow = this.applyMailcow(caller, target, block);
         return ok({
           outcome: {
@@ -599,9 +667,13 @@ export class FakePeople {
     const blockSignIn = input.blockSignIn === true;
     const blockMailcow = input.blockMailcow === true;
     if (!blockSignIn && !blockMailcow) return conflict("Choose what to block.");
+    // Mailcow never stops the WeMailIt block: a refusal is the answer only when
+    // nothing is asked of WeMailIt; otherwise the Mailcow half is reported not done.
+    let notDone: MailcowFailure | null = null;
     if (blockMailcow) {
       const refused = this.mailcowGate(caller);
-      if (refused) return refused;
+      if (refused && !blockSignIn) return refused.answer;
+      notDone = refused?.failure ?? null;
     }
     if (target.id === you.id)
       return conflict("You cannot block yourself. Another administrator can.");
@@ -629,12 +701,26 @@ export class FakePeople {
         for (const d of devices) d.signInRequired = true;
       }
     }
+    // A blocked person must not set a mailbox password through an older link.
+    this.link.withdrawLinks(
+      caller,
+      target.email,
+      blockMailcow && !notDone ? "sign_in_blocked" : "person_blocked",
+    );
     this.record(
       you.email,
       outcome.signedInBlocked ? "person.blocked" : "person.mailcow_block_asked",
       target.email,
     );
-    if (blockMailcow) {
+    if (blockMailcow && notDone) {
+      const e = this.extra(target.id);
+      e.mailcowSignIn = "block_failed";
+      e.mailcowFailure = notDone;
+      e.mailcowChangedAt = this.now;
+      this.record(you.email, "person.mailcow_block_failed", target.email);
+      outcome.mailcow = "failed";
+      outcome.mailcowFailure = notDone;
+    } else if (blockMailcow) {
       outcome.mailcow = this.applyMailcow(caller, target, true);
       outcome.mailcowFailure = this.extra(target.id).mailcowFailure;
     }

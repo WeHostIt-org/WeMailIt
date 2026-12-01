@@ -23,6 +23,9 @@ pub struct FakeMailcow {
     pub hang: Mutex<bool>,
     /// Notified when a change is asked.
     pub asked: tokio::sync::Notify,
+    /// When set, `set_sign_in_blocked` answers only after this long (a slow
+    /// Mailcow that still answers).
+    pub delay: Mutex<Option<std::time::Duration>>,
 }
 
 impl FakeMailcow {
@@ -46,11 +49,16 @@ impl FakeMailcow {
             calls: Mutex::new(Vec::new()),
             hang: Mutex::new(false),
             asked: tokio::sync::Notify::new(),
+            delay: Mutex::new(None),
         }
     }
 
     pub fn hang(&self, on: bool) {
         *self.hang.lock().unwrap() = on;
+    }
+
+    pub fn delay(&self, by: Option<std::time::Duration>) {
+        *self.delay.lock().unwrap() = by;
     }
 
     pub fn set_state(&self, s: MailcowState) {
@@ -116,7 +124,11 @@ impl MailcowControl for FakeMailcow {
             (None, MailcowState::KeyRefused) => Err(MailcowFailure::KeyRefused),
             (None, MailcowState::ChangesAllowed) => {
                 let mut list = self.mailboxes.lock().unwrap();
-                match list.iter_mut().find(|m| m.address == address) {
+                // Mailcow's addresses are compared without case.
+                match list
+                    .iter_mut()
+                    .find(|m| m.address.eq_ignore_ascii_case(address))
+                {
                     Some(m) if m.turned_off => Err(MailcowFailure::TurnedOff),
                     Some(m) => {
                         m.sign_in_blocked = blocked;
@@ -126,6 +138,12 @@ impl MailcowControl for FakeMailcow {
                 }
             }
         };
-        Box::pin(async move { result })
+        let delay = *self.delay.lock().unwrap();
+        Box::pin(async move {
+            if let Some(by) = delay {
+                tokio::time::sleep(by).await;
+            }
+            result
+        })
     }
 }

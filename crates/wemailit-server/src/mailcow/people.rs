@@ -21,13 +21,22 @@
 //!   [`MailcowFailure::NoSuchMailbox`]. WeMailIt's own database failing before
 //!   anything is sent is logged and answered as `Unreachable` (nothing was
 //!   sent).
-//! - **Time.** The client's own limits bound every request (20 seconds at
-//!   most each), so the adapter's change is never cut off from outside
-//!   ([`crate::mailcow_control::MailcowControl::bounds_itself`]).
+//! - **Time.** The mailbox's lock is waited for at most
+//!   [`crate::mailcow_control::MAILBOX_LOCK_WAIT`] (then
+//!   [`MailcowFailure::Busy`], nothing sent), and the client's own limits bound
+//!   every request (20 seconds at most each), so the adapter's change is never
+//!   cut off from outside
+//!   ([`crate::mailcow_control::MailcowControl::bounds_itself`]); People runs
+//!   it in a task that outlives its request.
 //! - **The gate.** [`crate::mailcow_control::MailcowControl::gate_change`] is
 //!   `api::mailcow::require_change`: not the recovery sign-in, a key not
 //!   refused, read-write, Allow Changes From WeMailIt on, and Confirm It Is
-//!   You for Mailcow in this session.
+//!   You for Mailcow in this session. Its refusals come back as
+//!   [`Gate::Refused`] with People's class (`confirm_required`, `not_set_up`,
+//!   `read_only`, `key_refused`, `unreachable` while paused).
+//! - **Addresses.** A person is matched to a mailbox with
+//!   [`client::same_mailbox`] (without case, the local part too), and the
+//!   change names the mailbox as Mailcow wrote it.
 //! - **The audit trail.** People records the change once
 //!   (`person.mailcow_blocked`, `person.mailcow_block_failed`, ...): this
 //!   module writes no row for the sign-in change itself. It writes
@@ -54,8 +63,8 @@ use super::{Actor, MailcowError};
 use crate::api::auth::CurrentSession;
 use crate::api::error::ApiResult;
 use crate::mailcow_control::{
-    BoxFuture, MailcowControl, MailcowFailure, MailcowMailbox, MailcowMailboxes, MailcowState,
-    MailcowStatus,
+    BoxFuture, Gate, MailcowControl, MailcowFailure, MailcowMailbox, MailcowMailboxes,
+    MailcowState, MailcowStatus,
 };
 use crate::AppState;
 
@@ -164,24 +173,46 @@ pub async fn mailboxes(state: &AppState) -> Result<MailcowMailboxes, MailcowErro
     })
 }
 
+/// Why [`set_mailbox_sign_in_blocked`] did not change anything.
+#[derive(Debug)]
+pub enum ChangeError {
+    /// Another change of the mailbox held its lock for
+    /// [`crate::mailcow_control::MAILBOX_LOCK_WAIT`]: nothing was sent.
+    Busy,
+    /// The client's error.
+    Mailcow(MailcowError),
+}
+
+impl From<MailcowError> for ChangeError {
+    fn from(e: MailcowError) -> Self {
+        Self::Mailcow(e)
+    }
+}
+
 /// Blocks (`true`) or allows (`false`) sign-in of `mailbox`: reads the mailbox
 /// first and sends one `edit/mailbox` only when it changes something. The
 /// caller is an administrator route that passed `api::mailcow::require_change`
 /// and records the outcome (this function records no row for the change; see
-/// the module text).
+/// the module text). Waits at most
+/// [`crate::mailcow_control::MAILBOX_LOCK_WAIT`] for the mailbox's lock, so
+/// the whole call has a known worst case
+/// ([`crate::mailcow_control::CHANGE_WORST_CASE`]).
 ///
 /// # Errors
 ///
-/// See [`MailcowError`].
+/// [`ChangeError::Busy`], or see [`MailcowError`].
 pub async fn set_mailbox_sign_in_blocked(
     state: &AppState,
     actor: &Actor,
     mailbox: &str,
     blocked: bool,
-) -> Result<SignInChange, MailcowError> {
+) -> Result<SignInChange, ChangeError> {
     let mailbox = client::normalise_address(mailbox);
     // In order with a password being set through a link for this mailbox.
-    let _lock = state.mailcow().lock_mailbox(&mailbox).await;
+    let wait = tokio::time::Instant::now() + crate::mailcow_control::MAILBOX_LOCK_WAIT;
+    let Some(_lock) = state.mailcow().lock_mailbox_until(&mailbox, wait).await else {
+        return Err(ChangeError::Busy);
+    };
     if blocked && client::valid_mailbox(&mailbox) {
         // A block takes every open Reset Password link away first, whatever
         // Mailcow answers, so a link made earlier cannot undo it.
@@ -192,6 +223,8 @@ pub async fn set_mailbox_sign_in_blocked(
             .db()
             .call(move |c| {
                 let tx = crate::store::write_tx(c)?;
+                // Usually none left: People's block withdrew them in its own
+                // transaction already.
                 let n = super::store::withdraw_links(
                     &tx,
                     &target,
@@ -217,7 +250,8 @@ pub async fn set_mailbox_sign_in_blocked(
                 tx.commit()?;
                 Ok(())
             })
-            .await?;
+            .await
+            .map_err(MailcowError::Database)?;
     } else if client::valid_mailbox(&mailbox) {
         // Allowing sign-in is the administrator's decision: a later block is
         // never taken for one a link made.
@@ -225,9 +259,10 @@ pub async fn set_mailbox_sign_in_blocked(
         state
             .db()
             .call(move |c| super::store::clear_link_block(c, &target))
-            .await?;
+            .await
+            .map_err(MailcowError::Database)?;
     }
-    change_sign_in(state, &mailbox, blocked).await
+    Ok(change_sign_in(state, &mailbox, blocked).await?)
 }
 
 async fn change_sign_in(
@@ -250,8 +285,10 @@ async fn change_sign_in(
         .into_iter()
         .chain(value.is_object().then_some(&value))
         .find_map(Mailbox::of)
-        .filter(|m| m.address == mailbox)
+        .filter(|m| client::same_mailbox(&m.address, mailbox))
         .ok_or(MailcowError::NotFound)?;
+    // The change names the mailbox as Mailcow writes it.
+    let mailbox = current.address.as_str();
     match (current.state, blocked) {
         (MailboxState::TurnedOff, _) => Ok(SignInChange::TurnedOff),
         (MailboxState::SignInBlocked, true) => Ok(SignInChange::AlreadyBlocked),
@@ -300,14 +337,33 @@ pub fn failure_of(e: &MailcowError) -> MailcowFailure {
 ///
 /// # Errors
 ///
-/// [`MailcowFailure::TurnedOff`] for a turned-off mailbox (left alone), and
+/// [`MailcowFailure::TurnedOff`] for a turned-off mailbox (left alone),
+/// [`MailcowFailure::Busy`] when the mailbox's lock stayed taken, and
 /// [`failure_of`] for every client error.
-pub fn result_of(r: Result<SignInChange, MailcowError>) -> Result<(), MailcowFailure> {
+pub fn result_of(r: Result<SignInChange, ChangeError>) -> Result<(), MailcowFailure> {
     match r {
         Ok(SignInChange::TurnedOff) => Err(MailcowFailure::TurnedOff),
         Ok(_) => Ok(()),
-        Err(e) => Err(failure_of(&e)),
+        Err(ChangeError::Busy) => Err(MailcowFailure::Busy),
+        Err(ChangeError::Mailcow(e)) => Err(failure_of(&e)),
     }
+}
+
+/// The gate's refusal as People's failure class (what Block Person reports
+/// for its Mailcow half), from the API error `require_change` answered.
+fn gate_failure(e: &crate::api::error::AppError) -> Option<MailcowFailure> {
+    use crate::api::error::{AppError, ErrorCode};
+    let AppError::Api { body, .. } = e else {
+        return None;
+    };
+    Some(match body.code {
+        ErrorCode::ConfirmRequired => MailcowFailure::ConfirmRequired,
+        ErrorCode::MailcowNotSetUp => MailcowFailure::NotSetUp,
+        ErrorCode::MailcowReadOnlyKey | ErrorCode::MailcowChangesOff => MailcowFailure::ReadOnly,
+        ErrorCode::MailcowKeyRefused => MailcowFailure::KeyRefused,
+        ErrorCode::MailcowPaused | ErrorCode::MailcowUnreachable => MailcowFailure::Unreachable,
+        _ => return None,
+    })
 }
 
 /// The adapter People uses (see the module text): one per request, holding the
@@ -329,6 +385,9 @@ impl MailcowControl for PeopleMailcow {
     fn status(&self) -> BoxFuture<'_, MailcowStatus> {
         Box::pin(async move {
             status(&self.state).await.unwrap_or_else(|e| {
+                // "Cannot tell": People never offers the Mailcow block for it
+                // (`canBlock` is only for changes allowed), and the gate fails
+                // on the same database before anything is sent.
                 tracing::error!(error = %e, "Mailcow control could not be read from the database");
                 MailcowStatus {
                     state: MailcowState::NotAnswering,
@@ -361,11 +420,15 @@ impl MailcowControl for PeopleMailcow {
         current: &'a CurrentSession,
         ip: IpAddr,
         _now: i64,
-    ) -> BoxFuture<'a, ApiResult<()>> {
+    ) -> BoxFuture<'a, ApiResult<Gate>> {
         Box::pin(async move {
-            crate::api::mailcow::require_change(&self.state, current, ip)
-                .await
-                .map(|_| ())
+            match crate::api::mailcow::require_change(&self.state, current, ip).await {
+                Ok(_) => Ok(Gate::Open),
+                Err(error) => match gate_failure(&error) {
+                    Some(failure) => Ok(Gate::Refused { failure, error }),
+                    None => Err(error),
+                },
+            }
         })
     }
 

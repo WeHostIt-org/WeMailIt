@@ -200,6 +200,15 @@ impl FakeMailcow {
             .unwrap()
     }
 
+    /// Adds a mailbox as Mailcow lists it (`username` exactly as given).
+    pub fn add_mailbox(&self, address: &str, name: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .mailboxes
+            .insert(address.to_owned(), mailbox(address, name, 1));
+    }
+
     /// Changes a mailbox's `active` as an administrator would in Mailcow itself.
     pub fn set_active(&self, address: &str, active: i64) {
         let mut s = self.state.lock().unwrap();
@@ -239,13 +248,23 @@ impl FakeMailcow {
     /// on a private network, so 127.0.0.1 may be contacted), trusting the test
     /// certificate. The First Time Setup key is `common::API_KEY`.
     pub fn server(&self) -> TestServer {
-        TestServer::builder()
-            .mail(wemailit_server::mail::MailOptions {
-                test_hooks: wemailit_core::TestHooks::trust_roots(std::slice::from_ref(&self.cert))
-                    .unwrap(),
-                ..wemailit_server::mail::MailOptions::default()
-            })
-            .build()
+        self.builder().build()
+    }
+
+    /// [`Self::server`] with People's Mailcow time limits.
+    pub fn server_with_limits(
+        &self,
+        limits: wemailit_server::mailcow_control::MailcowLimits,
+    ) -> TestServer {
+        self.builder().mailcow_limits(limits).build()
+    }
+
+    fn builder(&self) -> super::Builder {
+        TestServer::builder().mail(wemailit_server::mail::MailOptions {
+            test_hooks: wemailit_core::TestHooks::trust_roots(std::slice::from_ref(&self.cert))
+                .unwrap(),
+            ..wemailit_server::mail::MailOptions::default()
+        })
     }
 }
 
@@ -408,7 +427,11 @@ async fn handle(
             let a = p
                 .trim_start_matches("/api/v1/get/mailbox/")
                 .replace("%40", "@");
-            s.mailboxes.get(&a).cloned().unwrap_or_else(|| json!({}))
+            // Mailcow finds a mailbox without regard to case.
+            s.mailboxes
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&a))
+                .map_or_else(|| json!({}), |(_, v)| v.clone())
         }
         _ => return reply(404, &json!({ "type": "error", "msg": "route not found" })),
     };
@@ -423,7 +446,13 @@ fn edit_mailbox(s: &mut McState, body: &Value) -> Value {
             .collect()
     });
     for item in &items {
-        let Some(m) = s.mailboxes.get_mut(item) else {
+        // Mailcow finds a mailbox without regard to case.
+        let key = s
+            .mailboxes
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(item))
+            .cloned();
+        let Some(m) = key.and_then(|k| s.mailboxes.get_mut(&k)) else {
             return json!([{ "type": "danger", "msg": ["access_denied"] }]);
         };
         if let Some(n) = body["attr"].get("active").and_then(num) {

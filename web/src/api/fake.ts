@@ -1359,6 +1359,8 @@ export class FakeServer implements ApiClients {
       },
       gate: (c) => mailcow.gate(asMailcowCaller(c)),
       setSignIn: (c, address, block) => mailcow.peopleSetSignIn(asMailcowCaller(c), address, block),
+      withdrawLinks: (c, address, why) =>
+        mailcow.peopleWithdrawLinks(asMailcowCaller(c), address, why),
     });
     const [admin, user] = this.peopleState.hostPeople();
     if (admin && user) this.peopleState.seed(admin, user, FAKE_MAILBOX.email);

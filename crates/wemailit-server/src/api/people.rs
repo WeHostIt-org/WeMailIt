@@ -28,10 +28,18 @@
 //!   with a role change or a system actor.
 //! - Blocking an already blocked person is refused (`409`) and records
 //!   nothing, unless the Mailcow block is asked too.
-//! - Mailcow changes of one person run one at a time (a per-person lock), and
-//!   every Mailcow call of a request shares one time budget
-//!   ([`crate::mailcow_control::MailcowLimits`]): past it, the change is
-//!   recorded as not known yet.
+//! - Mailcow changes of one person run one at a time (a per-person lock: Try
+//!   Again and Allow wait for it at most [`mc::PERSON_LOCK_WAIT`], Block Person
+//!   does not wait), and every request waits for Mailcow within one budget
+//!   ([`crate::mailcow_control::MailcowLimits`]), which keeps it under the
+//!   server's 30-second request limit.
+//! - "Ask Mailcow, then record the outcome" runs as its own task
+//!   ([`crate::AppState::mailcow_change_tasks`]) holding the person's lock: a
+//!   request that is cut off (the time limit, or the client went away) never
+//!   stops a change that may have been sent before its outcome row is written,
+//!   and a refused key is always counted. Past the budget the answer is
+//!   `running` ("not known yet; the result will appear shortly") with the
+//!   pending state; the task records the outcome when Mailcow answers.
 //! - Block and Unblock need a fresh "Confirm It Is You" when the administrator
 //!   has two-step verification on (decision 9). Every Mailcow change (Block
 //!   with the Mailcow box, Try Again, Allow) also passes Administration ·
@@ -39,21 +47,38 @@
 //!   [`crate::mailcow_control::MailcowControl::gate_change`]): changes allowed,
 //!   a read-write key not refused, and Confirm It Is You for Mailcow in this
 //!   session, asked once per session even without two-step verification.
+//! - Mailcow never stops an administrator from blocking a person in WeMailIt:
+//!   when the Mailcow box is ticked but the gate refuses, Mailcow does not
+//!   allow changes, or another Mailcow change of the person still runs, the
+//!   WeMailIt half is done and the Mailcow half is reported (and stored) as
+//!   failed with its class (`confirm_required`, `read_only`, `key_refused`,
+//!   `busy`, ...): Partly Done, with Try Again where it can work. The gate
+//!   still guards every Mailcow write.
 //! - Mailcow is reached through [`crate::AppState::people_mailcow`]: the
-//!   adapter over the connection saved on Administration · Mailcow. Addresses
-//!   are compared as the Mailcow client writes them
-//!   ([`crate::mailcow::client::normalise_address`]).
+//!   adapter over the connection saved on Administration · Mailcow. A person
+//!   is matched to a mailbox with [`crate::mailcow::client::same_mailbox`]
+//!   (without case, the local part too).
 //! - Blocking ends every session (web, Mailbox Login, single sign-on), refuses
 //!   every sign-in method from the next request on, and makes every linked
-//!   desktop app lock at its next check-in.
-//! - The Mailcow block is asked only when Mailcow allows changes (or did not
-//!   answer the last check), after WeMailIt's own block is committed, and its
-//!   outcome is recorded in a second audit row: the audit log is append-only.
-//!   The first transaction already records the Mailcow step as pending
-//!   ("asked, outcome not known"), so a request cut off before the outcome is
-//!   written leaves that, never a silent "unchanged"; Mailcow not answering in
-//!   time is recorded the same way (`person.mailcow_block_unknown`), not as
-//!   failed. Only failure classes are stored, never Mailcow's text.
+//!   desktop app lock at its next check-in. It also withdraws the open Reset
+//!   Password links of the person's mailbox in the same transaction, with or
+//!   without the Mailcow box (a blocked person must not set a new mailbox
+//!   password through an older link).
+//! - The Mailcow block is asked only when Mailcow allows changes, after
+//!   WeMailIt's own block is committed, and its outcome is recorded in a
+//!   second audit row: the audit log is append-only. The first transaction
+//!   already records the Mailcow step as pending ("asked, outcome not known")
+//!   with an "asked" row (`person.blocked` with `mailcow: asked`,
+//!   `person.mailcow_block_asked`, or `person.mailcow_allow_asked`), so a
+//!   change Mailcow made always has a record; Mailcow not answering in time is
+//!   recorded as not known (`person.mailcow_block_unknown`), not as failed.
+//!   Only failure classes are stored, never Mailcow's text.
+//! - The answer of a change reads the Mailcow status again (a key refused
+//!   during the change shows `key_refused`, `canBlock: false`).
+//! - `person_states` holds what WeMailIt last did in Mailcow from People. A
+//!   change made on Administration · Mailcow does not update it; the Mailbox
+//!   column reads Mailcow itself, and the panel says the Mailcow sign-in line
+//!   is WeMailIt's last known state.
 //! - Blocking drops mailbox passwords waiting in memory for the person's
 //!   pending sign-ins at once (the trigger deleted those sign-ins).
 
@@ -73,7 +98,7 @@ use super::admin::{audit_admin, new_public_id};
 use super::auth::CurrentSession;
 use super::error::{ApiError, ApiResult, AppError, ErrorCode};
 use super::extract::{ApiJson, ClientIp};
-use crate::mailcow::client::normalise_address;
+use crate::mailcow::client::{normalise_address, same_mailbox};
 use crate::mailcow_control::{self as mc, MailcowFailure, MailcowState};
 use crate::settings::{is_ascii_email, normalize_email, FieldError};
 use crate::store::people::{self as pp, DeviceRow, MailcowSignIn, PersonRow};
@@ -288,9 +313,9 @@ pub enum ActivityAction {
     PersonBlocked,
     #[serde(rename = "person.unblocked")]
     PersonUnblocked,
-    /// Block In Mailcow asked by Block Person without blocking WeMailIt sign-in
-    /// now (not chosen, or already blocked); the outcome follows as
-    /// `person.mailcow_*`.
+    /// Block In Mailcow asked by Try Again, or by Block Person without
+    /// blocking WeMailIt sign-in now (not chosen, or already blocked); the
+    /// outcome follows as `person.mailcow_*`.
     #[serde(rename = "person.mailcow_block_asked")]
     MailcowBlockAsked,
     #[serde(rename = "person.mailcow_blocked")]
@@ -305,6 +330,9 @@ pub enum ActivityAction {
     MailcowAllowFailed,
     #[serde(rename = "person.mailcow_allow_unknown")]
     MailcowAllowUnknown,
+    /// Allow Sign-In In Mailcow Again asked; the outcome follows.
+    #[serde(rename = "person.mailcow_allow_asked")]
+    MailcowAllowAsked,
     #[serde(rename = "device.linked")]
     DeviceLinked,
     #[serde(rename = "device.signed_in_again")]
@@ -342,7 +370,7 @@ pub enum ActivityAction {
 impl ActivityAction {
     /// Every action the panel shows, in the order of
     /// `store_pg_schema::PANEL_ACTIONS_SQL`.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::PersonAdded,
         Self::PersonBlocked,
         Self::PersonUnblocked,
@@ -353,6 +381,7 @@ impl ActivityAction {
         Self::MailcowAllowed,
         Self::MailcowAllowFailed,
         Self::MailcowAllowUnknown,
+        Self::MailcowAllowAsked,
         Self::DeviceLinked,
         Self::DeviceSignedInAgain,
         Self::DeviceLinkApproved,
@@ -384,6 +413,7 @@ impl ActivityAction {
             Self::MailcowAllowed => "person.mailcow_allowed",
             Self::MailcowAllowFailed => "person.mailcow_allow_failed",
             Self::MailcowAllowUnknown => "person.mailcow_allow_unknown",
+            Self::MailcowAllowAsked => "person.mailcow_allow_asked",
             Self::DeviceLinked => "device.linked",
             Self::DeviceSignedInAgain => "device.signed_in_again",
             Self::DeviceLinkApproved => "device.link_approved",
@@ -472,11 +502,19 @@ pub enum MailcowFailureView {
     NoSuchMailbox,
     /// The mailbox is turned off in Mailcow; WeMailIt changed nothing.
     TurnedOff,
+    /// Another Mailcow change for this person or mailbox was still running;
+    /// nothing was sent. Try Again.
+    Busy,
+    /// Mailcow changes need Confirm It Is You in this session; nothing was
+    /// sent. Confirm, then Try Again.
+    ConfirmRequired,
 }
 
 impl From<MailcowFailure> for MailcowFailureView {
     fn from(f: MailcowFailure) -> Self {
         match f {
+            MailcowFailure::Busy => Self::Busy,
+            MailcowFailure::ConfirmRequired => Self::ConfirmRequired,
             MailcowFailure::NotSetUp => Self::NotSetUp,
             MailcowFailure::ReadOnly => Self::ReadOnly,
             MailcowFailure::NotAnswering => Self::NotAnswering,
@@ -690,8 +728,11 @@ fn status_view(s: mc::MailcowStatus) -> MailcowStatusView {
     }
 }
 
+/// The Mailcow box is offered only when changes are allowed: never when
+/// WeMailIt cannot tell (`not_answering`, which the adapter also answers when
+/// its own database cannot be read).
 fn can_block(s: MailcowState) -> bool {
-    matches!(s, MailcowState::ChangesAllowed | MailcowState::NotAnswering)
+    s == MailcowState::ChangesAllowed
 }
 
 fn summary(p: &PersonRow, mailboxes: Option<&mc::MailcowMailboxes>) -> PersonSummary {
@@ -750,11 +791,15 @@ fn summary(p: &PersonRow, mailboxes: Option<&mc::MailcowMailboxes>) -> PersonSum
     }
 }
 
-/// A Mailcow mailbox and a WeMailIt address name the same mailbox: both are
-/// compared as the Mailcow client writes addresses
-/// ([`crate::mailcow::client::normalise_address`]).
+/// A Mailcow mailbox and a WeMailIt address name the same mailbox
+/// ([`same_mailbox`]: without case, the local part too).
 fn same_address(mailcow: &str, email: &str) -> bool {
-    normalise_address(mailcow) == normalise_address(email)
+    same_mailbox(mailcow, email)
+}
+
+/// The key a mailbox address is matched by ([`same_mailbox`]).
+fn mailbox_key(address: &str) -> String {
+    normalise_address(address).to_ascii_lowercase()
 }
 
 const BLOCK_YOURSELF: &str = "You cannot block yourself. Another administrator can.";
@@ -931,17 +976,15 @@ pub async fn people(
     let view = mailcow_view(&state, &state.mailcow_budget(), None).await;
     let rows = state.db().call(|c| pp::people(c)).await?;
     let sync = view.mailboxes.as_ref().map(|list| {
-        let known: std::collections::HashSet<String> = rows
-            .iter()
-            .map(|p| normalise_address(&p.user.email))
-            .collect();
+        let known: std::collections::HashSet<String> =
+            rows.iter().map(|p| mailbox_key(&p.user.email)).collect();
         MailcowSync {
             read_at: list.read_at,
             mailboxes: list.mailboxes.len(),
             without_account: list
                 .mailboxes
                 .iter()
-                .filter(|m| !known.contains(&normalise_address(&m.address)))
+                .filter(|m| !known.contains(&mailbox_key(&m.address)))
                 .map(|m| OrphanMailbox {
                     address: m.address.clone(),
                     name: m.name.clone(),
@@ -1126,6 +1169,11 @@ pub enum MailcowOutcome {
     /// Asked, and Mailcow did not answer in time: whether it was done is not
     /// known. Check the mailbox in Mailcow and try again.
     Unknown,
+    /// Asked, and still running when this answer was given: not known yet.
+    /// The outcome is recorded when Mailcow answers (the person stays
+    /// `block_pending` / `allow_pending` until then); open the person again
+    /// shortly.
+    Running,
 }
 
 /// What Block Person did, for the Blocked toast and the Partly Done panel.
@@ -1159,6 +1207,7 @@ pub struct BlockResponse {
 
 /// The person a Block or Mailcow change acts on, once it is known they exist
 /// and are not you.
+#[derive(Debug, Clone)]
 struct Target {
     id: i64,
     public_id: String,
@@ -1166,9 +1215,9 @@ struct Target {
 }
 
 /// The state to write, in the same transaction that decides to ask Mailcow,
-/// before asking: if the request is cut off (the connection drops and the
-/// handler is dropped) or the second write fails, "asked, outcome not known"
-/// is what stays.
+/// before asking: if the change task cannot record its outcome (the server
+/// stopped first, or the second write failed), "asked, outcome not known" is
+/// what stays.
 fn mailcow_pending(block: bool) -> MailcowSignIn {
     if block {
         MailcowSignIn::BlockPending
@@ -1177,25 +1226,113 @@ fn mailcow_pending(block: bool) -> MailcowSignIn {
     }
 }
 
-/// Asks Mailcow, then records what happened. The caller holds the person's
-/// Mailcow lock and has already written [`mailcow_pending`] for the person.
-/// Too slow ([`MailcowFailure::NotAnswering`], including the end of the
-/// request's budget) is recorded as not known, never as failed: Mailcow may
-/// have done it.
-async fn mailcow_change(
+/// The Mailcow half of a request, decided before WeMailIt's transaction.
+enum MailcowPlan {
+    /// Not asked.
+    NotAsked,
+    /// Ask Mailcow, holding the person's lock until the outcome is recorded.
+    Ask(tokio::sync::OwnedMutexGuard<()>),
+    /// Asked, but nothing may be sent now: reported (and stored) as failed.
+    NotDone(MailcowFailure),
+}
+
+/// Why Mailcow's status refuses a change, if it does: People's class, and the
+/// answer of a route that only changes Mailcow.
+fn status_refusal(status: mc::MailcowStatus) -> Option<(MailcowFailure, AppError)> {
+    match status.state {
+        MailcowState::ChangesAllowed => None,
+        MailcowState::ReadOnly => Some((
+            MailcowFailure::ReadOnly,
+            conflict(
+                "Mailcow is set up read-only. An administrator can allow changes on Administration · Mailcow.",
+            ),
+        )),
+        MailcowState::NotSetUp => Some((MailcowFailure::NotSetUp, conflict("Mailcow is not set up."))),
+        MailcowState::KeyRefused => Some((
+            MailcowFailure::KeyRefused,
+            conflict(
+                "Mailcow refused the saved API key. Test or replace it on Administration · Mailcow.",
+            ),
+        )),
+        // WeMailIt cannot tell (its own database, or a status too slow):
+        // nothing is sent.
+        MailcowState::NotAnswering => Some((
+            MailcowFailure::Unreachable,
+            conflict("WeMailIt cannot tell now whether Mailcow allows changes. Try again in a moment."),
+        )),
+    }
+}
+
+fn busy() -> AppError {
+    conflict("Another Mailcow change for this person is still running. Try again in a moment.")
+}
+
+/// Administration · Mailcow's gate, then Mailcow's status, before a change:
+/// `Ok(Err(..))` is a refusal (nothing may be sent), with People's class and
+/// the answer of a route that only changes Mailcow.
+async fn mailcow_gate(
     state: &AppState,
-    budget: &mc::Budget,
     current: &CurrentSession,
+    ip: std::net::IpAddr,
+    now: i64,
+    budget: &mc::Budget,
+) -> ApiResult<Result<(), (MailcowFailure, AppError)>> {
+    let control = state.people_mailcow(None);
+    if let mc::Gate::Refused { failure, error } = control.gate_change(current, ip, now).await? {
+        return Ok(Err((failure, error)));
+    }
+    let status = mc::status(&*control, budget).await;
+    Ok(status_refusal(status).map_or(Ok(()), Err))
+}
+
+/// Withdraws the open Reset Password links of the person's mailbox, in the
+/// caller's transaction, and records it when there were any.
+fn withdraw_reset_links(
+    tx: &Conn,
+    cur: &CurrentSession,
     ip: &str,
-    target: &Target,
+    email: &str,
+    why: crate::mailcow::store::Withdrawal,
+    now: i64,
+) -> anyhow::Result<()> {
+    let n = crate::mailcow::store::withdraw_links(tx, email, why, now)?;
+    if n > 0 {
+        audit_admin(
+            tx,
+            cur,
+            ip,
+            "mailcow.mailbox.password_link_withdrawn",
+            serde_json::json!({
+                "target": email, "via": "people", "result": "done",
+                "count": n, "why": why.as_str(),
+            }),
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+/// Asks Mailcow, then records what happened. Runs as its own task (see
+/// [`run_change`]) while the person's lock is held; the person's state was set
+/// to [`mailcow_pending`] and an "asked" row written before. Too slow
+/// ([`MailcowFailure::NotAnswering`]) is recorded as not known, never as
+/// failed: Mailcow may have done it.
+async fn ask_and_record(
+    state: AppState,
+    current: CurrentSession,
+    ip: String,
+    target: Target,
     block: bool,
-) -> ApiResult<(MailcowOutcome, Option<MailcowFailure>)> {
+) -> anyhow::Result<(MailcowOutcome, Option<MailcowFailure>)> {
     let control = state.people_mailcow(Some(crate::mailcow::Actor {
         user_id: current.session.user.id,
         email: current.session.user.email.clone(),
-        client_ip: ip.to_owned(),
+        client_ip: ip.clone(),
     }));
-    let result = mc::set_sign_in_blocked(&*control, budget, &target.email, block).await;
+    // The change's own limits (a fake's call is cut at `call`; the adapter
+    // bounds itself).
+    let budget = state.mailcow_budget();
+    let result = mc::set_sign_in_blocked(&*control, &budget, &target.email, block).await;
     let now = state.clock().now();
     let (stored, action, failure) = match (block, result) {
         (true, Ok(())) => (MailcowSignIn::Blocked, "person.mailcow_blocked", None),
@@ -1226,22 +1363,25 @@ async fn mailcow_change(
         _ if failure.is_some() => MailcowOutcome::Failed,
         _ => MailcowOutcome::Done,
     };
-    let (id, public_id, email) = (target.id, target.public_id.clone(), target.email.clone());
-    let current = current.clone();
-    let ip = ip.to_owned();
     state
         .db()
         .call(move |c| {
             let tx = store::write_tx(c)?;
-            pp::set_mailcow_sign_in(&tx, id, stored, failure.map(MailcowFailure::as_str), now)?;
+            pp::set_mailcow_sign_in(
+                &tx,
+                target.id,
+                stored,
+                failure.map(MailcowFailure::as_str),
+                now,
+            )?;
             audit_admin(
                 &tx,
                 &current,
                 &ip,
                 action,
                 serde_json::json!({
-                    "target": email,
-                    "targetId": public_id,
+                    "target": target.email,
+                    "targetId": target.public_id,
                     "failure": failure.map(MailcowFailure::as_str),
                 }),
                 now,
@@ -1252,49 +1392,71 @@ async fn mailcow_change(
     Ok((outcome, failure))
 }
 
-/// Refuses a Mailcow change Mailcow does not allow (`status` is the one this
-/// request asked for).
-fn require_mailcow_changes(status: mc::MailcowStatus) -> ApiResult<()> {
-    match status.state {
-        MailcowState::ChangesAllowed | MailcowState::NotAnswering => Ok(()),
-        MailcowState::ReadOnly => Err(conflict(
-            "Mailcow is set up read-only. An administrator can allow changes on Administration · Mailcow.",
-        )),
-        MailcowState::NotSetUp => Err(conflict("Mailcow is not set up.")),
-        MailcowState::KeyRefused => Err(conflict(
-            "Mailcow refused the saved API key. Test or replace it on Administration · Mailcow.",
-        )),
+/// Starts [`ask_and_record`] as its own task, holding `person_lock` until the
+/// outcome is recorded, and waits for it until the request's budget ends.
+/// The task is not stopped when this request is cut off; past the budget the
+/// answer is [`MailcowOutcome::Running`] and the task records the outcome
+/// later.
+async fn run_change(
+    state: &AppState,
+    budget: &mc::Budget,
+    current: &CurrentSession,
+    ip: &str,
+    target: &Target,
+    block: bool,
+    person_lock: tokio::sync::OwnedMutexGuard<()>,
+) -> ApiResult<(MailcowOutcome, Option<MailcowFailure>)> {
+    let (st, cur, ip, who) = (
+        state.clone(),
+        current.clone(),
+        ip.to_owned(),
+        target.clone(),
+    );
+    let task = state.mailcow_change_tasks().spawn(async move {
+        let _person = person_lock;
+        let recorded = ask_and_record(st, cur, ip, who, block).await;
+        if let Err(e) = &recorded {
+            tracing::error!(error = %e, "the outcome of a Mailcow sign-in change could not be recorded");
+        }
+        recorded
+    });
+    match tokio::time::timeout_at(budget.deadline(), task).await {
+        Ok(Ok(recorded)) => Ok(recorded?),
+        Ok(Err(e)) => Err(AppError::Internal(anyhow::anyhow!(
+            "the Mailcow sign-in change task failed: {e}"
+        ))),
+        Err(_) => Ok((MailcowOutcome::Running, None)),
     }
 }
 
-/// Waits for the person's Mailcow lock within the request's budget.
-async fn lock_person(
-    state: &AppState,
-    budget: &mc::Budget,
-    person: &str,
-) -> ApiResult<tokio::sync::OwnedMutexGuard<()>> {
-    state
-        .mailcow_person_locks()
-        .lock(person, budget.deadline())
-        .await
-        .ok_or_else(|| {
-            conflict(
-                "Another Mailcow change for this person is still running. Try again in a moment.",
-            )
-        })
+/// The person's panel in the answer of a change: the Mailcow status read
+/// again (a key refused during the change shows), within
+/// [`mc::ANSWER_READS`].
+async fn answer_panel(state: &AppState, you: i64, public_id: String) -> ApiResult<PersonResponse> {
+    let reads = state.mailcow_limits().call.min(mc::ANSWER_READS);
+    let budget = mc::Budget::start(mc::MailcowLimits {
+        call: reads,
+        request: reads,
+    });
+    person_response(state, &budget, None, you, public_id).await
 }
 
 /// Block Person's read-decide-write, in one write transaction: the actor is
 /// still an administrator, the target is not themselves, and a person already
 /// blocked is refused when only WeMailIt sign-in is asked (no second record).
+/// `not_done`: the Mailcow block was asked but cannot be sent now; it is
+/// stored as failed with its class (except `busy`: the change that runs
+/// records its own outcome) and recorded with its own row.
 fn block_in_tx(
     c: &Conn,
     cur: &CurrentSession,
     ip: &str,
     user_id: &str,
     body: &BlockInput,
+    not_done: Option<MailcowFailure>,
     now: i64,
 ) -> anyhow::Result<ApiResult<(Target, pp::BlockCounts)>> {
+    use crate::mailcow::store::Withdrawal;
     let tx = store::write_tx(c)?;
     if !actor_still_administrator(&tx, cur)? {
         return Ok(Err(no_longer_administrator()));
@@ -1314,9 +1476,27 @@ fn block_in_tx(
         }
     }
     if body.block_mailcow {
-        pp::set_mailcow_sign_in(&tx, target.id, mailcow_pending(true), None, now)?;
+        match not_done {
+            None => pp::set_mailcow_sign_in(&tx, target.id, mailcow_pending(true), None, now)?,
+            Some(MailcowFailure::Busy) => {}
+            Some(f) => pp::set_mailcow_sign_in(
+                &tx,
+                target.id,
+                MailcowSignIn::BlockFailed,
+                Some(f.as_str()),
+                now,
+            )?,
+        }
     }
     let blocked_now = body.block_sign_in && !counts.already;
+    // A blocked person must not set a new mailbox password through an older
+    // link: the links go in this transaction, with or without the Mailcow box.
+    let why = if body.block_mailcow && not_done.is_none() {
+        Withdrawal::SignInBlocked
+    } else {
+        Withdrawal::PersonBlocked
+    };
+    withdraw_reset_links(&tx, cur, ip, &target.email, why, now)?;
     // `person.blocked` only when WeMailIt sign-in was blocked now; a Mailcow
     // block alone is its own action, so Recent Activity never says "blocked"
     // for something that did not block WeMailIt sign-in.
@@ -1332,6 +1512,11 @@ fn block_in_tx(
     } else {
         "blocked"
     };
+    let mailcow = match (body.block_mailcow, not_done) {
+        (false, _) => "not_asked",
+        (true, None) => "asked",
+        (true, Some(_)) => "not_done",
+    };
     audit_admin(
         &tx,
         cur,
@@ -1344,10 +1529,24 @@ fn block_in_tx(
             "sessionsEnded": counts.sessions_ended,
             "devicesLocked": counts.devices_locked,
             "mailPasswordsDeleted": counts.mail_passwords_deleted,
-            "mailcow": if body.block_mailcow { "asked" } else { "not_asked" },
+            "mailcow": mailcow,
         }),
         now,
     )?;
+    if let (true, Some(f)) = (body.block_mailcow, not_done) {
+        audit_admin(
+            &tx,
+            cur,
+            ip,
+            "person.mailcow_block_failed",
+            serde_json::json!({
+                "target": target.email,
+                "targetId": target.public_id,
+                "failure": f.as_str(),
+            }),
+            now,
+        )?;
+    }
     tx.commit()?;
     Ok(Ok((
         Target {
@@ -1362,23 +1561,26 @@ fn block_in_tx(
 /// Block Person (decisions 7 to 12). Blocking WeMailIt sign-in ends every
 /// session of the person now (web, Mailbox Login, single sign-on), refuses
 /// every sign-in method from the next request on (the same answer as a wrong
-/// password), stops background sync, removes the stored mail password, and
-/// makes every linked desktop app lock at its next check-in. The person is
-/// kept with all their data; nothing is deleted in Mailcow. With
-/// `blockMailcow`, sign-in to the mailbox is then blocked in Mailcow too
-/// (`active: 2`: mail still arrives; it is not instant, open sessions and
-/// about five minutes of cached sign-in remain). Refused for yourself, and for
-/// a person already blocked when only WeMailIt sign-in is asked. Needs a fresh
-/// "Confirm It Is You" when you have two-step verification on. Recorded as
-/// `person.blocked` when WeMailIt sign-in is blocked now, otherwise (only the
-/// Mailcow block asked, or the person was already blocked) as
-/// `person.mailcow_block_asked`; the Mailcow outcome then as
-/// `person.mailcow_blocked`, `person.mailcow_block_failed`, or
+/// password), stops background sync, removes the stored mail password,
+/// withdraws the open Reset Password links of their mailbox, and makes every
+/// linked desktop app lock at its next check-in. The person is kept with all
+/// their data; nothing is deleted in Mailcow. With `blockMailcow`, sign-in to
+/// the mailbox is then blocked in Mailcow too (`active: 2`: mail still
+/// arrives; it is not instant, open sessions and about five minutes of cached
+/// sign-in remain). Mailcow never stops the WeMailIt block: when the Mailcow
+/// half cannot be sent (Confirm It Is You for Mailcow needed, Mailcow does not
+/// allow changes, another Mailcow change of the person runs), WeMailIt sign-in
+/// is still blocked and `outcome` says the Mailcow half failed and why. Refused
+/// for yourself, and for a person already blocked when only WeMailIt sign-in
+/// is asked. Needs a fresh "Confirm It Is You" when you have two-step
+/// verification on. Recorded as `person.blocked` when WeMailIt sign-in is
+/// blocked now, otherwise (only the Mailcow block asked, or the person was
+/// already blocked) as `person.mailcow_block_asked`; the Mailcow outcome then
+/// as `person.mailcow_blocked`, `person.mailcow_block_failed`, or
 /// `person.mailcow_block_unknown` when Mailcow did not answer in time
-/// (outcome `unknown`: it may have done it). The Mailcow reads of the request
-/// share one time limit (50 seconds by default); the change itself is bounded
-/// by the Mailcow client's own limits (at most 20 seconds per request to
-/// Mailcow) and never cut off once it may have been sent.
+/// (outcome `unknown`: it may have done it). The request waits for Mailcow at
+/// most 20 seconds by default; a change still running then answers `running`
+/// and its outcome is recorded when Mailcow answers.
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/block",
@@ -1387,11 +1589,11 @@ fn block_in_tx(
     params(("userId" = String, Path, description = "Person id from `GET /admin/people`")),
     request_body = BlockInput,
     responses(
-        (status = 200, description = "Blocked (see `outcome`: the Mailcow part may have failed)", body = BlockResponse),
+        (status = 200, description = "Blocked (see `outcome`: the Mailcow part may have failed, or still run)", body = BlockResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
+        (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required` (two-step verification on; or, when only the Mailcow block is asked, Confirm It Is You for Mailcow)", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: yourself, already blocked, another Mailcow change for the person still runs, or neither part asked; `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off` or `mailcow_key_refused` when the Mailcow block is asked and Mailcow does not allow changes", body = ApiError),
+        (status = 409, description = "`conflict`: yourself, already blocked, or neither part asked. When only the Mailcow block is asked: `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off`, `mailcow_key_refused`, or `conflict` (another Mailcow change for the person still runs)", body = ApiError),
     )
 )]
 pub async fn block(
@@ -1408,26 +1610,31 @@ pub async fn block(
         return Err(conflict("Choose what to block."));
     }
     let budget = state.mailcow_budget();
-    let (known, person_lock) = if body.block_mailcow {
-        // The Mailcow change gate first (Administration · Mailcow's rules),
-        // then one status call for the whole request: the answer's panel
-        // reuses it.
-        let control = state.people_mailcow(None);
-        control.gate_change(&current, ip, now).await?;
-        let status = mc::status(&*control, &budget).await;
-        require_mailcow_changes(status)?;
-        (
-            Some(status),
-            Some(lock_person(&state, &budget, &user_id).await?),
-        )
+    let plan = if body.block_mailcow {
+        match mailcow_gate(&state, &current, ip, now, &budget).await? {
+            // Only the Mailcow block asked: nothing to do in WeMailIt, so the
+            // refusal is the answer.
+            Err((_, error)) if !body.block_sign_in => return Err(error),
+            Err((failure, _)) => MailcowPlan::NotDone(failure),
+            // Never waits: the WeMailIt block is not held up by Mailcow.
+            Ok(()) => match state.mailcow_person_locks().try_lock(&user_id) {
+                Some(lock) => MailcowPlan::Ask(lock),
+                None if !body.block_sign_in => return Err(busy()),
+                None => MailcowPlan::NotDone(MailcowFailure::Busy),
+            },
+        }
     } else {
-        (None, None)
+        MailcowPlan::NotAsked
+    };
+    let not_done = match &plan {
+        MailcowPlan::NotDone(f) => Some(*f),
+        _ => None,
     };
     let ip = ip.to_string();
     let (cur, ip2, asked) = (current.clone(), ip.clone(), body.clone());
     let (target, counts) = state
         .db()
-        .call(move |c| block_in_tx(c, &cur, &ip2, &user_id, &asked, now))
+        .call(move |c| block_in_tx(c, &cur, &ip2, &user_id, &asked, not_done, now))
         .await??;
     if body.block_sign_in && !counts.already {
         // The trigger ended the person's pending sign-ins: drop the mailbox
@@ -1441,20 +1648,14 @@ pub async fn block(
             "a person was blocked"
         );
     }
-    let (mailcow, failure) = if body.block_mailcow {
-        mailcow_change(&state, &budget, &current, &ip, &target, true).await?
-    } else {
-        (MailcowOutcome::NotAsked, None)
+    let (mailcow, failure) = match plan {
+        MailcowPlan::NotAsked => (MailcowOutcome::NotAsked, None),
+        MailcowPlan::NotDone(f) => (MailcowOutcome::Failed, Some(f)),
+        MailcowPlan::Ask(lock) => {
+            run_change(&state, &budget, &current, &ip, &target, true, lock).await?
+        }
     };
-    drop(person_lock);
-    let person = person_response(
-        &state,
-        &budget,
-        known,
-        current.session.user.id,
-        target.public_id,
-    )
-    .await?;
+    let person = answer_panel(&state, current.session.user.id, target.public_id).await?;
     Ok(Json(BlockResponse {
         outcome: BlockOutcome {
             signed_in_blocked: body.block_sign_in && !counts.already,
@@ -1537,15 +1738,24 @@ async fn mailcow_route(
     user_id: String,
     block: bool,
 ) -> ApiResult<Json<BlockResponse>> {
+    use crate::mailcow::store::Withdrawal;
     refuse_recovery(&current)?;
     let now = state.clock().now();
     let budget = state.mailcow_budget();
-    let control = state.people_mailcow(None);
-    control.gate_change(&current, ip, now).await?;
-    let status = mc::status(&*control, &budget).await;
-    require_mailcow_changes(status)?;
-    let person_lock = lock_person(&state, &budget, &user_id).await?;
+    if let Err((_, error)) = mailcow_gate(&state, &current, ip, now, &budget).await? {
+        return Err(error);
+    }
+    let wait = budget
+        .deadline()
+        .min(tokio::time::Instant::now() + mc::PERSON_LOCK_WAIT);
+    let person_lock = state
+        .mailcow_person_locks()
+        .lock(&user_id, wait)
+        .await
+        .ok_or_else(busy)?;
     let cur = current.clone();
+    let ip = ip.to_string();
+    let ip2 = ip.clone();
     let target = state
         .db()
         .call(move |c| {
@@ -1571,6 +1781,28 @@ async fn mailcow_route(
                 }
             }
             pp::set_mailcow_sign_in(&tx, target.id, mailcow_pending(block), None, now)?;
+            if block {
+                withdraw_reset_links(&tx, &cur, &ip2, &target.email, Withdrawal::SignInBlocked, now)?;
+            }
+            // The "asked" row: a change Mailcow makes always has a record,
+            // whatever happens to this request.
+            let asked = if block {
+                ActivityAction::MailcowBlockAsked
+            } else {
+                ActivityAction::MailcowAllowAsked
+            };
+            audit_admin(
+                &tx,
+                &cur,
+                &ip2,
+                asked.as_str(),
+                serde_json::json!({
+                    "target": target.email,
+                    "targetId": target.public_id,
+                    "mailcow": "asked",
+                }),
+                now,
+            )?;
             tx.commit()?;
             Ok(Ok(Target {
                 id: target.id,
@@ -1580,16 +1812,8 @@ async fn mailcow_route(
         })
         .await??;
     let (mailcow, failure) =
-        mailcow_change(&state, &budget, &current, &ip.to_string(), &target, block).await?;
-    drop(person_lock);
-    let person = person_response(
-        &state,
-        &budget,
-        Some(status),
-        current.session.user.id,
-        target.public_id,
-    )
-    .await?;
+        run_change(&state, &budget, &current, &ip, &target, block, person_lock).await?;
+    let person = answer_panel(&state, current.session.user.id, target.public_id).await?;
     Ok(Json(BlockResponse {
         outcome: BlockOutcome {
             signed_in_blocked: false,
@@ -1604,8 +1828,9 @@ async fn mailcow_route(
 }
 
 /// Try Again: Block In Mailcow. Blocks sign-in to the person's mailbox in
-/// Mailcow (`active: 2`; mail still arrives). Only when Mailcow allows
-/// changes. Recorded as `person.mailcow_blocked`,
+/// Mailcow (`active: 2`; mail still arrives) and withdraws its open Reset
+/// Password links. Only when Mailcow allows changes. Recorded as
+/// `person.mailcow_block_asked`, then `person.mailcow_blocked`,
 /// `person.mailcow_block_failed` or `person.mailcow_block_unknown`.
 #[utoipa::path(
     post,
@@ -1618,7 +1843,7 @@ async fn mailcow_route(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: yourself, or another Mailcow change for the person still runs; `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off` or `mailcow_key_refused` when Mailcow does not allow changes", body = ApiError),
+        (status = 409, description = "`conflict`: yourself, WeMailIt cannot tell whether Mailcow allows changes, or another Mailcow change for the person still runs; `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off` or `mailcow_key_refused` when Mailcow does not allow changes", body = ApiError),
     )
 )]
 pub async fn mailcow_block(
@@ -1634,8 +1859,8 @@ pub async fn mailcow_block(
 /// changes, and only after WeMailIt blocked (or tried to block or allow) the
 /// mailbox's sign-in: never from `unchanged` or `block_failed`, so a block made
 /// in Mailcow itself is not lifted from here. Recorded as
-/// `person.mailcow_allowed`, `person.mailcow_allow_failed` or
-/// `person.mailcow_allow_unknown`.
+/// `person.mailcow_allow_asked`, then `person.mailcow_allowed`,
+/// `person.mailcow_allow_failed` or `person.mailcow_allow_unknown`.
 #[utoipa::path(
     post,
     path = "/admin/people/{userId}/mailcow/allow",
@@ -1647,7 +1872,7 @@ pub async fn mailcow_block(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden` (also from the recovery sign-in), `csrf_rejected` or `confirm_required`", body = ApiError),
         (status = 404, description = "`not_found`", body = ApiError),
-        (status = 409, description = "`conflict`: WeMailIt has not blocked it, or another Mailcow change for the person still runs; `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off` or `mailcow_key_refused` when Mailcow does not allow changes", body = ApiError),
+        (status = 409, description = "`conflict`: WeMailIt has not blocked it, WeMailIt cannot tell whether Mailcow allows changes, or another Mailcow change for the person still runs; `mailcow_not_set_up`, `mailcow_read_only_key`, `mailcow_changes_off` or `mailcow_key_refused` when Mailcow does not allow changes", body = ApiError),
     )
 )]
 pub async fn mailcow_allow(

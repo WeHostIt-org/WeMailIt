@@ -112,17 +112,31 @@ impl Runtime {
 
     /// Holds one mailbox's reset link and sign-in changes in order on this
     /// server: Block Sign-In, Turn Off, Withdraw Link and setting a password
-    /// through a link never overlap for the same mailbox.
+    /// through a link never overlap for the same mailbox. Keyed without case
+    /// (Mailcow compares usernames without case).
     pub async fn lock_mailbox(&self, mailbox: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let lock = {
-            let mut map = self
-                .mailbox_locks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            map.retain(|_, l| Arc::strong_count(l) > 1);
-            map.entry(mailbox.to_owned()).or_default().clone()
-        };
-        lock.lock_owned().await
+        self.mailbox_lock(mailbox).lock_owned().await
+    }
+
+    /// [`Self::lock_mailbox`], waiting at most until `deadline`: `None` when
+    /// another change of the mailbox still holds it then.
+    pub async fn lock_mailbox_until(
+        &self,
+        mailbox: &str,
+        deadline: tokio::time::Instant,
+    ) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        tokio::time::timeout_at(deadline, self.mailbox_lock(mailbox).lock_owned())
+            .await
+            .ok()
+    }
+
+    fn mailbox_lock(&self, mailbox: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = self
+            .mailbox_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.retain(|_, l| Arc::strong_count(l) > 1);
+        map.entry(mailbox.to_ascii_lowercase()).or_default().clone()
     }
 
     /// Seconds until requests to Mailcow may go out again, while they are held

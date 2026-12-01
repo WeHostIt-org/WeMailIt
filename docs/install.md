@@ -1069,10 +1069,14 @@ may accept a cached sign-in for about 5 minutes. It needs
 [Mailcow Control](#mailcow-control) set up with a read-write key and **Let WeMailIt
 Change Things In Mailcow** on; the People page's Mailcow card shows the state and
 **Set Up Mailcow** opens **Administration · Mailcow**. The first Mailcow change of a
-session asks **Confirm It Is You**, and blocking also withdraws the mailbox's open
-password links. Without Mailcow control (or with a read-only key, or a key Mailcow
-refuses) Block Person blocks WeMailIt only and says so. If Mailcow did not answer, the
-person shows **Not Known** with **Try Again**; nothing is guessed.
+session asks **Confirm It Is You**. Blocking a person always withdraws their mailbox's
+open password links, with or without the Mailcow box. Mailcow never stops the WeMailIt
+block: without Mailcow control (or with a read-only key, a key Mailcow refuses, Mailcow
+not answering, another Mailcow change of the person still running, or the Mailcow
+confirmation still missing) Block Person blocks WeMailIt and shows **Partly Done** with
+the reason, and **Try Again** where it can work. If Mailcow did not answer, the person
+shows **Not Known** with **Try Again**; nothing is guessed. A change Mailcow takes long
+to answer finishes on the server even if you close the page, and is recorded.
 
 **Administration · Devices** lists linked desktop apps. **Lock Device** and
 **Unlink Device** apply at the app's next check-in (every 5 minutes); the mail
