@@ -1427,8 +1427,9 @@ in the dark theme the frame is a light panel with a border. The frame's `title` 
 "Message From <sender>" (the name cut to 80 characters); it sits in the tab order after
 the message header.
 
-**Not built**: a switch between the formatted and the plain-text version, and "Always
-Load From This Sender" (see [Load Images](#load-images)).
+**Not built**: a switch between the formatted and the plain-text version. "Always Load
+From This Sender" and the pictures sent inside a message: see [Pictures In
+Mail](#pictures-in-mail).
 
 ### Load Images
 
@@ -1566,8 +1567,108 @@ CSRF, `WEMAILIT_IMAGES_DENY` and signing out dropping the kept pictures. Web tes
 the desktop command in `api/tauri.test.ts` and `commands/contract_tests.rs`, and the
 frame address in `mail_frame.rs`.
 
-**Not built**: "Always Load From This Sender" and the list in Settings → Mail (the
-mockup's decision: ship Load Images first).
+"Always Load From This Sender" and its list in Settings → Mail: see [Pictures In
+Mail](#pictures-in-mail).
+
+### Pictures In Mail
+
+The reading half of `design/mockups/pictures-in-mail.html` (decisions 1–6; pictures in
+what the person writes are not built yet). The frame stays sandboxed with no script:
+every picture action is in the app's own page.
+
+**Engine** (`wemailit-core/src/pictures.rs`, `engine/pictures.rs`):
+
+- `list_pictures` finds the parts with a `Content-ID` (at most `MAX_INLINE_PARTS`) whose
+  **bytes** are the raster type they declare (`html::claimed_raster`: PNG, JPEG, GIF,
+  WebP; a part declared one type holding another, SVG, or anything else is no picture
+  and stays an ordinary attachment; the display, `mime::prepare_html`, applies the same
+  rule), reads its dimensions (`html_image::inspect`, 40 megapixels and 8192 on a
+  side) and decides its state exactly as the display does (`shown` within 2 MiB each and
+  5 MiB together; `large` within 15 MiB each and 40 MiB together; `too_large`,
+  `too_big`, `unreadable`). Nothing past 15 MiB is decoded (such a part cannot be
+  checked, so it is no picture). Descriptions are the `alt` text of the `cid:` image
+  (html5ever tokenizer, cleaned, cut at `MAX_DESCRIPTION_CHARS`).
+- File names go through `safe_filename` (no path separators, `..`, control or invisible
+  characters, reserved Windows names, trailing dots or spaces, at most 120 characters),
+  and their extension is the one of the type the bytes have, never the sender's
+  (`invoice.exe` holding a PNG is saved as `invoice.png`). `unique_names` adds ` (2)`,
+  ` (3)`… ignoring case, cutting the stem first so the counter is never cut off; after
+  `MAX_NAME_TRIES` it falls back to `picture-N.ext`, so it always ends. Save All works
+  out names on the blocking pool.
+- `pictures_archive` builds a **stored** ZIP (no compression, so nothing is compressed
+  or decompressed on the server): at most 256 entries and `MAX_ARCHIVE_BYTES` (40 MiB),
+  CRC-32 per entry, names as above. `picture_files` gives the same files to the desktop's
+  Save All.
+- The frame document takes `FrameOptions { with_images, large, inside }`: `large` uses
+  the larger limits; in Junk the pictures sent inside are left out unless `inside`.
+- **Verified sender** (`verified_sender`), checked only when all of these hold:
+  the account is a Mailcow account (`AccountConfig::mailcow`, set by
+  `AccountConfig::mailcow(..)` and so by Detect Settings on the desktop when the servers
+  were not typed, and by the server's Mailbox Login on a Mail Server of kind Mailcow;
+  cleared when the account's servers are changed away from the Mailcow layout or host);
+  the message's folder is not Junk, Sent or Drafts (by role); exactly one
+  `Authentication-Results` header names the account's IMAP host as its `authserv-id`, and
+  it is the topmost. In that header (parsed strictly: no nested comments, no quote or
+  backslash inside a comment, no repeated property in a result, every result
+  `method=result` followed only by `reason=` or `ptype.property=` words) there must be
+  exactly one `dmarc` result, `pass`, with exactly one `header.from` equal to the From
+  domain; the message must have exactly one `From` address. DKIM results are not used.
+  Anything unclear is "not verified". The rule assumes the receiving server (rspamd on
+  Mailcow) adds its header on top of every message it accepts; that is still to be
+  confirmed on a real Mailcow (see the open points of the Pictures mockup).
+  `allow_sender_images` takes the address from the message (lower-cased), never from
+  the caller, refuses in Junk and for an unverified sender (`Refused`), and stores it per
+  owner and account (migration 23, `image_senders`, unique by owner, account and
+  address). `remove_trusted_sender` deletes only that row; another owner's id is
+  `NotFound`. Owner-scoped like every other operation (`owner_tests.rs`).
+
+**Server** (`api/mail_pictures.rs`, mail access class): `GET /mail/messages/{id}/pictures`,
+`GET …/pictures/{index}` and `GET …/picture-archive` (downloads through `download::send_file`:
+`Content-Disposition: attachment` with the safe name, the content type from the bytes or
+`application/octet-stream`, `nosniff`, `no-store`, `sandbox; default-src 'none'`; `HEAD`
+`405`; a download like an attachment: `begin_download`, so the person's 60 a minute and
+a download slot), `POST …/trusted-sender` (`409 conflict` in Junk or unverified;
+CSRF), `GET /mail/trusted-senders`, `DELETE /mail/trusted-senders/{senderId}` (204;
+CSRF). Every request counts towards `mail_pictures` (300 a minute per person) before
+anything else; the list takes a `PictureListSlot` (2 per person, 4 on the server, `429
+mail_busy` beyond); like every mail read, a `GET` whose `Sec-Fetch-Site` is not
+`same-origin` is `403` (`mail::is_own_read`); another person's ids answer exactly like
+missing ones. The frame
+routes take `?large=true` and `?inside=true`. Additions and removals are audited without
+the address.
+
+**Desktop** (`commands/pictures.rs`): `mail_pictures`, `mail_trust_sender`,
+`mail_trusted_senders` and `mail_remove_trusted_sender` stand for the server routes;
+`mail_picture_data` hands one raster picture to the window as base64 (refused for any
+other type and over 15 MiB); `mail_save_picture` uses the Save dialog; `mail_save_pictures`
+asks for a folder (`rfd`) and writes each picture with `write_new_file`: a temporary file
+in that folder, marked as from the internet, then `persist_noclobber`, so an existing
+file is never replaced (` (2)`… up to 100 tries) and nothing is written outside the
+folder (the target's parent must be the folder). The frame scheme takes the suffixes
+`-images`, `-large`, `-inside` in that order only (`mail_frame.rs`).
+
+**Web** (`mail/pictures.ts`, `mail/PicturesView.tsx`, `ReadingPane.tsx` `PicturedContent`,
+`settings/TrustedSendersCard.tsx`): the strips (large, could not be shown, Junk, trusted
+sender), **Always Load From …** next to Load Images, the list under the message
+(collapsed over six), the viewer (a modal dialog drawn into the reading pane, focus kept
+inside and returned to the tile, Left/Right/Escape, reduced motion respected) and the
+card in Settings → Mail. A picture is shown only as a `data:` URL made from its bytes
+after `sniffPictureType` agrees, and only within the page's own limits
+(`hasThumbnail`: 12 megapixels and 5 MiB for a tile; `isViewable`: 24 megapixels and 15
+MiB for the viewer; dimensions must be known): over them the tile keeps its icon and
+the viewer says "Too Large To Show Here" with Save Picture. `parsePictureList` forces
+Always Load off in Junk and for an unverified sender whatever the answer says.
+
+**Tests.** Engine: `pictures_tests.rs` (sniffing, states and limits, descriptions, safe
+and unique names, the ZIP read back, every forged `Authentication-Results` case, Junk,
+another owner, removing). Server: `tests/pictures.rs` (headers and types, the ZIP,
+another person's message and sender, forged senders, Junk and `?inside=true`), plus the
+route sweeps in `tests/mail.rs`, `tests/mail_security.rs` and `tests/routes.rs`. Desktop:
+`commands/pictures_tests.rs` (never replacing, staying in the folder, Mark of the Web,
+only raster pictures to the window, shapes, the order of checks and the rate limit),
+`contract_tests.rs`, `mail_frame.rs`. Web: `mail/picturesMail.test.tsx` (every mockup
+state, the viewer's keyboard and focus, Save All, the phone, the Settings card, the
+parsers and the desktop commands).
 
 ### Trying Setup And Sign-In Without A Server
 
@@ -2005,11 +2106,19 @@ for one route of the server and returns that route's result shape:
 | `mail_message_invitation_update` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/update` |
 | `mail_message_invitation_remove` | `{messageId, request: InvitationChangeRequest}` | `InvitationActionView` | `POST /mail/messages/{id}/invitation/remove` |
 | `mail_save_attachment` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/attachments/{index}` |
+| `mail_pictures` | `{messageId}` | `PictureListView` | `GET /mail/messages/{id}/pictures` |
+| `mail_trust_sender` | `{messageId}` | `TrustedSenderView` (`409 conflict` in Junk or unverified) | `POST /mail/messages/{id}/trusted-sender` |
+| `mail_trusted_senders` | `{}` | `TrustedSendersView` | `GET /mail/trusted-senders` |
+| `mail_remove_trusted_sender` | `{senderId}` | `null` | `DELETE /mail/trusted-senders/{id}` (204) |
+| `mail_picture_data` | `{messageId, index}` | `{contentType, data}` (base64; raster pictures only) | `GET /mail/messages/{id}/pictures/{index}` |
+| `mail_save_picture` | `{messageId, index}` | `{status: "saved" \| "cancelled"}` | `GET /mail/messages/{id}/pictures/{index}` |
+| `mail_save_pictures` | `{messageId}` | `{status, folder?, saved}` (a chosen folder, never a ZIP) | `GET /mail/messages/{id}/picture-archive` |
 
 HTML mail is not a command: the frame loads it from the app's `wemailit-mail` scheme
 (see **In the desktop app** under [HTML Mail](#html-mail)); the document with the
 pictures Load Images fetched is `/{messageId}-images` on the same scheme (see
-[Load Images](#load-images)).
+[Load Images](#load-images)), followed by `-large` (Show Large Pictures) and `-inside`
+(Show Pictures Sent Inside) in that order (see [Pictures In Mail](#pictures-in-mail)).
 
 - **Saving attachments** (`commands/attachments.rs`). `mail_save_attachment` takes
   only the message id and the attachment's `index` from `mail_body`, never a path or a

@@ -131,6 +131,17 @@ const MAIL: &[(&str, &str)] = &[
     // server fetches only that stored message's pictures, never in Junk.
     ("POST", "/mail/messages/{messageId}/images"),
     ("GET", "/mail/messages/{messageId}/html/with-images"),
+    // Pictures in mail: the pictures sent inside a stored message (read-only,
+    // raster pictures only by their bytes), one ZIP of them, and Always Load
+    // From This Sender (the address comes from the verified message, never
+    // from the request; never in Junk). Removing a sender deletes only that
+    // WeMailIt setting, never mail.
+    ("GET", "/mail/messages/{messageId}/pictures"),
+    ("GET", "/mail/messages/{messageId}/pictures/{index}"),
+    ("GET", "/mail/messages/{messageId}/picture-archive"),
+    ("POST", "/mail/messages/{messageId}/trusted-sender"),
+    ("GET", "/mail/trusted-senders"),
+    ("DELETE", "/mail/trusted-senders/{senderId}"),
     ("GET", "/mail/messages/{messageId}/attachments/{index}"),
     ("POST", "/mail/folders/{folderId}/flags"),
     ("POST", "/mail/folders/{folderId}/move"),

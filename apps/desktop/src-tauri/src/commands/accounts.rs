@@ -614,8 +614,11 @@ fn add_config(args: &AddArgs) -> Result<AccountConfig, CommandError> {
     problems.finish()?;
     let mut config = mailcow(name, &email);
     if let Some((imap, smtp)) = servers {
+        // Servers typed in: not known to be a Mailcow server (Always Load
+        // From This Sender relies on one).
         config.imap = imap.to_core();
         config.smtp = smtp.to_core();
+        config.made_for_mailcow = false;
     }
     Ok(config)
 }
@@ -1684,6 +1687,8 @@ mod tests {
         assert_eq!(config.imap.fingerprint(), "tls://mail.example.org:993");
         assert_eq!(config.smtp.fingerprint(), "starttls://mail.example.org:587");
         assert_eq!(kind_of(&config), AccountKind::Mailcow);
+        // Detect Settings without servers typed in: a Mailcow account.
+        assert!(config.made_for_mailcow);
 
         let manual = add_config(&add_args(serde_json::json!({
             "displayName": "Ada", "email": "ada@example.org", "password": "pw",
@@ -1693,6 +1698,16 @@ mod tests {
         .unwrap();
         assert_eq!(manual.imap.fingerprint(), "starttls://192.168.1.10:143");
         assert_eq!(kind_of(&manual), AccountKind::Imap);
+        assert!(!manual.made_for_mailcow);
+        // Servers typed in, even in the Mailcow layout, are not known to be
+        // a Mailcow server.
+        let typed = add_config(&add_args(serde_json::json!({
+            "displayName": "Ada", "email": "ada@example.org", "password": "pw",
+            "imap": { "host": "mail.example.org", "port": 993, "security": "tls" },
+            "smtp": { "host": "mail.example.org", "port": 587, "security": "starttls" }
+        })))
+        .unwrap();
+        assert!(!typed.made_for_mailcow);
 
         let err = add_config(&add_args(serde_json::json!({
             "displayName": "", "email": "nope", "password": "",

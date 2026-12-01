@@ -350,6 +350,25 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "/mail/messages/{messageId}/draft/save-to-sent",
         200,
     ),
+    (
+        "mail_pictures",
+        "get",
+        "/mail/messages/{messageId}/pictures",
+        200,
+    ),
+    (
+        "mail_trust_sender",
+        "post",
+        "/mail/messages/{messageId}/trusted-sender",
+        200,
+    ),
+    ("mail_trusted_senders", "get", "/mail/trusted-senders", 200),
+    (
+        "mail_remove_trusted_sender",
+        "delete",
+        "/mail/trusted-senders/{senderId}",
+        204,
+    ),
 ];
 
 struct Checker {
@@ -2481,6 +2500,85 @@ fn results() -> Vec<(&'static str, u16, Value, bool)> {
     all.extend(calendar_write_results());
     all.extend(meeting_results());
     all.extend(drafts_results());
+    all.extend(pictures_results());
+    all
+}
+
+/// The pictures commands' results; every kind and state once.
+fn pictures_results() -> Vec<(&'static str, u16, Value, bool)> {
+    use super::pictures as pic;
+    let picture = |kind: &'static str, state: &'static str, full: bool| pic::PictureView {
+        index: 2,
+        filename: "logo.png".into(),
+        kind,
+        label: "PNG",
+        size: 10,
+        width: full.then_some(4),
+        height: full.then_some(3),
+        description: full.then(|| "Club logo".into()),
+        state,
+    };
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let list = pic::PictureListView {
+            message_id: "11".into(),
+            pictures: vec![picture("png", "shown", full)],
+            in_junk: !full,
+            sender: pic::SenderTrustView {
+                address: full.then(|| "news@harbor.example".into()),
+                verified: full,
+                can_always_load: false,
+                always_load: full,
+                trusted_id: full.then(|| "7".into()),
+            },
+        };
+        let sender = pic::TrustedSenderView {
+            id: "7".into(),
+            account_id: "1".into(),
+            address: "news@harbor.example".into(),
+            added_at: 1_700_000_000,
+        };
+        all.extend([
+            ("mail_pictures", 200, to_value(list), full),
+            ("mail_trust_sender", 200, to_value(sender.clone()), full),
+            (
+                "mail_trusted_senders",
+                200,
+                to_value(pic::TrustedSendersView {
+                    senders: if full { vec![sender] } else { Vec::new() },
+                }),
+                full,
+            ),
+        ]);
+    }
+    let kinds = ["png", "jpeg", "gif", "webp", "svg", "other"];
+    let states = [
+        "shown",
+        "large",
+        "too_large",
+        "too_big",
+        "not_picture",
+        "unreadable",
+    ];
+    for (kind, state) in kinds.into_iter().zip(states) {
+        all.push((
+            "mail_pictures",
+            200,
+            to_value(pic::PictureListView {
+                message_id: "11".into(),
+                pictures: vec![picture(kind, state, false)],
+                in_junk: false,
+                sender: pic::SenderTrustView {
+                    address: None,
+                    verified: false,
+                    can_always_load: false,
+                    always_load: false,
+                    trusted_id: None,
+                },
+            }),
+            false,
+        ));
+    }
     all
 }
 
@@ -2644,6 +2742,18 @@ fn full_arguments() -> Vec<(&'static str, Value)> {
     all.extend(calendar_write_arguments());
     all.extend(meeting_arguments());
     all.extend(drafts_arguments());
+    all.extend([
+        ("mail_pictures", to_value(MessageArgs { message_id: 11 })),
+        (
+            "mail_trust_sender",
+            to_value(MessageArgs { message_id: 11 }),
+        ),
+        ("mail_trusted_senders", to_value(NoArgs {})),
+        (
+            "mail_remove_trusted_sender",
+            to_value(super::pictures::SenderArgs { sender_id: 7 }),
+        ),
+    ]);
     all
 }
 
@@ -2990,6 +3100,7 @@ fn errors() -> Vec<CommandError> {
         super::mail::images_in_junk(),
     ];
     all.extend(super::accounts::example_errors());
+    all.extend(super::pictures::example_errors());
     for code in [
         C::NotFound,
         C::InvalidInput,
@@ -3144,6 +3255,8 @@ fn every_result_matches_the_contract_and_has_every_field() {
     covered.insert("mail_contacts_export");
     // A reminder dismissed or snoozed answers `null` (the server's 204).
     covered.insert("mail_calendar_reminder_state");
+    // A sender removed answers `null` (the server's 204).
+    covered.insert("mail_remove_trusted_sender");
     assert_eq!(
         covered.len(),
         MAIL_COMMANDS.len(),

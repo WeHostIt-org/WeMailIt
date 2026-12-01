@@ -167,6 +167,10 @@ struct Inner {
     sending: Mutex<HashSet<i64>>,
     /// Attachment downloads in progress, per user (see `api::mail`).
     downloading: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Picture lists being worked out, per user (see `api::mail_pictures`).
+    listing_pictures: Mutex<std::collections::HashMap<i64, usize>>,
+    /// Server-wide permits for picture lists being worked out.
+    picture_list_permits: Arc<tokio::sync::Semaphore>,
     /// Mail searches in progress, per user (see `api::mail`).
     searching: Mutex<std::collections::HashMap<i64, usize>>,
     /// Mail actions (flags, moves) in progress, per user (see `api::mail_actions`).
@@ -315,6 +319,10 @@ impl AppState {
                 background: Mutex::new(None),
                 sending: Mutex::new(HashSet::new()),
                 downloading: Mutex::new(std::collections::HashMap::new()),
+                listing_pictures: Mutex::new(std::collections::HashMap::new()),
+                picture_list_permits: Arc::new(tokio::sync::Semaphore::new(
+                    mail::PICTURE_LISTS_SERVER_WIDE,
+                )),
                 searching: Mutex::new(std::collections::HashMap::new()),
                 acting: Mutex::new(std::collections::HashMap::new()),
                 action_permits: Arc::new(tokio::sync::Semaphore::new(mail::ACTIONS_SERVER_WIDE)),
@@ -510,6 +518,16 @@ impl AppState {
     /// Attachment downloads in progress, per user.
     pub(crate) fn downloading(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
         &self.inner.downloading
+    }
+
+    /// Picture lists being worked out, per user.
+    pub(crate) fn listing_pictures(&self) -> &Mutex<std::collections::HashMap<i64, usize>> {
+        &self.inner.listing_pictures
+    }
+
+    /// Server-wide permits for picture lists being worked out.
+    pub(crate) fn picture_list_permits(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.inner.picture_list_permits
     }
 
     /// Mail searches in progress, per user.

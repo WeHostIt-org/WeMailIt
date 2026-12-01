@@ -26,6 +26,7 @@ mod migrations;
 mod pg;
 #[cfg(feature = "postgres")]
 mod pg_schema;
+mod pictures;
 mod sql;
 
 #[cfg(feature = "postgres")]
@@ -2340,6 +2341,8 @@ fn delete_empty_conversations(tx: &Conn, account: AccountId) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod pictures_tests;
 #[cfg(test)]
 mod search_tests;
 #[cfg(test)]

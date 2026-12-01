@@ -500,7 +500,8 @@ impl Client<'_> {
         let status = res.status();
         let headers = res.headers().clone();
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
-        let body = String::from_utf8(bytes.to_vec()).unwrap();
+        // Downloads (pictures) may be binary: keep them readable, lossily.
+        let body = String::from_utf8_lossy(&bytes).into_owned();
         for sc in headers.get_all(header::SET_COOKIE) {
             let sc = sc.to_str().unwrap();
             let (pair, attrs) = sc.split_once(';').unwrap_or((sc, ""));

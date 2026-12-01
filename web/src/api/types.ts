@@ -881,6 +881,69 @@ export interface RemoteImagesWire {
   asked: boolean;
 }
 
+/** Wire: `PictureKindView`: what a picture sent inside a message is, by its own bytes. */
+export type PictureKindWire = "png" | "jpeg" | "gif" | "webp" | "svg" | "other";
+
+/** Wire: `PictureStateView`: whether a picture is shown in the message, and if not why. */
+export type PictureStateWire =
+  "shown" | "large" | "too_large" | "too_big" | "not_picture" | "unreadable";
+
+/** Wire: `PictureView`: one picture sent inside a message. The name is already safe. */
+export interface PictureWire {
+  index: number;
+  filename: string;
+  kind: PictureKindWire;
+  /** The type's short name, e.g. `PNG`. */
+  label: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  /** The sender's description (`alt` text), cleaned: text, never markup. */
+  description: string | null;
+  state: PictureStateWire;
+}
+
+/** Wire: `SenderTrustView`: what Always Load From This Sender can do for a message. */
+export interface SenderTrustWire {
+  /** The exact address that would be trusted; only for a verified sender. */
+  address: string | null;
+  verified: boolean;
+  canAlwaysLoad: boolean;
+  alwaysLoad: boolean;
+  trustedId: string | null;
+}
+
+/** Wire: `PictureListView`: the pictures sent inside one message. */
+export interface PictureListWire {
+  messageId: string;
+  pictures: PictureWire[];
+  inJunk: boolean;
+  sender: SenderTrustWire;
+}
+
+/** Wire: `TrustedSenderView`: a sender whose remote images are always loaded. */
+export interface TrustedSenderWire {
+  id: string;
+  accountId: string;
+  address: string;
+  /** Unix seconds. */
+  addedAt: number;
+}
+
+/** How the frame document is asked for (pictures in mail). */
+export interface FrameOptions {
+  /** With the pictures Load Images fetched. */
+  withImages?: boolean;
+  /** Show Large Pictures. */
+  large?: boolean;
+  /** Show Pictures Sent Inside (Junk). */
+  inside?: boolean;
+}
+
+/** What Save All did on the desktop: the folder chosen, or nothing when cancelled. */
+export type SaveAllOutcome =
+  { outcome: "saved"; folder: string; saved: number } | { outcome: "cancelled" };
+
 /**
  * Wire: `MessageBodyView`. The server never sends HTML here; `hasHtml` says there is
  * some, and `html` how it can be shown (in the sandboxed frame, from `htmlUrl`).
@@ -1736,7 +1799,27 @@ export interface MailClient
    * pictures Load Images fetched (the same document when none were). null: this client cannot serve one (the
    * fake API), so the text is shown instead.
    */
-  htmlUrl(messageId: string, withImages?: boolean): string | null;
+  htmlUrl(messageId: string, withImages?: boolean, options?: FrameOptions): string | null;
+  /**
+   * The pictures sent inside a message (`GET /mail/messages/{id}/pictures`). Throws an
+   * `ApiError` whose message can be shown as it is. Clients without it show no pictures
+   * list.
+   */
+  pictures?(messageId: string): Promise<PictureListWire>;
+  /** One picture's bytes, as it came. Throws an `ApiError` like `attachment`. */
+  picture?(messageId: string, index: number): Promise<Blob>;
+  /** Save All on the web: a ZIP of every picture of the message. */
+  pictureArchive?(messageId: string): Promise<Blob>;
+  /** The desktop app: saves one picture with its own Save dialog. */
+  savePicture?(messageId: string, index: number): Promise<SaveOutcome>;
+  /** The desktop app: saves every picture into a folder the person chooses. */
+  savePictures?(messageId: string): Promise<SaveAllOutcome>;
+  /** Always Load From This Sender (the address is the message's own). */
+  trustSender?(messageId: string): Promise<TrustedSenderWire>;
+  /** The senders whose remote images always load. */
+  trustedSenders?(): Promise<TrustedSenderWire[]>;
+  /** Stops loading remote images by themselves from a sender. */
+  removeTrustedSender?(senderId: string): Promise<void>;
   /**
    * Load Images: the server fetches the remote pictures of this message (never in Junk)
    * and keeps the document with them for a while; then `htmlUrl(messageId, true)` shows

@@ -86,7 +86,9 @@ use wemailit_core::{
     SearchQuery,
 };
 
-pub use self::access::{ActionSlot, DownloadSlot, MailAccess, SearchSlot, SendSlot, SyncSlot};
+pub use self::access::{
+    ActionSlot, DownloadSlot, MailAccess, PictureListSlot, SearchSlot, SendSlot, SyncSlot,
+};
 
 /// What an Apply To Mail Already Here did, for its audit entry
 /// ([`MailAccess::audit_filter_apply`]): counts only.
@@ -367,6 +369,30 @@ mod access {
         }
     }
 
+    /// One picture list of a person being worked out, holding one of the
+    /// server-wide picture list permits; both are released when it is dropped.
+    pub struct PictureListSlot {
+        state: AppState,
+        user_id: i64,
+        _permit: tokio::sync::OwnedSemaphorePermit,
+    }
+
+    impl Drop for PictureListSlot {
+        fn drop(&mut self) {
+            let mut map = self
+                .state
+                .listing_pictures()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(n) = map.get_mut(&self.user_id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    map.remove(&self.user_id);
+                }
+            }
+        }
+    }
+
     /// One search of a person in progress, holding one of the server-wide search
     /// permits; both are released when it is dropped. The search hands it to
     /// the engine ([`wemailit_core::SearchControl::hold`]), so it counts until
@@ -560,18 +586,20 @@ mod access {
                 .map_err(AppError::from)
         }
 
-        /// Records a vacation reply save that switched it on, off or changed
-        /// it (`mail.vacation_on`, `mail.vacation_off`,
-        /// `mail.vacation_changed`; [`super::super::vacation::audit_event`]),
-        /// or one whose outcome is not known (`mail.vacation_unknown`):
+        /// Records a mail setting change of the person: a vacation reply save
+        /// that switched it on, off or changed it (`mail.vacation_on`,
+        /// `mail.vacation_off`, `mail.vacation_changed`;
+        /// [`super::super::vacation::audit_event`]), or one whose outcome is
+        /// not known (`mail.vacation_unknown`), or an Always Load sender added
+        /// or removed (`mail.image_sender_added`, `mail.image_sender_removed`):
         /// the person, how the session signed in, the client's address and
-        /// `details` (the account, the days, the time zone, the fields
-        /// changed). Never the subject, the message or the addresses.
+        /// `details` (ids, the days, the time zone, the fields changed).
+        /// Never the subject, the message or the addresses.
         ///
         /// # Errors
         ///
         /// The store failed.
-        pub(crate) async fn audit_vacation(
+        pub(crate) async fn audit_mail(
             &self,
             action: &'static str,
             mut details: serde_json::Value,
@@ -1024,6 +1052,19 @@ mod access {
                     state.clock().now(),
                 )
                 .map_err(|r| AppError::rate_limited(r.0))?;
+            self.download_slot()
+        }
+
+        /// A download slot without a rate count (the caller counted the
+        /// request already, e.g. with [`Self::count_pictures`]): counts it as
+        /// running and takes a server-wide download permit.
+        ///
+        /// # Errors
+        ///
+        /// `429 mail_busy` as [`Self::begin_download`].
+        pub fn download_slot(&self) -> Result<DownloadSlot, AppError> {
+            let state = &self.ctx.state;
+            let user_id = self.ctx.user_id;
             {
                 let mut map = state
                     .downloading()
@@ -1059,6 +1100,55 @@ mod access {
             Err(super::super::send::mail_busy(
                 "The server is handing out many attachments right now. Wait a moment and try \
                  again.",
+            ))
+        }
+
+        /// Counts a picture list as being worked out and takes a server-wide
+        /// picture list permit (the request was counted already with
+        /// [`Self::count_pictures`]).
+        ///
+        /// # Errors
+        ///
+        /// `429 mail_busy` while the person has
+        /// [`PICTURE_LISTS_PER_PERSON`](crate::mail::PICTURE_LISTS_PER_PERSON)
+        /// lists being worked out or all permits are taken.
+        pub fn picture_list_slot(&self) -> Result<PictureListSlot, AppError> {
+            let state = &self.ctx.state;
+            let user_id = self.ctx.user_id;
+            {
+                let mut map = state
+                    .listing_pictures()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let n = map.entry(user_id).or_insert(0);
+                if *n >= crate::mail::PICTURE_LISTS_PER_PERSON {
+                    return Err(super::super::send::mail_busy(
+                        "WeMailIt is still looking at the pictures of other messages of yours. \
+                         Wait a moment and try again.",
+                    ));
+                }
+                *n += 1;
+            }
+            if let Ok(permit) = state.picture_list_permits().clone().try_acquire_owned() {
+                return Ok(PictureListSlot {
+                    state: state.clone(),
+                    user_id,
+                    _permit: permit,
+                });
+            }
+            let mut map = state
+                .listing_pictures()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(n) = map.get_mut(&user_id) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    map.remove(&user_id);
+                }
+            }
+            Err(super::super::send::mail_busy(
+                "The server is looking at many messages' pictures right now. Wait a moment and \
+                 try again.",
             ))
         }
 
@@ -1178,6 +1268,28 @@ mod access {
             state
                 .throttle()
                 .hit(Scope::MailImages, &self.ctx.user_id.to_string(), limit, now)
+                .map_err(|r| AppError::rate_limited(r.0))
+        }
+
+        /// Takes a pictures request (a list, a picture, Save All, a trusted
+        /// sender change) from the person's rate limit (`mail_pictures`).
+        /// Called first thing, so every request counts.
+        ///
+        /// # Errors
+        ///
+        /// `429 rate_limited`.
+        pub fn count_pictures(&self) -> Result<(), AppError> {
+            let state = &self.ctx.state;
+            let now = state.clock().now();
+            let limit = state.throttle().policies.mail_pictures;
+            state
+                .throttle()
+                .hit(
+                    Scope::MailPictures,
+                    &self.ctx.user_id.to_string(),
+                    limit,
+                    now,
+                )
                 .map_err(|r| AppError::rate_limited(r.0))
         }
 

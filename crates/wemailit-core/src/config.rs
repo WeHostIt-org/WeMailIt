@@ -100,6 +100,16 @@ pub struct AccountConfig {
     /// STARTTLS, with the certificate checked, like every other server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filters: Option<FilterServer>,
+    /// The account was set up for a Mailcow server: made by
+    /// [`AccountConfig::mailcow`] (on the desktop, Detect Settings without
+    /// servers typed in; on a WeMailIt server, Mailbox Login on a Mail Server
+    /// of kind Mailcow). Such a server adds its own `Authentication-Results`
+    /// on top of every message it accepts, which Always Load From This Sender
+    /// relies on ([`crate::pictures`]). Cleared when the account's servers are
+    /// changed to another host or away from the Mailcow layout. Older settings
+    /// read as `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub made_for_mailcow: bool,
 }
 
 /// Where an account's filter service (ManageSieve) is, when it is not on the
@@ -173,7 +183,15 @@ impl AccountConfig {
             imap: ServerEndpoint::new(host.clone(), 993, TransportSecurity::Tls),
             smtp: ServerEndpoint::new(host, 587, TransportSecurity::StartTls),
             filters: None,
+            made_for_mailcow: true,
         }
+    }
+
+    /// Whether the IMAP and SMTP servers are the Mailcow layout of the IMAP
+    /// host (993 with TLS, 587 with STARTTLS).
+    pub fn has_mailcow_layout(&self) -> bool {
+        let layout = Self::mailcow("", "", self.imap.host.clone());
+        self.imap == layout.imap && self.smtp == layout.smtp
     }
 
     /// Checks that the settings are structurally valid.
@@ -284,6 +302,26 @@ mod tests {
         assert_eq!(cfg.smtp.port, 587);
         assert_eq!(cfg.smtp.security, TransportSecurity::StartTls);
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn the_mailcow_mark_is_set_by_the_preset_and_old_settings_read_without_it() {
+        let cfg = sample();
+        assert!(cfg.made_for_mailcow && cfg.has_mailcow_layout());
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(json["made_for_mailcow"], true);
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("made_for_mailcow");
+        let old: AccountConfig = serde_json::from_value(old).unwrap();
+        assert!(!old.made_for_mailcow);
+        // Written back without the field when it is not set.
+        assert!(serde_json::to_value(&old)
+            .unwrap()
+            .get("made_for_mailcow")
+            .is_none());
+        let mut moved = sample();
+        moved.imap.port = 143;
+        assert!(!moved.has_mailcow_layout());
     }
 
     #[test]
