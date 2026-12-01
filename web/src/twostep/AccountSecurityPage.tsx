@@ -16,6 +16,7 @@ import {
   type SubmitEvent,
 } from "react";
 
+import { LinkedDevicesCard } from "../admin/LinkedDevicesCard.tsx";
 import { useClients } from "../api/clientsContext.ts";
 import {
   ApiError,
@@ -537,6 +538,8 @@ export function AccountSecurityPage({
             />
           ))}
         </section>
+
+        <LinkedDevicesCard />
       </div>
 
       {dialog?.kind === "enrol" && (

@@ -15,6 +15,7 @@
  */
 
 import type { MailcowClient } from "./mailcow.ts";
+import type { PeopleClient } from "./peopleTypes.ts";
 
 /** A request the server could not answer, or answered with an unexpected status. */
 export class ApiError extends Error {
@@ -2916,4 +2917,6 @@ export interface ApiClients {
   admin: AdminClient;
   /** Administration · Mailcow and the public mailbox password page (`mailcow.ts`). */
   mailcow: MailcowClient;
+  /** Administration · People and Devices, your own linked devices, linking a desktop app. */
+  people: PeopleClient;
 }

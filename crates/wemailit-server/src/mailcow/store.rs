@@ -1,4 +1,4 @@
-//! Mailcow control's rows (tables made by migration 2,
+//! Mailcow control's rows (tables made by migration 3,
 //! [`crate::store_pg_schema::MAILCOW_CONTROL`]). The API key is sealed in
 //! `encrypted_secrets` under [`API_KEY_SLOT`]; nothing here holds a secret in the
 //! clear (Reset Password links are stored as SHA-256 hashes).

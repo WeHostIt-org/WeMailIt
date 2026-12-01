@@ -615,6 +615,22 @@ function MailboxDetail({
     });
   };
   const recovery = section.status.recoverySession;
+  const [adding, setAdding] = useState(false);
+  const [addError, setAddError] = useState<string | null>(null);
+  /** Add Person (as on People): role User, no password; they link the mailbox at sign-in. */
+  const addPerson = async () => {
+    if (adding) return;
+    setAdding(true);
+    setAddError(null);
+    const why = await section.addPerson(box.address, box.name);
+    setAdding(false);
+    if (why !== null) {
+      setAddError(`${box.name || box.address} was not added: ${why}`);
+      return;
+    }
+    toast(`Added ${box.name || box.address} on People. They sign in with their mailbox password.`);
+    onChanged();
+  };
 
   const lastSignIn =
     box.lastSignIn.length === 0
@@ -658,6 +674,18 @@ function MailboxDetail({
             <span className="t">
               Matched to the WeMailIt person <b>{box.person.name}</b> by address.
             </span>
+            {section.openPeople && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  section.openPeople?.(box.address);
+                }}
+              >
+                <Icon name="users" size="sm" />
+                Open In People
+              </button>
+            )}
           </div>
         ) : (
           <div className="mc-person-link">
@@ -665,6 +693,29 @@ function MailboxDetail({
             <span className="t">
               No WeMailIt person has this address. A shared mailbox usually has none.
             </span>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={adding || recovery}
+              aria-describedby={recovery ? `${id}-add-why` : undefined}
+              onClick={() => {
+                void addPerson();
+              }}
+            >
+              <Icon name="plus" size="sm" />
+              {adding ? "Adding…" : "Add Person"}
+            </button>
+            {recovery && (
+              <span className="why" id={`${id}-add-why`}>
+                Not from the recovery sign-in.
+              </span>
+            )}
+          </div>
+        )}
+        {addError && (
+          <div className="callout bad" role="alert">
+            <Icon name="alert" />
+            <p>{addError}</p>
           </div>
         )}
       </div>

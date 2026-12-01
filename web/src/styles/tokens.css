@@ -254,6 +254,8 @@
   --admin-nav-w: 200px; /* Administration side navigation */
   --kv-label-w: 168px; /* provider details label column */
   --col-relink-w: 160px; /* people table action column (Cancel Re-Link) */
+  --person-panel-w: 400px; /* Administration · People: a person's panel beside the table */
+  --col-device-acts-w: 260px; /* Devices table: Lock or Unlock, and Unlink */
 
   /* Administration · Mailcow (design/mockups/mailcow-control.html) */
   --mc-page-max: 1120px; /* list + detail needs more than --content-max */

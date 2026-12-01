@@ -8,3 +8,6 @@ docs
 *.log
 .env
 .env.*
+secrets
+backup
+data

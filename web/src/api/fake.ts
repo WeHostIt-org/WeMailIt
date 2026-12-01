@@ -20,6 +20,8 @@ import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
 import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
 import type { MailcowClient } from "./mailcow.ts";
+import { FakePeople, type HostPerson, type PeopleCaller, type PeopleHost } from "./fakePeople.ts";
+import type { PeopleClient } from "./peopleTypes.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
 import { base32Encode, sha1, totpAt, totpStep } from "./totp.ts";
 import type {
@@ -582,6 +584,8 @@ interface Account {
   twoStepAtFirstSignIn: boolean;
   passwordChangedAt: number | null;
   twoStep: TwoStepState;
+  /** Blocked by an administrator (Block Person): every sign-in is refused. */
+  blocked?: boolean;
 }
 
 interface Session {
@@ -972,6 +976,9 @@ export class FakeServer implements ApiClients {
   readonly mailcow: MailcowClient;
   /** The pretend Mailcow behind Administration · Mailcow (tests set its troubles). */
   readonly mailcowServer: FakeMailcow;
+  readonly people: PeopleClient;
+  /** Administration · People and Devices, and link requests (tests change it directly). */
+  readonly peopleState: FakePeople;
 
   /** Every request and answer, for tests (secrets included: this never leaves the test). */
   readonly exchanges: Exchange[] = [];
@@ -1295,6 +1302,7 @@ export class FakeServer implements ApiClients {
     this.account = clients.account;
     this.admin = clients.admin;
     this.mailcow = clients.mailcow;
+    this.people = clients.people;
     this.mailcowServer = new FakeMailcow({
       now: () => this.now,
       people: () => this.accounts.map((a) => ({ id: a.id, name: a.name, email: a.email })),
@@ -1330,6 +1338,36 @@ export class FakeServer implements ApiClients {
         mailcowVersion: "2026-10",
       };
     }
+    // People reaches the same pretend Mailcow (as the server's adapter).
+    const mailcow = this.mailcowServer;
+    const asMailcowCaller = (c: PeopleCaller): MailcowCaller => ({
+      email: c.person.email,
+      administrator: c.person.role === "administrator",
+      recovery: c.recovery,
+      proofOk: c.proofFresh,
+      sessionId: c.sessionId,
+    });
+    this.peopleState = new FakePeople(this.peopleHost(), {
+      state: () => mailcow.peopleState(),
+      setState: (s) => {
+        mailcow.setPeopleState(s);
+      },
+      checkedAt: () => mailcow.lastContact(),
+      mailboxes: () => mailcow.peopleMailboxes(),
+      ensureMailbox: (address, name) => {
+        mailcow.ensureMailbox(address, name);
+      },
+      gate: (c) => mailcow.gate(asMailcowCaller(c)),
+      setSignIn: (c, address, block) => mailcow.peopleSetSignIn(asMailcowCaller(c), address, block),
+    });
+    const [admin, user] = this.peopleState.hostPeople();
+    if (admin && user) this.peopleState.seed(admin, user, FAKE_MAILBOX.email);
+  }
+
+  /** Tests: People's Mailcow changes need no Confirm It Is You in the current session. */
+  confirmMailcowForSession(): void {
+    const session = this.jar.session ? this.sessions.get(this.jar.session) : undefined;
+    if (session) this.mailcowServer.confirmSession(session.id);
   }
 
   /** The caller of a Mailcow route, from the session. */
@@ -1580,6 +1618,29 @@ export class FakeServer implements ApiClients {
       default:
         if (path === "/auth/two-step" || path.startsWith("/auth/two-step/"))
           return this.pendingRoute(method, path, csrf, body);
+        if (
+          path === "/admin/people" ||
+          path.startsWith("/admin/people/") ||
+          path === "/admin/devices" ||
+          path.startsWith("/admin/devices/")
+        )
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.peopleState.adminRoute(method, path, body, this.peopleCaller(session)),
+          );
+        if (path === "/account/devices" && method === "GET")
+          return this.withSession(csrf, false, (_token, session) =>
+            this.peopleState.ownDevices(this.peopleCaller(session)),
+          );
+        // The desktop app's side of linking (POST /device-links, …/poll) is public on the
+        // server, authenticated by its poll token, not a session. The fake does not play
+        // the desktop app: it answers 404 there before any session check, so a later test
+        // against it fails plainly instead of with a misleading 401.
+        if (path === "/device-links" || /^\/device-links\/[^/]+\/poll$/.test(path))
+          return err(404, "not_found", "No such API endpoint");
+        if (path.startsWith("/device-links/"))
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.peopleState.linkRoute(method, path, body, this.peopleCaller(session)),
+          );
         if (path.startsWith("/account/"))
           return this.withSession(csrf, method !== "GET", (token, session) =>
             this.accountRoute(method, path, token, session, body),
@@ -1940,6 +2001,9 @@ export class FakeServer implements ApiClients {
   private afterPassword(email: string, kind: Session["kind"], method: SessionMethod): Answer {
     const account = this.accounts.find((a) => a.email === email);
     if (!account) return err(500, "internal", "Lost account.");
+    // A blocked person gets the same answer as a wrong password (decision 10).
+    if (account.blocked === true)
+      return err(401, "invalid_credentials", "The email address or password is incorrect.");
     const firstFactor: SessionMethod = kind === "recovery" ? "recovery" : method;
     const asks = kind === "recovery" || this.asksAfter(method);
     if (account.twoStep.secret && asks) {
@@ -2305,6 +2369,84 @@ export class FakeServer implements ApiClients {
     this.jar.session = fresh;
     const s = this.sessions.get(fresh);
     return s ? ok(this.sessionBody(fresh, s)) : err(500, "internal", "Lost session.");
+  }
+
+  // ------------------------------------------------------------ people and devices
+
+  private hostPerson(a: Account): HostPerson {
+    return {
+      id: a.id,
+      name: a.name,
+      email: a.email,
+      role: a.role,
+      hasPassword: a.password !== "",
+      singleSignOn: this.ssoLinks.has(a.id) || a.signsInWith === "single_sign_on",
+      twoStepOn: a.twoStep.secret !== null,
+      blocked: a.blocked === true,
+    };
+  }
+
+  private peopleHost(): PeopleHost {
+    return {
+      now: () => this.now,
+      people: () => this.accounts.map((a) => this.hostPerson(a)),
+      addPerson: (name, email) => {
+        if (this.accounts.some((a) => a.email === email)) return null;
+        const account: Account = {
+          id: `u${String(this.accounts.length + 1)}`,
+          role: "user",
+          name,
+          email,
+          password: "",
+          signsInWith: "mailbox_login",
+          twoStepAtFirstSignIn: false,
+          passwordChangedAt: null,
+          twoStep: freshTwoStep(),
+        };
+        this.accounts.push(account);
+        return this.hostPerson(account);
+      },
+      setBlocked: (id, blocked) => {
+        const account = this.accounts.find((a) => a.id === id);
+        if (!account) return 0;
+        account.blocked = blocked;
+        if (!blocked) return 0;
+        let ended = 0;
+        for (const [t, s] of this.sessions)
+          if (s.email === account.email) {
+            this.sessions.delete(t);
+            ended += 1;
+          }
+        for (const [t, b] of this.trusted) if (b.email === account.email) this.trusted.delete(t);
+        return ended;
+      },
+      sessionsOf: (email) =>
+        [...this.sessions.values()]
+          .filter((s) => s.email === email)
+          .map((s) => ({ label: s.label, method: s.method, lastSeenAt: s.lastSeenAt })),
+    };
+  }
+
+  private peopleCaller(session: Session): PeopleCaller {
+    const account = this.accounts.find((a) => a.email === session.email);
+    const person: HostPerson = account
+      ? this.hostPerson(account)
+      : {
+          id: "",
+          name: "",
+          email: session.email,
+          role: "user",
+          hasPassword: false,
+          singleSignOn: false,
+          twoStepOn: false,
+          blocked: true,
+        };
+    return {
+      person,
+      recovery: session.kind === "recovery",
+      proofFresh: this.proofOk(session),
+      sessionId: session.id,
+    };
   }
 
   // ------------------------------------------------------------ account security

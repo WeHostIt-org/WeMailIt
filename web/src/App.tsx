@@ -3,6 +3,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { DesktopSettings } from "./accounts/DesktopSettings.tsx";
 import { AdminNav, type AdminPage } from "./admin/AdminNav.tsx";
 import { MailcowPage } from "./admin/mailcow/MailcowPage.tsx";
+import { DevicesPage } from "./admin/DevicesPage.tsx";
+import { LinkDevicePage } from "./admin/LinkDevicePage.tsx";
+import { LINK_DEVICE_PATH, linkRequestInAddress } from "./admin/peopleText.ts";
+import { PeoplePage } from "./admin/PeoplePage.tsx";
 import { SingleSignOnPage } from "./admin/SingleSignOnPage.tsx";
 import { ClientsContext } from "./api/clientsContext.ts";
 import { createHttpClients } from "./api/http.ts";
@@ -62,6 +66,7 @@ import "./setup/setup.css";
 import "./signin/signin.css";
 import "./twostep/twostep.css";
 import "./admin/admin.css";
+import "./admin/people.css";
 import "./accounts/accounts.css";
 import "./layout/narrow.css";
 import "./settings/settings.css";
@@ -163,7 +168,25 @@ export function App({
   /** Mail, or a settings page from the account menu (kept in memory, not in the address). */
   const [page, setPage] = useState<"mail" | AccountPage>("mail");
   /** Which Administration page is open. */
-  const [adminPage, setAdminPage] = useState<AdminPage>("two-step");
+  const [adminPage, setAdminPage] = useState<AdminPage>("people");
+  /** Open In People (Administration · Mailcow): the address of the person to open. */
+  const [peopleAddress, setPeopleAddress] = useState<string | null>(null);
+  const openMailcowPage = useCallback(() => {
+    setAdminPage("mailcow");
+  }, []);
+  const openInPeople = useCallback((address: string | null) => {
+    setPeopleAddress(address);
+    setAdminPage("people");
+  }, []);
+  const openedPeopleAddress = useCallback(() => {
+    setPeopleAddress(null);
+  }, []);
+  /** `/link-device?request=…`: a desktop app asks to be linked (shown once signed in). */
+  const [linkRequestId, setLinkRequestId] = useState(() =>
+    runtime === "web"
+      ? linkRequestInAddress(pathProp ?? window.location.pathname, window.location.search)
+      : null,
+  );
   const { show: showToast, toast } = useToast();
 
   /** Opens the mail window; leaves `/recovery` so a reload does not show it again. */
@@ -363,6 +386,20 @@ export function App({
       );
       break;
     case "mail":
+      if (start.user && linkRequestId) {
+        screen = (
+          <LinkDevicePage
+            requestId={linkRequestId}
+            user={start.user}
+            onDone={() => {
+              if (window.location.pathname === LINK_DEVICE_PATH)
+                window.history.replaceState(null, "", "/");
+              setLinkRequestId(null);
+            }}
+          />
+        );
+        break;
+      }
       if (start.user && page !== "mail") {
         const user = start.user;
         screen = (
@@ -380,10 +417,19 @@ export function App({
               ) : undefined
             }
           >
-            {page === "admin" && user.administrator && adminPage === "single-sign-on" ? (
+            {page === "admin" && user.administrator && adminPage === "people" ? (
+              <PeoplePage
+                toast={showToast}
+                onOpenMailcow={openMailcowPage}
+                openAddress={peopleAddress}
+                onOpenedAddress={openedPeopleAddress}
+              />
+            ) : page === "admin" && user.administrator && adminPage === "devices" ? (
+              <DevicesPage toast={showToast} />
+            ) : page === "admin" && user.administrator && adminPage === "single-sign-on" ? (
               <SingleSignOnPage toast={showToast} you={user.email} />
             ) : page === "admin" && user.administrator && adminPage === "mailcow" ? (
-              <MailcowPage toast={showToast} />
+              <MailcowPage toast={showToast} onOpenPeople={openInPeople} />
             ) : page === "admin" && user.administrator ? (
               <TwoStepAdminPage
                 toast={showToast}

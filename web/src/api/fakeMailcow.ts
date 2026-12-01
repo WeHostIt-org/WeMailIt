@@ -26,7 +26,20 @@ import type {
   QueueItem,
   SpecialTarget,
 } from "./mailcow.ts";
+import type {
+  MailcowFailure as PeopleMailcowFailure,
+  MailcowState as PeopleMailcowState,
+} from "./peopleTypes.ts";
 import type { FieldProblem } from "./types.ts";
+
+/** A mailbox as People reads it. */
+export interface PeopleMailbox {
+  address: string;
+  name: string;
+  createdAt: number | null;
+  signInBlocked: boolean;
+  turnedOff: boolean;
+}
 
 interface Answer {
   status: number;
@@ -213,6 +226,7 @@ export class FakeMailcow {
       box("person@example.test", "Test Person", 5, 4.8, 30_551),
       box("lee.chen@example.test", "Lee Chen", 5, 1.2, 4_120),
       box("info@example.test", "Info (Shared)", 10, 2.6, 8_030),
+      box("mailbox@example.test", "Mailbox Person", 5, 0.3, 540),
       box("priya.nair@example.net", "Priya Nair", 5, 0.9, 2_210, "sign_in_blocked"),
       box("old.intern@example.test", "Former Intern", 2, 0.4, 3_402, "turned_off"),
     ];
@@ -630,6 +644,14 @@ export class FakeMailcow {
 
   /** The change gate, in the server's order (`require_change`). */
   private change(caller: MailcowCaller, then: () => Answer): Answer {
+    return this.gate(caller) ?? then();
+  }
+
+  /**
+   * The change gate (`require_change`): `null` when a change may go ahead, else the
+   * answer. People's Mailcow changes pass the same gate.
+   */
+  gate(caller: MailcowCaller): Answer | null {
     if (caller.recovery) return this.recoveryRefused();
     const c = this.connection;
     if (!c) return err(409, "mailcow_not_set_up", "Mailcow control is not set up.");
@@ -651,7 +673,125 @@ export class FakeMailcow {
       this.confirmed.add(caller.sessionId);
       this.record(caller.email, "mailcow.confirmed", { target: c.address, result: "done" });
     }
-    return then();
+    return null;
+  }
+
+  // ------------------------------------------------------------ what People sees
+  // As the server's adapter (`mailcow/people.rs`): People reads this pretend Mailcow
+  // and changes sign-in through it, so both pages agree.
+
+  /** Tests: the session counts as confirmed for Mailcow (Confirm It Is You done). */
+  confirmSession(sessionId: string): void {
+    this.confirmed.add(sessionId);
+  }
+
+  /** Tests: People's Mailcow status is "not answering" (as when a read is cut off). */
+  peopleNotAnswering = false;
+
+  /** People's Mailcow state, from the saved connection (never contacts Mailcow). */
+  peopleState(): PeopleMailcowState {
+    const c = this.connection;
+    if (this.peopleNotAnswering && c) return "not_answering";
+    if (!c) return "not_set_up";
+    if (c.keyRefused) return "key_refused";
+    if (c.keyAccess !== "read_write" || !c.changesAllowed) return "read_only";
+    return "changes_allowed";
+  }
+
+  /** Tests: puts the connection in the state People should see. */
+  setPeopleState(state: PeopleMailcowState): void {
+    this.peopleNotAnswering = state === "not_answering";
+    if (state === "not_set_up") {
+      this.connection = null;
+      return;
+    }
+    const c = this.connection ?? {
+      address: "https://mail.example.test",
+      key: "rw-saved-key",
+      keyAccess: "read_write" as KeyAccess,
+      changesAllowed: true,
+      keySavedAt: this.now - 12 * 86_400,
+      keyTestedAt: this.now - 12 * 86_400,
+      keyRefused: null,
+      lastContactAt: this.now - 120,
+      mailcowVersion: "2026-10",
+    };
+    c.keyRefused = state === "key_refused" ? { at: this.now - 300, reason: "wrong_key" } : null;
+    c.keyAccess = "read_write";
+    c.changesAllowed = state !== "read_only";
+    this.connection = c;
+  }
+
+  /** When Mailcow last answered. */
+  lastContact(): number | null {
+    return this.connection?.lastContactAt ?? null;
+  }
+
+  /** The mailboxes, as People reads them (`get/mailbox/all`); null when not readable now. */
+  peopleMailboxes(): PeopleMailbox[] | null {
+    const state = this.peopleState();
+    const c = this.connection;
+    if (!c || (state !== "read_only" && state !== "changes_allowed")) return null;
+    const trouble = this.contact(c.key, "get");
+    if (trouble && trouble !== "lost" && trouble !== "refused") return null;
+    return this.mailboxes.map((b) => ({
+      address: b.address,
+      name: b.name,
+      createdAt: null,
+      signInBlocked: b.state === "sign_in_blocked",
+      turnedOff: b.state === "turned_off",
+    }));
+  }
+
+  /** Adds a mailbox if Mailcow has none with this address (development data). */
+  ensureMailbox(address: string, name: string): void {
+    if (this.mailboxes.some((b) => b.address === address)) return;
+    this.mailboxes.push({
+      address,
+      name,
+      state: "allowed",
+      quotaBytes: 5 * GB,
+      usedBytes: Math.round(0.3 * GB),
+      messages: 540,
+      lastSignIn: [],
+      protocols: { ...ALL_ON },
+    });
+  }
+
+  /**
+   * Block Sign-In / Allow Sign-In from People (after `gate`): `null` when done (or
+   * already so), else the failure class. A block withdraws the mailbox's open links
+   * first. People records the outcome; nothing is recorded here for the change.
+   */
+  peopleSetSignIn(
+    caller: MailcowCaller,
+    address: string,
+    block: boolean,
+  ): PeopleMailcowFailure | null {
+    const box = this.mailboxes.find((b) => b.address === address);
+    if (box && block) this.withdrawLinks(caller, box.address, "sign_in_blocked");
+    else if (box) this.linkBlocks.delete(box.address);
+    const c = this.connection;
+    if (!c) return "not_set_up";
+    if (c.keyRefused) return "key_refused";
+    if (c.keyAccess !== "read_write" || !c.changesAllowed) return "read_only";
+    // The read before the change.
+    const read = this.contact(c.key, `get mailbox ${address}`);
+    if (read && read !== "lost" && read !== "refused")
+      return read.status === 409 ? "key_refused" : "unreachable";
+    if (!box) return "no_such_mailbox";
+    if (box.state === "turned_off") return "turned_off";
+    const want: MailboxState = block ? "sign_in_blocked" : "allowed";
+    if (box.state === want) return null;
+    const trouble = this.contact(c.key, `edit mailbox ${address}`, true);
+    if (trouble === "lost") {
+      box.state = want;
+      return "not_answering";
+    }
+    if (trouble === "refused") return "refused";
+    if (trouble) return trouble.status === 409 ? "key_refused" : "unreachable";
+    box.state = want;
+    return null;
   }
 
   /**

@@ -1,0 +1,1382 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Pictures In Mail Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite") and the other mockups. Tokens added for these screens are
+   grouped under "Pictures In Mail (new)"; "Mockup-only" ones belong to
+   the review strip, the notes and the drawn phones, not to the product.
+   ===================================================================== */
+:root {
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-unread: #00788c;
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-tooltip-bg: #172027;
+  --color-tooltip-text: #ffffff;
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  --space-0: 0; --space-1: 2px; --space-2: 4px; --space-3: 6px; --space-4: 8px;
+  --space-5: 10px; --space-6: 12px; --space-7: 16px; --space-8: 20px; --space-9: 24px; --space-10: 32px;
+
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --toolbar-pad-y: 8px;
+  --msg-card-pad: 16px;
+
+  --radius-xs: 6px; --radius-sm: 7px; --radius-md: 8px; --radius-lg: 12px; --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  --app-min-w: 1080px;
+  --rail-w: 56px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 360px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --menu-min-w: 176px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --attach-w: 196px;
+  --composer-label-w: 64px;
+  --chip-h: 24px;
+  --editor-min-h: 200px;
+  --dialog-w: 420px;
+  --dialog-wide-w: 560px;
+  --toast-w: 460px;
+  --skel-h: 10px;
+  --skel-w-name: 28%;
+  --skel-w-sum: 62%;
+  --spin: 900ms linear infinite;
+  --z-sticky: 1;
+  --z-toast: 6;
+  --z-menu: 10;
+  --z-dialog: 30;
+  --transition-fast: 120ms ease;
+
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --avatar-touch: 40px;
+  --gutter-touch: 16px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+  --z-scrim: 19;
+  --z-sheet: 20;
+
+  /* Pictures In Mail (new) */
+  --pic-tile-w: 148px;                   /* one picture in "Pictures In This Message" */
+  --pic-thumb-h: 92px;                   /* its small picture */
+  --pic-size-small: 240px;               /* Size: Small in the composer */
+  --pic-size-medium: 420px;              /* Size: Medium */
+  --pic-bar-gap: 6px;                    /* picture bar under a chosen picture */
+  --viewer-pad: 32px;                    /* space around the picture in the viewer */
+  --viewer-thumb: 44px;                  /* the row of small pictures in the viewer */
+  --drop-zone-h: 112px;                  /* the two drop targets while dragging */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-list-w: 320px;
+  --mock-frame-h: 330px;                 /* the drawn message frame */
+  --mock-new-mark: var(--color-brand);
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-unread: #00cbea;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-tooltip-bg: #f3f5f7;
+  --color-tooltip-text: #171b1f;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; text-align: inherit; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure, pre { margin: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: var(--space-1); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+.show-focus { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled, .btn-secondary[aria-disabled="true"] { border-color: var(--color-border); color: var(--color-text-faint); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-ghost.danger { color: var(--color-danger); }
+.btn.sm { height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn:disabled, .icon-btn[aria-disabled="true"] { color: var(--color-text-faint); }
+.icon-btn[aria-pressed="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { height: calc(var(--control-h) - var(--space-3)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); flex: none; font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.tag-bad { background: var(--color-danger-soft); color: var(--color-danger); }
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.input { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-xs); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout b, .callout strong { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon { color: var(--color-danger); }
+.skel { display: grid; gap: var(--space-3); }
+.skel span { display: block; height: var(--skel-h); border-radius: var(--radius-pill); background: var(--color-surface-sunken); }
+.skel .a { width: var(--skel-w-name); }
+.skel .b { width: var(--skel-w-sum); }
+
+/* Menus, dialogs, toast (as contacts.html) */
+.menu { position: absolute; z-index: var(--z-menu); min-width: var(--menu-min-w); display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; }
+.menu-item .icon { color: var(--color-text-muted); }
+.menu-item:hover, .menu-item.hl { background: var(--color-surface-hover); }
+.menu-item .k { margin-left: auto; font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-item:disabled .icon { color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { position: relative; margin: auto; width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.acts { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.acts .spacer { flex: 1; }
+.toast { position: absolute; left: var(--space-8); right: var(--space-8); bottom: calc(var(--statusbar-h) + var(--space-7)); z-index: var(--z-toast); max-width: var(--toast-w); margin: var(--space-0) auto; display: flex; align-items: center; gap: var(--space-5); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-6); border-radius: var(--radius-md); background: var(--color-tooltip-bg); color: var(--color-tooltip-text); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast span { flex: 1; }
+.toast .link-btn { color: inherit; text-decoration: underline; font-weight: var(--font-weight-semibold); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as the other mockups)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); font-size: var(--font-size-sm); }
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref-block > p { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); margin-bottom: var(--space-4); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+.ref-t .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.tbl-wrap { overflow-x: auto; }
+
+/* =====================================================================
+   MAIL WINDOW (trimmed from the other mockups)
+   ===================================================================== */
+.mshell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); grid-template-columns: var(--rail-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top" "rail main" "status status"; overflow: hidden; }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before { content: ""; position: absolute; left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4); width: var(--stripe-width); border-radius: var(--radius-pill); background: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: 0; }
+.topbar .spacer { flex: 1; }
+.search { display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); flex: 0 1 var(--search-w); min-width: 0; font-size: var(--font-size-sm); }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+.workspace { grid-area: main; display: grid; min-height: 0; grid-template-columns: var(--mock-list-w) minmax(0, 1fr); }
+.list-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.list-header { padding: var(--space-6) var(--row-pad-x) var(--space-4); display: flex; align-items: baseline; gap: var(--space-4); border-bottom: var(--border-width) solid var(--color-border); }
+.list-header h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.list-header .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.msg-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+.msg { position: relative; display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); column-gap: var(--space-5); width: 100%; padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) calc(var(--row-pad-x) + var(--stripe-width)); text-align: left; border-bottom: var(--border-width) solid var(--color-divider); }
+.msg::before { content: ""; position: absolute; left: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-account-1); }
+.msg[aria-current="true"] { background: var(--color-surface-selected); }
+.msg .avatar { grid-row: 1 / span 3; align-self: start; margin-top: var(--space-1); }
+.msg-line { display: flex; align-items: center; gap: var(--space-3); min-width: 0; grid-column: 2; }
+.msg-line + .msg-line { margin-top: var(--row-gap); }
+.msg .sender, .msg .subject, .msg .snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg .subject, .msg .snippet { font-size: var(--font-size-sm); }
+.msg .snippet { color: var(--color-text-muted); }
+.msg .time { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.msg .icon { color: var(--color-text-faint); }
+.msg.unread .sender { font-weight: var(--font-weight-bold); }
+.reader { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.reader-toolbar { display: flex; align-items: center; gap: var(--space-2); padding: var(--toolbar-pad-y) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); }
+.reader-toolbar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-1) var(--space-3); }
+.reader-toolbar .spacer { flex: 1; }
+.reader-scroll { flex: 1; overflow-y: auto; min-height: 0; padding: var(--space-8) var(--space-9) var(--space-10); }
+.reader-inner { max-width: var(--reader-max); margin: var(--space-0) auto; }
+.conv-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-6); }
+.mail { position: relative; padding: var(--msg-card-pad); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.mail-head { display: flex; align-items: flex-start; gap: var(--space-5); }
+.mail-head .who { flex: 1; min-width: 0; }
+.mail-head .name { font-weight: var(--font-weight-semibold); }
+.mail-head .addr { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.mail-head .when { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.mail-body { margin-top: var(--space-6); padding-left: calc(var(--avatar-md) + var(--space-5)); line-height: var(--line-height-body); display: grid; gap: var(--space-5); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; }
+.statusbar .spacer { flex: 1; }
+.statusbar .dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); display: inline-block; margin-right: var(--space-3); }
+
+/* The remote images strip (as web/src/mail/mail.css .img-note) */
+.img-note { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--space-4) var(--space-6); padding: var(--space-4) var(--space-5); background: var(--color-surface-sunken); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.img-note > .icon { margin-top: var(--space-1); color: var(--color-text-muted); }
+.img-note .txt { flex: 1 1 0; min-width: 0; }
+.img-note .txt p + p { margin-top: var(--space-1); }
+.img-note .faint { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.img-note .acts { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-5); margin: var(--space-0); }
+.img-note.loaded > .icon { color: var(--color-accent-text); }
+.img-note.problem > .icon, .img-note.junk > .icon { color: var(--color-flag); }
+
+/* The message's own frame (sandboxed, drawn) */
+.frame { height: var(--mock-frame-h); overflow-y: auto; resize: vertical; padding: var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-divider); border-radius: var(--radius-md); font-size: var(--font-size-md); line-height: var(--line-height-body); }
+.frame h3 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); margin: var(--space-5) var(--space-0) var(--space-3); }
+.frame p + p { margin-top: var(--space-4); }
+.frame .art { display: block; width: 100%; max-width: var(--pic-size-medium); height: auto; border-radius: var(--radius-xs); }
+.frame .logo { display: block; width: var(--pic-size-small); max-width: 100%; height: auto; margin-bottom: var(--space-6); }
+.frame .row-pics { display: flex; flex-wrap: wrap; gap: var(--space-6); margin-top: var(--space-6); }
+.frame .row-pics .art { width: calc(50% - var(--space-3)); }
+.alt-box { display: flex; align-items: center; justify-content: center; gap: var(--space-3); min-height: var(--pic-thumb-h); padding: var(--space-5); border: var(--border-width) dashed var(--color-border-strong); border-radius: var(--radius-xs); color: var(--color-text-muted); font-size: var(--font-size-sm); text-align: center; }
+.alt-box.half { width: calc(50% - var(--space-3)); }
+.blocked-box { display: flex; align-items: center; justify-content: center; gap: var(--space-3); width: 100%; max-width: var(--pic-size-medium); min-height: var(--pic-thumb-h); border: var(--border-width) dashed var(--color-border); border-radius: var(--radius-xs); background: var(--color-surface-sunken); color: var(--color-text-faint); font-size: var(--font-size-xs); }
+.frame-skel { display: grid; gap: var(--space-6); }
+.frame-skel .ph { width: 100%; max-width: var(--pic-size-medium); height: calc(var(--pic-thumb-h) * 2); border-radius: var(--radius-xs); background: var(--color-surface-sunken); }
+/* Drawn pictures: fills come from the tag pairs */
+.art .sky { fill: var(--tag-blue-bg); }
+.art .far { fill: var(--tag-blue-fg); opacity: 0.45; }
+.art .near { fill: var(--tag-green-fg); }
+.art .sun { fill: var(--tag-amber-fg); }
+.art .warm { fill: var(--tag-amber-bg); }
+.art .brand { fill: var(--color-brand); }
+.art .ink { fill: var(--color-text); }
+.art .paper { fill: var(--tag-pink-bg); }
+.art .box { fill: var(--tag-cyan-bg); }
+.art .box-l { fill: var(--tag-cyan-fg); }
+
+/* Pictures In This Message (new) */
+.pics { margin-top: var(--space-7); padding-left: calc(var(--avatar-md) + var(--space-5)); }
+.pics-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.pics-head .spacer { flex: 1; }
+.disclose { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); color: var(--color-text); border-radius: var(--radius-xs); }
+.disclose .icon { color: var(--color-text-muted); }
+.pic-strip { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-4); }
+.pic { width: var(--pic-tile-w); display: grid; gap: var(--space-3); padding: var(--space-3); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); text-align: left; }
+.pic:hover { border-color: var(--color-border-strong); background: var(--color-surface-hover); }
+.pic .thumb { height: var(--pic-thumb-h); border-radius: var(--radius-xs); overflow: hidden; background: var(--color-surface-sunken); display: grid; place-items: center; color: var(--color-text-faint); }
+.pic .thumb svg.art { width: 100%; height: 100%; }
+.pic .nm { font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pic .sz { font-size: var(--font-size-2xs); color: var(--color-text-muted); }
+.pic.held .thumb { border: var(--border-width) dashed var(--color-border-strong); background: var(--color-surface); }
+.attachments { margin-top: var(--space-7); padding-left: calc(var(--avatar-md) + var(--space-5)); }
+.attachments-head { font-size: var(--font-size-xs); color: var(--color-text-muted); margin-bottom: var(--space-4); }
+.attach { display: inline-flex; align-items: center; gap: var(--space-4); width: var(--attach-w); max-width: 100%; padding: var(--space-4) var(--space-5); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); text-align: left; }
+.file-badge { width: var(--avatar-md); height: var(--avatar-md); flex: none; display: grid; place-items: center; border-radius: var(--radius-sm); font-size: var(--font-size-2xs); font-weight: var(--font-weight-bold); letter-spacing: var(--letter-spacing-caps); background: var(--tag-blue-bg); color: var(--tag-blue-fg); }
+.file-badge.amber { background: var(--tag-amber-bg); color: var(--tag-amber-fg); }
+.attach .fname { display: block; font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach .fsize { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.attach .finfo { min-width: 0; }
+
+/* Picture viewer (new) */
+.viewer { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; background: var(--color-bg-app); border: var(--border-width) solid var(--color-border-strong); }
+.vw-head { display: flex; align-items: center; gap: var(--space-4); padding: var(--toolbar-pad-y) var(--space-6); background: var(--color-surface); border-bottom: var(--border-width) solid var(--color-border); }
+.vw-head .ttl { display: grid; gap: var(--space-1); min-width: 0; margin-right: auto; }
+.vw-head .ttl b { font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vw-head .ttl span { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.vw-stage { position: relative; display: grid; place-items: center; padding: var(--viewer-pad); min-height: 0; }
+.vw-stage svg.art { width: 100%; max-width: calc(var(--pic-size-medium) * 1.6); height: auto; max-height: 100%; border-radius: var(--radius-xs); }
+.vw-nav { position: absolute; top: 50%; transform: translateY(-50%); width: var(--touch-min); height: var(--touch-min); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); color: var(--color-text); }
+.vw-nav.prev { left: var(--space-7); }
+.vw-nav.next { right: var(--space-7); }
+.vw-nav:disabled { color: var(--color-text-faint); border-color: var(--color-border); }
+.vw-foot { display: grid; gap: var(--space-4); padding: var(--space-5) var(--space-8) var(--space-6); background: var(--color-surface); border-top: var(--border-width) solid var(--color-border); }
+.vw-desc { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.vw-desc .l { color: var(--color-text-muted); }
+.vw-desc.none { color: var(--color-text-muted); font-style: italic; }
+.vw-thumbs { display: flex; gap: var(--space-3); }
+.vw-thumbs button { width: var(--viewer-thumb); height: var(--viewer-thumb); border-radius: var(--radius-xs); overflow: hidden; border: var(--border-width-strong) solid transparent; background: var(--color-surface-sunken); display: grid; place-items: center; color: var(--color-text-faint); }
+.vw-thumbs button[aria-current="true"] { border-color: var(--color-accent); }
+.vw-thumbs svg.art { width: 100%; height: 100%; }
+.vw-msg { max-width: var(--field-max); text-align: center; display: grid; justify-items: center; gap: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.vw-msg h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); color: var(--color-text); }
+.vw-msg .ic { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-warning-soft); color: var(--color-warning-text); }
+
+/* Composer (as web/src/compose/composer.css, trimmed) */
+.composer { position: relative; display: flex; flex-direction: column; min-height: 0; flex: 1; background: var(--color-surface); }
+.cmp-head { display: flex; align-items: center; gap: var(--space-2); padding: var(--toolbar-pad-y) var(--space-4) var(--toolbar-pad-y) var(--space-7); border-bottom: var(--border-width) solid var(--color-border); min-height: calc(var(--control-h) + 2 * var(--toolbar-pad-y)); }
+.cmp-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); margin-right: var(--space-6); }
+.cmp-head .spacer { flex: 1; }
+.cmp-fields { padding: var(--space-0) var(--space-7); }
+.frow { display: grid; grid-template-columns: var(--composer-label-w) minmax(0, 1fr); column-gap: var(--space-4); align-items: center; min-height: calc(var(--control-h) + var(--space-5)); padding: var(--space-2) var(--space-0); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-sm); }
+.frow > .l { color: var(--color-text-muted); }
+.rchip { display: inline-flex; align-items: center; height: var(--chip-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-pill); background: var(--color-accent-soft); font-size: var(--font-size-sm); }
+.fmt { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-2) var(--space-6); border-bottom: var(--border-width) solid var(--color-divider); }
+.fmt .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); margin: var(--space-2) var(--space-3); }
+.fmt .plain-note { font-size: var(--font-size-xs); color: var(--color-text-muted); margin-left: var(--space-4); }
+.fmt .btn-ghost { height: var(--control-h); }
+.cmp-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; }
+.editor { min-height: var(--editor-min-h); padding: var(--space-7); line-height: var(--line-height-body); font-size: var(--font-size-md); overflow-wrap: anywhere; display: grid; gap: var(--space-5); align-content: start; }
+.cmp-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-6); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-border); }
+.cmp-foot .spacer { flex: 1; }
+.save-ind { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.save-ind .icon { color: var(--color-success); }
+.size-line { font-size: var(--font-size-xs); color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.cmp-banner { padding: var(--space-5) var(--space-7) var(--space-0); }
+
+/* A picture inside the text (new) */
+.in-pic { position: relative; justify-self: start; display: grid; gap: var(--pic-bar-gap); max-width: 100%; }
+.in-pic svg.art { display: block; width: var(--pic-size-medium); max-width: 100%; height: auto; border-radius: var(--radius-xs); }
+.in-pic.small svg.art { width: var(--pic-size-small); }
+.in-pic.chosen svg.art { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--space-1); }
+.in-pic .desc-hint { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.in-pic .busy { position: absolute; inset: var(--space-0) var(--space-0) auto var(--space-0); height: calc(var(--pic-thumb-h) * 2); display: grid; place-items: center; gap: var(--space-3); align-content: center; border-radius: var(--radius-xs); background: var(--color-surface-sunken); color: var(--color-text-muted); font-size: var(--font-size-sm); }
+.pic-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.pic-bar .l { font-size: var(--font-size-xs); color: var(--color-text-muted); padding: var(--space-0) var(--space-2); }
+.pic-bar .sep { width: var(--border-width); align-self: stretch; background: var(--color-divider); }
+.pic-bar .btn { height: calc(var(--control-h) - var(--space-2)); }
+.drop-zones { position: absolute; inset: var(--space-0); z-index: var(--z-menu); display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-6); padding: var(--space-7); background: var(--color-scrim); align-content: center; }
+.drop { min-height: var(--drop-zone-h); display: grid; place-items: center; align-content: center; gap: var(--space-3); padding: var(--space-6); text-align: center; border: var(--border-width-strong) dashed var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface-raised); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.drop b { font-size: var(--font-size-md); color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.drop.over { border-color: var(--color-accent); background: var(--color-accent-soft); color: var(--color-text); }
+.drop .icon { color: var(--color-accent-text); }
+.choice { display: grid; gap: var(--space-4); margin-top: var(--space-6); }
+.choice label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-1) var(--space-4); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); font-size: var(--font-size-sm); line-height: var(--line-height-body); cursor: pointer; }
+.choice label.on { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.choice input { accent-color: var(--color-accent); margin: var(--space-1) var(--space-0) var(--space-0); }
+.choice .s { grid-column: 2; color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.check-row { display: flex; gap: var(--space-4); align-items: flex-start; margin-top: var(--space-6); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.check-row input { accent-color: var(--color-accent); margin: var(--space-1) var(--space-0) var(--space-0); }
+.fwd-list { display: grid; gap: var(--space-2); margin-top: var(--space-4); }
+.fwd-list label { display: flex; align-items: center; gap: var(--space-4); font-size: var(--font-size-sm); }
+.fwd-list input { accent-color: var(--color-accent); margin: var(--space-0); }
+.fwd-list .sz { color: var(--color-text-muted); font-size: var(--font-size-xs); }
+.quote-note { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+
+/* =====================================================================
+   PHONE (frames as phone-layout.html)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: 0; padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { display: block; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: var(--space-1); }
+.ph-pad { padding: var(--gutter-touch); display: grid; gap: var(--space-6); }
+.ph-pad .frame { height: auto; padding: var(--space-6); }
+.ph-pad .pics, .ph-pad .attachments { padding-left: var(--space-0); margin-top: var(--space-0); }
+.ph-pad .pic { width: calc(50% - var(--space-2)); }
+.ph-pad .img-note { font-size: var(--font-size-touch-xs); }
+.ph-head { display: flex; gap: var(--space-5); align-items: center; }
+.ph-head .who { min-width: 0; display: grid; gap: var(--space-1); }
+.ph-head b { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.ph-head span { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.ph-viewer { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: var(--color-bg-app); }
+.ph-viewer .vw-stage { padding: var(--space-7); }
+.ph-viewer .vw-foot { padding: var(--space-6) var(--gutter-touch); }
+.ph-viewer .vw-desc { font-size: var(--font-size-touch-sm); }
+.ph-acts { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
+.ph-scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); }
+.sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); z-index: var(--z-sheet); display: flex; flex-direction: column; background: var(--color-surface-raised); border-top: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg) var(--radius-lg) var(--space-0) var(--space-0); }
+.sheet-handle { align-self: center; width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) var(--space-0) var(--space-2); }
+.sheet-head { padding: var(--space-3) var(--gutter-touch) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); }
+.sheet-head h3 { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.sheet-body { padding: var(--space-2) var(--space-0) var(--space-4); }
+.sheet-item { width: 100%; min-height: var(--sheet-item-h); display: flex; align-items: center; gap: var(--space-7); padding: var(--space-0) var(--gutter-touch); font-size: var(--font-size-touch-md); text-align: left; }
+.sheet-item .icon { color: var(--color-text-muted); }
+.sheet-note { padding: var(--space-3) var(--gutter-touch) var(--space-5); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ph-editor { padding: var(--gutter-touch); display: grid; gap: var(--space-5); font-size: var(--font-size-touch-input); line-height: var(--line-height-body); }
+.ph-editor .in-pic svg.art { width: 100%; }
+.ph-field { display: flex; align-items: center; gap: var(--space-4); min-height: var(--touch-min); padding: var(--space-0) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-touch-sm); }
+.ph-field .l { color: var(--color-text-muted); width: var(--composer-label-w); }
+.ph-fmt { display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1) var(--space-3); border-top: var(--border-width) solid var(--color-divider); background: var(--color-bg-chrome); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<!-- ============ Icon sprite (1.6 stroke, 24 grid, round caps; as the other mockups) ============ -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="9.5" r="1.8"/><path d="m4 18 5.5-5.5 3.5 3.5 2.5-2.5L20 18"/></symbol>
+    <symbol id="i-image-off" viewBox="0 0 24 24"><path d="M8 4.5h10.5a2 2 0 0 1 2 2V17M20 20H5.5a2 2 0 0 1-2-2V6"/><path d="m4 18 5.5-5.5 3.5 3.5M3 3l18 18"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6z"/><path d="m9 12 2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M9.5 7 4.5 12l5 5"/><path d="M5 12h9a5.5 5.5 0 0 1 5.5 5.5V19"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="m14.5 7 5 5-5 5"/><path d="M19 12h-9a5.5 5.5 0 0 0-5.5 5.5V19"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1"/><path d="M5 8.5V18a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 18V8.5M10 12.5h4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6.5 7l1 12a1.5 1.5 0 0 0 1.5 1.4h6a1.5 1.5 0 0 0 1.5-1.4l1-12"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 24 24"><path d="M5.5 20.5V4.5M5.5 5h11l-2 4 2 4h-11"/></symbol>
+    <symbol id="i-bold" viewBox="0 0 24 24"><path d="M7.5 5h5.5a3.5 3.5 0 0 1 0 7H7.5zM7.5 12H14a3.5 3.5 0 0 1 0 7H7.5z"/></symbol>
+    <symbol id="i-italic" viewBox="0 0 24 24"><path d="M10 5h7M7 19h7M14 5l-4 14"/></symbol>
+    <symbol id="i-underline" viewBox="0 0 24 24"><path d="M7 4.5V11a5 5 0 0 0 10 0V4.5M5.5 19.5h13"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9.5 7h10M9.5 12h10M9.5 17h10M5 7h.1M5 12h.1M5 17h.1"/></symbol>
+    <symbol id="i-list-num" viewBox="0 0 24 24"><path d="M10 7h10M10 12h10M10 17h10M4.5 5.5 6 5v4M4.5 15.5a1.2 1.2 0 1 1 2 .9L4.5 18.5H7"/></symbol>
+    <symbol id="i-quote" viewBox="0 0 24 24"><path d="M5 18h0V12c0-3 1.5-5 4.5-5.5M14 18v-6c0-3 1.5-5 4.5-5.5"/><path d="M5 12h4v6H5zM14 12h4v6h-4z"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a3.5 3.5 0 0 0 5 0l3-3a3.5 3.5 0 0 0-5-5l-1 1M14 10a3.5 3.5 0 0 0-5 0l-3 3a3.5 3.5 0 0 0 5 5l1-1"/></symbol>
+    <symbol id="i-clear" viewBox="0 0 24 24"><path d="M6 5h11M11.5 5 8 19M4 20l16-16"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m19 11.5-7 7a4.5 4.5 0 0 1-6.4-6.4l7.6-7.6a3 3 0 0 1 4.3 4.3l-7.6 7.5a1.5 1.5 0 0 1-2.1-2.1l6.9-6.9"/></symbol>
+    <symbol id="i-popout" viewBox="0 0 24 24"><path d="M13.5 4.5h6v6M19.5 4.5 11 13M17 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-10A1.5 1.5 0 0 1 4 18.5v-10A1.5 1.5 0 0 1 5.5 7H10"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12 20 4.5 13.5 20l-2.5-6.5z"/><path d="m11 13.5 9-9"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6.5V5h14v1.5M12 5v14M9.5 19h5"/></symbol>
+    <symbol id="i-shrink" viewBox="0 0 24 24"><path d="M4.5 9.5h5v-5M19.5 14.5h-5v5M9.5 9.5 4 4M14.5 14.5 20 20"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8.5A1.5 1.5 0 0 1 5.5 7h2l1.5-2h6l1.5 2h2A1.5 1.5 0 0 1 20 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/><circle cx="12" cy="13" r="3.2"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7V18a1.5 1.5 0 0 0 1.5 1.5h14a1.5 1.5 0 0 0 1.5-1.5V9a1.5 1.5 0 0 0-1.5-1.5h-7L10 5H5A1.5 1.5 0 0 0 3.5 6.5z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M6 12h.1M12 12h.1M18 12h.1"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  </defs>
+</svg>
+
+<!-- Drawn pictures, reused (fills from tokens) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="p-harbor" viewBox="0 0 400 240"><rect class="sky" width="400" height="240"/><circle class="sun" cx="318" cy="62" r="26"/><path class="far" d="M0 150 70 96l60 40 70-62 90 70 110-46v142H0z"/><path class="near" d="M0 190c60-24 120-26 190-8s140 16 210-10v68H0z"/></symbol>
+    <symbol id="p-team" viewBox="0 0 400 240"><rect class="warm" width="400" height="240"/><circle class="sun" cx="120" cy="104" r="34"/><circle class="near" cx="200" cy="96" r="30"/><circle class="box-l" cx="284" cy="108" r="32"/><path class="far" d="M60 240c10-60 40-90 60-90s50 30 60 90zM150 240c10-66 34-96 50-96s44 30 52 96zM230 240c10-58 34-88 54-88s48 30 56 88z"/></symbol>
+    <symbol id="p-logo" viewBox="0 0 400 90"><rect class="paper" width="400" height="90" rx="10"/><circle class="brand" cx="45" cy="45" r="22"/><rect class="ink" x="84" y="30" width="190" height="14" rx="7"/><rect class="far" x="84" y="54" width="120" height="9" rx="4.5"/></symbol>
+    <symbol id="p-shot" viewBox="0 0 400 240"><rect class="box" width="400" height="240"/><rect class="paper" x="24" y="24" width="352" height="30" rx="6"/><rect class="box-l" x="24" y="70" width="110" height="146" rx="6" opacity=".5"/><rect class="warm" x="148" y="70" width="228" height="64" rx="6"/><rect class="warm" x="148" y="150" width="228" height="66" rx="6"/></symbol>
+  </defs>
+</svg>
+
+<!-- ============ Mockup controls (review only, not part of the product) ============ -->
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="read" aria-pressed="true">1 Reading</button>
+    <button type="button" data-view="viewer" aria-pressed="false">2 Picture Viewer</button>
+    <button type="button" data-view="write" aria-pressed="false">3 Writing</button>
+    <button type="button" data-view="wprob" aria-pressed="false">4 Writing: Questions And Limits</button>
+    <button type="button" data-view="phone" aria-pressed="false">5 Phone</button>
+    <button type="button" data-view="decisions" aria-pressed="false">6 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is fetched or sent; all names and pictures are invented.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+</div>
+
+<main class="stage" id="stage">
+
+<!-- ===================== 1. Reading ===================== -->
+<section class="view fill" data-view="read" aria-label="Reading A Message With Pictures">
+  <div class="view-main">
+    <div class="mshell">
+      <aside class="rail" aria-label="Modules" data-rail="mail"></aside>
+      <header class="topbar">
+        <button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message</button>
+        <div class="search"><svg class="icon sm" aria-hidden="true"><use href="#i-search"/></svg>Search Mail</div>
+        <span class="spacer"></span>
+        <span class="sync-chip"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg>Synced · 10:32</span>
+        <span class="account-btn"><span class="avatar av-1" aria-label="Account: Dana Reyes">DR</span></span>
+      </header>
+      <div class="workspace">
+        <section class="list-pane" aria-label="Message List">
+          <div class="list-header"><h2 data-for="rd" data-v="normal large remote trusted loading failed">Inbox</h2><h2 data-for="rd" data-v="junk">Junk</h2><span class="meta">dana.reyes@example.com</span></div>
+          <div class="msg-scroll" role="listbox" aria-label="Messages">
+            <button type="button" class="msg unread" role="option" aria-current="true"><span class="avatar av-3">HP</span><span class="msg-line"><span class="sender">Harbor Photo Club</span><svg class="icon sm" aria-hidden="true"><use href="#i-image"/></svg><span class="time">10:14</span></span><span class="msg-line"><span class="subject">Pictures from Saturday's walk</span></span><span class="msg-line"><span class="snippet">Thanks to everyone who came along. Here are the best ones…</span></span></button>
+            <button type="button" class="msg" role="option"><span class="avatar av-4">SO</span><span class="msg-line"><span class="sender">Sam Ortiz</span><span class="time">09:40</span></span><span class="msg-line"><span class="subject">Cut-over checklist</span></span><span class="msg-line"><span class="snippet">The screenshot of the new dashboard is below.</span></span></button>
+            <button type="button" class="msg" role="option"><span class="avatar av-2">NW</span><span class="msg-line"><span class="sender">Northwind Newsletter</span><span class="time">Yesterday</span></span><span class="msg-line"><span class="subject">November highlights</span></span><span class="msg-line"><span class="snippet">Our best stories of the month…</span></span></button>
+            <button type="button" class="msg" role="option"><span class="avatar av-5">MO</span><span class="msg-line"><span class="sender">Mira Okafor</span><span class="time">Tue</span></span><span class="msg-line"><span class="subject">Re: Venue photos</span></span><span class="msg-line"><span class="snippet">Love the second one. Can we use it on the poster?</span></span></button>
+          </div>
+        </section>
+        <section class="reader" aria-label="Reading Pane">
+          <div class="reader-toolbar">
+            <button type="button" class="btn btn-ghost"><svg class="icon sm" aria-hidden="true"><use href="#i-reply"/></svg>Reply</button>
+            <button type="button" class="btn btn-ghost"><svg class="icon sm" aria-hidden="true"><use href="#i-forward"/></svg>Forward</button>
+            <span class="sep" aria-hidden="true"></span>
+            <button type="button" class="icon-btn" aria-label="Archive" title="Archive"><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="Delete" title="Delete"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+            <button type="button" class="icon-btn" aria-label="Flag" title="Flag"><svg class="icon" aria-hidden="true"><use href="#i-flag"/></svg></button>
+            <span class="spacer"></span>
+          </div>
+          <div class="reader-scroll"><div class="reader-inner">
+            <div class="conv-head"><h1>Pictures from Saturday's walk</h1></div>
+
+            <!-- Strips above the message, per state -->
+            <div class="img-note is-new" data-for="rd" data-v="large" role="status" style="margin-bottom: var(--space-6)">
+              <svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>
+              <div class="txt"><p><b>2 large pictures sent inside this message are not shown yet</b> (7.4 MB and 5.1 MB).</p><p class="faint">They came with the message, so showing them tells nobody that you read it. They are held back only to keep messages quick to open.</p></div>
+              <div class="acts"><button type="button" class="btn btn-secondary sm">Show Large Pictures</button></div>
+            </div>
+            <div class="img-note" data-for="rd" data-v="remote" role="status" style="margin-bottom: var(--space-6)">
+              <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+              <div class="txt"><p>3 remote images blocked to protect your privacy.</p><p class="faint is-new">The 2 pictures sent inside the message are shown: they came with it and load nothing from the internet.</p></div>
+              <div class="acts"><button type="button" class="btn btn-secondary sm">Load Images</button><button type="button" class="link-btn is-new">Always Load From harbor-photo.example.org</button></div>
+            </div>
+            <div class="img-note loaded is-new" data-for="rd" data-v="trusted" role="status" style="margin-bottom: var(--space-6)">
+              <svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>
+              <div class="txt"><p>Remote images loaded, because you chose to always load them from <b>news@harbor-photo.example.org</b>.</p><p class="faint">WeMailIt's server fetched them; the sender can see that you opened this message, and when.</p></div>
+              <div class="acts"><button type="button" class="link-btn">Stop Loading From This Sender</button></div>
+            </div>
+            <div class="img-note junk" data-for="rd" data-v="junk" role="status" style="margin-bottom: var(--space-6)">
+              <svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg>
+              <div class="txt"><p>Images are never loaded in Junk.</p><p class="faint is-new">The 2 pictures sent inside the message are hidden too, because junk mail often uses them to look like a bank or a shop.</p></div>
+              <div class="acts"><button type="button" class="btn btn-secondary sm is-new">Show Pictures Sent Inside</button><button type="button" class="btn btn-ghost sm">Not Junk</button></div>
+            </div>
+            <div class="img-note problem" data-for="rd" data-v="failed" role="status" style="margin-bottom: var(--space-6)">
+              <svg class="icon" aria-hidden="true"><use href="#i-image-off"/></svg>
+              <div class="txt"><p>2 pictures sent inside this message could not be shown: 1 is a type WeMailIt does not show (SVG), 1 could not be read.</p><p class="faint is-new">They are listed under Pictures In This Message; Save Picture saves the file as it came, without opening it.</p></div>
+            </div>
+
+            <article class="mail" aria-label="Message from Harbor Photo Club">
+              <div class="mail-head">
+                <span class="avatar av-3">HP</span>
+                <div class="who"><div class="name">Harbor Photo Club</div><div class="addr">news@harbor-photo.example.org · to me</div></div>
+                <span class="when">Today 10:14</span>
+              </div>
+              <div class="mail-body">
+                <!-- Normal and the other states: the sandboxed frame -->
+                <div class="frame" data-for="rd" data-v="normal large remote trusted failed" tabindex="0" aria-label="Formatted Message">
+                  <svg class="logo" viewBox="0 0 400 90" role="img" aria-label="Harbor Photo Club"><use href="#p-logo"/></svg>
+                  <p>Hello Dana,</p>
+                  <p>Thanks to everyone who came along on Saturday. Here are two of the best from the harbour walk.</p>
+                  <div class="row-pics" data-for="rd" data-v="normal remote trusted">
+                    <svg class="art" viewBox="0 0 400 240" role="img" aria-label="The harbour at sunrise, hills behind the water"><use href="#p-harbor"/></svg>
+                    <svg class="art" viewBox="0 0 400 240" role="img" aria-label="Three walkers on the pier"><use href="#p-team"/></svg>
+                  </div>
+                  <div class="row-pics" data-for="rd" data-v="large">
+                    <div class="alt-box half"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>The harbour at sunrise · large picture not shown yet</div>
+                    <div class="alt-box half"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>Three walkers on the pier · large picture not shown yet</div>
+                  </div>
+                  <div class="row-pics" data-for="rd" data-v="failed">
+                    <div class="alt-box half"><svg class="icon" aria-hidden="true"><use href="#i-image-off"/></svg>The harbour at sunrise · could not be shown</div>
+                    <svg class="art" viewBox="0 0 400 240" role="img" aria-label="Three walkers on the pier"><use href="#p-team"/></svg>
+                  </div>
+                  <h3>Next walk</h3>
+                  <p data-for="rd" data-v="normal large failed">Saturday 12 December, 08:00 at the ferry terminal. Bring something warm.</p>
+                  <div data-for="rd" data-v="remote"><div class="blocked-box"><svg class="icon sm" aria-hidden="true"><use href="#i-shield"/></svg>Remote image blocked</div></div>
+                  <svg class="art" data-for="rd" data-v="trusted" viewBox="0 0 400 240" role="img" aria-label="Map of the route"><use href="#p-shot"/></svg>
+                </div>
+                <!-- Junk: pictures held back, alt text shown -->
+                <div class="frame" data-for="rd" data-v="junk" tabindex="0" aria-label="Formatted Message" hidden>
+                  <div class="alt-box"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>Picture sent inside: "Harbor Photo Club"</div>
+                  <p style="margin-top: var(--space-6)">Hello Dana,</p>
+                  <p>Thanks to everyone who came along on Saturday. Here are two of the best from the harbour walk.</p>
+                  <div class="row-pics">
+                    <div class="alt-box half"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>Picture sent inside: "The harbour at sunrise…"</div>
+                    <div class="alt-box half"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg>Picture sent inside: "Three walkers on the pier"</div>
+                  </div>
+                </div>
+                <!-- Loading -->
+                <div class="frame" data-for="rd" data-v="loading" aria-busy="true" aria-label="Loading The Message" hidden>
+                  <div class="frame-skel">
+                    <div class="skel"><span class="b"></span><span class="a"></span></div>
+                    <div class="ph"></div>
+                    <div class="skel"><span class="b"></span><span class="b"></span><span class="a"></span></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Pictures In This Message -->
+              <div class="pics is-new" data-for="rd" data-v="normal large remote trusted failed">
+                <div class="pics-head">
+                  <button type="button" class="disclose" aria-expanded="true"><svg class="icon sm" aria-hidden="true"><use href="#i-chevron-down"/></svg><span data-for="rd" data-v="normal remote trusted">3 Pictures In This Message</span><span data-for="rd" data-v="large">3 Pictures In This Message · 2 Not Shown Yet</span><span data-for="rd" data-v="failed">3 Pictures In This Message · 2 Could Not Be Shown</span></button>
+                  <span class="spacer"></span>
+                  <button type="button" class="link-btn"><svg class="icon sm" aria-hidden="true"><use href="#i-download"/></svg>Save All…</button>
+                </div>
+                <div class="pic-strip" role="list">
+                  <button type="button" class="pic" role="listitem" aria-label="Harbor Photo Club logo, PNG, 18 KB. Open larger."><span class="thumb"><svg class="art" viewBox="0 0 400 90" aria-hidden="true" preserveAspectRatio="xMidYMid meet"><use href="#p-logo"/></svg></span><span class="nm">logo.png</span><span class="sz">PNG · 18 KB · 600 × 135</span></button>
+                  <button type="button" class="pic" role="listitem" data-for="rd" data-v="normal remote trusted" aria-label="The harbour at sunrise, JPEG, 1.8 MB. Open larger."><span class="thumb"><svg class="art" viewBox="0 0 400 240" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><use href="#p-harbor"/></svg></span><span class="nm">harbour-sunrise.jpg</span><span class="sz">JPEG · 1.8 MB · 2400 × 1440</span></button>
+                  <button type="button" class="pic" role="listitem" data-for="rd" data-v="normal remote trusted failed" aria-label="Three walkers on the pier, JPEG, 1.2 MB. Open larger."><span class="thumb"><svg class="art" viewBox="0 0 400 240" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><use href="#p-team"/></svg></span><span class="nm">pier.jpg</span><span class="sz">JPEG · 1.2 MB · 2000 × 1200</span></button>
+                  <button type="button" class="pic held" role="listitem" data-for="rd" data-v="large" aria-label="harbour-sunrise.jpg, 7.4 MB, not shown yet. Save Picture."><span class="thumb"><svg class="icon lg" aria-hidden="true"><use href="#i-image"/></svg></span><span class="nm">harbour-sunrise.jpg</span><span class="sz">JPEG · 7.4 MB · Not Shown Yet</span></button>
+                  <button type="button" class="pic held" role="listitem" data-for="rd" data-v="large" aria-label="pier.jpg, 5.1 MB, not shown yet. Save Picture."><span class="thumb"><svg class="icon lg" aria-hidden="true"><use href="#i-image"/></svg></span><span class="nm">pier.jpg</span><span class="sz">JPEG · 5.1 MB · Not Shown Yet</span></button>
+                  <button type="button" class="pic held" role="listitem" data-for="rd" data-v="failed" aria-label="route.svg, SVG, cannot be shown. Save Picture."><span class="thumb"><svg class="icon lg" aria-hidden="true"><use href="#i-image-off"/></svg></span><span class="nm">route.svg</span><span class="sz">SVG · 4 KB · Not Shown</span></button>
+                </div>
+              </div>
+            </article>
+          </div></div>
+        </section>
+      </div>
+      <footer class="statusbar"><span><span class="dot"></span>Mail Synced by WeMailIt Server (IMAP) · Read And Send</span><span class="spacer"></span><span>Synced 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-rd-h">
+    <h2 class="notes-h" id="n-rd-h">About This View</h2>
+    <p class="notes-p">The web client's mail window with a formatted message that carries pictures inside it (<code>cid:</code> parts). Showing those pictures already works today (docs/mail-window.md); this view adds what is around them: a list of the pictures, the large ones, Junk, and one per-sender choice for remote pictures.</p>
+    <p class="notes-p"><b>Two kinds of pictures, two words.</b> "Pictures sent inside the message" came with it and fetch nothing. "Remote images" would be fetched from the internet and can tell the sender you read it. The strips always say which kind they mean.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-rd">Message</span>
+      <div class="segmented" role="group" aria-labelledby="c-rd" data-ctl="rd">
+        <button type="button" data-v="normal" aria-pressed="true">Pictures Shown</button>
+        <button type="button" data-v="large" aria-pressed="false">Large Ones Held Back</button>
+        <button type="button" data-v="remote" aria-pressed="false">With Remote Images</button>
+        <button type="button" data-v="trusted" aria-pressed="false">Sender Always Allowed</button>
+        <button type="button" data-v="junk" aria-pressed="false">In Junk</button>
+        <button type="button" data-v="failed" aria-pressed="false">Could Not Be Shown</button>
+        <button type="button" data-v="loading" aria-pressed="false">Loading</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>The frame stays locked.</b> It runs no scripts and cannot be reached by WeMailIt, so a picture inside it cannot be right-clicked to Save as in eM Client. Instead, <b>Pictures In This Message</b> under the message lists them, collapsed when there are more than six. Click one (or Enter) to open the viewer (view 2).</li>
+        <li><b>Large pictures.</b> Today a picture over 2 MB, or past 5 MB for the whole message, is left out. With this change it is drawn as a box with its description, and the strip offers <b>Show Large Pictures</b> for this message (up to 15 MB each, 40 MB in all). A phone photo is often 3 to 8 MB.</li>
+        <li><b>Always Load From …</b> sits next to Load Images. It is offered only when the mail server confirmed the sender (DKIM or DMARC passed), never in Junk, and is remembered for that exact address. Settings → Mail lists the senders, each with Remove.</li>
+        <li><b>Junk.</b> Remote images stay never-loaded. Pictures sent inside are held back too, with <b>Show Pictures Sent Inside</b> (allowed, because it contacts nobody).</li>
+        <li><b>Could not be shown.</b> SVG, unreadable, too many frames: a dashed box with the sender's description in place, and the file is still in the list so it can be saved (never opened).</li>
+        <li><b>Loading.</b> The frame keeps the space a picture will need (from its width and height), so the text does not jump when it arrives.</li>
+        <li><b>Desktop app.</b> The same, with your computer preparing the message. Save Picture opens the Save dialog, as attachments do.</li>
+        <li><b>Screen readers.</b> Each picture in the list is read with its description, type and size; the strips are polite status messages, read once.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>1</b> the list, <b>2</b> large pictures, <b>3</b> Junk, <b>4</b> always load from a sender, <b>5</b> Save.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 2. Picture viewer ===================== -->
+<section class="view fill" data-view="viewer" aria-label="Picture Viewer" hidden>
+  <div class="view-main">
+    <div class="mshell">
+      <aside class="rail" aria-label="Modules" data-rail="mail"></aside>
+      <header class="topbar"><button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message</button><div class="search"><svg class="icon sm" aria-hidden="true"><use href="#i-search"/></svg>Search Mail</div><span class="spacer"></span><span class="sync-chip"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg>Synced · 10:32</span></header>
+      <div class="workspace">
+        <section class="list-pane" aria-label="Message List"><div class="list-header"><h2>Inbox</h2></div></section>
+        <section class="reader" aria-label="Reading Pane">
+          <div class="viewer is-new" role="dialog" aria-modal="true" aria-labelledby="vw-t">
+            <div class="vw-head">
+              <div class="ttl"><b id="vw-t">harbour-sunrise.jpg</b><span>Picture 2 Of 3 · JPEG · 1.8 MB · 2400 × 1440 · From Harbor Photo Club</span></div>
+              <button type="button" class="btn btn-secondary" data-for="vw" data-v="normal nodesc focus toobig"><svg class="icon sm" aria-hidden="true"><use href="#i-download"/></svg>Save Picture…</button>
+              <button type="button" class="btn btn-secondary" data-for="vw" data-v="saving" disabled><svg class="icon sm spin" aria-hidden="true"><use href="#i-loader"/></svg>Saving…</button>
+              <button type="button" class="btn btn-secondary" data-for="vw" data-v="normal nodesc focus saving"><svg class="icon sm" aria-hidden="true"><use href="#i-copy"/></svg>Copy Picture</button>
+              <button type="button" class="icon-btn" aria-label="Close (Escape)" title="Close (Escape)"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="vw-stage">
+              <svg class="art" data-for="vw" data-v="normal nodesc focus saving" viewBox="0 0 400 240" role="img" aria-label="The harbour at sunrise, hills behind the water"><use href="#p-harbor"/></svg>
+              <div class="vw-msg" data-for="vw" data-v="toobig"><span class="ic"><svg class="icon lg" aria-hidden="true"><use href="#i-image"/></svg></span><h2>Too Large To Show Here</h2><p>This picture is 62 megapixels (9600 × 6400). WeMailIt shows pictures up to 40 megapixels. Save Picture saves it exactly as it came.</p></div>
+              <button type="button" class="vw-nav prev" aria-label="Previous Picture (Left Arrow)" title="Previous Picture"><svg class="icon lg" aria-hidden="true"><use href="#i-chevron-left"/></svg></button>
+              <button type="button" class="vw-nav next" data-for="vw" data-v="normal nodesc saving toobig" aria-label="Next Picture (Right Arrow)" title="Next Picture"><svg class="icon lg" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+              <button type="button" class="vw-nav next show-focus" data-for="vw" data-v="focus" aria-label="Next Picture (Right Arrow)" title="Next Picture"><svg class="icon lg" aria-hidden="true"><use href="#i-chevron-right"/></svg></button>
+            </div>
+            <div class="vw-foot">
+              <p class="vw-desc" data-for="vw" data-v="normal focus saving toobig"><span class="l">Description from the sender:</span> The harbour at sunrise, hills behind the water</p>
+              <p class="vw-desc none" data-for="vw" data-v="nodesc">The sender gave no description for this picture.</p>
+              <div class="vw-thumbs" role="group" aria-label="Pictures In This Message">
+                <button type="button" aria-label="Picture 1: Harbor Photo Club logo"><svg class="art" viewBox="0 0 400 90" aria-hidden="true"><use href="#p-logo"/></svg></button>
+                <button type="button" aria-current="true" aria-label="Picture 2: The harbour at sunrise (shown)"><svg class="art" viewBox="0 0 400 240" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><use href="#p-harbor"/></svg></button>
+                <button type="button" aria-label="Picture 3: Three walkers on the pier"><svg class="art" viewBox="0 0 400 240" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><use href="#p-team"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <div class="toast" data-for="vw" data-v="saved" role="status" hidden><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg><span>harbour-sunrise.jpg saved to Downloads.</span><button type="button" class="link-btn">Show In Folder</button></div>
+        </section>
+      </div>
+      <footer class="statusbar"><span><span class="dot"></span>Mail Synced by WeMailIt Server (IMAP) · Read And Send</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-vw-h">
+    <h2 class="notes-h" id="n-vw-h">About This View</h2>
+    <p class="notes-p">Opening a picture from Pictures In This Message. It covers the reading pane, not the whole window, so the message list stays in place; on a phone it fills the screen (view 5).</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-vw">Viewer</span>
+      <div class="segmented" role="group" aria-labelledby="c-vw" data-ctl="vw">
+        <button type="button" data-v="normal" aria-pressed="true">With Description</button>
+        <button type="button" data-v="nodesc" aria-pressed="false">No Description</button>
+        <button type="button" data-v="focus" aria-pressed="false">Keyboard Focus</button>
+        <button type="button" data-v="saving" aria-pressed="false">Saving</button>
+        <button type="button" data-v="saved" aria-pressed="false">Saved (Desktop)</button>
+        <button type="button" data-v="toobig" aria-pressed="false">Too Large To Show</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Keys.</b> Left and Right go between pictures, Escape closes and puts the focus back on the picture in the list, Tab moves through the buttons and stays inside the viewer.</li>
+        <li><b>The picture</b> is fitted to the space and never enlarged past its own size. The description the sender wrote (<code>alt</code>) is shown as text and read out; it is the sender's text, so it is labelled "Description from the sender".</li>
+        <li><b>Save Picture…</b> In the web client the browser downloads the original file (name cleaned as for attachments). In the desktop app WeMailIt's Save dialog opens, the file is written as for attachments and marked as coming from the internet; the note after it offers Show In Folder.</li>
+        <li><b>Copy Picture</b> puts it on the clipboard as a PNG. Shown only where the browser allows it; the desktop app always can.</li>
+        <li><b>Too large to show</b> (over 40 megapixels or 8192 pixels a side): not drawn at all; Save Picture still works, without opening the file.</li>
+        <li><b>Safety.</b> The viewer only ever shows PNG, JPEG, GIF and WebP that passed the same checks as the message; the bytes are shown from a private copy in the page (<code>blob:</code>), never from an address someone else chose.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>5</b> Save and Copy, <b>6</b> viewer over the reading pane.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 3. Writing ===================== -->
+<section class="view fill" data-view="write" aria-label="Putting Pictures In A Message" hidden>
+  <div class="view-main">
+    <div class="mshell">
+      <aside class="rail" aria-label="Modules" data-rail="mail"></aside>
+      <header class="topbar"><button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message</button><div class="search"><svg class="icon sm" aria-hidden="true"><use href="#i-search"/></svg>Search Mail</div><span class="spacer"></span><span class="sync-chip"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg>Synced · 10:32</span></header>
+      <div class="workspace">
+        <section class="list-pane" aria-label="Message List"><div class="list-header"><h2>Inbox</h2></div>
+          <div class="msg-scroll"><button type="button" class="msg" role="option"><span class="avatar av-4">SO</span><span class="msg-line"><span class="sender">Sam Ortiz</span><span class="time">09:40</span></span><span class="msg-line"><span class="subject">Cut-over checklist</span></span></button></div>
+        </section>
+        <section class="reader" aria-label="New Message">
+          <div class="composer">
+            <div class="cmp-head">
+              <span class="cmp-title">New Message</span>
+              <div class="segmented" role="group" aria-label="Format"><button type="button" aria-pressed="true">Formatted</button><button type="button" aria-pressed="false">Plain Text</button></div>
+              <span class="spacer"></span>
+              <button type="button" class="icon-btn" aria-label="Pop Out" title="Pop Out (Shift+Ctrl+O)"><svg class="icon" aria-hidden="true"><use href="#i-popout"/></svg></button>
+              <button type="button" class="icon-btn" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="cmp-fields">
+              <div class="frow"><span class="l">From</span><span>Dana Reyes &lt;dana.reyes@example.com&gt;</span></div>
+              <div class="frow"><span class="l">To</span><span><span class="rchip">Sam Ortiz</span></span></div>
+              <div class="frow"><span class="l">Subject</span><span>New dashboard</span></div>
+            </div>
+            <div class="fmt" role="toolbar" aria-label="Formatting">
+              <button type="button" class="icon-btn" aria-label="Bold" title="Bold (Ctrl+B)"><svg class="icon" aria-hidden="true"><use href="#i-bold"/></svg></button>
+              <button type="button" class="icon-btn" aria-label="Italic" title="Italic (Ctrl+I)"><svg class="icon" aria-hidden="true"><use href="#i-italic"/></svg></button>
+              <button type="button" class="icon-btn" aria-label="Underline" title="Underline (Ctrl+U)"><svg class="icon" aria-hidden="true"><use href="#i-underline"/></svg></button>
+              <span class="sep" aria-hidden="true"></span>
+              <button type="button" class="icon-btn" aria-label="Bulleted List" title="Bulleted List"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg></button>
+              <button type="button" class="icon-btn" aria-label="Numbered List" title="Numbered List"><svg class="icon" aria-hidden="true"><use href="#i-list-num"/></svg></button>
+              <button type="button" class="icon-btn" aria-label="Quote" title="Quote"><svg class="icon" aria-hidden="true"><use href="#i-quote"/></svg></button>
+              <span class="sep" aria-hidden="true"></span>
+              <button type="button" class="icon-btn" aria-label="Link" title="Link (Ctrl+K)"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></button>
+              <button type="button" class="btn btn-ghost is-new" aria-haspopup="menu" aria-expanded="false" data-for="wr" data-v="chosen drop busy"><svg class="icon sm" aria-hidden="true"><use href="#i-image"/></svg>Insert Picture</button>
+              <button type="button" class="btn btn-ghost is-new" aria-haspopup="menu" aria-expanded="true" data-for="wr" data-v="menu" style="background: var(--color-accent-soft); color: var(--color-accent-text)"><svg class="icon sm" aria-hidden="true"><use href="#i-image"/></svg>Insert Picture</button>
+              <button type="button" class="icon-btn" aria-label="Clear Formatting" title="Clear Formatting"><svg class="icon" aria-hidden="true"><use href="#i-clear"/></svg></button>
+              <div class="menu" role="menu" aria-label="Insert Picture" data-for="wr" data-v="menu" style="left: calc(var(--space-10) * 7); top: calc(100% + var(--space-2))">
+                <button type="button" class="menu-item hl" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>From This Computer…</button>
+                <button type="button" class="menu-item" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>Paste Picture<span class="k">Ctrl+V</span></button>
+                <div class="menu-sep" role="separator"></div>
+                <p class="help" style="padding: var(--space-2) var(--space-4); font-size: var(--font-size-xs); max-width: calc(var(--menu-min-w) * 1.6)">You can also drag a picture into the text. PNG, JPEG, GIF or WebP, up to 10 MB each.</p>
+              </div>
+            </div>
+            <div class="cmp-scroll">
+              <div class="editor" contenteditable="false" aria-label="Message Text" role="textbox" aria-multiline="true">
+                <p>Hi Sam,</p>
+                <p>Here is the new dashboard after the cut-over. The orange boxes are the two alerts we talked about.</p>
+                <div class="in-pic is-new" data-for="wr" data-v="menu drop">
+                  <svg class="art" viewBox="0 0 400 240" role="img" aria-label="The new dashboard with two alerts"><use href="#p-shot"/></svg>
+                </div>
+                <div class="in-pic chosen is-new" data-for="wr" data-v="chosen">
+                  <svg class="art" viewBox="0 0 400 240" role="img" aria-label="The new dashboard with two alerts" tabindex="0"><use href="#p-shot"/></svg>
+                  <div class="pic-bar" role="toolbar" aria-label="Picture">
+                    <span class="l">Size</span>
+                    <div class="segmented" role="group" aria-label="Picture Size"><button type="button" aria-pressed="false">Small</button><button type="button" aria-pressed="true">Medium</button><button type="button" aria-pressed="false">Large</button><button type="button" aria-pressed="false">Original</button></div>
+                    <span class="sep" aria-hidden="true"></span>
+                    <button type="button" class="btn btn-ghost"><svg class="icon sm" aria-hidden="true"><use href="#i-text"/></svg>Description…</button>
+                    <button type="button" class="btn btn-ghost"><svg class="icon sm" aria-hidden="true"><use href="#i-paperclip"/></svg>Attach As File Instead</button>
+                    <button type="button" class="icon-btn" aria-label="Remove Picture" title="Remove Picture (Delete)"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+                  </div>
+                  <span class="desc-hint">Description: "The new dashboard with two alerts". Read out to people who cannot see the picture.</span>
+                </div>
+                <div class="in-pic is-new" data-for="wr" data-v="busy" aria-busy="true">
+                  <svg class="art" viewBox="0 0 400 240" aria-hidden="true" style="opacity: 0"><use href="#p-shot"/></svg>
+                  <div class="busy" role="status"><svg class="icon lg spin" aria-hidden="true"><use href="#i-loader"/></svg>Preparing The Picture…</div>
+                </div>
+                <p>Talk soon,<br>Dana</p>
+              </div>
+              <div class="drop-zones is-new" data-for="wr" data-v="drop" aria-hidden="true">
+                <div class="drop over"><svg class="icon lg" aria-hidden="true"><use href="#i-image"/></svg><b>Drop To Put In The Text</b>Shown in the message where you drop it</div>
+                <div class="drop"><svg class="icon lg" aria-hidden="true"><use href="#i-paperclip"/></svg><b>Drop To Attach</b>Sent as a file under the message</div>
+              </div>
+            </div>
+            <div class="cmp-foot">
+              <button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+              <button type="button" class="btn btn-ghost"><svg class="icon sm" aria-hidden="true"><use href="#i-paperclip"/></svg>Attach</button>
+              <span class="save-ind"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg>Saved To Drafts · 10:41</span>
+              <span class="spacer"></span>
+              <span class="size-line is-new">1 picture in the text · Message 0.6 MB of 25 MB</span>
+            </div>
+          </div>
+        </section>
+      </div>
+      <footer class="statusbar"><span><span class="dot"></span>Mail Synced by WeMailIt Server (IMAP) · Read And Send</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-wr-h">
+    <h2 class="notes-h" id="n-wr-h">About This View</h2>
+    <p class="notes-p">The composer in Formatted. Today a pasted or dropped picture is removed from the text; with this change it is kept and sent inside the message, as eM Client does.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-wr">Composer</span>
+      <div class="segmented" role="group" aria-labelledby="c-wr" data-ctl="wr">
+        <button type="button" data-v="chosen" aria-pressed="true">Picture Chosen</button>
+        <button type="button" data-v="menu" aria-pressed="false">Insert Picture Menu</button>
+        <button type="button" data-v="drop" aria-pressed="false">Dragging A File</button>
+        <button type="button" data-v="busy" aria-pressed="false">Preparing</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Three ways in:</b> Insert Picture → From This Computer… (a file picker, PNG, JPEG, GIF, WebP), pasting a picture or a screenshot (Ctrl+V), and dragging a picture file into the text.</li>
+        <li><b>Dragging</b> shows two targets: <b>Drop To Put In The Text</b> and <b>Drop To Attach</b>, so a dragged photo is never put in the text by surprise. A file that is not a picture goes straight to the attachments, as today.</li>
+        <li><b>A chosen picture</b> (click it, or move to it with the arrow keys) shows a small bar under it: Size (Small, Medium, Large, Original; never wider than the text), Description…, Attach As File Instead and Remove. Delete and Backspace remove it; Ctrl+Z puts it back.</li>
+        <li><b>Description.</b> Asked for gently, never required: the line under the picture says what is read out. The plain-text version of the message says <code>[Picture: The new dashboard with two alerts]</code> in its place.</li>
+        <li><b>Preparing.</b> While a large photo is made smaller (view 4), its place holds a box with a status that screen readers hear once; you can keep typing.</li>
+        <li><b>Size line.</b> Pictures count towards the 25 MB message limit with the attachments; the line says how many are in the text.</li>
+        <li><b>Drafts.</b> Pictures are saved with the draft and come back when it is opened again, in either app.</li>
+        <li><b>Desktop app.</b> The same; the file picker is Windows' own, and a picture can be dragged in from Explorer.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>7</b> ways in, <b>8</b> drop targets, <b>9</b> size choices, <b>10</b> description.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 4. Writing: questions and limits ===================== -->
+<section class="view fill" data-view="wprob" aria-label="Questions And Limits While Writing" hidden>
+  <div class="view-main">
+    <div class="mshell">
+      <aside class="rail" aria-label="Modules" data-rail="mail"></aside>
+      <header class="topbar"><button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message</button><div class="search"><svg class="icon sm" aria-hidden="true"><use href="#i-search"/></svg>Search Mail</div><span class="spacer"></span><span class="sync-chip"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg>Synced · 10:32</span></header>
+      <div class="workspace">
+        <section class="list-pane" aria-label="Message List"><div class="list-header"><h2>Inbox</h2></div></section>
+        <section class="reader" aria-label="New Message">
+          <div class="composer">
+            <div class="cmp-head">
+              <span class="cmp-title" data-for="wp" data-v="big type remote limit plain">New Message</span>
+              <span class="cmp-title" data-for="wp" data-v="fwd">Forward</span>
+              <div class="segmented" role="group" aria-label="Format"><button type="button" aria-pressed="true">Formatted</button><button type="button" aria-pressed="false">Plain Text</button></div>
+              <span class="spacer"></span>
+              <button type="button" class="icon-btn" aria-label="Close" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="cmp-fields">
+              <div class="frow"><span class="l">To</span><span><span class="rchip">Mira Okafor</span></span></div>
+              <div class="frow"><span class="l">Subject</span><span data-for="wp" data-v="big type remote limit plain">Venue photos</span><span data-for="wp" data-v="fwd">Fwd: Pictures from Saturday's walk</span></div>
+            </div>
+            <div class="fmt" role="toolbar" aria-label="Formatting">
+              <button type="button" class="icon-btn" aria-label="Bold"><svg class="icon" aria-hidden="true"><use href="#i-bold"/></svg></button>
+              <button type="button" class="icon-btn" aria-label="Italic"><svg class="icon" aria-hidden="true"><use href="#i-italic"/></svg></button>
+              <span class="sep" aria-hidden="true"></span>
+              <button type="button" class="icon-btn" aria-label="Link"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></button>
+              <button type="button" class="btn btn-ghost"><svg class="icon sm" aria-hidden="true"><use href="#i-image"/></svg>Insert Picture</button>
+            </div>
+            <div class="cmp-banner" data-for="wp" data-v="type"><div class="callout warn" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><b>venue-plan.heic cannot be put in the text.</b><p>WeMailIt puts PNG, JPEG, GIF and WebP pictures in the text. This one is HEIC (an iPhone photo format) that many mail programs cannot show.</p><div class="acts-row"><button type="button" class="btn btn-secondary sm">Attach It As A File</button><button type="button" class="btn btn-ghost sm">Dismiss</button></div></div></div></div>
+            <div class="cmp-banner" data-for="wp" data-v="remote"><div class="callout" role="status"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><b>1 picture from the pasted web page was left out.</b><p>It was on the internet, not on your computer, and WeMailIt does not fetch pictures while you write. Save it and insert it if you want it in the message.</p></div></div></div>
+            <div class="cmp-banner" data-for="wp" data-v="limit"><div class="callout bad" role="alert"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><b>The message is 27.4 MB, over the 25 MB limit.</b><p>The 6 pictures in the text add 21.8 MB. Make them smaller (one click: about 5.9 MB in all), or remove some. The message cannot be sent until it fits.</p><div class="acts-row"><button type="button" class="btn btn-secondary sm"><svg class="icon sm" aria-hidden="true"><use href="#i-shrink"/></svg>Make All Pictures Smaller</button></div></div></div></div>
+            <div class="cmp-scroll">
+              <div class="editor" aria-label="Message Text" role="textbox" aria-multiline="true">
+                <p data-for="wp" data-v="big type remote limit plain">Hi Mira, the two from the venue visit:</p>
+                <p data-for="wp" data-v="fwd">Mira, see the second one below.</p>
+                <div class="in-pic" data-for="wp" data-v="big remote limit plain"><svg class="art" viewBox="0 0 400 240" role="img" aria-label="The hall from the stage"><use href="#p-team"/></svg></div>
+                <p data-for="wp" data-v="fwd" class="quote-note">Show Quoted Message · the original is quoted as plain text, its pictures come along as files (below)</p>
+              </div>
+              <div class="cmp-banner" data-for="wp" data-v="fwd" style="padding-bottom: var(--space-6)">
+                <p class="field-l">Include Attachments From The Original</p>
+                <div class="fwd-list is-new" role="group" aria-label="Include Attachments From The Original">
+                  <label><input type="checkbox" checked> <span>harbour-sunrise.jpg</span> <span class="sz">1.8 MB · picture sent inside</span></label>
+                  <label><input type="checkbox" checked> <span>pier.jpg</span> <span class="sz">1.2 MB · picture sent inside</span></label>
+                  <label><input type="checkbox"> <span>logo.png</span> <span class="sz">18 KB · picture sent inside</span></label>
+                </div>
+                <p class="help" style="margin-top: var(--space-4)">2 of 3 ticked · 3.0 MB. Small pictures such as logos start unticked.</p>
+              </div>
+            </div>
+            <div class="cmp-foot">
+              <button type="button" class="btn btn-primary" data-for="wp" data-v="big type remote plain fwd"><svg class="icon sm" aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+              <button type="button" class="btn btn-primary" data-for="wp" data-v="limit" disabled title="The message is over 25 MB"><svg class="icon sm" aria-hidden="true"><use href="#i-send"/></svg>Send</button>
+              <span class="spacer"></span>
+              <span class="size-line" data-for="wp" data-v="big type remote plain">1 picture in the text · Message 1.3 MB of 25 MB</span>
+              <span class="size-line" data-for="wp" data-v="limit" style="color: var(--color-danger); font-weight: var(--font-weight-semibold)">6 pictures in the text · 27.4 MB of 25 MB, 2.4 MB too much</span>
+              <span class="size-line" data-for="wp" data-v="fwd">2 files from the original · Message 3.0 MB of 25 MB</span>
+            </div>
+
+            <!-- Large photo question -->
+            <div class="scrim" data-for="wp" data-v="big"><div class="dialog wide is-new" role="dialog" aria-modal="true" aria-labelledby="big-h" aria-describedby="big-d">
+              <h2 class="dlg-title" id="big-h">This Photo Is Large</h2>
+              <p class="dlg-text" id="big-d"><b>IMG_4021.jpg</b> is 8.6 MB and 6000 × 4000 pixels. Most people see it on a screen a fraction of that size.</p>
+              <div class="choice" role="radiogroup" aria-label="How To Put It In">
+                <label class="on"><input type="radio" name="big" checked><span><b>Make It Smaller</b> (recommended)</span><span class="s">About 0.9 MB, 2048 pixels wide. Looks the same on a screen and sends quickly.</span></label>
+                <label><input type="radio" name="big"><span><b>Keep The Original Size</b></span><span class="s">8.6 MB. Use this when the person needs to print it or zoom in.</span></label>
+              </div>
+              <label class="check-row"><input type="checkbox" checked><span>Remove the photo's location and camera details<br><span class="help">Photos can carry where they were taken. Recommended for pictures in the text.</span></span></label>
+              <div class="acts"><label class="check-row" style="margin: var(--space-0)"><input type="checkbox"><span>Do Not Ask Again</span></label><span class="spacer"></span><button type="button" class="btn btn-secondary">Cancel</button><button type="button" class="btn btn-primary">Insert Picture</button></div>
+            </div></div>
+
+            <!-- Switching to plain text -->
+            <div class="scrim" data-for="wp" data-v="plain"><div class="dialog is-new" role="dialog" aria-modal="true" aria-labelledby="pl-h" aria-describedby="pl-d">
+              <h2 class="dlg-title" id="pl-h">Switch To Plain Text?</h2>
+              <p class="dlg-text" id="pl-d">Plain text cannot show pictures. <b>The 1 picture in the text becomes an attachment</b>, and its description stays in the text in its place. Bold, lists and links become plain text.</p>
+              <div class="acts"><button type="button" class="btn btn-secondary">Keep Formatted</button><button type="button" class="btn btn-primary">Switch To Plain Text</button></div>
+            </div></div>
+          </div>
+        </section>
+      </div>
+      <footer class="statusbar"><span><span class="dot"></span>Mail Synced by WeMailIt Server (IMAP) · Read And Send</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-wp-h">
+    <h2 class="notes-h" id="n-wp-h">About This View</h2>
+    <p class="notes-p">The questions and limits around putting pictures in the text. Each keeps what you wrote; nothing is lost or sent by surprise.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-wp">Case</span>
+      <div class="segmented" role="group" aria-labelledby="c-wp" data-ctl="wp">
+        <button type="button" data-v="big" aria-pressed="true">Large Photo</button>
+        <button type="button" data-v="type" aria-pressed="false">Type Not Allowed</button>
+        <button type="button" data-v="remote" aria-pressed="false">Pasted Web Page</button>
+        <button type="button" data-v="limit" aria-pressed="false">Over The Limit</button>
+        <button type="button" data-v="plain" aria-pressed="false">Switch To Plain Text</button>
+        <button type="button" data-v="fwd" aria-pressed="false">Forwarding</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Large photo</b> (over 2 MB or 2560 pixels a side): asks once per picture, Make It Smaller first. It is made smaller on your device (the browser or the app), saved as JPEG (PNG stays PNG for screenshots). Do Not Ask Again remembers the choice on this device; Settings → Mail can change it.</li>
+        <li><b>Location and camera details</b> are removed from pictures in the text by default. Attached files are never changed.</li>
+        <li><b>Limits.</b> One picture in the text at most 10 MB after any shrinking, at most 50 in a message, and all of them count towards the 25 MB message limit. Over the limit: Send is off, with the reason in words, and one button to shrink them all.</li>
+        <li><b>Type not allowed</b> (HEIC, TIFF, SVG, BMP): never put in the text; Attach It As A File keeps it.</li>
+        <li><b>Pasting from a web page or Word.</b> Pictures that are inside the pasted content (a copied screenshot, a picture in a Word document) are kept. Pictures that live on the internet are not fetched; a note says how many were left out.</li>
+        <li><b>Plain Text</b> keeps nothing out: the question says the pictures become attachments.</li>
+        <li><b>Forwarding</b> a message with pictures inside: the original is still quoted as plain text, and its pictures are offered as files under Include Attachments From The Original. Pictures under 50 KB (logos, spacers) start unticked.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>11</b> large photos, <b>12</b> location details, <b>13</b> limits, <b>14</b> types, <b>15</b> pasted web pictures, <b>16</b> Plain Text, <b>17</b> forwarding.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 5. Phone ===================== -->
+<section class="view" data-view="phone" aria-label="Phone Layout" hidden>
+  <div class="view-main">
+    <div class="devices">
+      <div class="device">
+        <div class="device-cap"><b>Reading</b><span>Pictures In This Message under the text</span></div>
+        <div class="phone"><div class="sys-top"><span>10:32</span><span class="sys-batt" aria-hidden="true"></span></div>
+          <div class="screen">
+            <div class="appbar"><button type="button" class="tap" aria-label="Back"><svg class="icon lg" aria-hidden="true"><use href="#i-chevron-left"/></svg></button><div class="ab-title"><h2>Pictures from Saturday's walk</h2></div><button type="button" class="tap" aria-label="More"><svg class="icon lg" aria-hidden="true"><use href="#i-more"/></svg></button></div>
+            <div class="scroll"><div class="ph-pad">
+              <div class="ph-head"><span class="avatar av-3">HP</span><span class="who"><b>Harbor Photo Club</b><span>news@harbor-photo.example.org · 10:14</span></span></div>
+              <div class="img-note"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><div class="txt"><p>3 remote images blocked.</p></div><div class="acts"><button type="button" class="btn btn-secondary sm">Load Images</button></div></div>
+              <div class="frame"><svg class="logo" viewBox="0 0 400 90" role="img" aria-label="Harbor Photo Club"><use href="#p-logo"/></svg><p>Hello Dana,</p><p>Here are two of the best from the harbour walk.</p><div class="row-pics"><svg class="art" viewBox="0 0 400 240" role="img" aria-label="The harbour at sunrise"><use href="#p-harbor"/></svg><svg class="art" viewBox="0 0 400 240" role="img" aria-label="Three walkers on the pier"><use href="#p-team"/></svg></div></div>
+              <div class="pics is-new"><div class="pics-head"><button type="button" class="disclose" aria-expanded="true"><svg class="icon sm" aria-hidden="true"><use href="#i-chevron-down"/></svg>3 Pictures In This Message</button></div>
+                <div class="pic-strip"><button type="button" class="pic"><span class="thumb"><svg class="art" viewBox="0 0 400 240" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><use href="#p-harbor"/></svg></span><span class="nm">harbour-sunrise.jpg</span><span class="sz">1.8 MB</span></button><button type="button" class="pic"><span class="thumb"><svg class="art" viewBox="0 0 400 240" aria-hidden="true" preserveAspectRatio="xMidYMid slice"><use href="#p-team"/></svg></span><span class="nm">pier.jpg</span><span class="sz">1.2 MB</span></button></div>
+              </div>
+            </div></div>
+          </div>
+          <div class="sys-bottom"><span class="home-ind"></span></div></div>
+      </div>
+      <div class="device">
+        <div class="device-cap"><b>Picture Viewer</b><span>Fills the screen; swipe between pictures</span></div>
+        <div class="phone"><div class="sys-top"><span>10:32</span><span class="sys-batt" aria-hidden="true"></span></div>
+          <div class="screen">
+            <div class="appbar"><button type="button" class="tap" aria-label="Close"><svg class="icon lg" aria-hidden="true"><use href="#i-x"/></svg></button><div class="ab-title"><h2>harbour-sunrise.jpg</h2><span class="sub">Picture 2 Of 3 · 1.8 MB</span></div></div>
+            <div class="ph-viewer is-new">
+              <div class="vw-stage"><svg class="art" viewBox="0 0 400 240" role="img" aria-label="The harbour at sunrise, hills behind the water"><use href="#p-harbor"/></svg></div>
+              <div class="vw-foot"><p class="vw-desc"><span class="l">Description from the sender:</span> The harbour at sunrise, hills behind the water</p><div class="ph-acts"><button type="button" class="btn-touch secondary"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Save Picture</button><button type="button" class="btn-touch secondary"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>Copy</button></div></div>
+            </div>
+          </div>
+          <div class="sys-bottom"><span class="home-ind"></span></div></div>
+      </div>
+      <div class="device">
+        <div class="device-cap"><b>Writing</b><span>Insert Picture from the bar above the keyboard</span></div>
+        <div class="phone"><div class="sys-top"><span>10:41</span><span class="sys-batt" aria-hidden="true"></span></div>
+          <div class="screen">
+            <div class="appbar"><button type="button" class="tap" aria-label="Close"><svg class="icon lg" aria-hidden="true"><use href="#i-x"/></svg></button><div class="ab-title"><h2>New Message</h2><span class="sub">Saved To Drafts · 10:41</span></div><button type="button" class="tap" aria-label="Send"><svg class="icon lg" aria-hidden="true"><use href="#i-send"/></svg></button></div>
+            <div class="ph-field"><span class="l">To</span><span class="rchip">Sam Ortiz</span></div>
+            <div class="ph-field"><span class="l">Subject</span><span>New dashboard</span></div>
+            <div class="scroll"><div class="ph-editor"><p>Here is the new dashboard after the cut-over.</p><div class="in-pic"><svg class="art" viewBox="0 0 400 240" role="img" aria-label="The new dashboard with two alerts"><use href="#p-shot"/></svg></div></div></div>
+            <div class="ph-fmt" role="toolbar" aria-label="Formatting"><button type="button" class="tap" aria-label="Bold"><svg class="icon lg" aria-hidden="true"><use href="#i-bold"/></svg></button><button type="button" class="tap" aria-label="Italic"><svg class="icon lg" aria-hidden="true"><use href="#i-italic"/></svg></button><button type="button" class="tap" aria-label="Bulleted List"><svg class="icon lg" aria-hidden="true"><use href="#i-list"/></svg></button><button type="button" class="tap is-new" aria-label="Insert Picture" aria-haspopup="dialog" style="color: var(--color-accent-text)"><svg class="icon lg" aria-hidden="true"><use href="#i-image"/></svg></button><button type="button" class="tap" aria-label="Attach"><svg class="icon lg" aria-hidden="true"><use href="#i-paperclip"/></svg></button></div>
+            <div class="ph-scrim" aria-hidden="true"></div>
+            <div class="sheet is-new" role="dialog" aria-modal="true" aria-labelledby="ph-ins-h"><span class="sheet-handle" aria-hidden="true"></span><div class="sheet-head"><h3 id="ph-ins-h">Insert Picture</h3></div><div class="sheet-body">
+              <button type="button" class="sheet-item"><svg class="icon lg" aria-hidden="true"><use href="#i-camera"/></svg>Take A Photo</button>
+              <button type="button" class="sheet-item"><svg class="icon lg" aria-hidden="true"><use href="#i-image"/></svg>Choose From Photos</button>
+              <button type="button" class="sheet-item"><svg class="icon lg" aria-hidden="true"><use href="#i-folder"/></svg>Choose A File</button>
+              <p class="sheet-note">Photos from the camera are made smaller and their location is removed, unless you change it in Settings → Mail.</p>
+            </div></div>
+          </div>
+          <div class="sys-bottom"><span class="home-ind"></span></div></div>
+      </div>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-ph-h">
+    <h2 class="notes-h" id="n-ph-h">About This View</h2>
+    <p class="notes-p">The web client on a phone (and any window narrower than the two-pane layout), on the frame of phone-layout.html. The desktop app has no phone layout; in a narrow desktop window the viewer covers the reading pane as on a computer.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Reading.</b> Pictures In This Message is under the text, two pictures a row; tap one for the viewer.</li>
+        <li><b>Viewer.</b> Swipe left and right; pinch to zoom; Close and the phone's Back return to the message. Save Picture uses the browser's download (on iPhone, the share sheet's Save Image).</li>
+        <li><b>Writing.</b> Insert Picture is in the bar above the keyboard and opens a sheet: Take A Photo, Choose From Photos, Choose A File. The large-photo question (view 4) is a bottom sheet with the same two choices.</li>
+        <li><b>Phone photos</b> are the usual large case (3 to 8 MB, often HEIC on iPhone). The phone's picker usually hands over a JPEG; when it hands over HEIC, the "cannot be put in the text" note offers Attach It As A File.</li>
+        <li>Touch targets are at least 44 pixels; text fields use 16-pixel text so the phone does not zoom.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">No decisions of their own; they follow views 1 to 4.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 6. Decisions ===================== -->
+<section class="view" data-view="decisions" aria-label="Decisions" hidden>
+  <div class="view-main"><div class="ref">
+    <h1>Decisions</h1>
+    <p class="lede">Each decision has the choice, the options and a recommendation with a short reason. Approve by number ("all as recommended", or "all except 4"). Items marked Security or Privacy change what a stranger's message or a stolen session could do.</p>
+    <div class="ref-block"><ol class="decisions">
+      <li><b>Where you act on a picture you received.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: a list "Pictures In This Message" under the message (the frame stays as locked as today); right-click on the picture inside the message, as eM Client, which needs scripts in the frame or a hole in its lock; or nothing (pictures are only seen).</span><span class="rec">The list under the message, collapsed when it has more than six pictures. The frame that shows a stranger's HTML keeps running no scripts at all. Deliberately different from eM Client.</span></li>
+      <li><b>Large pictures sent inside a message.</b><span class="opts">Options: keep today's limits (2 MB a picture, 5 MB a message) and only say what was left out; raise the limits for every message; or keep them and add Show Large Pictures for one message (up to 15 MB each, 40 MB in all).</span><span class="rec">Show Large Pictures for one message. Everyday messages stay quick, and a phone photo (3 to 8 MB) is one click away instead of only being a file to save.</span></li>
+      <li><b>Pictures sent inside a message in Junk.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: show them as anywhere else (they fetch nothing); hide them with Show Pictures Sent Inside; or never show them in Junk.</span><span class="rec">Hide them with the button. They cannot track you, but junk often uses a bank's or shop's logo to look real; the button keeps them one click away.</span></li>
+      <li><b>"Always load from this sender"</b> for remote images (Planned in docs/index.md). <span class="tag tag-warn sec">Privacy</span><span class="opts">Options: not in this round; per exact sender address, offered only when the mail server confirmed the sender (DKIM or DMARC passed), never in Junk, listed in Settings → Mail with Remove; or per sender's whole domain.</span><span class="rec">Per exact address, only for confirmed senders, never in Junk, with the list in Settings. The From line can be forged; without the confirmation anyone could write "from" a trusted newsletter and get your pictures loaded.</span><span class="unsure">Unsure: which header WeMailIt reads the confirmation from (Mailcow's Rspamd adds Authentication-Results; the exact form was not checked on a real server).</span></li>
+      <li><b>Save Picture and Copy Picture.</b><span class="opts">Options: Save only; Save and Copy (Copy where the browser allows); also Save All for every picture in the message.</span><span class="rec">Save, Copy where allowed, and Save All… (one ZIP in the web client, a chosen folder in the desktop app). Saved files follow the attachment rules: cleaned names, 40 MB, marked as from the internet on Windows.</span></li>
+      <li><b>Where the viewer opens.</b><span class="opts">Options: over the reading pane; over the whole window; or in a separate window or browser tab.</span><span class="rec">Over the reading pane (the whole screen on a phone). The list stays visible, Escape returns exactly where you were, and nothing opens outside WeMailIt.</span></li>
+      <li><b>Ways to put a picture in the text.</b><span class="opts">Options: Insert Picture button only; button and paste; button, paste and drag.</span><span class="rec">All three, as eM Client. Pasting a screenshot is the most common case.</span></li>
+      <li><b>Dragging a picture file onto the composer.</b><span class="opts">Options: always into the text; always an attachment (today); two drop targets, "Put In The Text" and "Attach".</span><span class="rec">Two drop targets. Neither choice surprises: a photo for the record stays a file, a picture to show goes in the text. eM Client puts it in the text; we ask by where you drop.</span></li>
+      <li><b>Sizing a picture in the text.</b><span class="opts">Options: Small, Medium, Large and Original from the picture's bar; dragging corner handles, as eM Client; or both.</span><span class="rec">The four sizes only. They work the same with the keyboard, a mouse and a finger, and never make a picture wider than the text.</span></li>
+      <li><b>Description (alt text) for pictures you insert.</b><span class="opts">Options: required before sending; optional, with the line under the picture saying what is read out; or not offered.</span><span class="rec">Optional with the gentle line, starting from the file name without its extension when that is words. People who cannot see pictures get something, and sending is never blocked by it.</span></li>
+      <li><b>Large photos when inserting.</b><span class="opts">Options: always insert as they are; ask, Make It Smaller first (2048 pixels, made on your device); always make them smaller without asking.</span><span class="rec">Ask, with Make It Smaller first and Do Not Ask Again. eM Client asks a similar question for attachments; a silent change would surprise someone who needs the original.</span></li>
+      <li><b>Location and camera details in pictures put in the text.</b> <span class="tag tag-warn sec">Privacy</span><span class="opts">Options: keep them; remove them by default with a tick to keep; always remove.</span><span class="rec">Remove by default, with the tick in the large-photo question and in Settings → Mail. A photo taken at home can tell every recipient where you live; attachments are never changed.</span></li>
+      <li><b>Limits for pictures in the text.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: 10 MB a picture, 50 a message, all counted in the 25 MB message limit; only the message limit; or 5 MB and 20.</span><span class="rec">10 MB, 50, and the message limit. Bounded work for the server and the draft store; the shrink button fixes most cases in one click.</span></li>
+      <li><b>Picture types in the text.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: PNG, JPEG, GIF and WebP; also SVG; also HEIC and TIFF converted to JPEG.</span><span class="rec">PNG, JPEG, GIF and WebP only, others attached as files. The same four WeMailIt shows; SVG can carry script, and HEIC cannot be read by most browsers to convert.</span></li>
+      <li><b>Pictures on the internet in pasted content.</b> <span class="tag tag-warn sec">Privacy</span><span class="opts">Options: leave them out with a note; fetch them through WeMailIt's server, as Load Images; or keep the internet address in the message.</span><span class="rec">Leave them out with a note. Fetching while you write would contact strangers' sites from your session; an internet address in your message would track your recipients.</span></li>
+      <li><b>Switching to Plain Text with pictures in the text.</b><span class="opts">Options: ask, and the pictures become attachments; ask, and the pictures are dropped; switch without asking.</span><span class="rec">Ask; they become attachments and their descriptions stay in the text. Nothing you added is lost.</span></li>
+      <li><b>Forwarding a message that has pictures inside.</b><span class="opts">Options: as today (the pictures are not forwarded); offer them as files under Include Attachments From The Original, small ones unticked; or quote the original formatted, with its pictures in place.</span><span class="rec">Offer them as files, pictures under 50 KB unticked. Quoting the original formatted is a larger change (the stranger's HTML would go into your message) and can come later.</span></li>
+      <li><b>How a picture in the text is sent.</b><span class="opts">Options: as a part of the message with a random Content-ID, shown by <code>cid:</code> (the standard, as eM Client and Outlook); as a <code>data:</code> address inside the HTML; or as a link to WeMailIt's server.</span><span class="rec">A part with a random Content-ID. Every mail program shows it; <code>data:</code> addresses are blocked by many (Gmail), and a link would track recipients.</span></li>
+    </ol></div>
+
+    <div class="ref-block">
+      <h2>What Exists Today</h2>
+      <ul class="notes-list">
+        <li>Reading: pictures sent inside a formatted message (<code>cid:</code> and <code>data:</code>) are shown in the locked frame, checked by type and size (2 MB each, 5 MB a message, 40 megapixels, 8192 pixels a side, 100 frames); others are counted as "could not be shown" (docs/mail-window.md; docs/development.md "Images").</li>
+        <li>Remote images: blocked by default, Load Images for one message, fetched by the server or the desktop app, never in Junk; "always load from this sender" is Planned (docs/index.md).</li>
+        <li>Inline parts with a Content-ID are not listed as attachments and cannot be forwarded (<code>forwardable</code> is false for them).</li>
+        <li>Writing: the editor is WeMailIt's own small <code>contenteditable</code> with an allow-list (web/src/compose/Editor.tsx, editorModel.ts); pasted and dropped pictures are removed; sending.md lists "Inline images referenced from the HTML (cid: images)" under Not Supported Yet.</li>
+      </ul>
+    </div>
+
+    <div class="ref-block">
+      <h2>What It Needs From The Engine And Server</h2>
+      <ul class="notes-list">
+        <li><b>Reading:</b> a body view that lists the inline picture parts (index, name, type, size, pixels, whether shown, why not); a download of one inline part by index (today only listed attachments can be fetched), with the same rules as attachments; a "show large pictures" request for one message with the higher caps; the Junk flag decides whether embedded pictures are inlined.</li>
+        <li><b>Per-sender remote images:</b> a list of allowed sender addresses per WeMailIt account (server database) and per computer (desktop store), a way to read the sender check from the message headers, and the render using it.</li>
+        <li><b>Writing:</b> the compose and draft requests accept inline pictures (bytes, type, description, size choice); the HTML allow-list gains <code>&lt;img src="cid:…" alt width&gt;</code> only for parts of this message; the message is built as <code>multipart/related</code>; the plain-text version gets "[Picture: …]".</li>
+        <li><b>Drafts:</b> inline pictures are stored with the draft and come back on open. Because a draft save uploads the whole message (no <code>CATENATE</code> yet), pictures should be uploaded once to the server's draft store and referred to by id, not sent again on every save.</li>
+        <li><b>Shrinking:</b> on the device (the browser's canvas, or the desktop app's web view), so the server never decodes a picture.</li>
+        <li><b>Settings:</b> "Make large photos smaller", "Remove location from photos" and the sender list, in Settings → Mail.</li>
+      </ul>
+    </div>
+
+    <div class="ref-block">
+      <h2>Risks</h2>
+      <ul class="notes-list">
+        <li>Pictures inside a <code>contenteditable</code> are the hardest part of the editor: caret moves, undo, and copy-paste between messages. Needs many tests, including Safari on iPhone.</li>
+        <li>Large drafts: without upload-once storage, a 10 MB picture would be uploaded with every automatic save.</li>
+        <li>Memory on phones while shrinking a 50-megapixel photo; needs a cap before decoding.</li>
+        <li>"Always load" depends on the sender check header; if Mailcow's header cannot be trusted or read, the choice must not be offered.</li>
+        <li>Show Large Pictures makes the frame document bigger (pictures are inlined as <code>data:</code>); 40 MB per message is the ceiling for that.</li>
+      </ul>
+    </div>
+
+    <div class="ref-block">
+      <h2>Build Split</h2>
+      <div class="tbl-wrap"><table class="ref-t">
+        <thead><tr><th scope="col">Part</th><th scope="col">What</th><th scope="col">Size</th></tr></thead>
+        <tbody>
+          <tr><td>Engine</td><td>Inline parts in the body view, download one inline part, larger caps on request, Junk rule, <code>multipart/related</code> sending, the allow-list for <code>cid:</code> images, forwardable inline pictures, the plain-text placeholder.<span class="why">Shared by the server and the desktop app.</span></td><td>M</td></tr>
+          <tr><td>Server</td><td>Routes for the above, draft picture store (upload once), sender list storage and routes, audit entries (sender allowed or removed, never the address in logs).</td><td>M</td></tr>
+          <tr><td>Web</td><td>Pictures In This Message, the viewer, Insert Picture (menu, paste, drop targets, picture bar), the questions, shrinking and location removal, Settings → Mail additions, phone layout.</td><td>L</td></tr>
+          <tr><td>Desktop</td><td>Save and Save All through the Save dialog, clipboard copy, drag from Explorer, the sender list in the local store.</td><td>S</td></tr>
+        </tbody>
+      </table></div>
+      <p class="help" style="margin-top: var(--space-4)">S is a few days, M a week or two, L more. Reading (decisions 1 to 6) can ship before writing (7 to 18).</p>
+    </div>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-dc-h">
+    <h2 class="notes-h" id="n-dc-h">About This View</h2>
+    <p class="notes-p">A list for review, not a screen in the app. The numbers are the ones the other views refer to.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Rules Followed</h3>
+      <ul class="notes-list">
+        <li>Nothing from a message runs: the frame stays without scripts; SVG is never shown.</li>
+        <li>Pictures sent inside and remote images are named differently everywhere.</li>
+        <li>Nothing you wrote is dropped without a question; nothing is fetched while you write.</li>
+        <li>Title Case for titles and buttons; meaning never carried by colour alone.</li>
+      </ul>
+    </div>
+  </aside>
+</section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+
+  /* Theme: follow the OS until a choice is made (as the other mockups) */
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), mode = 'system', tb = $('#themeToggle');
+  function applyTheme() {
+    var dark = mode === 'dark' || (mode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    tb.setAttribute('aria-pressed', String(dark));
+    tb.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    tb.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    tb.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (mode === 'system') applyTheme(); });
+  tb.addEventListener('click', function () { mode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* Module rail */
+  var MODS = [['Mail', 'i-mail', 'mail'], ['Calendar', 'i-calendar', 'calendar'], ['Contacts', 'i-contacts', 'contacts'], ['Tasks', 'i-tasks', 'tasks'], ['Notes', 'i-notes', 'notes']];
+  $$('[data-rail]').forEach(function (r) {
+    var cur = r.getAttribute('data-rail');
+    r.innerHTML = '<div class="rail-logo" title="WeMailIt"><svg class="icon" aria-hidden="true"><use href="#i-logo"/></svg><span class="visually-hidden">WeMailIt</span></div><ul>' +
+      MODS.map(function (m) { return '<li><button type="button" class="rail-btn"' + (m[2] === cur ? ' aria-current="page"' : '') + ' aria-label="' + m[0] + '" title="' + m[0] + '"><svg class="icon lg" aria-hidden="true"><use href="#' + m[1] + '"/></svg></button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn" aria-label="Settings" title="Settings"><svg class="icon lg" aria-hidden="true"><use href="#i-settings"/></svg></button>';
+  });
+
+  /* Views */
+  function showView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    $('#stage').scrollTop = 0;
+  }
+  $$('#viewSwitch button').forEach(function (b) { b.addEventListener('click', function () { showView(b.getAttribute('data-view')); }); });
+
+  /* States: [data-for=ctl][data-v="a b"] show for any listed value */
+  function setState(ctl, v) {
+    $$('[data-ctl="' + ctl + '"] button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === v)); });
+    $$('[data-for="' + ctl + '"]').forEach(function (el) { el.hidden = el.getAttribute('data-v').split(' ').indexOf(v) < 0; });
+  }
+  $$('[data-ctl]').forEach(function (g) {
+    var ctl = g.getAttribute('data-ctl');
+    g.addEventListener('click', function (e) { var b = e.target.closest('button[data-v]'); if (b) setState(ctl, b.getAttribute('data-v')); });
+    var p = g.querySelector('[aria-pressed="true"]'); if (p) setState(ctl, p.getAttribute('data-v'));
+  });
+})();
+</script>
+</body>
+</html>

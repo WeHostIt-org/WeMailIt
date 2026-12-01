@@ -63,9 +63,12 @@ pub(crate) struct EventRow {
 }
 
 /// The SQL condition of an event calendar: it says it holds events, or
-/// says nothing about its components.
+/// says nothing about its components. Component names compare without
+/// regard to ASCII case on both back ends: `upper` folds ASCII letters only
+/// (SQLite; PostgreSQL on the store's `COLLATE "C"` text), and SQLite's
+/// `LIKE` would ignore ASCII case anyway where PostgreSQL's does not.
 const EVENT_CALENDAR: &str = "c.kind = 'calendar' AND (c.components = '' \
-     OR (',' || c.components || ',') LIKE '%,VEVENT,%')";
+     OR upper(',' || c.components || ',') LIKE '%,VEVENT,%')";
 
 /// Writes the index rows of stored item `item` (inside the caller's
 /// transaction), replacing the ones it had: a row whose key
@@ -96,6 +99,12 @@ pub(super) fn index_item(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for row in rows {
+        // The parser replaces U+0000 already (`calendar::ical::parse`); this
+        // is the store's own guard for the `\u0000` escape, which PostgreSQL
+        // refuses when it reads `data` as `jsonb` (`sql::json_has_key`).
+        let data = crate::nul_text::clean_json(&row.data);
+        let details = crate::nul_text::clean_json(&row.details);
+        let (data, details) = (data.as_ref(), details.as_ref());
         match existing.get(&row.key) {
             Some(id) if kept.insert(*id) => {
                 update.execute(params![
@@ -104,8 +113,8 @@ pub(super) fn index_item(
                     account,
                     row.span_start,
                     row.span_end,
-                    row.data,
-                    row.details
+                    data,
+                    details
                 ])?;
             }
             _ => {
@@ -115,8 +124,8 @@ pub(super) fn index_item(
                     account,
                     row.span_start,
                     row.span_end,
-                    row.data,
-                    row.details,
+                    data,
+                    details,
                     row.key
                 ])?;
             }
@@ -372,7 +381,7 @@ impl Store {
         id: DavCollectionId,
         shown: bool,
     ) -> Result<Option<bool>> {
-        let tx = self.conn.write()?;
+        let tx = super::sql::write_tx(&self.conn)?;
         let mut values = vec![Value::Integer(id.0), Value::Text(owner.as_str().to_owned())];
         let clause = visible_clause("c", visible, &mut values);
         let before: Option<bool> = tx
@@ -489,7 +498,7 @@ impl Store {
         let mut done = 0u64;
         loop {
             if started.elapsed() >= budget {
-                let tx = self.conn.write()?;
+                let tx = super::sql::write_tx(&self.conn)?;
                 tx.execute(
                     "UPDATE dav_collections \
                         SET sync_token = NULL, ctag = NULL, full_pending = 0, \
@@ -521,7 +530,7 @@ impl Store {
                 .iter()
                 .map(|b| crate::calendar::event::index_rows_guarded(&b.raw).unwrap_or_default())
                 .collect();
-            let tx = self.conn.write()?;
+            let tx = super::sql::write_tx(&self.conn)?;
             for (b, rows) in batch.iter().zip(&rows) {
                 index_item(&tx, b.id, b.collection, b.account, rows)?;
                 let size = b.raw.len() + rows.iter().map(IndexRow::stored_bytes).sum::<usize>();
@@ -642,11 +651,12 @@ impl Store {
         needle: &[u8],
         limit: usize,
     ) -> Result<Vec<Vec<u8>>> {
-        let mut stmt = self.conn.prepare_cached(
+        let mut stmt = self.conn.prepare_cached(&format!(
             "SELECT d.raw FROM calendar_deleted d JOIN accounts a ON a.id = d.account_id \
-             WHERE d.account_id = ?1 AND a.owner = ?2 AND instr(d.raw, ?3) > 0 \
+             WHERE d.account_id = ?1 AND a.owner = ?2 AND {} \
              ORDER BY d.deleted_at DESC, d.id DESC LIMIT ?4",
-        )?;
+            super::sql::bytes_contain(&self.conn, "d.raw", "?3")
+        ))?;
         let found = stmt.query_map(
             params![
                 account.0,

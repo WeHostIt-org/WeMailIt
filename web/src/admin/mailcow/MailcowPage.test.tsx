@@ -15,7 +15,7 @@ async function openMailcow(mailcow: Mode, before?: (fake: FakeServer) => void) {
   fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_ADMIN.name}` }));
   const menu = screen.getByRole("menu", { name: "Account" });
   fireEvent.click(within(menu).getByRole("menuitem", { name: "Administration" }));
-  await screen.findByRole("heading", { level: 1, name: "Two-Step Verification" });
+  await screen.findByRole("heading", { level: 1, name: "People" });
   const nav = screen.getByRole("navigation", { name: "Administration" });
   fireEvent.click(within(nav).getByRole("button", { name: "Mailcow" }));
   // The status is read first ("Loading…"), then the page shows.
@@ -221,7 +221,9 @@ describe("administration: mailcow, connected", () => {
 
   it("Mailcow not answering: the read says so, and Try Again reads once more", async () => {
     await openMailcow("readWrite", (fake) => {
-      fake.mailcowServer.nextTroubles.push("unreachable");
+      // The first for People (the first Administration page reads the mailbox list),
+      // the second for this page's first read.
+      fake.mailcowServer.nextTroubles.push("unreachable", "unreachable");
     });
     expect(await screen.findByText("Mailcow Is Not Answering.")).toBeVisible();
     expect(screen.getByText(/Not answering since/)).toBeVisible();
@@ -249,8 +251,8 @@ describe("administration: mailcow, mailboxes", () => {
     await openMailcow("readWrite");
     openTab("Mailboxes");
     const list = await screen.findByRole("list", { name: "Mailboxes" });
-    expect(within(list).getAllByRole("button")).toHaveLength(6);
-    expect(within(tabs()).getByRole("button", { name: /^Mailboxes/ })).toHaveTextContent("6");
+    expect(within(list).getAllByRole("button")).toHaveLength(7);
+    expect(within(tabs()).getByRole("button", { name: /^Mailboxes/ })).toHaveTextContent("7");
     fireEvent.click(screen.getByRole("button", { name: "Sign-In Blocked" }));
     expect(within(list).getAllByRole("button")).toHaveLength(1);
     expect(within(list).getByText("Priya Nair")).toBeVisible();

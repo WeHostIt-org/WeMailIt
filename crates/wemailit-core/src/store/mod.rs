@@ -22,6 +22,14 @@ mod contacts;
 mod dav;
 mod drafts;
 mod migrations;
+#[cfg(feature = "postgres")]
+mod pg;
+#[cfg(feature = "postgres")]
+mod pg_schema;
+mod sql;
+
+#[cfg(feature = "postgres")]
+pub use pg::{DEFAULT_MAIL_SCHEMA, MAIL_IDLE_IN_TRANSACTION_TIMEOUT, MAIL_LOCK_TIMEOUT};
 
 pub(crate) use actions::{ActionTarget, Moved};
 pub(crate) use calendar::{RangeRow, RangeRows};
@@ -62,11 +70,6 @@ use crate::thread::{normalize_subject, ThreadScope};
 /// SQL for the [`ThreadScope`] of the folder aliased `f` (see
 /// [`ThreadScope::sql_value`]).
 const FOLDER_SCOPE_SQL: &str = "(CASE f.role WHEN 'junk' THEN 1 WHEN 'trash' THEN 2 ELSE 0 END)";
-
-/// SQL: whether the message aliased `m` has the `$Forwarded` keyword (keywords
-/// compare without case; `keywords_json` is a JSON array of strings).
-const FORWARDED_SQL: &str = "EXISTS (SELECT 1 FROM json_each(m.keywords_json) \
-     WHERE lower(json_each.value) = '$forwarded')";
 
 /// Messages read per conversation to collect list-view participants.
 const PARTICIPANT_ROWS: i64 = 50;
@@ -162,17 +165,45 @@ impl NewMessage {
         }
     }
 
-    /// The message as the store writes it: U+0000 replaced (the sync does it
-    /// already; this is the store's own guard, so a NUL from a path that was
-    /// missed can never fail a batch of new mail).
-    pub(super) fn storable(&self) -> std::borrow::Cow<'_, Self> {
-        if self.has_nul() {
-            let mut clean = self.clone();
-            clean.clean_nul();
-            std::borrow::Cow::Owned(clean)
-        } else {
-            std::borrow::Cow::Borrowed(self)
+    /// Whether a text the store keeps in an index is longer than `conn`
+    /// can index ([`sql::index_key`]; PostgreSQL only).
+    fn has_long_key(&self, conn: &Conn) -> bool {
+        let long = |s: &str| sql::index_key(conn, s).len() < s.len();
+        self.message_id_header.as_deref().is_some_and(long)
+            || self
+                .in_reply_to
+                .iter()
+                .chain(&self.references)
+                .any(|s| long(s))
+    }
+
+    /// The message as the store writes it on `conn`: U+0000 replaced (the
+    /// sync does it already; this is the store's own guard, so a NUL from a
+    /// path that was missed can never fail a batch of new mail), and on
+    /// PostgreSQL its `Message-ID`, `In-Reply-To` and `References` ids cut
+    /// to what an index takes ([`sql::index_key`]), so an absurdly long one
+    /// cannot fail the batch either.
+    pub(super) fn storable(&self, conn: &Conn) -> std::borrow::Cow<'_, Self> {
+        let nul = self.has_nul();
+        let long = self.has_long_key(conn);
+        if !nul && !long {
+            return std::borrow::Cow::Borrowed(self);
         }
+        let mut clean = self.clone();
+        clean.clean_nul();
+        if long {
+            let cut = |s: &mut String| {
+                let end = sql::index_key(conn, s).len();
+                s.truncate(end);
+            };
+            if let Some(id) = clean.message_id_header.as_mut() {
+                cut(id);
+            }
+            for s in clean.in_reply_to.iter_mut().chain(&mut clean.references) {
+                cut(s);
+            }
+        }
+        std::borrow::Cow::Owned(clean)
     }
 }
 
@@ -210,8 +241,9 @@ pub(crate) enum SendKeyState {
 /// What [`Store::search`] looks for, already checked by the engine.
 #[derive(Debug, Clone)]
 pub(crate) struct StoreSearch<'a> {
-    /// The FTS5 query ([`crate::search::fts_query`]); never raw user text.
-    pub fts: &'a str,
+    /// The words searched for ([`crate::search::search_terms`]); turned into
+    /// the back end's query by the store, never raw user text.
+    pub terms: &'a crate::search::SearchTerms,
     /// The accounts searched (all of them the caller's own and visible).
     pub accounts: &'a [AccountId],
     /// Only this folder (of one of `accounts`).
@@ -226,7 +258,7 @@ pub(crate) struct StoreSearch<'a> {
     pub cancel: Option<Arc<AtomicBool>>,
 }
 
-/// The FTS5 query run for `fts` (from [`crate::search::fts_query`]) over
+/// The FTS5 query run for `fts` (from [`crate::search::SearchTerms::fts5`]) over
 /// `accounts` (not empty): the words only in the text columns, and the row's
 /// `account` token one of `accounts` (store migration 5), so the index itself
 /// narrows to the searcher's accounts.
@@ -242,14 +274,25 @@ pub(crate) fn search_match(accounts: &[AccountId], fts: &str) -> String {
 /// The error of a search stopped by its caller ([`StoreSearch::cancel`]).
 pub(crate) const SEARCH_CANCELLED: Error = Error::Timeout("searching the stored mail (cancelled)");
 
-/// The store, on SQLite through the database adapter (`wemailit_sql`).
+/// The store, on SQLite (the desktop app) or PostgreSQL (the server, feature
+/// `postgres`) through the database adapter (`wemailit_sql`). What differs
+/// between the two is in `sql.rs`; the PostgreSQL schema in `pg_schema.rs`.
 ///
 /// Deadlines and cancel flags of long reads (search, recipient lookups) are
 /// the adapter's [`Conn::watch`]: on SQLite a progress handler interrupts a
-/// statement past the deadline or once the flag is set.
+/// statement past the deadline or once the flag is set; on PostgreSQL a
+/// watch thread cancels the running statement, and the store also checks
+/// the deadline between statements.
 #[derive(Debug)]
 pub(crate) struct Store {
     conn: Conn,
+    /// When the connection was last handed out ([`Store::usable`]).
+    used: std::time::Instant,
+    /// Tests: the PostgreSQL schema this store lives in, emptied for the
+    /// next test store (or dropped) after the connection closes (fields
+    /// drop in order).
+    #[cfg(all(test, feature = "postgres"))]
+    test_db: Option<test_support::TestSchema>,
 }
 
 const MESSAGE_COLUMNS: &str = "m.id, m.account_id, m.folder_id, m.conversation_id, m.uid, \
@@ -272,6 +315,18 @@ fn sqlite<T>(result: wemailit_sql::rusqlite::Result<T>) -> SqlResult<T> {
 
 fn to_json<T: Serialize + ?Sized>(value: &T) -> Result<String> {
     serde_json::to_string(value).map_err(|e| Error::Store(format!("encoding JSON: {e}")))
+}
+
+/// A message's keywords as `keywords_json` keeps them: U+0000 replaced
+/// ([`crate::nul_text::clean_json`]), on every path that writes the column,
+/// since PostgreSQL reads it as `jsonb` ([`sql::forwarded`]) and refuses a
+/// `\u0000` escape there.
+fn keywords_json(keywords: &[String]) -> Result<String> {
+    let json = to_json(keywords)?;
+    Ok(match crate::nul_text::clean_json(&json) {
+        std::borrow::Cow::Borrowed(_) => json,
+        std::borrow::Cow::Owned(clean) => clean,
+    })
 }
 
 /// A column-conversion error for stored JSON that does not parse. It names
@@ -385,7 +440,57 @@ impl Store {
                 "reader opened on an unmigrated database".into(),
             ));
         }
-        Ok(Self { conn })
+        Ok(Self::from_conn(conn))
+    }
+
+    fn from_conn(conn: Conn) -> Self {
+        Self {
+            conn,
+            used: std::time::Instant::now(),
+            #[cfg(all(test, feature = "postgres"))]
+            test_db: None,
+        }
+    }
+
+    /// PostgreSQL: whether this store's connection can be used for the next
+    /// call: not broken, no transaction left open, and after `idle_check`
+    /// unused, answering `SELECT 1` (the first call after a database restart
+    /// then connects again instead of failing). The engine drops the store
+    /// and connects again when not. Always true on SQLite (a file or
+    /// in-memory database is never replaced; a transaction a panic left
+    /// open is rolled back instead, see [`Store::roll_back_open_transaction`]).
+    pub(crate) fn usable(&mut self, idle_check: Duration) -> bool {
+        if self.conn.dialect() != wemailit_sql::Dialect::Postgres {
+            return true;
+        }
+        if self.needs_replacing()
+            || (self.used.elapsed() >= idle_check && self.conn.execute("SELECT 1", []).is_err())
+        {
+            return false;
+        }
+        self.used = std::time::Instant::now();
+        true
+    }
+
+    /// Whether the store is on PostgreSQL.
+    pub(crate) fn on_postgres(&self) -> bool {
+        self.conn.dialect() == wemailit_sql::Dialect::Postgres
+    }
+
+    /// The PostgreSQL session's process id (tests).
+    #[cfg(all(test, feature = "postgres"))]
+    pub(crate) fn session_id_for_tests(&self) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row("SELECT CAST(pg_backend_pid() AS BIGINT)", [], |r| r.get(0))?)
+    }
+
+    /// PostgreSQL: whether the connection broke (closed, or a rollback that
+    /// could not be confirmed) or a transaction was left open; the engine
+    /// drops such a store after a call. Never on SQLite.
+    pub(crate) fn needs_replacing(&self) -> bool {
+        self.conn.dialect() == wemailit_sql::Dialect::Postgres
+            && (self.conn.is_broken() || self.conn.in_transaction())
     }
 
     /// Runs `f` in one read transaction, so multi-query reads see one snapshot
@@ -408,12 +513,15 @@ impl Store {
     /// mid-way would (tests). Behind the adapter's back on purpose.
     #[cfg(test)]
     pub(crate) fn begin_and_leave_open_for_tests(&mut self) -> Result<()> {
-        sqlite(
-            self.conn
-                .as_sqlite()
-                .expect("a SQLite store")
-                .execute_batch("BEGIN IMMEDIATE; CREATE TABLE half_done (x INTEGER);"),
-        )?;
+        if let Some(conn) = self.conn.as_sqlite() {
+            sqlite(conn.execute_batch("BEGIN IMMEDIATE; CREATE TABLE half_done (x INTEGER);"))?;
+        } else {
+            // Through the adapter (it must know the transaction is open),
+            // and left open by forgetting its guard.
+            let tx = sql::write_tx(&self.conn)?;
+            tx.batch("CREATE TABLE half_done (x INTEGER)")?;
+            std::mem::forget(tx);
+        }
         Ok(())
     }
 
@@ -421,7 +529,12 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn idle_and_half_done_for_tests(&self) -> Result<(bool, bool)> {
         let exists: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'half_done'",
+            sql::pick(
+                &self.conn,
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'half_done'",
+                "SELECT COUNT(*) FROM information_schema.tables \
+                 WHERE table_schema = current_schema() AND table_name = 'half_done'",
+            ),
             [],
             |r| r.get(0),
         )?;
@@ -444,7 +557,15 @@ impl Store {
         // As in `open_reader`: the progress handler is required.
         let conn = Conn::try_from_sqlite(conn)?;
         migrations::migrate(&conn)?;
-        let mut store = Self { conn };
+        Self::init_conn(conn)
+    }
+
+    /// What opening does on a migrated database of either back end.
+    fn init_conn(conn: Conn) -> Result<Self> {
+        if conn.dialect() == wemailit_sql::Dialect::Postgres {
+            migrations::ensure_store_id(&conn)?;
+        }
+        let mut store = Self::from_conn(conn);
         // A failure leaves the request in place for the next open; the old
         // index still answers meanwhile.
         if let Err(err) = store.reindex_contacts(contacts::REINDEX_TIME) {
@@ -477,13 +598,41 @@ impl Store {
         use wemailit_sql::ValueRef;
         let mut out = String::new();
         let tables: Vec<String> = self.conn.query_map(
-            "SELECT name FROM sqlite_master WHERE type = 'table'",
+            sql::pick(
+                &self.conn,
+                "SELECT name FROM sqlite_master WHERE type = 'table'",
+                "SELECT table_name::text FROM information_schema.tables \
+                 WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'",
+            ),
             [],
             |r| r.get(0),
         )?;
         for table in tables {
+            // PostgreSQL: the search documents (`tsvector`) as text.
+            let columns = if self.conn.dialect() == wemailit_sql::Dialect::Postgres {
+                let columns: Vec<(String, String)> = self.conn.query_map(
+                    "SELECT column_name::text, data_type::text FROM information_schema.columns \
+                     WHERE table_schema = current_schema() AND table_name = ?1 \
+                     ORDER BY ordinal_position",
+                    [table.as_str()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                columns
+                    .iter()
+                    .map(|(name, kind)| {
+                        if kind == "tsvector" {
+                            format!("\"{name}\"::text")
+                        } else {
+                            format!("\"{name}\"")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            } else {
+                "*".to_owned()
+            };
             self.conn
-                .prepare(&format!("SELECT * FROM \"{table}\""))?
+                .prepare(&format!("SELECT {columns} FROM \"{table}\""))?
                 .query_each([], |row| {
                     for i in 0..row.len() {
                         match row.get_ref(i)? {
@@ -517,9 +666,15 @@ impl Store {
 
     #[cfg(test)]
     pub fn schema_version(&self) -> Result<i64> {
-        Ok(self
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
+        Ok(self.conn.query_row(
+            sql::pick(
+                &self.conn,
+                "PRAGMA user_version",
+                "SELECT COALESCE(MAX(version), 0)::bigint FROM schema_version",
+            ),
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     // ---------------------------------------------------------------- accounts
@@ -532,7 +687,7 @@ impl Store {
         config: &AccountConfig,
         max: u32,
     ) -> Result<Option<AccountId>> {
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let count: i64 = tx.query_row(
             "SELECT COUNT(*) FROM accounts WHERE owner = ?1",
             [owner.as_str()],
@@ -598,7 +753,7 @@ impl Store {
     /// Deletes an account of `owner` and everything stored for it. Returns whether
     /// it existed (and belonged to `owner`).
     pub fn delete_account(&mut self, owner: &OwnerId, id: AccountId) -> Result<bool> {
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let exists = tx
             .query_row(
                 "SELECT 1 FROM accounts WHERE id = ?1 AND owner = ?2",
@@ -688,7 +843,7 @@ impl Store {
         if fresh_folders.is_some_and(|f| f.len() > MAX_FOLDERS) {
             return Err(crate::imap::session::too_many_folders());
         }
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let old: Option<String> = tx
             .query_row(
                 "SELECT config_json FROM accounts WHERE id = ?1 AND owner = ?2",
@@ -764,7 +919,7 @@ impl Store {
         retention_secs: i64,
         max_keys: u32,
     ) -> Result<SendKeyState> {
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let at = now();
         tx.execute(
             "DELETE FROM send_keys WHERE created_at < ?1",
@@ -788,10 +943,13 @@ impl Store {
                 _ => SendKeyState::Unknown,
             }
         } else {
+            let row = sql::row_order(&tx);
             tx.execute(
-                "DELETE FROM send_keys WHERE account_id = ?1 AND state != 'pending' AND \
-                 rowid NOT IN (SELECT rowid FROM send_keys WHERE account_id = ?1 \
-                   ORDER BY created_at DESC, rowid DESC LIMIT ?2)",
+                &format!(
+                    "DELETE FROM send_keys WHERE account_id = ?1 AND state != 'pending' AND \
+                     {row} NOT IN (SELECT {row} FROM send_keys WHERE account_id = ?1 \
+                       ORDER BY created_at DESC, {row} DESC LIMIT ?2)"
+                ),
                 params![account.0, max_keys.saturating_sub(1)],
             )?;
             tx.execute(
@@ -913,7 +1071,7 @@ impl Store {
             .filter(storable)
             .map(|f| f.path.as_str())
             .collect();
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let existing: Vec<(i64, String)> = {
             let mut stmt = tx.prepare("SELECT id, path FROM folders WHERE account_id = ?1")?;
             let rows = stmt.query_map([account.0], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -958,7 +1116,8 @@ impl Store {
             "{FOLDER_SELECT} WHERE f.account_id = ?1 AND a.owner = ?2 ORDER BY \
              CASE f.role WHEN 'inbox' THEN 0 WHEN 'drafts' THEN 1 WHEN 'sent' THEN 2 \
                WHEN 'archive' THEN 3 WHEN 'junk' THEN 4 WHEN 'trash' THEN 5 ELSE 6 END, \
-             f.name COLLATE NOCASE"
+             {}",
+            sql::nocase(&self.conn, "f.name")
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows = stmt.query_map(params![account.0, owner.as_str()], folder_from_row)?;
@@ -1027,7 +1186,7 @@ impl Store {
     /// Discards all messages of a folder and its sync state (after a `UIDVALIDITY`
     /// change). Returns the number of removed messages.
     pub fn reset_folder(&mut self, folder: FolderId, uidvalidity: u32) -> Result<u32> {
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let account: i64 = tx.query_row(
             "SELECT account_id FROM folders WHERE id = ?1",
             [folder.0],
@@ -1071,7 +1230,7 @@ impl Store {
         messages: &[NewMessage],
         cap: u64,
     ) -> Result<(u32, Option<u32>)> {
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let (account, role): (i64, Option<String>) = tx.query_row(
             "SELECT account_id, role FROM folders WHERE id = ?1",
             [folder.0],
@@ -1090,8 +1249,9 @@ impl Store {
         ordered.sort_by_key(|m| m.uid);
         let mut inserted = 0u32;
         let mut first_unstored = None;
+        let mut new_ids: Vec<i64> = Vec::new();
         for m in ordered {
-            let storable = m.storable();
+            let storable = m.storable(&tx);
             let m: &NewMessage = &storable;
             if update_flags_tx(&tx, folder, m.uid, &m.flags, m.modseq)? {
                 continue;
@@ -1120,7 +1280,7 @@ impl Store {
                     m.flags.flagged,
                     m.flags.deleted,
                     m.flags.draft,
-                    to_json(&m.flags.keywords)?,
+                    keywords_json(&m.flags.keywords)?,
                     m.date,
                     m.internal_date,
                     m.subject,
@@ -1149,8 +1309,10 @@ impl Store {
                     params![message_id, account.0, r],
                 )?;
             }
+            new_ids.push(message_id);
             inserted += 1;
         }
+        sql::refresh_search(&tx, &new_ids)?;
         tx.commit()?;
         Ok((inserted, first_unstored))
     }
@@ -1162,7 +1324,7 @@ impl Store {
         folder: FolderId,
         updates: &[(u32, MessageFlags, Option<u64>)],
     ) -> Result<u32> {
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let mut changed = 0u32;
         for (uid, flags, modseq) in updates {
             let before: Option<(bool, bool, bool, bool, bool, String)> = tx
@@ -1189,7 +1351,7 @@ impl Store {
                 flags.flagged,
                 flags.deleted,
                 flags.draft,
-                to_json(&flags.keywords)?,
+                keywords_json(&flags.keywords)?,
             );
             update_flags_tx(&tx, folder, *uid, flags, *modseq)?;
             if before != after {
@@ -1222,7 +1384,7 @@ impl Store {
         if uids.is_empty() {
             return Ok(0);
         }
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let account: i64 = tx.query_row(
             "SELECT account_id FROM folders WHERE id = ?1",
             [folder.0],
@@ -1288,7 +1450,7 @@ impl Store {
                  m.to_json, m.cc_json, m.size, m.has_attachments \
                  FROM messages m JOIN accounts a ON a.id = m.account_id \
                  WHERE m.folder_id = ?1 AND a.owner = ?2 \
-                 ORDER BY COALESCE(m.date, m.internal_date) DESC, m.id DESC LIMIT ?3",
+                 ORDER BY COALESCE(m.date, m.internal_date) DESC NULLS LAST, m.id DESC LIMIT ?3",
             )?
             .query_map(params![folder.0, owner.as_str(), i64::from(limit)], |r| {
                 let mut to_cc = addresses(r.get(6)?)?;
@@ -1365,6 +1527,8 @@ impl Store {
             .query_row(params![id.0, owner.as_str()], |r| r.get(0))
             .optional()?;
         if raw.is_some() {
+            // One statement: no write transaction needed (this engine's
+            // writer is its only writing connection).
             self.conn.execute(
                 "UPDATE message_bodies SET used_at = ?2 WHERE message_id = ?1",
                 params![id.0, now()],
@@ -1401,12 +1565,12 @@ impl Store {
         let snippet = snippet.as_deref();
         let search_text = crate::nul_text::clean_str(search_text);
         let search_text: &str = &search_text;
-        let tx = self.conn.write()?;
+        let tx = sql::write_tx(&self.conn)?;
         let present = tx
             .query_row(
                 "SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id \
                  WHERE m.id = ?1 AND m.account_id = ?2 AND m.folder_id = ?3 AND m.uid = ?4 \
-                   AND f.uidvalidity IS ?5",
+                   AND f.uidvalidity IS NOT DISTINCT FROM CAST(?5 AS BIGINT)",
                 params![
                     id.0,
                     expected.account_id.0,
@@ -1446,6 +1610,7 @@ impl Store {
             )?;
             evict_bodies(&tx, expected.account_id, quota, id)?;
         }
+        sql::refresh_search(&tx, &[id.0])?;
         tx.commit()?;
         Ok(true)
     }
@@ -1453,11 +1618,16 @@ impl Store {
     /// Records the search text of a cached body that has none yet (cached before
     /// the search index existed). `id` comes from an owner-checked lookup.
     pub fn fill_search_text(&mut self, id: MessageId, search_text: &str) -> Result<()> {
-        self.conn.execute(
+        let tx = sql::write_tx(&self.conn)?;
+        let n = tx.execute(
             "UPDATE message_bodies SET search_text = ?2 \
              WHERE message_id = ?1 AND search_text IS NULL",
             params![id.0, &*crate::nul_text::clean_str(search_text)],
         )?;
+        if n > 0 {
+            sql::refresh_search(&tx, &[id.0])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1526,16 +1696,18 @@ impl Store {
             |r| r.get(0),
         )?;
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT m.conversation_id, COUNT(*), SUM(m.seen = 0), MAX(m.flagged), \
-               MAX(m.has_attachments), MAX(COALESCE(m.date, m.internal_date)) AS latest, \
-               MAX(m.answered), MAX({FORWARDED_SQL}) \
+            "SELECT m.conversation_id, COUNT(*), SUM(CASE WHEN m.seen = 0 THEN 1 ELSE 0 END), \
+               MAX(m.flagged), MAX(m.has_attachments), \
+               MAX(COALESCE(m.date, m.internal_date)) AS latest, \
+               MAX(m.answered), MAX({forwarded}) \
              FROM messages m JOIN folders f ON f.id = m.folder_id \
              WHERE m.conversation_id IN \
                (SELECT conversation_id FROM messages WHERE folder_id = ?1) \
                AND {FOLDER_SCOPE_SQL} = ?4 \
              GROUP BY m.conversation_id \
-             ORDER BY latest IS NULL, latest DESC, m.conversation_id DESC \
-             LIMIT ?2 OFFSET ?3"
+             ORDER BY latest DESC NULLS LAST, m.conversation_id DESC \
+             LIMIT ?2 OFFSET ?3",
+            forwarded = sql::forwarded(&self.conn),
         ))?;
         let rows = stmt.query_map(params![folder.0, paging.limit, paging.offset, scope], |r| {
             Ok((
@@ -1602,49 +1774,108 @@ impl Store {
         }
     }
 
-    fn search_now(&self, owner: &OwnerId, search: &StoreSearch<'_>) -> Result<SearchPage> {
-        // The owner is checked in the query too, beside the engine's own check of
-        // the account list; the FTS query itself is narrowed to those accounts
-        // (`search_match`), so other accounts' rows never reach the join.
-        const HITS: &str = "FROM message_search \
-             JOIN messages m ON m.id = message_search.rowid \
-             JOIN folders f ON f.id = m.folder_id \
-             JOIN accounts a ON a.id = m.account_id \
-             WHERE message_search MATCH ?1 AND a.owner = ?2 \
-               AND m.account_id IN (SELECT value FROM json_each(?3)) \
-               AND (?4 IS NULL OR m.folder_id = ?4)";
-        if search.accounts.is_empty() {
-            return Ok(SearchPage {
-                items: Vec::new(),
-                total: 0,
-                paging: search.paging,
-            });
+    /// The index query of `search` (parameter `?1`) and the `FROM ... WHERE`
+    /// of its matching messages (`?2` owner, `?3` account list, `?4` folder
+    /// or NULL), or `None` when nothing can match.
+    ///
+    /// The owner is checked in the query too, beside the engine's own check of
+    /// the account list; the index query itself is narrowed to those accounts
+    /// (SQLite: `search_match`; PostgreSQL: the account lexemes of
+    /// `SearchTerms::tsquery`), so other accounts' rows never reach the join.
+    fn search_source(
+        &self,
+        search: &StoreSearch<'_>,
+        accounts: &[i64],
+    ) -> Option<(String, &'static str)> {
+        match self.conn.dialect() {
+            wemailit_sql::Dialect::Sqlite => Some((
+                search_match(search.accounts, &search.terms.fts5()),
+                "FROM message_search \
+                 JOIN messages m ON m.id = message_search.rowid \
+                 JOIN folders f ON f.id = m.folder_id \
+                 JOIN accounts a ON a.id = m.account_id \
+                 WHERE message_search MATCH ?1 AND a.owner = ?2 \
+                   AND m.account_id IN (SELECT value FROM json_each(?3)) \
+                   AND (CAST(?4 AS BIGINT) IS NULL OR m.folder_id = ?4)",
+            )),
+            // Built from normalised tokens only, bound as a parameter:
+            // nothing typed is ever read as `tsquery` syntax.
+            wemailit_sql::Dialect::Postgres => search.terms.tsquery(accounts).map(|query| {
+                (
+                    query,
+                    "FROM message_search s \
+                     JOIN messages m ON m.id = s.message_id \
+                     JOIN folders f ON f.id = m.folder_id \
+                     JOIN accounts a ON a.id = m.account_id \
+                     WHERE s.doc @@ CAST(CAST(?1 AS TEXT) AS TSQUERY) AND a.owner = ?2 \
+                       AND m.account_id = ANY(?3) \
+                       AND (CAST(?4 AS BIGINT) IS NULL OR m.folder_id = ?4)",
+                )
+            }),
         }
-        let fts = search_match(search.accounts, search.fts);
-        // An integer list: a JSON array for `json_each` on SQLite (the
-        // PostgreSQL form will be `= ANY(?)`).
+    }
+
+    fn search_now(&self, owner: &OwnerId, search: &StoreSearch<'_>) -> Result<SearchPage> {
+        let empty = || SearchPage {
+            items: Vec::new(),
+            total: 0,
+            paging: search.paging,
+        };
+        if search.accounts.is_empty() {
+            return Ok(empty());
+        }
+        // PostgreSQL's watch thread polls; a statement that ends before it
+        // looks is not stopped, so the deadline and the flag are also checked
+        // between statements (on SQLite the progress handler sees both).
+        let stop = || {
+            if self.conn.watch_expired() {
+                Err(Error::Timeout("searching the stored mail"))
+            } else if search
+                .cancel
+                .as_ref()
+                .is_some_and(|f| f.load(Ordering::Relaxed))
+            {
+                Err(SEARCH_CANCELLED)
+            } else {
+                Ok(())
+            }
+        };
+        stop()?;
+        // An integer list: a JSON array for `json_each` on SQLite, a
+        // `bigint[]` for `= ANY` on PostgreSQL.
         let accounts: Vec<i64> = search.accounts.iter().map(|a| a.0).collect();
+        let Some((query, hits)) = self.search_source(search, &accounts) else {
+            return Ok(empty());
+        };
         let folder = search.folder.map(|f| f.0);
         let scope = search.scope.sql_value();
         let total: i64 = self
             .conn
             .prepare_cached(&format!(
-                "SELECT COUNT(DISTINCT m.conversation_id) {HITS} AND {FOLDER_SCOPE_SQL} = ?5"
+                "SELECT COUNT(DISTINCT m.conversation_id) {hits} AND {FOLDER_SCOPE_SQL} = ?5"
             ))?
-            .query_row(params![fts, owner.as_str(), accounts, folder, scope], |r| {
-                r.get(0)
-            })?;
+            .query_row(
+                params![query, owner.as_str(), accounts, folder, scope],
+                |r| r.get(0),
+            )?;
+        stop()?;
+        // Each conversation once, with the account and folder of its newest
+        // matching message (then the highest id), newest first.
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT m.conversation_id, m.account_id, m.folder_id, \
-               MAX(COALESCE(m.date, m.internal_date)) AS latest \
-             {HITS} AND {FOLDER_SCOPE_SQL} = ?5 \
-             GROUP BY m.conversation_id \
-             ORDER BY latest IS NULL, latest DESC, m.conversation_id DESC \
+            "SELECT conversation_id, account_id, folder_id FROM ( \
+               SELECT m.conversation_id, m.account_id, m.folder_id, \
+                 ROW_NUMBER() OVER (PARTITION BY m.conversation_id \
+                   ORDER BY COALESCE(m.date, m.internal_date) DESC NULLS LAST, m.id DESC) AS n, \
+                 MAX(COALESCE(m.date, m.internal_date)) \
+                   OVER (PARTITION BY m.conversation_id) AS latest \
+               {hits} AND {FOLDER_SCOPE_SQL} = ?5) hit \
+             WHERE n = 1 \
+             ORDER BY latest DESC NULLS LAST, conversation_id DESC \
              LIMIT ?6 OFFSET ?7"
         ))?;
         let rows = stmt.query_map(
             params![
-                fts,
+                query,
                 owner.as_str(),
                 accounts,
                 folder,
@@ -1663,6 +1894,7 @@ impl Store {
         let rows: Vec<_> = rows.collect::<SqlResult<_>>()?;
         let mut items = Vec::with_capacity(rows.len());
         for (id, account_id, folder_id) in rows {
+            stop()?;
             items.push(SearchResult {
                 account_id,
                 folder_id,
@@ -1681,11 +1913,13 @@ impl Store {
         let (message_count, unread_count, flagged, has_attachments, latest_date, marks) = self
             .conn
             .prepare_cached(&format!(
-                "SELECT COUNT(*), COALESCE(SUM(m.seen = 0), 0), COALESCE(MAX(m.flagged), 0), \
+                "SELECT COUNT(*), COALESCE(SUM(CASE WHEN m.seen = 0 THEN 1 ELSE 0 END), 0), \
+                   COALESCE(MAX(m.flagged), 0), \
                    COALESCE(MAX(m.has_attachments), 0), MAX(COALESCE(m.date, m.internal_date)), \
-                   COALESCE(MAX(m.answered), 0), COALESCE(MAX({FORWARDED_SQL}), 0) \
+                   COALESCE(MAX(m.answered), 0), COALESCE(MAX({forwarded}), 0) \
                  FROM messages m JOIN folders f ON f.id = m.folder_id \
-                 WHERE m.conversation_id = ?1 AND {FOLDER_SCOPE_SQL} = ?2"
+                 WHERE m.conversation_id = ?1 AND {FOLDER_SCOPE_SQL} = ?2",
+                forwarded = sql::forwarded(&self.conn),
             ))?
             .query_row(params![id.0, scope], |r| {
                 Ok((
@@ -1829,7 +2063,7 @@ fn update_flags_tx(
             flags.flagged,
             flags.deleted,
             flags.draft,
-            to_json(&flags.keywords)?,
+            keywords_json(&flags.keywords)?,
             modseq_to_sql(modseq)?,
         ],
     )?;
@@ -1958,29 +2192,31 @@ fn assign_conversation(
     // A referenced or forged Message-ID alone is not enough: the conversation must
     // have the same subject and live in folders of the same scope.
     let subject = normalize_subject(m.subject.as_deref().unwrap_or(""));
+    // What the index takes of it (all of it on SQLite, see `sql::index_key`).
+    let subject_key = sql::index_key(tx, &subject.key);
     let mut found: BTreeSet<i64> = {
         let mut accepted = BTreeSet::new();
         for id in found {
-            if conversation_accepts(tx, id, scope, &subject.key)? {
+            if conversation_accepts(tx, id, scope, subject_key)? {
                 accepted.insert(id);
             }
         }
         accepted
     };
-    if found.is_empty() && parents.is_empty() && subject.had_prefix && !subject.key.is_empty() {
+    if found.is_empty() && parents.is_empty() && subject.had_prefix && !subject_key.is_empty() {
         let candidates: Vec<i64> = {
             let mut stmt = tx.prepare_cached(
                 "SELECT id FROM conversations WHERE account_id = ?1 AND subject_key = ?2 \
                  ORDER BY id DESC LIMIT ?3",
             )?;
             let rows = stmt
-                .query_map(params![account.0, subject.key, SUBJECT_CANDIDATES], |r| {
+                .query_map(params![account.0, subject_key, SUBJECT_CANDIDATES], |r| {
                     r.get(0)
                 })?;
             rows.collect::<SqlResult<_>>()?
         };
         for id in candidates {
-            if conversation_accepts(tx, id, scope, &subject.key)?
+            if conversation_accepts(tx, id, scope, subject_key)?
                 && shares_participant(tx, id, own, m)?
             {
                 found.insert(id);
@@ -1992,7 +2228,7 @@ fn assign_conversation(
     if found.is_empty() {
         return Ok(ConversationId(tx.query_row(
             "INSERT INTO conversations (account_id, subject_key) VALUES (?1, ?2) RETURNING id",
-            params![account.0, subject.key],
+            params![account.0, subject_key],
             |r| r.get(0),
         )?));
     }
@@ -2053,7 +2289,12 @@ fn best_match(tx: &Conn, account: AccountId, m: &NewMessage, found: &BTreeSet<i6
 
 /// Deletes the least recently used cached bodies of `account` (never `keep`) until
 /// the total is at most `quota` bytes.
-fn evict_bodies(tx: &Conn, account: AccountId, quota: u64, keep: MessageId) -> Result<()> {
+fn evict_bodies(
+    tx: &wemailit_sql::Tx<'_>,
+    account: AccountId,
+    quota: u64,
+    keep: MessageId,
+) -> Result<()> {
     let total: i64 = tx.query_row(
         "SELECT COALESCE(SUM(size), 0) FROM message_bodies WHERE account_id = ?1",
         [account.0],
@@ -2081,9 +2322,12 @@ fn evict_bodies(tx: &Conn, account: AccountId, quota: u64, keep: MessageId) -> R
         },
     )?;
     let mut delete = tx.prepare_cached("DELETE FROM message_bodies WHERE message_id = ?1")?;
-    for id in victims {
+    for id in &victims {
         delete.execute([id])?;
     }
+    drop(delete);
+    // Their body text leaves the search index (SQLite: a trigger).
+    sql::refresh_search(tx, &victims)?;
     Ok(())
 }
 
@@ -2098,5 +2342,9 @@ fn delete_empty_conversations(tx: &Conn, account: AccountId) -> Result<()> {
 
 #[cfg(test)]
 mod search_tests;
+#[cfg(test)]
+pub(crate) mod test_support;
+#[cfg(all(test, feature = "postgres"))]
+pub(crate) use test_support::test_engines_on_postgres;
 #[cfg(test)]
 mod tests;

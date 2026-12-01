@@ -1,23 +1,30 @@
 /**
- * Administration side navigation (design/mockups/single-sign-on-people.html and
- * mailcow-control.html): the Sign-In pages and the Mail Server. At phone width it becomes
- * a row of links above the page.
+ * Administration side navigation (design/mockups/single-sign-on-people.html,
+ * people-and-devices.html and mailcow-control.html): People (People, Devices), Sign-In and
+ * the Mail Server. At phone width it becomes a row of links above the page.
  */
 
 import { Icon, type IconName } from "../ui/Icon.tsx";
 
-export type AdminPage = "two-step" | "single-sign-on" | "mailcow";
+export type AdminPage = "people" | "devices" | "two-step" | "single-sign-on" | "mailcow";
 
-const GROUPS: { head: string; pages: { page: AdminPage; icon: IconName; label: string }[] }[] = [
+const GROUPS: { label: string; pages: { page: AdminPage; icon: IconName; label: string }[] }[] = [
   {
-    head: "Sign-In",
+    label: "People",
+    pages: [
+      { page: "people", icon: "users", label: "People" },
+      { page: "devices", icon: "laptop", label: "Devices" },
+    ],
+  },
+  {
+    label: "Sign-In",
     pages: [
       { page: "two-step", icon: "shield", label: "Two-Step Verification" },
       { page: "single-sign-on", icon: "key", label: "Single Sign-On" },
     ],
   },
   {
-    head: "Mail Server",
+    label: "Mail Server",
     pages: [{ page: "mailcow", icon: "server", label: "Mailcow" }],
   },
 ];
@@ -31,8 +38,8 @@ export function AdminNav({ current, onOpen }: AdminNavProps) {
   return (
     <nav className="admin-nav" aria-label="Administration">
       {GROUPS.map((g) => (
-        <div key={g.head}>
-          <p className="sub-head">{g.head}</p>
+        <div className="admin-nav-group" key={g.label}>
+          <p className="sub-head">{g.label}</p>
           <ul>
             {g.pages.map((p) => (
               <li key={p.page}>

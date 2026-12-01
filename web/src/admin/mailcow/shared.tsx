@@ -60,6 +60,13 @@ export interface Section {
   setCount: (tab: Tab, n: number) => void;
   /** What `open` asked to select (a mailbox address), or null. */
   select: string | null;
+  /** Administration · People, with the person who has this address open (null: the list). */
+  openPeople?: ((address: string | null) => void) | undefined;
+  /**
+   * Add Person (as on People): a WeMailIt person, role User, no password, for a mailbox.
+   * Answers null when added, else why not.
+   */
+  addPerson: (address: string, name: string) => Promise<string | null>;
 }
 
 interface ChangeButtonProps {

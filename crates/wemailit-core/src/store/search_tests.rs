@@ -1,8 +1,42 @@
 //! The search index: what it matches, how the text is treated, scopes, paging,
 //! and that every write keeps it in step.
 
+use super::test_support::{on_postgres, test_store, testing_postgres};
 use super::*;
-use crate::search::fts_query;
+use crate::search::{fts_query, search_terms};
+
+// Every test but the SQLite migrations and the FTS5 query check runs again on
+// PostgreSQL; the `postgres_*` functions run there only (they pin where
+// PostgreSQL's index differs from SQLite's FTS5, see `pg_schema.rs`).
+on_postgres!(
+    every_field_is_searched,
+    cached_body_text_is_searched_while_the_body_is_cached,
+    a_body_cached_before_the_index_gets_its_text_once,
+    every_word_must_match_and_the_last_is_a_prefix,
+    query_syntax_and_punctuation_are_plain_text,
+    case_and_accents_are_ignored,
+    search_is_limited_to_the_accounts_and_folder_given,
+    junk_and_trash_are_searched_only_from_inside,
+    results_are_paged_newest_first,
+    results_are_conversations_like_the_listing,
+    the_index_follows_new_mail_flags_deletes_and_removal,
+    merged_conversations_are_found_as_one,
+    a_slow_search_is_stopped,
+    a_cancelled_search_is_stopped,
+    words_sqlite_does_not_index_find_nothing_without_an_error,
+    postgres_index_narrows_to_the_searched_accounts,
+    postgres_query_syntax_is_never_tsquery_syntax,
+    postgres_does_not_index_words_over_2047_bytes,
+    postgres_phrases_past_position_16383_do_not_match,
+    postgres_keeps_the_first_256_places_of_a_word,
+    postgres_prefix_and_phrases_follow_the_tokens,
+    postgres_accents_are_removed_from_latin_letters_only,
+    attachment_names_are_not_searched,
+    a_message_with_huge_headers_is_stored_and_found,
+    postgres_a_refused_search_document_never_fails_the_write,
+    words_with_combining_marks_are_searched,
+    messages_with_huge_ids_and_subjects_are_stored_and_threaded,
+);
 
 fn l() -> OwnerId {
     OwnerId::local()
@@ -71,7 +105,7 @@ fn add_account(store: &mut Store, owner: &OwnerId, email: &str) -> (AccountId, V
 }
 
 fn fixture() -> Fixture {
-    let mut store = Store::open_in_memory().unwrap();
+    let mut store = test_store();
     let (account, folders) = add_account(&mut store, &l(), "ada@example.org");
     let id = |role| folders.iter().find(|f| f.role == Some(role)).unwrap().id;
     Fixture {
@@ -93,7 +127,7 @@ fn search_in(
     text: &str,
     paging: Paging,
 ) -> Result<SearchPage> {
-    let Some(fts) = fts_query(text, 200, 10)? else {
+    let Some(terms) = search_terms(text, 200, 10)? else {
         return Ok(SearchPage {
             items: Vec::new(),
             total: 0,
@@ -103,7 +137,7 @@ fn search_in(
     store.search(
         owner,
         &StoreSearch {
-            fts: &fts,
+            terms: &terms,
             accounts,
             folder: folder.map(|f| f.0),
             scope: folder.map_or(ThreadScope::Regular, |f| f.1),
@@ -121,6 +155,7 @@ impl Fixture {
     }
 
     fn find_in(&self, folder: Option<(FolderId, ThreadScope)>, text: &str) -> Vec<String> {
+        assert_index_current(&self.store);
         search_in(
             &self.store,
             &l(),
@@ -152,6 +187,42 @@ impl Fixture {
             .conn
             .query_row("SELECT COUNT(*) FROM message_search", [], |r| r.get(0))
             .unwrap()
+    }
+}
+
+/// PostgreSQL: the search index holds one document per stored message, each
+/// exactly what the stored message gives now (what SQLite's triggers
+/// guarantee by construction).
+fn assert_index_current(store: &Store) {
+    if store.conn.dialect() != wemailit_sql::Dialect::Postgres {
+        return;
+    }
+    let ids: Vec<i64> = store
+        .conn
+        .query_map("SELECT id FROM messages ORDER BY id", [], |r| r.get(0))
+        .unwrap();
+    let rows: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM message_search", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, i64::try_from(ids.len()).unwrap(), "one document each");
+    // Each document compared for the small stores (the cancel test's 20 000
+    // messages are counted only).
+    if ids.len() > 2_000 {
+        return;
+    }
+    for id in ids {
+        let expected = sql::search_document(&store.conn, id).unwrap().unwrap();
+        let same: bool = store
+            .conn
+            .query_row(
+                "SELECT doc = CAST(CAST(?2 AS TEXT) AS TSVECTOR) FROM message_search \
+                 WHERE message_id = ?1",
+                params![id, expected],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(same, "the document of message {id} is current");
     }
 }
 
@@ -640,13 +711,13 @@ fn a_slow_search_is_stopped() {
         .map(|i| mail(i, &format!("Common words {i}"), i64::from(i)))
         .collect();
     f.store.insert_messages(f.inbox, &messages).unwrap();
-    let fts = fts_query("common", 200, 10).unwrap().unwrap();
+    let terms = search_terms("common", 200, 10).unwrap().unwrap();
     let err = f
         .store
         .search(
             &l(),
             &StoreSearch {
-                fts: &fts,
+                terms: &terms,
                 accounts: &[f.account],
                 folder: None,
                 scope: ThreadScope::Regular,
@@ -675,10 +746,10 @@ fn a_cancelled_search_is_stopped() {
         .map(|i| mail(i, &format!("Common words {i}"), i64::from(i)))
         .collect();
     f.store.insert_messages(f.inbox, &messages).unwrap();
-    let fts = fts_query("common", 200, 10).unwrap().unwrap();
+    let terms = search_terms("common", 200, 10).unwrap().unwrap();
     let accounts = [f.account];
     let search = |cancel: Arc<AtomicBool>| StoreSearch {
-        fts: &fts,
+        terms: &terms,
         accounts: &accounts,
         folder: None,
         scope: ThreadScope::Regular,
@@ -967,4 +1038,528 @@ fn migration_5_rebuilds_the_index_with_the_account() {
     assert_eq!(rows(&store, "account : \"a1\""), 0);
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An attachment's file name is not searched on either back end: the index
+/// holds the subject, the people, the preview and the body's text only.
+#[test]
+fn attachment_names_are_not_searched() {
+    let mut f = fixture();
+    f.store
+        .insert_messages(f.inbox, &[mail(1, "Plans", 100)])
+        .unwrap();
+    let raw = b"From: a@example.org\r\nSubject: Plans\r\nMIME-Version: 1.0\r\n\
+        Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n\
+        --b\r\nContent-Type: text/plain\r\n\r\nSee the attached drawing.\r\n\
+        --b\r\nContent-Type: application/pdf\r\n\
+        Content-Disposition: attachment; filename=\"lighthouse-blueprint.pdf\"\r\n\
+        Content-Transfer-Encoding: base64\r\n\r\nAAAA\r\n--b--\r\n";
+    let id = f.id_of(f.inbox, 1);
+    let parsed = crate::mime::parse_message(id, raw).unwrap();
+    let text = crate::search::body_text(&parsed.body);
+    let loc = f.store.message_location(&l(), id).unwrap().unwrap();
+    assert!(f
+        .store
+        .store_body(id, &loc, raw, true, None, &text, u64::MAX)
+        .unwrap());
+    assert_eq!(f.find("drawing"), ["Plans"]);
+    assert_eq!(f.find("lighthouse"), Vec::<String>::new());
+    assert_eq!(f.find("blueprint"), Vec::<String>::new());
+}
+
+// ------------------------------------------------ PostgreSQL's index only
+
+/// A message at UID `uid` with `subject` and the cached body text `text`.
+fn with_body_text(f: &mut Fixture, uid: u32, subject: &str, text: &str) {
+    f.store
+        .insert_messages(f.inbox, &[mail(uid, subject, i64::from(uid) * 100)])
+        .unwrap();
+    let id = f.id_of(f.inbox, uid);
+    let loc = f.store.message_location(&l(), id).unwrap().unwrap();
+    assert!(f
+        .store
+        .store_body(id, &loc, b"raw", false, None, text, u64::MAX)
+        .unwrap());
+}
+
+/// Rows of PostgreSQL's index matching the `tsquery` text `query`.
+fn pg_rows(store: &Store, query: &str) -> i64 {
+    store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM message_search \
+             WHERE doc @@ CAST(CAST(?1 AS TEXT) AS TSQUERY)",
+            [query],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// What `the_index_narrows_to_the_searched_accounts` checks of SQLite: the
+/// `tsquery` itself requires one of the searched accounts' lexemes (`#<id>`,
+/// which no typed word can give, as a `#` never belongs to a token).
+fn postgres_index_narrows_to_the_searched_accounts() {
+    assert!(testing_postgres());
+    let mut f = fixture();
+    let bob = OwnerId::new("user:bob").unwrap();
+    let (bobs, folders) = add_account(&mut f.store, &bob, "bob@example.org");
+    let bob_inbox = folders
+        .iter()
+        .find(|x| x.role == Some(FolderRole::Inbox))
+        .unwrap()
+        .id;
+    f.store
+        .insert_messages(f.inbox, &[mail(1, "Invoice Ada", 100)])
+        .unwrap();
+    f.store
+        .insert_messages(
+            bob_inbox,
+            &[mail(1, "Invoice Bob", 100), mail(2, "Invoice Bob Two", 200)],
+        )
+        .unwrap();
+    let terms = search_terms("invoice", 200, 10).unwrap().unwrap();
+    let query = |accounts: &[AccountId]| {
+        let ids: Vec<i64> = accounts.iter().map(|a| a.0).collect();
+        terms.tsquery(&ids).unwrap()
+    };
+    assert_eq!(pg_rows(&f.store, "'invoice':*"), 3, "the words alone");
+    assert_eq!(pg_rows(&f.store, &query(&[f.account])), 1);
+    assert_eq!(pg_rows(&f.store, &query(&[bobs])), 2);
+    assert_eq!(pg_rows(&f.store, &query(&[f.account, bobs])), 3);
+    assert_eq!(terms.tsquery(&[]), None, "no account, no query");
+    // An account lexeme typed as a word is the digits only.
+    let typed = search_terms(&format!("#{}", f.account.0), 200, 10)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        pg_rows(&f.store, &typed.tsquery(&[f.account.0]).unwrap()),
+        0
+    );
+    assert_eq!(
+        search_terms("x", 200, 10)
+            .unwrap()
+            .unwrap()
+            .tsquery(&[1, 22])
+            .unwrap(),
+        "( 'x':* ) & ( '#1' | '#22' )"
+    );
+}
+
+/// Text that is `tsquery` syntax is searched as words, never parsed as a
+/// query: no error, and nothing but the words' tokens is matched.
+fn postgres_query_syntax_is_never_tsquery_syntax() {
+    assert!(testing_postgres());
+    let mut f = fixture();
+    f.store
+        .insert_messages(f.inbox, &[mail(1, "Harbour Notice", 100)])
+        .unwrap();
+    for (text, found) in [
+        ("!harbour", 1),
+        ("!!harbour", 1),
+        ("harbour & !notice", 1),
+        ("harbour | treasure", 0),
+        ("harbour<->notice", 1),
+        ("harbour <2> notice", 0),
+        ("harbour:*", 1),
+        ("harb:*A", 0),
+        ("notice:B", 0),
+        ("'harbour'", 1),
+        ("''", 0),
+        ("\\", 0),
+        ("\\'harbour", 1),
+        ("(harbour", 1),
+        ("harbour)", 1),
+        (":*", 0),
+        ("&", 0),
+        ("|", 0),
+        ("<->", 0),
+        ("'#1'", 0),
+        ("#1", 0),
+    ] {
+        let page = search_in(&f.store, &l(), &[f.account], None, text, Paging::first(10));
+        assert!(page.is_ok(), "{text:?}: {page:?}");
+        assert_eq!(page.unwrap().total, found, "{text:?}");
+    }
+}
+
+/// PostgreSQL's longest lexeme is 2047 bytes: a longer word is not indexed
+/// (SQLite's FTS5 indexes it), and searching for one finds nothing, without
+/// an error. The other words of the message are indexed as usual.
+fn postgres_does_not_index_words_over_2047_bytes() {
+    assert!(testing_postgres());
+    let mut f = fixture();
+    let long = "k".repeat(3000);
+    let fits = "f".repeat(2047);
+    with_body_text(&mut f, 1, "Harbour Notice", &format!("{long} {fits} tide"));
+    assert_eq!(f.find("harbour"), ["Harbour Notice"]);
+    assert_eq!(f.find("tide"), ["Harbour Notice"]);
+    // Longer than the engine's search text limit: searched here directly.
+    let total = |text: &str| {
+        let terms = search_terms(text, 10_000, 10).unwrap().unwrap();
+        f.store
+            .search(
+                &l(),
+                &StoreSearch {
+                    terms: &terms,
+                    accounts: &[f.account],
+                    folder: None,
+                    scope: ThreadScope::Regular,
+                    paging: Paging::first(10),
+                    timeout: Duration::from_secs(10),
+                    cancel: None,
+                },
+            )
+            .unwrap()
+            .total
+    };
+    assert_eq!(total(&fits), 1);
+    assert_eq!(total(&long), 0);
+    assert_eq!(total(&format!("harbour {long}")), 0);
+    // A prefix of it is not found either: it was never indexed.
+    assert_eq!(f.find(&"k".repeat(100)), Vec::<String>::new());
+}
+
+/// Positions stop at 16383: a word further on is still found, but two words
+/// there no longer match as a phrase (SQLite's FTS5 has no such limit).
+fn postgres_phrases_past_position_16383_do_not_match() {
+    assert!(testing_postgres());
+    let mut f = fixture();
+    let text = format!("{} ferry timetable", "w ".repeat(17_000));
+    assert!(text.len() <= crate::search::MAX_SEARCH_TEXT_BYTES);
+    with_body_text(&mut f, 1, "Notice", &format!("ferry timetable {text}"));
+    with_body_text(&mut f, 2, "Late", &text);
+    assert_eq!(f.find("timetable"), ["Late", "Notice"]);
+    assert_eq!(f.find("ferry-timetable"), ["Notice"]);
+}
+
+/// A word keeps its first 256 places only: a phrase using a later place of
+/// a word repeated more often does not match (it does on SQLite).
+fn postgres_keeps_the_first_256_places_of_a_word() {
+    assert!(testing_postgres());
+    let mut f = fixture();
+    with_body_text(&mut f, 1, "Early", "harbour lights");
+    with_body_text(
+        &mut f,
+        2,
+        "Repeated",
+        &format!("{}lights", "harbour ".repeat(300)),
+    );
+    assert_eq!(f.find("lights"), ["Repeated", "Early"]);
+    assert_eq!(f.find("harbour lights"), ["Repeated", "Early"]);
+    assert_eq!(f.find("harbour-lights"), ["Early"]);
+}
+
+/// Prefix and phrases on PostgreSQL: a word is the phrase of its tokens
+/// (split at punctuation, in order, next to each other, inside one of
+/// subject, people and body), and only the last token of the last word is a
+/// prefix. A run of CJK characters is one token, as in SQLite.
+fn postgres_prefix_and_phrases_follow_the_tokens() {
+    assert!(testing_postgres());
+    let mut f = fixture();
+    f.store
+        .insert_messages(
+            f.inbox,
+            &[
+                full_message(),
+                mail(2, "東京 Meeting", 300),
+                mail(3, "Numbers Ada", 50),
+            ],
+        )
+        .unwrap();
+    assert_eq!(f.find("ada@analyt"), ["Quarterly Numbers"]);
+    assert_eq!(f.find("analytical.example"), ["Quarterly Numbers"]);
+    assert!(f.find("example.analytical").is_empty(), "in order");
+    assert!(
+        f.find("ad@analytical").is_empty(),
+        "the first token is whole"
+    );
+    // A phrase never runs from one column into the next: the first message's
+    // subject ends with "Numbers" and its people start with "Ada".
+    assert_eq!(f.find("numbers-ada"), ["Numbers Ada"]);
+    assert_eq!(f.find("東"), ["東京 Meeting"], "a prefix of the run");
+    assert!(f.find("京").is_empty(), "not a token of its own");
+}
+
+/// Accents are removed from Latin letters only (as SQLite's
+/// `remove_diacritics 2`); Greek and Cyrillic keep theirs, and each
+/// character is lower-cased on its own (a final sigma stays `ς`).
+fn postgres_accents_are_removed_from_latin_letters_only() {
+    assert!(testing_postgres());
+    let mut f = fixture();
+    f.store
+        .insert_messages(
+            f.inbox,
+            &[
+                mail(1, "Ångström Ærø", 100),
+                mail(2, "οδός", 200),
+                mail(3, "Йод", 300),
+            ],
+        )
+        .unwrap();
+    assert_eq!(f.find("angstrom"), ["Ångström Ærø"]);
+    assert_eq!(f.find("ærø"), ["Ångström Ærø"]);
+    assert_eq!(f.find("οδός"), ["οδός"]);
+    assert_eq!(f.find("οδος"), Vec::<String>::new());
+    assert!(f.find("ΟΔΌΣ").is_empty(), "Σ lower-cases to σ, not ς");
+    assert_eq!(f.find("йод"), ["Йод"]);
+    assert_eq!(f.find("иод"), Vec::<String>::new());
+}
+
+/// Distinct four-letter words (`aaaa`, `aaab`, …), numbers `from` to
+/// `from + n`.
+fn distinct_words(from: usize, n: usize) -> String {
+    let mut out = String::with_capacity(n * 5);
+    for i in from..from + n {
+        let mut k = i;
+        for _ in 0..4 {
+            out.push(char::from(b'a' + u8::try_from(k % 26).unwrap()));
+            k /= 26;
+        }
+        out.push(' ');
+    }
+    out
+}
+
+/// One message whose subject and address lists hold megabytes of distinct
+/// short words (an `ENVELOPE` as large as the IMAP reader takes; as a
+/// search document it is far past PostgreSQL's 1 MiB `tsvector` limit): it
+/// is stored, mail of the folder after it still is, and it is found by the
+/// words kept. PostgreSQL keeps the first `MAX_INDEXED_COLUMN_BYTES` of each
+/// of subject and people (and at most a document's worth); SQLite's FTS5
+/// keeps everything.
+#[test]
+fn a_message_with_huge_headers_is_stored_and_found() {
+    let mut f = fixture();
+    let huge = NewMessage {
+        // 750 KB of distinct words: 150,000 lexemes, about 1.2 MB as a
+        // whole PostgreSQL document.
+        to: (0..2_000)
+            .map(|i| {
+                person(
+                    Some(&distinct_words(150_000 + i * 100, 100)),
+                    &format!("to{i}@to.example"),
+                )
+            })
+            .collect(),
+        cc: (0..50_000)
+            .map(|i| person(None, &format!("cc{i}@copies{i}.example")))
+            .collect(),
+        ..mail(1, &format!("Harbour {}", distinct_words(0, 150_000)), 100)
+    };
+    f.store.insert_messages(f.inbox, &[huge]).unwrap();
+    let subject = |s: Vec<String>| -> Vec<String> {
+        s.into_iter()
+            .map(|s| s.split(' ').next().unwrap_or_default().to_owned())
+            .collect()
+    };
+    // The first words of the subject and the people (single words: on
+    // PostgreSQL the people sit past position 16383, where phrases such as
+    // `to0@to.example` no longer match).
+    assert_eq!(subject(f.find("harbour")), ["Harbour"]);
+    assert_eq!(subject(f.find("aaaa")), ["Harbour"]);
+    assert_eq!(subject(f.find("to0")), ["Harbour"]);
+    assert_eq!(
+        subject(f.find(distinct_words(150_000, 1).trim())),
+        ["Harbour"]
+    );
+    // The sync goes on: later mail of the folder is stored and found.
+    f.store
+        .insert_messages(f.inbox, &[mail(2, "Ferryboat Timetable", 200)])
+        .unwrap();
+    assert_eq!(subject(f.find("ferryboat")), ["Ferryboat"]);
+    // Words past PostgreSQL's cut are not in its index; SQLite has them.
+    let late_subject = distinct_words(149_999, 1);
+    let late = [late_subject.trim(), "cc49999@copies49999.example"];
+    for text in late {
+        let found = subject(f.find(text));
+        if testing_postgres() {
+            assert!(found.is_empty(), "{text}");
+        } else {
+            assert_eq!(found, ["Harbour"], "{text}");
+        }
+    }
+}
+
+/// Text that does not compress: `n` letters and digits from a fixed
+/// pseudo-random sequence.
+fn noise(seed: u64, n: usize) -> String {
+    const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut x = seed;
+    (0..n)
+        .map(|_| {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            char::from(ALPHABET[usize::try_from(x >> 58).unwrap() % ALPHABET.len()])
+        })
+        .collect()
+}
+
+/// A `Message-ID`, `References` and subject of kilobytes (PostgreSQL
+/// refuses an index entry over 2,704 bytes): the messages are stored, and a
+/// reply naming the long id still joins its conversation.
+#[test]
+fn messages_with_huge_ids_and_subjects_are_stored_and_threaded() {
+    let mut f = fixture();
+    let long_id = format!("<{}@x>", noise(1, 8_000));
+    let long_subject = noise(2, 8_000);
+    let first = NewMessage {
+        message_id_header: Some(long_id.clone()),
+        ..mail(1, &long_subject, 100)
+    };
+    let reply = NewMessage {
+        in_reply_to: vec![long_id.clone()],
+        references: vec![format!("<{}@y>", noise(3, 8_000)), long_id],
+        from: first.from.clone(),
+        ..mail(2, &format!("Re: {long_subject}"), 200)
+    };
+    f.store.insert_messages(f.inbox, &[first]).unwrap();
+    f.store.insert_messages(f.inbox, &[reply]).unwrap();
+    let conversation = |uid: u32| -> i64 {
+        f.store
+            .conn
+            .query_row(
+                "SELECT conversation_id FROM messages WHERE folder_id = ?1 AND uid = ?2",
+                params![f.inbox.0, uid],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(conversation(1), conversation(2));
+    let stored: i64 = f
+        .store
+        .conn
+        .query_row(
+            "SELECT length(message_id_header) FROM messages WHERE uid = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    // Kept whole on SQLite, cut to what an index takes on PostgreSQL.
+    let expected = if testing_postgres() {
+        sql::PG_MAX_KEY_BYTES
+    } else {
+        8_004
+    };
+    assert_eq!(stored, i64::try_from(expected).unwrap());
+}
+
+/// PostgreSQL: should it refuse a search document all the same, the write
+/// it follows still happens. The refused message gets its account lexeme
+/// alone (stored and listed, its words not found), the rest of the batch
+/// its documents, and the next write of it brings its document back.
+fn postgres_a_refused_search_document_never_fails_the_write() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            sql::REFUSE_DOCUMENTS_WITH.with(|r| *r.borrow_mut() = None);
+        }
+    }
+    assert!(testing_postgres());
+    let _reset = Reset;
+    sql::REFUSE_DOCUMENTS_WITH.with(|r| *r.borrow_mut() = Some("poison".into()));
+    let mut f = fixture();
+    f.store
+        .insert_messages(
+            f.inbox,
+            &[
+                mail(1, "Harbour Notice", 100),
+                mail(2, "Poison Pill", 200),
+                mail(3, "Tide Table", 300),
+            ],
+        )
+        .unwrap();
+    let total = |f: &Fixture, text: &str| {
+        search_in(&f.store, &l(), &[f.account], None, text, Paging::first(10))
+            .unwrap()
+            .total
+    };
+    assert_eq!(total(&f, "harbour"), 1);
+    assert_eq!(total(&f, "tide"), 1);
+    assert_eq!(total(&f, "poison"), 0);
+    assert_eq!(total(&f, "pill"), 0);
+    let poisoned = f.id_of(f.inbox, 2);
+    let account_only: bool = f
+        .store
+        .conn
+        .query_row(
+            "SELECT doc = CAST(CAST(?2 AS TEXT) AS TSVECTOR) FROM message_search \
+             WHERE message_id = ?1",
+            params![
+                poisoned.0,
+                crate::search::account_only_tsvector(f.account.0)
+            ],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(account_only);
+    let stored: i64 = f
+        .store
+        .conn
+        .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 3, "all three stored");
+    // Later mail of the folder is stored and found.
+    f.store
+        .insert_messages(f.inbox, &[mail(4, "Ferry Times", 400)])
+        .unwrap();
+    assert_eq!(total(&f, "ferry"), 1);
+    // Taken again: the next write of the message writes its document.
+    sql::REFUSE_DOCUMENTS_WITH.with(|r| *r.borrow_mut() = None);
+    let loc = f.store.message_location(&l(), poisoned).unwrap().unwrap();
+    assert!(f
+        .store
+        .store_body(poisoned, &loc, b"raw", false, None, "", u64::MAX)
+        .unwrap());
+    assert_eq!(f.find("poison"), ["Poison Pill"]);
+}
+
+/// Scripts whose words carry combining marks (Devanagari vowel signs and
+/// virama, Thai tone marks, Arabic harakat), searched on both back ends.
+/// Whole words and their beginnings are found on both, the same way, and a
+/// word typed without its marks is not. They differ in one thing: SQLite's
+/// `unicode61` takes a mark (categories Mn, Mc, Me) as a separator, so the
+/// part of a word after a mark is a word of its own there (`าว` of `ข่าว`,
+/// `दी` of `हिन्दी`); PostgreSQL's tokens keep the marks inside the word, so
+/// that part finds nothing (see the docs, "Mail Store On PostgreSQL").
+#[test]
+fn words_with_combining_marks_are_searched() {
+    let mut f = fixture();
+    f.store
+        .insert_messages(
+            f.inbox,
+            &[
+                mail(1, "हिन्दी समाचार", 100),
+                mail(2, "ข่าว ภาษาไทย", 200),
+                mail(3, "مَرْحَبًا بالعالم", 300),
+            ],
+        )
+        .unwrap();
+    // Found the same on both back ends.
+    for (text, found) in [
+        ("हिन्दी", 1),
+        ("हिन", 1),
+        ("हि", 1),
+        ("ह", 1),
+        ("समाचार", 1),
+        ("हिन्दी समाचार", 1),
+        ("ข่าว", 1),
+        ("ขาว", 0),
+        ("ข", 1),
+        ("ภาษาไทย", 1),
+        ("ภาษา", 1),
+        ("مَرْحَبًا", 1),
+        ("مرحبا", 0),
+        ("مَر", 1),
+        ("بالعالم", 1),
+        ("رحبا", 0),
+        ("ि", 0),
+    ] {
+        assert_eq!(f.find(text).len(), found, "{text}");
+    }
+    // The part of a word after a mark: a word of its own on SQLite only.
+    let after_mark = usize::from(!testing_postgres());
+    for text in ["าว", "दी", "न्दी", "ح"] {
+        assert_eq!(f.find(text).len(), after_mark, "{text}");
+    }
 }

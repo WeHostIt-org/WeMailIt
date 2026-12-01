@@ -113,7 +113,13 @@ export function OverviewView({ section }: { section: Section }) {
           ) : (
             <ul className="mc-ticks full">
               {data.needsAttention.map((a, i) => (
-                <AttentionItem key={i} a={a} nowMs={nowMs} open={open} />
+                <AttentionItem
+                  key={i}
+                  a={a}
+                  nowMs={nowMs}
+                  open={open}
+                  openPeople={section.openPeople}
+                />
               ))}
             </ul>
           )}
@@ -123,7 +129,17 @@ export function OverviewView({ section }: { section: Section }) {
   );
 }
 
-function AttentionItem({ a, nowMs, open }: { a: Attention; nowMs: number; open: Section["open"] }) {
+function AttentionItem({
+  a,
+  nowMs,
+  open,
+  openPeople,
+}: {
+  a: Attention;
+  nowMs: number;
+  open: Section["open"];
+  openPeople: Section["openPeople"];
+}) {
   switch (a.kind) {
     case "nearQuota":
       return (
@@ -194,7 +210,18 @@ function AttentionItem({ a, nowMs, open }: { a: Attention; nowMs: number; open: 
               {a.count} WeMailIt {a.count === 1 ? "person has" : "people have"}
             </b>{" "}
             no Mailcow mailbox ({a.names.join(", ")}
-            {a.names.length < a.count ? ", …" : ""}).
+            {a.names.length < a.count ? ", …" : ""}).{" "}
+            {openPeople && (
+              <button
+                type="button"
+                className="link-btn"
+                onClick={() => {
+                  openPeople(null);
+                }}
+              >
+                Open People
+              </button>
+            )}
           </span>
         </li>
       );

@@ -1,0 +1,1292 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WeMailIt · Contact Lists And Merging Mockup</title>
+<style>
+/* =====================================================================
+   DESIGN TOKENS: declared once. Dark theme overrides below.
+   Same names and values as web/src/styles/tokens.css (WeManageIt
+   "Graphite") and contacts.html. Tokens added for these screens are
+   grouped under "Lists And Merging (new)"; "Mockup-only" ones belong to
+   the review strip, the notes and the drawn phones.
+   ===================================================================== */
+:root {
+  --color-bg-app: #f3f5f7;
+  --color-bg-chrome: #f3f5f7;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #edf1f4;
+  --color-surface-hover: #edf1f4;
+  --color-surface-selected: #e0f4f7;
+  --color-border: #cbd2d9;
+  --color-divider: #dde3e8;
+  --color-border-strong: #7d8995;
+  --color-text: #172027;
+  --color-text-muted: #53606c;
+  --color-text-faint: #5f6b77;
+  --color-accent: #00788c;
+  --color-accent-soft: #e0f4f7;
+  --color-accent-text: #00788c;
+  --color-action: #00cbea;
+  --color-action-hover: #52def2;
+  --color-text-on-accent: #07181d;
+  --color-brand: #b00089;
+  --color-flag: #795000;
+  --color-danger: #a42d28;
+  --color-success: #196534;
+  --color-warning-soft: #fbf0d9;
+  --color-warning-text: #795000;
+  --color-success-soft: #e3f3e8;
+  --color-danger-soft: #f9e5e4;
+  --color-focus: #00788c;
+  --color-tooltip-bg: #172027;
+  --color-tooltip-text: #ffffff;
+  --color-rail-bg: #15191d;
+  --color-rail-border: #30373f;
+  --color-rail-icon: #c6ced6;
+  --color-rail-icon-hover: #f3f5f7;
+  --color-rail-hover-bg: #242c33;
+  --color-rail-icon-active: #00d4f3;
+  --color-rail-active-bg: #12303a;
+  --color-rail-indicator: #00cbea;
+  --color-rail-brand: #f331c5;
+  --color-account-1: #00788c;
+  --color-account-2: #b00089;
+  --tag-cyan-bg: #e0f4f7;  --tag-cyan-fg: #005f6f;
+  --tag-green-bg: #e3f3e8; --tag-green-fg: #196534;
+  --tag-blue-bg: #e4ecf7;  --tag-blue-fg: #305d92;
+  --tag-amber-bg: #fbf0d9; --tag-amber-fg: #795000;
+  --tag-pink-bg: #f8e6f3;  --tag-pink-fg: #b00089;
+  --avatar-1-bg: var(--tag-cyan-bg);  --avatar-1-fg: var(--tag-cyan-fg);
+  --avatar-2-bg: var(--tag-amber-bg); --avatar-2-fg: var(--tag-amber-fg);
+  --avatar-3-bg: var(--tag-blue-bg);  --avatar-3-fg: var(--tag-blue-fg);
+  --avatar-4-bg: var(--tag-green-bg); --avatar-4-fg: var(--tag-green-fg);
+  --avatar-5-bg: var(--tag-pink-bg);  --avatar-5-fg: var(--tag-pink-fg);
+  --avatar-6-bg: #edf1f4; --avatar-6-fg: #53606c;
+  --color-scrim: rgba(23, 32, 39, 0.38);
+
+  --font-sans: "Segoe UI", system-ui, -apple-system, "Ubuntu", "Cantarell", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "Cascadia Code", Consolas, ui-monospace, "DejaVu Sans Mono", monospace;
+  --font-size-2xs: 11px;
+  --font-size-xs: 11.5px;
+  --font-size-sm: 12.5px;
+  --font-size-md: 13.5px;
+  --font-size-lg: 15px;
+  --font-size-xl: 19px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 650;
+  --line-height-tight: 1.25;
+  --line-height-body: 1.5;
+  --letter-spacing-caps: 0.06em;
+
+  --space-0: 0; --space-1: 2px; --space-2: 4px; --space-3: 6px; --space-4: 8px;
+  --space-5: 10px; --space-6: 12px; --space-7: 16px; --space-8: 20px; --space-9: 24px; --space-10: 32px;
+
+  --row-pad-y: 10px;
+  --row-pad-x: 14px;
+  --row-gap: 3px;
+  --folder-pad-y: 5px;
+  --toolbar-pad-y: 8px;
+
+  --radius-xs: 6px; --radius-sm: 7px; --radius-md: 8px; --radius-lg: 12px; --radius-pill: 999px;
+  --border-width: 1px;
+  --border-width-strong: 2px;
+  --stripe-width: 3px;
+  --focus-width: 2px;
+  --focus-offset: 3px;
+  --shadow-focus: 0 0 0 var(--border-width) var(--color-focus);
+
+  --app-min-w: 1080px;
+  --rail-w: 56px;
+  --folders-w: 224px;
+  --topbar-h: 48px;
+  --statusbar-h: 26px;
+  --rail-btn: 40px;
+  --icon-sm: 14px;
+  --icon-stroke: 1.6;
+  --icon-md: 16px;
+  --icon-lg: 20px;
+  --avatar-sm: 24px;
+  --avatar-md: 32px;
+  --avatar-lg: 52px;
+  --control-h: 30px;
+  --search-w: 520px;
+  --dot-size: 8px;
+  --reader-max: 860px;
+  --menu-min-w: 176px;
+  --content-max: 780px;
+  --field-max: 440px;
+  --dialog-w: 420px;
+  --dialog-wide-w: 560px;
+  --toast-w: 460px;
+  --row-menu-w: 232px;
+  --skel-h: 10px;
+  --skel-w-name: 28%;
+  --skel-w-sum: 62%;
+  --spin: 900ms linear infinite;
+  --z-sticky: 1;
+  --z-toast: 6;
+  --z-menu: 10;
+  --z-dialog: 30;
+  --transition-fast: 120ms ease;
+
+  /* Contacts (as contacts.html / tokens.css) */
+  --contact-list-w: 320px;
+  --card-max: 640px;
+  --avatar-xl: 72px;
+  --card-label-w: 88px;
+  --row-check-w: 18px;
+
+  /* Phone (as tokens.css) */
+  --touch-min: 44px;
+  --appbar-h: 56px;
+  --avatar-touch: 40px;
+  --gutter-touch: 16px;
+  --sheet-item-h: 48px;
+  --sheet-handle-w: 36px;
+  --sheet-handle-h: 4px;
+  --font-size-touch-xs: 12px;
+  --font-size-touch-sm: 14px;
+  --font-size-touch-md: 15px;
+  --font-size-touch-lg: 17px;
+  --font-size-touch-input: 16px;
+  --z-scrim: 19;
+  --z-sheet: 20;
+
+  /* Lists And Merging (new) */
+  --merge-w: 760px;                      /* the Merge Contacts dialog */
+  --merge-col-min: 200px;                /* one card's column in it */
+  --dup-max: 720px;                      /* Find Duplicates page */
+  --picker-max-h: 280px;                 /* member search results, scroll beyond */
+  --list-pick-w: 300px;                  /* Add To List menu */
+
+  /* Mockup-only */
+  --strip-h: 40px;
+  --notes-w: 340px;
+  --mock-shell-min-h: 640px;
+  --mock-new-mark: var(--color-brand);
+  --phone-w: 390px;
+  --phone-h: 780px;
+  --mock-bezel: 8px;
+  --mock-device-radius: 40px;
+  --mock-safe-top: 47px;
+  --mock-safe-bottom: 34px;
+  --mock-home-w: 134px;
+  --mock-home-h: 5px;
+  --mock-batt-w: 22px;
+  --mock-batt-h: 11px;
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --color-bg-app: #0f1215;
+  --color-bg-chrome: #0f1215;
+  --color-surface: #171b1f;
+  --color-surface-raised: #171b1f;
+  --color-surface-sunken: #20262c;
+  --color-surface-hover: #20262c;
+  --color-surface-selected: #12303a;
+  --color-border: #30373f;
+  --color-divider: #262d34;
+  --color-border-strong: #69747f;
+  --color-text: #f3f5f7;
+  --color-text-muted: #c3ccd5;
+  --color-text-faint: #aab4bf;
+  --color-accent: #00cbea;
+  --color-accent-soft: #12303a;
+  --color-accent-text: #00cbea;
+  --color-brand: #f331c5;
+  --color-flag: #ffd17d;
+  --color-danger: #ff9b98;
+  --color-success: #79dfa0;
+  --color-warning-soft: #352a12;
+  --color-warning-text: #ffd17d;
+  --color-success-soft: #16301f;
+  --color-danger-soft: #3a1a1a;
+  --color-focus: #00cbea;
+  --color-tooltip-bg: #f3f5f7;
+  --color-tooltip-text: #171b1f;
+  --color-account-1: #00cbea;
+  --color-account-2: #f331c5;
+  --tag-cyan-bg: #12303a;  --tag-cyan-fg: #6fe3f5;
+  --tag-green-bg: #16301f; --tag-green-fg: #79dfa0;
+  --tag-blue-bg: #1b2a3d;  --tag-blue-fg: #b1d3fc;
+  --tag-amber-bg: #352a12; --tag-amber-fg: #ffd17d;
+  --tag-pink-bg: #3a1733;  --tag-pink-fg: #ff9bdf;
+  --avatar-6-bg: #20262c; --avatar-6-fg: #c3ccd5;
+  --color-scrim: rgba(0, 0, 0, 0.55);
+  color-scheme: dark;
+}
+
+/* =====================================================================
+   BASE (as the other mockups)
+   ===================================================================== */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: var(--space-0); font-family: var(--font-sans); font-size: var(--font-size-md); line-height: var(--line-height-tight); color: var(--color-text); background: var(--color-bg-app); display: flex; flex-direction: column; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: var(--space-0); padding: var(--space-0); cursor: pointer; text-align: inherit; }
+button:disabled { cursor: default; color: var(--color-text-faint); }
+[aria-disabled="true"] { cursor: not-allowed; }
+input, select, textarea { font: inherit; color: inherit; }
+ul, ol { list-style: none; margin: var(--space-0); padding: var(--space-0); }
+h1, h2, h3, h4, p, dl, dd, figure { margin: var(--space-0); }
+fieldset { border: var(--space-0); margin: var(--space-0); padding: var(--space-0); min-width: 0; }
+legend { padding: var(--space-0); }
+svg.icon { width: var(--icon-md); height: var(--icon-md); flex: none; fill: none; stroke: currentColor; stroke-width: var(--icon-stroke); stroke-linecap: round; stroke-linejoin: round; }
+svg.icon.sm { width: var(--icon-sm); height: var(--icon-sm); }
+svg.icon.lg { width: var(--icon-lg); height: var(--icon-lg); }
+svg.icon.spin { animation: spin var(--spin); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.visually-hidden { position: absolute; width: var(--border-width); height: var(--border-width); overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+[hidden] { display: none !important; }
+code, .mono { font-family: var(--font-mono); font-size: var(--font-size-xs); }
+.mark-new .is-new { outline: var(--border-width) dashed var(--mock-new-mark); outline-offset: var(--space-1); }
+:focus-visible { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); border-radius: var(--radius-sm); }
+.show-focus { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--focus-offset); }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-sm); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); white-space: nowrap; transition: background var(--transition-fast), border-color var(--transition-fast); }
+.btn-primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-primary:hover:not(:disabled) { background: var(--color-action-hover); }
+.btn-primary:disabled { background: var(--color-surface-sunken); color: var(--color-text-faint); }
+.btn-secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-secondary:hover:not(:disabled) { background: var(--color-surface-hover); }
+.btn-secondary:disabled, .btn-secondary[aria-disabled="true"] { border-color: var(--color-border); color: var(--color-text-faint); }
+.btn-ghost { color: var(--color-text-muted); }
+.btn-ghost:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.btn-ghost.danger { color: var(--color-danger); }
+.btn-danger { border: var(--border-width) solid var(--color-danger); background: var(--color-surface-raised); color: var(--color-danger); font-weight: var(--font-weight-semibold); }
+.btn.sm { height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4); }
+.icon-btn { width: var(--control-h); height: var(--control-h); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-sm); color: var(--color-text-muted); }
+.icon-btn:hover:not(:disabled) { background: var(--color-surface-hover); color: var(--color-text); }
+.icon-btn[aria-expanded="true"] { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.link-btn { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--color-accent-text); font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); border-radius: var(--radius-xs); text-align: left; }
+.link-btn:hover { text-decoration: underline; }
+.segmented { display: inline-flex; flex-wrap: wrap; padding: var(--space-1); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-sunken); }
+.segmented button { height: calc(var(--control-h) - var(--space-3)); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.segmented button:hover { color: var(--color-text); }
+.segmented button[aria-pressed="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.tag { display: inline-flex; align-items: center; gap: var(--space-2); flex: none; font-size: var(--font-size-2xs); font-weight: var(--font-weight-medium); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); white-space: nowrap; line-height: var(--line-height-body); background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.tag-warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.tag-accent { background: var(--color-accent-soft); color: var(--color-accent-text); }
+.tag-on { background: var(--color-success-soft); color: var(--color-success); }
+.avatar { width: var(--avatar-md); height: var(--avatar-md); border-radius: var(--radius-pill); display: inline-grid; place-items: center; flex: none; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); background: var(--avatar-6-bg); color: var(--avatar-6-fg); }
+.avatar.sm { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--font-size-2xs); }
+.avatar.xl { width: var(--avatar-xl); height: var(--avatar-xl); font-size: var(--font-size-xl); }
+.avatar.touch { width: var(--avatar-touch); height: var(--avatar-touch); font-size: var(--font-size-sm); }
+.av-1 { background: var(--avatar-1-bg); color: var(--avatar-1-fg); }
+.av-2 { background: var(--avatar-2-bg); color: var(--avatar-2-fg); }
+.av-3 { background: var(--avatar-3-bg); color: var(--avatar-3-fg); }
+.av-4 { background: var(--avatar-4-bg); color: var(--avatar-4-fg); }
+.av-5 { background: var(--avatar-5-bg); color: var(--avatar-5-fg); }
+.field { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.field > label, .field-l { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.input, .select { width: 100%; height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); font-size: var(--font-size-sm); color: var(--color-text); }
+.input:focus-visible, .select:focus-visible { outline: none; border-color: var(--color-focus); box-shadow: var(--shadow-focus); }
+.input[aria-invalid="true"] { border-color: var(--color-danger); }
+.help { font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.error { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--font-size-xs); color: var(--color-danger); font-weight: var(--font-weight-medium); line-height: var(--line-height-body); }
+.sub-head { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); margin-bottom: var(--space-4); }
+.callout { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-5); padding: var(--space-5) var(--space-6); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-sunken); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.callout > .icon { margin-top: var(--space-1); color: var(--color-accent-text); }
+.callout b { font-weight: var(--font-weight-semibold); }
+.callout p + p { margin-top: var(--space-3); }
+.callout .acts-row { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-5); }
+.callout.warn { background: var(--color-warning-soft); border-color: var(--color-warning-soft); }
+.callout.warn > .icon { color: var(--color-warning-text); }
+.callout.bad { background: var(--color-danger-soft); border-color: var(--color-danger-soft); }
+.callout.bad > .icon { color: var(--color-danger); }
+.callout.ok { background: var(--color-success-soft); border-color: var(--color-success-soft); }
+.callout.ok > .icon { color: var(--color-success); }
+.skel { display: grid; gap: var(--space-3); }
+.skel span { display: block; height: var(--skel-h); border-radius: var(--radius-pill); background: var(--color-surface-sunken); }
+.skel .a { width: var(--skel-w-name); }
+.skel .b { width: var(--skel-w-sum); }
+
+.menu { position: absolute; z-index: var(--z-menu); min-width: var(--menu-min-w); display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.menu-item { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); text-align: left; }
+.menu-item .icon { color: var(--color-text-muted); }
+.menu-item:hover, .menu-item.hl { background: var(--color-surface-hover); }
+.menu-item.danger, .menu-item.danger .icon { color: var(--color-danger); }
+.menu-item:disabled .icon { color: var(--color-text-faint); }
+.menu-item .k { margin-left: auto; font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.menu-sep { height: var(--border-width); background: var(--color-divider); margin: var(--space-2) var(--space-0); }
+.menu-head { padding: var(--space-3) var(--space-4) var(--space-1); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.scrim { position: absolute; inset: var(--space-0); z-index: var(--z-dialog); display: grid; padding: var(--space-7); background: var(--color-scrim); overflow-y: auto; }
+.dialog { position: relative; margin: auto; width: var(--dialog-w); max-width: 100%; padding: var(--space-7) var(--space-8) var(--space-8); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg); }
+.dialog.wide { width: var(--dialog-wide-w); }
+.dialog.merge { width: var(--merge-w); }
+.dlg-title { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.dlg-text { margin-top: var(--space-4); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.dlg-text b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.dlg-list { margin-top: var(--space-5); display: grid; gap: var(--space-3); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dlg-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); }
+.dlg-list .icon { margin-top: var(--space-1); color: var(--color-success); }
+.acts { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); }
+.acts .spacer { flex: 1; }
+.toast { position: absolute; left: var(--space-8); right: var(--space-8); bottom: calc(var(--statusbar-h) + var(--space-7)); z-index: var(--z-toast); max-width: var(--toast-w); margin: var(--space-0) auto; display: flex; align-items: center; gap: var(--space-5); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-6); border-radius: var(--radius-md); background: var(--color-tooltip-bg); color: var(--color-tooltip-text); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.toast span { flex: 1; }
+.toast .link-btn { color: inherit; text-decoration: underline; font-weight: var(--font-weight-semibold); }
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-4); padding: var(--space-10) var(--space-8); }
+.empty-icon { width: var(--avatar-lg); height: var(--avatar-lg); display: grid; place-items: center; border-radius: var(--radius-pill); background: var(--color-accent-soft); color: var(--color-accent-text); margin-bottom: var(--space-2); }
+.empty-icon.ok { background: var(--color-success-soft); color: var(--color-success); }
+.empty-icon.warn { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.empty h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.empty p { max-width: var(--field-max); font-size: var(--font-size-sm); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+/* =====================================================================
+   MOCKUP STRIP, STAGE, VIEWS AND NOTES (as the other mockups)
+   ===================================================================== */
+.strip { flex: none; min-height: var(--strip-h); display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-6); padding: var(--space-2) var(--space-6); background: var(--color-surface-sunken); border-bottom: var(--border-width) dashed var(--color-border-strong); font-size: var(--font-size-sm); color: var(--color-text-muted); }
+.strip .spacer { flex: 1; }
+.strip-label { font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); font-size: var(--font-size-2xs); }
+.strip .segmented { background: var(--color-surface-raised); }
+.strip-check { display: inline-flex; align-items: center; gap: var(--space-3); font-size: var(--font-size-xs); }
+.strip-check input { accent-color: var(--color-accent); margin: var(--space-0); }
+.stage { flex: 1; min-height: 0; overflow: auto; }
+.view { display: grid; grid-template-columns: minmax(0, 1fr) var(--notes-w); min-height: 100%; }
+.view.fill { height: 100%; grid-template-rows: minmax(0, 1fr); }
+.view-main { min-width: 0; overflow: auto; position: relative; }
+.notes { background: var(--color-surface-sunken); border-left: var(--border-width) dashed var(--color-border-strong); padding: var(--space-8) var(--space-8) var(--space-10); font-size: var(--font-size-sm); line-height: var(--line-height-body); overflow-y: auto; }
+.notes-h { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes-p { color: var(--color-text-muted); }
+.notes-p + .notes-p { margin-top: var(--space-4); }
+.notes-group { margin-top: var(--space-8); }
+.notes .sub-head { color: var(--color-text-muted); }
+.notes .ctl-l { display: block; font-size: var(--font-size-xs); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-2); }
+.notes .segmented { background: var(--color-surface-raised); }
+.notes code { overflow-wrap: anywhere; }
+.notes-list { display: grid; gap: var(--space-3); color: var(--color-text-muted); }
+.notes-list li { padding-left: var(--space-6); position: relative; }
+.notes-list li::before { content: ""; position: absolute; left: var(--space-1); top: var(--space-4); width: var(--space-2); height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-text-faint); }
+.notes-list b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.see-d { color: var(--color-text-muted); }
+.see-d b { color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.decisions { display: grid; gap: var(--space-4); counter-reset: d; }
+.decisions li { counter-increment: d; padding: var(--space-5) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-md); line-height: var(--line-height-body); font-size: var(--font-size-sm); }
+.decisions li::before { content: counter(d) ". "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.decisions b { font-weight: var(--font-weight-semibold); }
+.decisions .sec { margin-left: var(--space-3); vertical-align: baseline; }
+.decisions .opts { display: block; margin-top: var(--space-2); color: var(--color-text-muted); }
+.decisions .rec { display: block; margin-top: var(--space-2); }
+.decisions .rec::before { content: "Recommended: "; font-weight: var(--font-weight-semibold); color: var(--color-accent-text); }
+.unsure { display: block; margin-top: var(--space-2); color: var(--color-warning-text); font-size: var(--font-size-xs); }
+.ref { padding: var(--space-9) var(--space-10) var(--space-10); max-width: calc(var(--reader-max) + 2 * var(--space-10)); }
+.ref h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.ref .lede { margin-top: var(--space-3); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.ref-block { margin-top: var(--space-8); }
+.ref-block h2 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); }
+.ref .notes-list { font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+table.ref-t { width: 100%; border-collapse: collapse; font-size: var(--font-size-sm); background: var(--color-surface); border: var(--border-width) solid var(--color-border); }
+.ref-t th, .ref-t td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-6); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); }
+.ref-t th { font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); background: var(--color-surface-sunken); border-top: var(--space-0); }
+.ref-t td:first-child { font-weight: var(--font-weight-semibold); }
+.ref-t .why { display: block; color: var(--color-text-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-regular); }
+.tbl-wrap { overflow-x: auto; }
+
+/* =====================================================================
+   CONTACTS WINDOW (as contacts.html)
+   ===================================================================== */
+.cshell { position: relative; display: grid; height: 100%; min-width: var(--app-min-w); min-height: var(--mock-shell-min-h); grid-template-columns: var(--rail-w) var(--folders-w) var(--contact-list-w) minmax(0, 1fr); grid-template-rows: var(--topbar-h) minmax(0, 1fr) var(--statusbar-h); grid-template-areas: "rail top top top" "rail books list card" "status status status status"; overflow: hidden; background: var(--color-bg-app); }
+.rail { grid-area: rail; background: var(--color-rail-bg); border-right: var(--border-width) solid var(--color-rail-border); display: flex; flex-direction: column; align-items: center; padding: var(--space-4) var(--space-0); gap: var(--space-2); }
+.rail-logo { width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; color: var(--color-rail-brand); margin-bottom: var(--space-4); }
+.rail-logo svg { width: var(--avatar-sm); height: var(--avatar-sm); }
+.rail ul { display: flex; flex-direction: column; gap: var(--space-2); }
+.rail-spacer { flex: 1; }
+.rail-btn { position: relative; width: var(--rail-btn); height: var(--rail-btn); display: grid; place-items: center; border-radius: var(--radius-md); color: var(--color-rail-icon); }
+.rail-btn:hover { background: var(--color-rail-hover-bg); color: var(--color-rail-icon-hover); }
+.rail-btn[aria-current="page"] { background: var(--color-rail-active-bg); color: var(--color-rail-icon-active); }
+.rail-btn[aria-current="page"]::before { content: ""; position: absolute; left: calc(-1 * var(--space-4)); top: var(--space-4); bottom: var(--space-4); width: var(--stripe-width); border-radius: var(--radius-pill); background: var(--color-rail-indicator); }
+.topbar { grid-area: top; display: flex; align-items: center; gap: var(--space-6); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); min-width: 0; }
+.topbar .spacer { flex: 1; }
+.search { display: flex; align-items: center; gap: var(--space-4); height: var(--control-h); padding: var(--space-0) var(--space-5); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text-faint); flex: 0 1 var(--search-w); min-width: 0; font-size: var(--font-size-sm); }
+.sync-chip { display: inline-flex; align-items: center; gap: var(--space-3); height: var(--control-h); padding: var(--space-0) var(--space-5); border-radius: var(--radius-pill); border: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.sync-chip .icon { color: var(--color-success); }
+.account-btn .avatar { box-shadow: 0 0 0 var(--border-width-strong) var(--color-account-1); }
+.statusbar { grid-area: status; display: flex; align-items: center; gap: var(--space-8); padding: var(--space-0) var(--space-6); background: var(--color-bg-chrome); border-top: var(--border-width) solid var(--color-border); font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; }
+.statusbar .dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); background: var(--color-success); display: inline-block; margin-right: var(--space-3); }
+.books { grid-area: books; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: var(--space-5) var(--space-4); background: var(--color-bg-chrome); border-right: var(--border-width) solid var(--color-border); }
+.book-list { display: grid; gap: var(--space-1); }
+.book-item { display: flex; align-items: center; gap: var(--space-4); width: 100%; min-height: var(--control-h); padding: var(--folder-pad-y) var(--space-4); border-radius: var(--radius-sm); font-size: var(--font-size-sm); text-align: left; }
+.book-item .icon { color: var(--color-text-muted); }
+.book-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.book-item .cnt { font-size: var(--font-size-xs); color: var(--color-text-faint); font-variant-numeric: tabular-nums; }
+.book-item .ro { display: inline-flex; color: var(--color-text-faint); }
+.book-item:hover { background: var(--color-surface-hover); }
+.book-item[aria-current="true"] { background: var(--color-surface-selected); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.book-item[aria-current="true"] .icon { color: var(--color-accent-text); }
+.book-acct { display: flex; align-items: center; gap: var(--space-4); margin: var(--space-7) var(--space-0) var(--space-2); padding: var(--space-0) var(--space-4); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); color: var(--color-text-muted); }
+.book-acct .addr { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acct-dot { width: var(--dot-size); height: var(--dot-size); border-radius: var(--radius-pill); flex: none; display: inline-block; }
+.dot-1 { background: var(--color-account-1); }
+.dot-2 { background: var(--color-account-2); }
+.books-foot { margin-top: auto; padding-top: var(--space-5); border-top: var(--border-width) solid var(--color-divider); }
+.clist { grid-area: list; position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--color-surface); border-right: var(--border-width) solid var(--color-border); }
+.clist-head { display: flex; align-items: baseline; gap: var(--space-4); padding: var(--space-6) var(--row-pad-x) var(--space-3); }
+.clist-head h2 { font-size: var(--font-size-lg); font-weight: var(--font-weight-semibold); }
+.clist-head .meta { font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; }
+.clist-tools { position: relative; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-0) var(--space-5) var(--space-4); border-bottom: var(--border-width) solid var(--color-border); }
+.clist-tools .spacer { flex: 1; }
+.clist-tools > .btn { height: calc(var(--control-h) - var(--space-2)); padding: var(--space-0) var(--space-4); }
+.list-menu { right: var(--space-5); top: calc(100% - var(--space-2)); width: var(--row-menu-w); }
+.choose-bar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-4); background: var(--color-accent-soft); border-bottom: var(--border-width) solid var(--color-border); position: relative; }
+.choose-bar .cnt { font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); color: var(--color-accent-text); padding: var(--space-0) var(--space-3); }
+.choose-bar .spacer { flex: 1; }
+.cscroll { flex: 1; min-height: 0; overflow-y: auto; }
+.letter { position: sticky; top: var(--space-0); z-index: var(--z-sticky); padding: var(--space-2) var(--row-pad-x); background: var(--color-surface-sunken); border-bottom: var(--border-width) solid var(--color-divider); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); letter-spacing: var(--letter-spacing-caps); text-transform: uppercase; color: var(--color-text-muted); }
+.crow { position: relative; display: grid; grid-template-columns: var(--row-check-w) var(--avatar-md) minmax(0, 1fr) auto; column-gap: var(--space-5); align-items: center; width: 100%; padding: var(--row-pad-y) var(--row-pad-x) var(--row-pad-y) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); text-align: left; }
+.crow:hover { background: var(--color-surface-hover); }
+.crow[aria-selected="true"] { background: var(--color-surface-selected); }
+.crow[aria-selected="true"]::after { content: ""; position: absolute; right: var(--space-0); top: var(--space-0); bottom: var(--space-0); width: var(--stripe-width); background: var(--color-accent); }
+.rcheck { width: var(--row-check-w); height: var(--row-check-w); display: grid; place-items: center; border-radius: var(--radius-xs); border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); color: transparent; opacity: 0; }
+.choosing .rcheck { opacity: 1; }
+.choosing .crow[aria-selected="true"] .rcheck { background: var(--color-action); border-color: var(--color-action); color: var(--color-text-on-accent); }
+.cmain { min-width: 0; display: grid; gap: var(--row-gap); }
+.cname { display: flex; align-items: center; gap: var(--space-3); min-width: 0; font-weight: var(--font-weight-medium); }
+.cname .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.csub { font-size: var(--font-size-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list-mark { background: var(--color-surface-sunken); color: var(--color-text-muted); }
+.cpane { grid-area: card; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--color-bg-app); }
+.card-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-8) var(--space-8) calc(var(--space-10) * 2); }
+.ccard { max-width: var(--card-max); margin: var(--space-0) auto; padding: var(--space-8); background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.card-head { display: flex; align-items: center; gap: var(--space-7); }
+.card-id { min-width: 0; flex: 1; }
+.card-id h2 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); overflow-wrap: anywhere; }
+.card-sub { margin-top: var(--space-2); color: var(--color-text-muted); }
+.card-book { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-4); font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.card-acts { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); margin-top: var(--space-7); }
+.card-menu { left: var(--space-0); top: calc(100% + var(--space-2)); width: var(--row-menu-w); }
+.card-sec { margin-top: var(--space-7); padding-top: var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
+.card-sec h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); margin-bottom: var(--space-4); display: flex; align-items: center; gap: var(--space-4); }
+.card-sec h3 .spacer { flex: 1; }
+.kv { display: grid; grid-template-columns: var(--card-label-w) minmax(0, 1fr); gap: var(--space-3) var(--space-6); align-items: start; font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.kv dt { color: var(--color-text-muted); }
+.kv dd { overflow-wrap: anywhere; }
+.members { display: grid; }
+.member { display: grid; grid-template-columns: var(--avatar-sm) minmax(0, 1fr) auto; gap: var(--space-5); align-items: center; padding: var(--space-3) var(--space-0); border-top: var(--border-width) solid var(--color-divider); }
+.member:first-child { border-top: var(--space-0); }
+.member .nm { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); overflow-wrap: anywhere; }
+.member .ad { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); font-weight: var(--font-weight-regular); overflow-wrap: anywhere; }
+.member.added { background: var(--color-success-soft); border-radius: var(--radius-xs); padding-left: var(--space-3); padding-right: var(--space-3); }
+.member.plain .avatar { background: var(--color-surface-sunken); }
+.c-note { display: flex; align-items: flex-start; gap: var(--space-3); margin-top: var(--space-5); font-size: var(--font-size-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+.c-note .icon { margin-top: var(--space-1); }
+
+/* List editor (new) */
+.led-head h2 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.led-sec { display: grid; gap: var(--space-5); margin-top: var(--space-7); padding-top: var(--space-6); border-top: var(--border-width) solid var(--color-divider); }
+.led-sec.first { border-top: var(--space-0); padding-top: var(--space-0); }
+.led-sec > h3 { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); display: flex; align-items: baseline; gap: var(--space-4); }
+.led-sec > h3 .cnt { font-size: var(--font-size-xs); color: var(--color-text-muted); font-weight: var(--font-weight-regular); }
+.add-wrap { position: relative; }
+.picker { position: absolute; left: var(--space-0); right: var(--space-0); top: calc(100% + var(--space-2)); z-index: var(--z-menu); padding: var(--space-2); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); }
+.picker [role="listbox"] { max-height: var(--picker-max-h); overflow-y: auto; }
+.pk-group { padding: var(--space-4) var(--space-4) var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.pk-opt { display: grid; grid-template-columns: var(--avatar-sm) minmax(0, 1fr) auto; gap: var(--space-4); align-items: center; padding: var(--space-3) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); }
+.pk-opt[aria-selected="true"] { background: var(--color-accent-soft); box-shadow: inset var(--stripe-width) 0 0 var(--color-accent); }
+.pk-opt .ad { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.pk-opt .src { font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.pk-opt[aria-disabled="true"] { color: var(--color-text-faint); }
+.form-foot { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-8); padding-top: var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.form-foot .spacer { flex: 1; }
+.ro-banner { margin-bottom: var(--space-6); }
+
+/* Add To List picker (new) */
+.list-pick { width: var(--list-pick-w); left: var(--space-0); top: calc(100% + var(--space-2)); }
+.lp-row { display: flex; align-items: center; gap: var(--space-4); min-height: var(--control-h); padding: var(--space-0) var(--space-4); border-radius: var(--radius-xs); font-size: var(--font-size-sm); }
+.lp-row:hover { background: var(--color-surface-hover); }
+.lp-row input { accent-color: var(--color-accent); margin: var(--space-0); }
+.lp-row .n { margin-left: auto; font-size: var(--font-size-2xs); color: var(--color-text-faint); }
+.lp-row.off { color: var(--color-text-faint); }
+
+/* Find Duplicates (new) */
+.cwide { grid-column: 3 / 5; grid-row: 2; min-width: 0; min-height: 0; overflow-y: auto; padding: var(--space-9) var(--space-9) var(--space-10); background: var(--color-bg-app); position: relative; }
+.cwide-inner { max-width: var(--dup-max); margin: var(--space-0) auto; }
+.dup-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: var(--space-5); margin-bottom: var(--space-7); }
+.dup-head > div { flex: 1; min-width: 0; }
+.dup-head h1 { font-size: var(--font-size-xl); font-weight: var(--font-weight-semibold); }
+.dup-head p { margin-top: var(--space-3); color: var(--color-text-muted); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dup-group { background: var(--color-surface); border: var(--border-width) solid var(--color-border); border-radius: var(--radius-lg); }
+.dup-group + .dup-group { margin-top: var(--space-6); }
+.dup-group.focus-ring { outline: var(--focus-width) solid var(--color-focus); outline-offset: var(--space-1); }
+.dg-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3) var(--space-5); padding: var(--space-5) var(--space-7); border-bottom: var(--border-width) solid var(--color-divider); }
+.dg-head .why { flex: 1; min-width: 0; font-size: var(--font-size-sm); }
+.dg-head .why b { font-weight: var(--font-weight-semibold); }
+.dg-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--merge-col-min), 1fr)); }
+.dg-card { display: grid; grid-template-columns: var(--avatar-md) minmax(0, 1fr); gap: var(--space-2) var(--space-5); padding: var(--space-6) var(--space-7); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.dg-card + .dg-card { border-left: var(--border-width) solid var(--color-divider); }
+.dg-card .nm { font-weight: var(--font-weight-semibold); }
+.dg-card .ln { grid-column: 2; color: var(--color-text-muted); overflow-wrap: anywhere; }
+.dg-card .ln b { color: var(--color-text); font-weight: var(--font-weight-semibold); }
+.dg-acts { display: flex; flex-wrap: wrap; gap: var(--space-4); padding: var(--space-5) var(--space-7); border-top: var(--border-width) solid var(--color-divider); }
+.dg-acts .spacer { flex: 1; }
+.progress { height: var(--space-2); border-radius: var(--radius-pill); background: var(--color-surface-sunken); overflow: hidden; margin-top: var(--space-5); max-width: var(--field-max); width: 100%; }
+.progress span { display: block; height: 100%; width: 42%; background: var(--color-accent); border-radius: var(--radius-pill); }
+
+/* Merge dialog (new) */
+.mg-intro { display: flex; align-items: center; gap: var(--space-5); margin-top: var(--space-6); flex-wrap: wrap; }
+table.mg { width: 100%; border-collapse: collapse; margin-top: var(--space-6); font-size: var(--font-size-sm); table-layout: fixed; }
+.mg th, .mg td { text-align: left; vertical-align: top; padding: var(--space-4) var(--space-4); border-top: var(--border-width) solid var(--color-divider); line-height: var(--line-height-body); overflow-wrap: anywhere; }
+.mg thead th { border-top: var(--space-0); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); text-transform: uppercase; letter-spacing: var(--letter-spacing-caps); color: var(--color-text-faint); }
+.mg thead th .keep { display: block; margin-top: var(--space-2); text-transform: none; letter-spacing: normal; font-size: var(--font-size-xs); color: var(--color-text-muted); font-weight: var(--font-weight-regular); }
+.mg th[scope="row"] { width: var(--card-label-w); color: var(--color-text-muted); font-weight: var(--font-weight-regular); }
+.mg label { display: flex; gap: var(--space-3); align-items: flex-start; }
+.mg input { accent-color: var(--color-accent); margin: var(--space-1) var(--space-0) var(--space-0); flex: none; }
+.mg .same { color: var(--color-text-faint); }
+.mg .both { color: var(--color-success); font-size: var(--font-size-xs); }
+.mg .result { background: var(--color-surface-sunken); }
+.mg-keepnote { margin-top: var(--space-6); }
+.steps { display: grid; gap: var(--space-4); margin-top: var(--space-6); }
+.steps li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-4); font-size: var(--font-size-sm); line-height: var(--line-height-body); }
+.steps .done .icon { color: var(--color-success); }
+.steps .now { font-weight: var(--font-weight-semibold); }
+.steps .now .icon { color: var(--color-accent-text); }
+.steps .bad .icon { color: var(--color-danger); }
+.steps .wait { color: var(--color-text-faint); }
+
+/* =====================================================================
+   PHONE (frames as phone-layout.html)
+   ===================================================================== */
+.devices { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-9); padding: var(--space-9); }
+.device { flex: none; width: min(calc(var(--phone-w) + 2 * var(--mock-bezel)), 100%); }
+.device-cap { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-4); margin-bottom: var(--space-4); }
+.device-cap b { font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+.device-cap span { font-size: var(--font-size-sm); color: var(--color-text-muted); text-align: right; }
+.phone { position: relative; width: 100%; height: calc(var(--phone-h) + 2 * var(--mock-bezel)); border: var(--mock-bezel) solid var(--color-rail-bg); border-radius: var(--mock-device-radius); overflow: hidden; display: flex; flex-direction: column; background: var(--color-bg-chrome); font-size: var(--font-size-touch-sm); }
+.sys-top { flex: none; height: var(--mock-safe-top); display: flex; align-items: center; justify-content: space-between; padding: var(--space-0) var(--space-10); font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.sys-batt { width: var(--mock-batt-w); height: var(--mock-batt-h); border: var(--border-width) solid currentColor; border-radius: var(--radius-xs); padding: var(--space-1); display: flex; }
+.sys-batt::before { content: ""; flex: 1; background: currentColor; border-radius: var(--space-1); margin-right: var(--space-2); }
+.sys-bottom { flex: none; height: var(--mock-safe-bottom); display: grid; place-items: center; background: var(--color-surface); }
+.home-ind { width: var(--mock-home-w); height: var(--mock-home-h); border-radius: var(--radius-pill); background: var(--color-text); }
+.screen { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--color-surface); }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.tap { min-width: var(--touch-min); min-height: var(--touch-min); display: inline-grid; place-items: center; flex: none; border-radius: var(--radius-md); color: var(--color-text-muted); }
+.tap.txt { padding: var(--space-0) var(--space-5); font-size: var(--font-size-touch-md); color: var(--color-accent-text); font-weight: var(--font-weight-semibold); }
+.btn-touch { min-height: var(--touch-min); padding: var(--space-0) var(--space-7); display: inline-flex; align-items: center; justify-content: center; gap: var(--space-3); border-radius: var(--radius-md); font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.btn-touch.primary { background: var(--color-action); color: var(--color-text-on-accent); font-weight: var(--font-weight-bold); }
+.btn-touch.secondary { border: var(--border-width) solid var(--color-border-strong); background: var(--color-surface-raised); }
+.btn-touch.block { width: 100%; }
+.appbar { flex: none; height: var(--appbar-h); display: flex; align-items: center; gap: var(--space-1); padding: var(--space-0) var(--space-2); background: var(--color-bg-chrome); border-bottom: var(--border-width) solid var(--color-border); }
+.ab-title { flex: 1; min-width: 0; padding: var(--space-0) var(--space-2); }
+.ab-title h2 { font-size: var(--font-size-touch-lg); font-weight: var(--font-weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ab-title .sub { display: block; font-size: var(--font-size-touch-xs); color: var(--color-text-muted); margin-top: var(--space-1); }
+.prow { width: 100%; display: grid; grid-template-columns: var(--avatar-touch) minmax(0, 1fr) auto; column-gap: var(--space-6); align-items: center; min-height: calc(var(--touch-min) + var(--space-6)); padding: var(--space-3) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); background: var(--color-surface); text-align: left; }
+.prow .nm { display: block; font-size: var(--font-size-touch-md); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prow .sub { display: block; margin-top: var(--space-1); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf { display: grid; gap: var(--space-2); padding: var(--space-5) var(--gutter-touch); }
+.pf > label { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.ti { width: 100%; height: var(--touch-min); padding: var(--space-0) var(--space-6); background: var(--color-surface-raised); border: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-md); font-size: var(--font-size-touch-input); color: var(--color-text); }
+.pf-group { padding: var(--space-6) var(--gutter-touch) var(--space-2); font-size: var(--font-size-2xs); font-weight: var(--font-weight-semibold); letter-spacing: var(--letter-spacing-caps); text-transform: uppercase; color: var(--color-text-faint); }
+.ph-pad { padding: var(--gutter-touch); display: grid; gap: var(--space-6); }
+.ph-choice { display: grid; gap: var(--space-2); padding: var(--space-5) var(--gutter-touch); border-bottom: var(--border-width) solid var(--color-divider); }
+.ph-choice .l { font-size: var(--font-size-touch-xs); color: var(--color-text-muted); }
+.ph-choice label { display: flex; align-items: center; gap: var(--space-5); min-height: var(--touch-min); font-size: var(--font-size-touch-md); overflow-wrap: anywhere; }
+.ph-choice input { width: var(--icon-lg); height: var(--icon-lg); accent-color: var(--color-accent); margin: var(--space-0); flex: none; }
+.ph-foot { flex: none; padding: var(--space-5) var(--gutter-touch); background: var(--color-surface); border-top: var(--border-width) solid var(--color-divider); }
+.ph-scrim { position: absolute; inset: var(--space-0); z-index: var(--z-scrim); background: var(--color-scrim); }
+.sheet { position: absolute; left: var(--space-0); right: var(--space-0); bottom: var(--space-0); z-index: var(--z-sheet); display: flex; flex-direction: column; background: var(--color-surface-raised); border-top: var(--border-width) solid var(--color-border-strong); border-radius: var(--radius-lg) var(--radius-lg) var(--space-0) var(--space-0); }
+.sheet-handle { align-self: center; width: var(--sheet-handle-w); height: var(--sheet-handle-h); border-radius: var(--radius-pill); background: var(--color-border-strong); margin: var(--space-4) var(--space-0) var(--space-2); }
+.sheet-head { padding: var(--space-3) var(--gutter-touch) var(--space-5); border-bottom: var(--border-width) solid var(--color-divider); }
+.sheet-head h3 { font-size: var(--font-size-touch-md); font-weight: var(--font-weight-semibold); }
+.sheet-body { padding: var(--space-2) var(--space-0) var(--space-4); }
+.sheet-item { width: 100%; min-height: var(--sheet-item-h); display: flex; align-items: center; gap: var(--space-7); padding: var(--space-0) var(--gutter-touch); font-size: var(--font-size-touch-md); text-align: left; }
+.sheet-item .icon { color: var(--color-text-muted); }
+.sheet-item input { width: var(--icon-lg); height: var(--icon-lg); accent-color: var(--color-accent); margin: var(--space-0); }
+.sheet-note { padding: var(--space-3) var(--gutter-touch) var(--space-5); font-size: var(--font-size-touch-xs); color: var(--color-text-muted); line-height: var(--line-height-body); }
+
+@media (max-width: 1100px) {
+  .view { grid-template-columns: minmax(0, 1fr); }
+  .view.fill { height: auto; grid-template-rows: auto; }
+  .view.fill .view-main { height: calc(100vh - var(--strip-h)); }
+  .notes { border-left: var(--space-0); border-top: var(--border-width) dashed var(--color-border-strong); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="mark-new">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-logo" viewBox="0 0 24 24"><path d="M3 7.5 12 13l9-5.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M8 19v-4.5M16 19v-4.5"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3.5 6.5 8.5 6 8.5-6"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-contacts" viewBox="0 0 24 24"><circle cx="12" cy="9" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-4.8 7-4.8s5.8 1.6 7 4.8"/></symbol>
+    <symbol id="i-tasks" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="m8 12 3 3 5-6"/></symbol>
+    <symbol id="i-notes" viewBox="0 0 24 24"><path d="M6 3.5h9l4 4V20a.5.5 0 0 1-.5.5h-12A.5.5 0 0 1 6 20z"/><path d="M14.5 3.5V8H19M9 12h7M9 15.5h5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5.5 12.5 4 4 9-9"/></symbol>
+    <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 19.5h18z"/><path d="M12 10v4.5M12 17v.1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+    <symbol id="i-loader" viewBox="0 0 24 24"><path d="M12 3.5a8.5 8.5 0 1 1-8.5 8.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4.5h11.5A1.5 1.5 0 0 1 18 6v13.5H6.5A1.5 1.5 0 0 1 5 18z"/><path d="M5 18a1.5 1.5 0 0 1 1.5-1.5H18M9 8.5h5"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="9" r="3"/><path d="M3.5 18.5c.8-2.8 2.8-4.2 5.5-4.2s4.7 1.4 5.5 4.2"/><circle cx="16.5" cy="8.5" r="2.5"/><path d="M15.5 13.5c2.4 0 4.2 1.3 5 3.8"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9.5 7h10M9.5 12h10M9.5 17h10M5 7h.1M5 12h.1M5 17h.1"/></symbol>
+    <symbol id="i-merge" viewBox="0 0 24 24"><path d="M6.5 4.5 12 10l5.5-5.5M12 10v9.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17z"/><path d="m14.5 7.5 3 3"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M6.5 7l1 12a1.5 1.5 0 0 0 1.5 1.4h6a1.5 1.5 0 0 0 1.5-1.4l1-12"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4.5 9.5 9 5"/><path d="M5 9.5h9a5.5 5.5 0 0 1 0 11h-3"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><path d="M6 12h.1M12 12h.1M18 12h.1"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4M7.5 8.5 12 4l4.5 4.5M5 19.5h14"/></symbol>
+    <symbol id="i-recent" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4"/><path d="M12 8v4.5l3 1.5"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.5 4.5v4h-4"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M7 7.5h12M15.5 4 19 7.5 15.5 11M17 16.5H5M8.5 13 5 16.5 8.5 20"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  </defs>
+</svg>
+
+<div class="strip" role="region" aria-label="Mockup Controls">
+  <span class="strip-label">Mockup</span>
+  <div class="segmented" role="group" aria-label="View" id="viewSwitch">
+    <button type="button" data-view="edit" aria-pressed="true">1 Make And Edit A List</button>
+    <button type="button" data-view="add" aria-pressed="false">2 Add To A List, Delete A List</button>
+    <button type="button" data-view="dups" aria-pressed="false">3 Find Duplicates</button>
+    <button type="button" data-view="merge" aria-pressed="false">4 Merge Contacts</button>
+    <button type="button" data-view="phone" aria-pressed="false">5 Phone</button>
+    <button type="button" data-view="decisions" aria-pressed="false">6 Decisions</button>
+  </div>
+  <label class="strip-check"><input type="checkbox" id="markNew" checked>Outline New Controls</label>
+  <span class="spacer"></span>
+  <span>Static mockup: nothing is sent to a mail server; all names are invented.</span>
+  <button class="icon-btn" id="themeToggle" type="button" aria-pressed="false" aria-label="Dark Theme" title="Toggle Dark Theme"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg></button>
+</div>
+
+<main class="stage" id="stage">
+
+<!-- Shared address books pane is drawn by the script into [data-books] -->
+
+<!-- ===================== 1. Make and edit a list ===================== -->
+<section class="view fill" data-view="edit" aria-label="Make And Edit A List">
+  <div class="view-main">
+    <div class="cshell">
+      <aside class="rail" aria-label="Modules" data-rail="contacts"></aside>
+      <header class="topbar" data-top></header>
+      <nav class="books" aria-label="Address Books" data-books="personal"></nav>
+      <section class="clist" aria-label="Contacts">
+        <div class="clist-head"><h2>Personal Address Book</h2><span class="meta">48 contacts · 3 lists</span></div>
+        <div class="clist-tools"><button type="button" class="btn btn-secondary"><svg class="icon sm" aria-hidden="true"><use href="#i-plus"/></svg>New Contact</button><button type="button" class="btn btn-secondary is-new"><svg class="icon sm" aria-hidden="true"><use href="#i-users"/></svg>New List</button><span class="spacer"></span><button type="button" class="icon-btn" aria-label="More For This List" title="More"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button></div>
+        <div class="cscroll" role="listbox" aria-label="Contacts">
+          <div class="letter">B</div>
+          <button type="button" class="crow" role="option"><span class="rcheck"></span><span class="avatar av-2">BC</span><span class="cmain"><span class="cname"><span class="t">Ben Castillo</span></span><span class="csub">ben.castillo@example.com</span></span></button>
+          <div class="letter">H</div>
+          <button type="button" class="crow" role="option" aria-selected="true"><span class="rcheck"></span><span class="avatar list-mark"><svg class="icon sm" aria-hidden="true"><use href="#i-users"/></svg></span><span class="cmain"><span class="cname"><span class="t" data-for="ed" data-v="edit add plain ro conflict failed">Harbor Migration Team</span><span class="t" data-for="ed" data-v="new">New List</span><span class="tag">List</span></span><span class="csub" data-for="ed" data-v="edit add plain ro conflict failed">5 Members</span><span class="csub" data-for="ed" data-v="new">Not saved yet</span></span></button>
+          <div class="letter">M</div>
+          <button type="button" class="crow" role="option"><span class="rcheck"></span><span class="avatar av-5">MO</span><span class="cmain"><span class="cname"><span class="t">Mira Okafor</span></span><span class="csub">mira.okafor@example.com</span></span></button>
+          <div class="letter">S</div>
+          <button type="button" class="crow" role="option"><span class="rcheck"></span><span class="avatar av-4">SO</span><span class="cmain"><span class="cname"><span class="t">Sam Ortiz</span></span><span class="csub">sam.ortiz@example.com</span></span></button>
+        </div>
+      </section>
+      <section class="cpane" aria-label="List">
+        <div class="card-scroll">
+          <!-- Read-only book: the list card, Edit List off with the reason -->
+          <article class="ccard" data-for="ed" data-v="ro" aria-labelledby="ro-h">
+            <div class="card-head"><span class="avatar xl list-mark"><svg class="icon lg" aria-hidden="true"><use href="#i-users"/></svg></span><div class="card-id"><h2 id="ro-h">Board Members</h2><p class="card-sub">List · 7 Members</p><p class="card-book"><svg class="icon sm" aria-hidden="true"><use href="#i-book"/></svg>Shared Contacts · dana.reyes@example.com <span class="tag"><svg class="icon sm" aria-hidden="true"><use href="#i-lock"/></svg>Read Only</span></p></div></div>
+            <div class="card-acts"><button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message To List</button><button type="button" class="btn btn-secondary show-focus" aria-disabled="true" aria-describedby="ro-tip"><svg class="icon sm" aria-hidden="true"><use href="#i-pen"/></svg>Edit List</button></div>
+            <p class="c-note" id="ro-tip" role="note"><svg class="icon sm" aria-hidden="true"><use href="#i-lock"/></svg><span>This address book is shared with you read only, so its lists cannot be changed here. <b>Copy List To My Contacts</b> (in the "…" menu) makes a copy you can change; the members are copied as addresses.</span></p>
+          </article>
+
+          <!-- The list editor -->
+          <form class="ccard is-new" data-for="ed" data-v="new edit add plain conflict failed" aria-labelledby="led-h" onsubmit="return false">
+            <div class="led-head"><h2 id="led-h"><span data-for="ed" data-v="new">New List</span><span data-for="ed" data-v="edit add plain conflict failed">Edit List</span></h2><p class="help" style="margin-top: var(--space-3)">In Personal Address Book · dana.reyes@example.com. Saved on your mail server, so SOGo and your phone see it too.</p></div>
+
+            <div class="callout bad" data-for="ed" data-v="failed" role="alert" style="margin-top: var(--space-6)"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><b>The List Was Not Saved</b><p>The contacts service did not answer. Nothing on the server was changed; your changes are still here.</p><div class="acts-row"><button type="button" class="btn btn-secondary sm">Try Again</button></div></div></div>
+            <div class="callout warn" data-for="ed" data-v="conflict" role="alert" style="margin-top: var(--space-6)"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><b>This List Changed On The Server</b><p>Someone changed it after you opened it (perhaps you in SOGo). Nothing has been saved yet. On the server now: <b>Lee Park</b> was added, <b>Ben Castillo</b> was removed.</p><div class="acts-row"><button type="button" class="btn btn-secondary sm">Apply My Changes To The New Version</button><button type="button" class="btn btn-ghost sm">Discard My Changes</button></div></div></div>
+
+            <div class="led-sec first" style="margin-top: var(--space-7)">
+              <div class="field"><label for="ln">List Name</label><input class="input" id="ln" data-for="ed" data-v="edit add plain conflict failed" value="Harbor Migration Team"><input class="input" id="ln2" data-for="ed" data-v="new" aria-invalid="false" placeholder="For example: Book Club" aria-label="List Name"></div>
+            </div>
+            <div class="led-sec">
+              <h3>Members <span class="cnt" data-for="ed" data-v="edit add plain conflict failed">5 · 4 with an email address</span><span class="cnt" data-for="ed" data-v="new">None yet</span></h3>
+              <div class="add-wrap">
+                <div class="field"><label for="am" class="visually-hidden">Add A Member</label><input class="input" id="am" placeholder="Add a contact from this address book, or type an address" data-for="ed" data-v="new edit conflict failed"><input class="input" id="am2" value="lee" aria-expanded="true" aria-controls="pk1" data-for="ed" data-v="add" aria-label="Add A Member"><input class="input" id="am3" value="lee.park@partner.example.net" aria-expanded="true" aria-controls="pk2" data-for="ed" data-v="plain" aria-label="Add A Member"></div>
+                <div class="picker" id="pk1" data-for="ed" data-v="add">
+                  <div role="listbox" aria-label="Contacts In This Address Book">
+                    <div class="pk-group">In Personal Address Book</div>
+                    <div class="pk-opt" role="option" aria-selected="true"><span class="avatar sm av-3">LP</span><span><b>Lee</b> Park<span class="ad">lee.park@example.com</span></span><span class="src">Contact</span></div>
+                    <div class="pk-opt" role="option" aria-disabled="true"><span class="avatar sm av-4">LA</span><span><b>Lee</b>ann Alvarez<span class="ad">Already in this list</span></span><span class="src"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span></div>
+                    <div class="pk-group">Lists</div>
+                    <div class="pk-opt" role="option" aria-disabled="true"><span class="avatar sm list-mark"><svg class="icon sm" aria-hidden="true"><use href="#i-users"/></svg></span><span>Leadership<span class="ad">A list cannot be put inside a list</span></span><span class="src"></span></div>
+                  </div>
+                </div>
+                <div class="picker" id="pk2" data-for="ed" data-v="plain">
+                  <div role="listbox" aria-label="Add An Address">
+                    <div class="pk-group">Not In This Address Book</div>
+                    <div class="pk-opt" role="option" aria-selected="true"><span class="avatar sm">@</span><span>Add lee.park@partner.example.net As A New Contact<span class="ad">Saved in Personal Address Book, then added to the list</span></span><span class="src">Enter</span></div>
+                    <div class="pk-opt" role="option"><span class="avatar sm">@</span><span>Add As An Address Only<span class="ad">Receives the list's mail; no contact is made</span></span><span class="src"></span></div>
+                  </div>
+                </div>
+              </div>
+              <ul class="members" data-for="ed" data-v="edit add plain conflict failed" aria-label="Members">
+                <li class="member"><span class="avatar sm av-2">BC</span><span><span class="nm">Ben Castillo</span><span class="ad">ben.castillo@example.com</span></span><button type="button" class="icon-btn" aria-label="Remove Ben Castillo From The List" title="Remove From List"><svg class="icon sm" aria-hidden="true"><use href="#i-minus"/></svg></button></li>
+                <li class="member"><span class="avatar sm av-4">LA</span><span><span class="nm">Leeann Alvarez</span><span class="ad">leeann.alvarez@example.com</span></span><button type="button" class="icon-btn" aria-label="Remove Leeann Alvarez From The List" title="Remove From List"><svg class="icon sm" aria-hidden="true"><use href="#i-minus"/></svg></button></li>
+                <li class="member"><span class="avatar sm av-5">MO</span><span><span class="nm">Mira Okafor</span><span class="ad">mira.okafor@example.com</span></span><button type="button" class="icon-btn" aria-label="Remove Mira Okafor From The List" title="Remove From List"><svg class="icon sm" aria-hidden="true"><use href="#i-minus"/></svg></button></li>
+                <li class="member"><span class="avatar sm av-4">SO</span><span><span class="nm">Sam Ortiz</span><span class="ad">sam.ortiz@example.com</span></span><button type="button" class="icon-btn" aria-label="Remove Sam Ortiz From The List" title="Remove From List"><svg class="icon sm" aria-hidden="true"><use href="#i-minus"/></svg></button></li>
+                <li class="member plain"><span class="avatar sm">TK</span><span><span class="nm">Tomas Kral</span><span class="ad">No email address: left out when sending</span></span><button type="button" class="icon-btn" aria-label="Remove Tomas Kral From The List" title="Remove From List"><svg class="icon sm" aria-hidden="true"><use href="#i-minus"/></svg></button></li>
+              </ul>
+              <div class="empty" data-for="ed" data-v="new" style="padding: var(--space-7)"><p>Add people from this address book, or type an address. A list can hold up to 1,000 members.</p></div>
+            </div>
+            <div class="form-foot">
+              <button type="button" class="btn btn-primary" data-for="ed" data-v="new" disabled title="Give the list a name">Save List</button>
+              <button type="button" class="btn btn-primary" data-for="ed" data-v="edit add plain conflict failed">Save List</button>
+              <button type="button" class="btn btn-secondary">Cancel</button>
+              <span class="spacer"></span>
+              <button type="button" class="btn btn-ghost danger" data-for="ed" data-v="edit add plain conflict failed"><svg class="icon sm" aria-hidden="true"><use href="#i-trash"/></svg>Delete List…</button>
+            </div>
+          </form>
+        </div>
+      </section>
+      <footer class="statusbar"><span><span class="dot"></span>Contacts Synced · 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-ed-h">
+    <h2 class="notes-h" id="n-ed-h">About This View</h2>
+    <p class="notes-p">Lists stop being read-only. <b>New List</b> sits next to New Contact; <b>Edit List</b> on a list's card (today greyed with "Lists Are Read-Only In This Version", web/src/contacts/ListCard.tsx) opens this form in the card pane, like the contact editor.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-ed">List</span>
+      <div class="segmented" role="group" aria-labelledby="c-ed" data-ctl="ed">
+        <button type="button" data-v="edit" aria-pressed="true">Editing</button>
+        <button type="button" data-v="new" aria-pressed="false">New, Empty</button>
+        <button type="button" data-v="add" aria-pressed="false">Adding A Contact</button>
+        <button type="button" data-v="plain" aria-pressed="false">Address Not In The Book</button>
+        <button type="button" data-v="ro" aria-pressed="false">Read-Only Book</button>
+        <button type="button" data-v="conflict" aria-pressed="false">Changed On The Server</button>
+        <button type="button" data-v="failed" aria-pressed="false">Not Saved</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Members come from the list's own address book</b>, as SOGo requires and as WeMailIt already reads lists. Typing shows matching contacts; people already in the list and other lists are shown greyed, with why.</li>
+        <li><b>An address not in the book</b> offers two ways: make it a new contact first (recommended, so the list works in SOGo too), or keep it as an address only.</li>
+        <li><b>One Save.</b> Nothing is written while you add and remove. Save writes the list once; Cancel and leaving with changes ask Discard Your Changes?, as the contact editor does.</li>
+        <li><b>Changed on the server meanwhile:</b> nothing is written over; the note says what changed and offers the same two choices as for contacts.</li>
+        <li><b>Members that cannot be edited here</b> (a list inside a list, members past 1,000) are kept exactly as they are and counted in a note; Save never drops them.</li>
+        <li><b>Keyboard.</b> Down from the add box goes into the results, Enter adds, Escape closes them; each member's Remove has its name in its label; after a Remove the focus goes to the next member.</li>
+        <li><b>Desktop app and web</b> are the same.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>1</b> format, <b>2</b> members from the same book, <b>3</b> addresses not in the book, <b>4</b> read-only books, <b>5</b> limits.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 2. Add to a list, delete a list ===================== -->
+<section class="view fill" data-view="add" aria-label="Add To A List And Delete A List" hidden>
+  <div class="view-main">
+    <div class="cshell">
+      <aside class="rail" aria-label="Modules" data-rail="contacts"></aside>
+      <header class="topbar" data-top></header>
+      <nav class="books" aria-label="Address Books" data-books="personal-rd"></nav>
+      <section class="clist" aria-label="Contacts">
+        <div class="clist-head"><h2>Personal Address Book</h2><span class="meta">48 contacts · 3 lists</span></div>
+        <div class="clist-tools"><button type="button" class="btn btn-secondary"><svg class="icon sm" aria-hidden="true"><use href="#i-plus"/></svg>New Contact</button><button type="button" class="btn btn-secondary"><svg class="icon sm" aria-hidden="true"><use href="#i-users"/></svg>New List</button></div>
+        <div class="choose-bar is-new" data-for="ad" data-v="many">
+          <span class="cnt">3 Chosen</span><span class="spacer"></span>
+          <button type="button" class="btn btn-ghost sm"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message</button>
+          <button type="button" class="btn btn-ghost sm" aria-expanded="true" style="background: var(--color-surface-raised)"><svg class="icon sm" aria-hidden="true"><use href="#i-users"/></svg>Add To List</button>
+          <div class="menu list-pick" role="dialog" aria-label="Add 3 Contacts To A List" style="left: auto; right: var(--space-4)">
+            <p class="menu-head">Lists In Personal Address Book</p>
+            <label class="lp-row"><input type="checkbox" checked><span>Harbor Migration Team</span><span class="n">5 Members</span></label>
+            <label class="lp-row"><input type="checkbox"><span>Book Club</span><span class="n">9 Members</span></label>
+            <label class="lp-row"><input type="checkbox"><span>Family</span><span class="n">6 Members</span></label>
+            <div class="menu-sep"></div>
+            <button type="button" class="menu-item"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New List With These 3…</button>
+            <div style="display: flex; justify-content: flex-end; gap: var(--space-3); padding: var(--space-2)"><button type="button" class="btn btn-ghost sm">Cancel</button><button type="button" class="btn btn-primary sm">Add To 1 List</button></div>
+          </div>
+        </div>
+        <div class="cscroll" role="listbox" aria-label="Contacts" data-cls-many>
+          <div class="letter">B</div>
+          <button type="button" class="crow" role="option" data-sel="many"><span class="rcheck"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="avatar av-2">BC</span><span class="cmain"><span class="cname"><span class="t">Ben Castillo</span></span><span class="csub">ben.castillo@example.com</span></span></button>
+          <div class="letter">H</div>
+          <button type="button" class="crow" role="option" data-sel="del deleted"><span class="rcheck"></span><span class="avatar list-mark"><svg class="icon sm" aria-hidden="true"><use href="#i-users"/></svg></span><span class="cmain"><span class="cname"><span class="t">Harbor Migration Team</span><span class="tag">List</span></span><span class="csub">5 Members</span></span></button>
+          <div class="letter">L</div>
+          <button type="button" class="crow" role="option" data-sel="many"><span class="rcheck"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="avatar av-3">LP</span><span class="cmain"><span class="cname"><span class="t">Lee Park</span></span><span class="csub">lee.park@example.com</span></span></button>
+          <div class="letter">M</div>
+          <button type="button" class="crow" role="option" data-sel="one many"><span class="rcheck"><svg class="icon sm" aria-hidden="true"><use href="#i-check"/></svg></span><span class="avatar av-5">MO</span><span class="cmain"><span class="cname"><span class="t">Mira Okafor</span></span><span class="csub">mira.okafor@example.com</span></span></button>
+          <div class="letter">S</div>
+          <button type="button" class="crow" role="option"><span class="rcheck"></span><span class="avatar av-4">SO</span><span class="cmain"><span class="cname"><span class="t">Sam Ortiz</span></span><span class="csub">sam.ortiz@example.com</span></span></button>
+        </div>
+      </section>
+      <section class="cpane" aria-label="Contact">
+        <div class="card-scroll">
+          <article class="ccard" data-for="ad" data-v="one" aria-labelledby="mo-h">
+            <div class="card-head"><span class="avatar xl av-5">MO</span><div class="card-id"><h2 id="mo-h">Mira Okafor</h2><p class="card-sub">Venue Manager · Harbour Hall</p><p class="card-book"><svg class="icon sm" aria-hidden="true"><use href="#i-book"/></svg>Personal Address Book · dana.reyes@example.com</p></div></div>
+            <div class="card-acts">
+              <button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message</button>
+              <button type="button" class="btn btn-secondary"><svg class="icon sm" aria-hidden="true"><use href="#i-pen"/></svg>Edit</button>
+              <button type="button" class="icon-btn" aria-label="More For Mira Okafor" aria-expanded="true"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
+              <div class="menu card-menu" role="menu" aria-label="More For Mira Okafor" style="left: calc(var(--space-10) * 6)">
+                <button type="button" class="menu-item hl is-new" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-users"/></svg>Add To List…</button>
+                <button type="button" class="menu-item is-new" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-merge"/></svg>Merge With…</button>
+                <button type="button" class="menu-item" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Export As vCard File…</button>
+                <div class="menu-sep"></div>
+                <button type="button" class="menu-item danger" role="menuitem"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete Contact…</button>
+              </div>
+            </div>
+            <div class="card-sec is-new"><h3>Lists <span class="spacer"></span></h3>
+              <p class="help">In <b>Harbor Migration Team</b> and <b>Book Club</b>. <button type="button" class="link-btn">Remove From A List…</button></p>
+            </div>
+            <div class="card-sec"><dl class="kv"><dt>Work</dt><dd>mira.okafor@example.com</dd><dt>Mobile</dt><dd>+44 20 7946 0181</dd></dl></div>
+          </article>
+
+          <article class="ccard" data-for="ad" data-v="many" aria-label="3 Contacts Chosen">
+            <div class="empty"><span class="empty-icon"><svg class="icon lg" aria-hidden="true"><use href="#i-users"/></svg></span><h2>3 Contacts Chosen</h2><p>Ben Castillo, Lee Park and Mira Okafor.</p></div>
+          </article>
+
+          <article class="ccard" data-for="ad" data-v="del deleted" aria-labelledby="hm-h">
+            <div class="card-head"><span class="avatar xl list-mark"><svg class="icon lg" aria-hidden="true"><use href="#i-users"/></svg></span><div class="card-id"><h2 id="hm-h">Harbor Migration Team</h2><p class="card-sub">List · 5 Members</p><p class="card-book"><svg class="icon sm" aria-hidden="true"><use href="#i-book"/></svg>Personal Address Book · dana.reyes@example.com</p></div></div>
+            <div class="card-acts"><button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-mail"/></svg>New Message To List</button><button type="button" class="btn btn-secondary is-new"><svg class="icon sm" aria-hidden="true"><use href="#i-pen"/></svg>Edit List</button></div>
+          </article>
+        </div>
+        <div class="scrim" data-for="ad" data-v="del"><div class="dialog is-new" role="alertdialog" aria-modal="true" aria-labelledby="dl-h" aria-describedby="dl-d">
+          <h2 class="dlg-title" id="dl-h">Delete The List "Harbor Migration Team"?</h2>
+          <p class="dlg-text" id="dl-d">The list is deleted on your mail server. <b>Its 5 members are not deleted</b>; their contacts stay as they are.</p>
+          <ul class="dlg-list"><li><svg class="icon sm" aria-hidden="true"><use href="#i-recent"/></svg><span>A copy is kept for 30 days under Recently Deleted; Restore puts it back with the same members.</span></li></ul>
+          <div class="acts"><button type="button" class="btn btn-secondary">Cancel</button><button type="button" class="btn btn-danger">Delete List</button></div>
+        </div></div>
+        <div class="toast" data-for="ad" data-v="deleted" role="status"><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg><span>List "Harbor Migration Team" deleted. Its members were not changed.</span><button type="button" class="link-btn">Undo</button></div>
+        <div class="toast" data-for="ad" data-v="added" role="status"><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg><span>3 contacts added to Harbor Migration Team.</span><button type="button" class="link-btn">Undo</button></div>
+      </section>
+      <footer class="statusbar"><span><span class="dot"></span>Contacts Synced · 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-ad-h">
+    <h2 class="notes-h" id="n-ad-h">About This View</h2>
+    <p class="notes-p">Adding people to lists from where they are, as in eM Client, and deleting a list.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-ad">Case</span>
+      <div class="segmented" role="group" aria-labelledby="c-ad" data-ctl="ad">
+        <button type="button" data-v="one" aria-pressed="true">From A Card</button>
+        <button type="button" data-v="many" aria-pressed="false">Several Chosen</button>
+        <button type="button" data-v="added" aria-pressed="false">Added</button>
+        <button type="button" data-v="del" aria-pressed="false">Delete A List</button>
+        <button type="button" data-v="deleted" aria-pressed="false">Deleted, With Undo</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Add To List…</b> in a card's "…" menu, and on the bar when several contacts are chosen. It lists the lists of the same address book with ticks; already-member lists are ticked and unticking removes. <b>New List With These…</b> starts the list editor with them in it.</li>
+        <li><b>The card says which lists</b> a contact is in (same address book), with Remove From A List….</li>
+        <li><b>Contacts from another address book</b> cannot be added (decision 2); with a mixed choice the button says how many will be added and which are left out, before anything is written.</li>
+        <li><b>Undo</b> on the note for 10 seconds puts the list back as it was, if nobody changed it meanwhile.</li>
+        <li><b>Delete List</b> asks first and says the members stay. The list's card is kept under Recently Deleted for 30 days, like a contact, with Restore. The Delete key on a chosen list now asks the same question (today it leaves lists alone).</li>
+        <li><b>Recently Deleted</b> shows deleted lists with a list mark; Restore does not write over a list that is back at the same place.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>2</b> same book, <b>6</b> deleting lists, <b>7</b> Undo.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 3. Find Duplicates ===================== -->
+<section class="view fill" data-view="dups" aria-label="Find Duplicates" hidden>
+  <div class="view-main">
+    <div class="cshell">
+      <aside class="rail" aria-label="Modules" data-rail="contacts"></aside>
+      <header class="topbar" data-top></header>
+      <nav class="books" aria-label="Address Books" data-books="dups"></nav>
+      <div class="cwide">
+        <div class="cwide-inner">
+          <div class="dup-head is-new">
+            <div><h1>Possible Duplicates</h1><p>Contacts in your address books of <b>dana.reyes@example.com</b> that may be the same person. Nothing is changed until you merge.</p></div>
+            <div class="segmented" role="group" aria-label="Account"><button type="button" aria-pressed="true">dana.reyes@example.com</button><button type="button" aria-pressed="false">dana@example.net</button></div>
+          </div>
+
+          <div data-for="dp" data-v="found focus">
+            <div class="dup-group" data-cls-focus>
+              <div class="dg-head"><span class="why"><b>Same email address</b> · ben.castillo@example.com</span><span class="tag tag-accent">Likely</span></div>
+              <div class="dg-cards">
+                <div class="dg-card"><span class="avatar av-2">BC</span><span class="nm">Ben Castillo</span><span class="ln">Personal Address Book</span><span class="ln"><b>ben.castillo@example.com</b></span><span class="ln">+1 415 555 0134 (Mobile)</span><span class="ln">Changed 3 Oct 2026</span></div>
+                <div class="dg-card"><span class="avatar av-2">BC</span><span class="nm">Benjamin Castillo</span><span class="ln">Personal Address Book</span><span class="ln"><b>ben.castillo@example.com</b></span><span class="ln">Northwind Traders · Buyer</span><span class="ln">Changed 14 Feb 2025</span></div>
+              </div>
+              <div class="dg-acts"><button type="button" class="btn btn-primary sm" data-for="dp" data-v="found"><svg class="icon sm" aria-hidden="true"><use href="#i-merge"/></svg>Merge…</button><button type="button" class="btn btn-primary sm show-focus" data-for="dp" data-v="focus"><svg class="icon sm" aria-hidden="true"><use href="#i-merge"/></svg>Merge…</button><button type="button" class="btn btn-ghost sm">Not The Same Person</button></div>
+            </div>
+            <div class="dup-group">
+              <div class="dg-head"><span class="why"><b>Same phone number</b> · +44 20 7946 0181</span><span class="tag tag-accent">Likely</span></div>
+              <div class="dg-cards">
+                <div class="dg-card"><span class="avatar av-5">MO</span><span class="nm">Mira Okafor</span><span class="ln">Personal Address Book</span><span class="ln">mira.okafor@example.com</span><span class="ln"><b>+44 20 7946 0181</b></span></div>
+                <div class="dg-card"><span class="avatar av-5">MO</span><span class="nm">M. Okafor</span><span class="ln">Team Contacts <span class="tag"><svg class="icon sm" aria-hidden="true"><use href="#i-lock"/></svg>Read Only</span></span><span class="ln">mira@harbour-hall.example.org</span><span class="ln"><b>020 7946 0181</b></span></div>
+              </div>
+              <div class="dg-acts"><span class="help" style="font-size: var(--font-size-xs)"><svg class="icon sm" aria-hidden="true" style="vertical-align: middle"><use href="#i-lock"/></svg> One is in a book shared with you read only, so they cannot be merged. Copy what you need into your own contact.</span><span class="spacer"></span><button type="button" class="btn btn-secondary sm">Copy Details Into Mira Okafor…</button><button type="button" class="btn btn-ghost sm">Not The Same Person</button></div>
+            </div>
+            <div class="dup-group">
+              <div class="dg-head"><span class="why"><b>Same name</b> · Sam Ortiz · different addresses</span><span class="tag">Possible</span></div>
+              <div class="dg-cards">
+                <div class="dg-card"><span class="avatar av-4">SO</span><span class="nm">Sam Ortiz</span><span class="ln">Personal Address Book</span><span class="ln">sam.ortiz@example.com</span></div>
+                <div class="dg-card"><span class="avatar av-4">SO</span><span class="nm">Sam Ortiz</span><span class="ln">Personal Address Book</span><span class="ln">sortiz@mail.example.org</span></div>
+              </div>
+              <div class="dg-acts"><button type="button" class="btn btn-secondary sm"><svg class="icon sm" aria-hidden="true"><use href="#i-merge"/></svg>Merge…</button><button type="button" class="btn btn-ghost sm">Not The Same Person</button></div>
+            </div>
+            <p class="help" style="margin-top: var(--space-6)">3 groups found among 48 contacts in 2 address books. Contacts of different mail accounts are never grouped. <button type="button" class="link-btn">Show 1 Hidden (Not The Same Person)</button></p>
+          </div>
+
+          <div class="dup-group" data-for="dp" data-v="busy"><div class="empty" role="status"><span class="empty-icon"><svg class="icon lg spin" aria-hidden="true"><use href="#i-loader"/></svg></span><h2>Looking For Duplicates…</h2><p>Comparing names, email addresses and phone numbers of 1,240 contacts. This uses the contacts as last synced (10:32); nothing is changed.</p><div class="progress" aria-hidden="true"><span></span></div></div></div>
+          <div class="dup-group" data-for="dp" data-v="none"><div class="empty"><span class="empty-icon ok"><svg class="icon lg" aria-hidden="true"><use href="#i-check-circle"/></svg></span><h2>No Duplicates Found</h2><p>No two contacts of dana.reyes@example.com share an email address, a phone number or a name. 1 pair you marked Not The Same Person is not shown.</p></div></div>
+          <div class="dup-group" data-for="dp" data-v="stale"><div class="empty"><span class="empty-icon warn"><svg class="icon lg" aria-hidden="true"><use href="#i-alert"/></svg></span><h2>Contacts Not Synced For 3 Days</h2><p>You are offline, so the duplicates below may be out of date, and merging waits until you are back online.</p><button type="button" class="btn btn-secondary" disabled>Sync Now</button></div></div>
+        </div>
+      </div>
+      <footer class="statusbar"><span><span class="dot"></span>Contacts Synced · 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-dp-h">
+    <h2 class="notes-h" id="n-dp-h">About This View</h2>
+    <p class="notes-p"><b>Find Duplicates</b> opens from the list's "…" menu (it was drawn there as "Later" in contacts.html) and from the address books pane. It takes the place of the list and the card, like the full-width messages do today.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-dp">Page</span>
+      <div class="segmented" role="group" aria-labelledby="c-dp" data-ctl="dp">
+        <button type="button" data-v="found" aria-pressed="true">Groups Found</button>
+        <button type="button" data-v="focus" aria-pressed="false">Keyboard Focus</button>
+        <button type="button" data-v="busy" aria-pressed="false">Looking</button>
+        <button type="button" data-v="none" aria-pressed="false">None Found</button>
+        <button type="button" data-v="stale" aria-pressed="false">Offline</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>How it finds them:</b> the same email address (ignoring case), the same phone number (digits only, ignoring a leading 0 or country code), or the same full name (ignoring case and accents). Email and phone are "Likely"; name alone is "Possible".</li>
+        <li><b>One account at a time.</b> Contacts of different mail accounts are never grouped or merged.</li>
+        <li><b>It reads the stored copy</b> (no extra sync, no server load); it says when that copy is old.</li>
+        <li><b>Not The Same Person</b> hides the pair here for good (remembered by WeMailIt, not on the mail server); Show Hidden brings them back.</li>
+        <li><b>Read-only books</b> are shown, because the duplicate is real, but Merge is replaced by Copy Details Into …, which only changes your own contact.</li>
+        <li><b>Keyboard.</b> Tab goes group to group (Merge first); the group heading says why they were grouped, for screen readers too.</li>
+        <li>eM Client has a similar finder (Tools); its matching rules are not documented, so these are WeMailIt's own.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>8</b> how duplicates are found, <b>9</b> where it runs, <b>10</b> hint in the list, <b>11</b> Not The Same Person, <b>12</b> read-only and other accounts.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 4. Merge ===================== -->
+<section class="view fill" data-view="merge" aria-label="Merge Contacts" hidden>
+  <div class="view-main">
+    <div class="cshell">
+      <aside class="rail" aria-label="Modules" data-rail="contacts"></aside>
+      <header class="topbar" data-top></header>
+      <nav class="books" aria-label="Address Books" data-books="personal"></nav>
+      <div class="cwide"><div class="cwide-inner">
+        <div class="dup-head"><div><h1>Possible Duplicates</h1></div></div>
+        <div class="dup-group"><div class="dg-head"><span class="why"><b>Same email address</b> · ben.castillo@example.com</span></div></div>
+      </div></div>
+      <div class="scrim" data-for="mg" data-v="choose conflict"><div class="dialog merge is-new" role="dialog" aria-modal="true" aria-labelledby="mg-h" aria-describedby="mg-d">
+        <h2 class="dlg-title" id="mg-h">Merge 2 Contacts</h2>
+        <p class="dlg-text" id="mg-d">Choose what the one contact keeps. <b>Email addresses, phone numbers, postal addresses and websites from both are kept</b>; for the rest, choose one. The other contact goes to Recently Deleted for 30 days.</p>
+        <div class="callout warn" data-for="mg" data-v="conflict" role="alert" style="margin-top: var(--space-6)"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg><div><b>Benjamin Castillo Changed On The Server</b><p>It was changed after this window opened (perhaps on your phone). Nothing has been merged. The table now shows the new version; check it and merge again.</p></div></div>
+        <table class="mg">
+          <thead><tr><th scope="col"><span class="visually-hidden">Field</span></th><th scope="col">Ben Castillo<span class="keep"><label><input type="radio" name="keep" checked> Keep This Contact</label></span></th><th scope="col">Benjamin Castillo<span class="keep"><label><input type="radio" name="keep"> Keep This Contact</label></span></th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Name</th><td><label><input type="radio" name="f-n"> Ben Castillo</label></td><td><label><input type="radio" name="f-n" checked> Benjamin Castillo</label></td></tr>
+            <tr><th scope="row">Company</th><td class="same">None</td><td><label><input type="radio" name="f-c" checked> Northwind Traders · Buyer</label></td></tr>
+            <tr><th scope="row">Email</th><td>ben.castillo@example.com</td><td>ben.castillo@example.com <span class="both">· the same, kept once</span></td></tr>
+            <tr><th scope="row">Phone</th><td>+1 415 555 0134 (Mobile) <span class="both">· kept</span></td><td class="same">None</td></tr>
+            <tr><th scope="row">Birthday</th><td><label><input type="radio" name="f-b" checked> 12 March</label></td><td><label><input type="radio" name="f-b"> 12 March 1988</label></td></tr>
+            <tr><th scope="row">Notes</th><td><label><input type="radio" name="f-o"> Met at the supplier fair.</label></td><td><label><input type="radio" name="f-o"> Prefers calls before noon.</label><label style="margin-top: var(--space-2)"><input type="radio" name="f-o" checked> Both, one after the other</label></td></tr>
+            <tr><th scope="row">Photo</th><td class="same">None</td><td><label><input type="radio" name="f-p" checked> Photo (kept as it is)</label></td></tr>
+            <tr><th scope="row">Lists</th><td>Harbor Migration Team</td><td>Book Club <span class="both">· both lists now point to the kept contact</span></td></tr>
+            <tr class="result"><th scope="row">Result</th><td colspan="2"><b>Benjamin Castillo</b> · Northwind Traders · 1 email · 1 phone · birthday 12 March · both notes · photo · in 2 lists · saved in Personal Address Book</td></tr>
+          </tbody>
+        </table>
+        <p class="c-note mg-keepnote"><svg class="icon sm" aria-hidden="true"><use href="#i-info"/></svg><span>Benjamin Castillo also has 2 fields WeMailIt cannot show (a social profile and a related person). They are kept on the merged contact, unchanged.</span></p>
+        <div class="acts"><button type="button" class="btn btn-secondary">Cancel</button><button type="button" class="btn btn-primary"><svg class="icon sm" aria-hidden="true"><use href="#i-merge"/></svg>Merge Into One Contact</button></div>
+      </div></div>
+      <div class="scrim" data-for="mg" data-v="busy half"><div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="mb-h">
+        <h2 class="dlg-title" id="mb-h"><span data-for="mg" data-v="busy">Merging…</span><span data-for="mg" data-v="half">Merged, But One Step Did Not Finish</span></h2>
+        <ol class="steps" aria-live="polite">
+          <li class="done"><svg class="icon sm" aria-hidden="true"><use href="#i-check-circle"/></svg><span>Kept copies of both contacts as they were</span></li>
+          <li class="done"><svg class="icon sm" aria-hidden="true"><use href="#i-check-circle"/></svg><span>Saved the merged contact, Benjamin Castillo</span></li>
+          <li class="now" data-for="mg" data-v="busy"><svg class="icon sm spin" aria-hidden="true"><use href="#i-loader"/></svg><span>Pointing Book Club to the merged contact</span></li>
+          <li class="done" data-for="mg" data-v="half"><svg class="icon sm" aria-hidden="true"><use href="#i-check-circle"/></svg><span>Pointed Book Club to the merged contact</span></li>
+          <li class="wait" data-for="mg" data-v="busy"><svg class="icon sm" aria-hidden="true"><use href="#i-circle"/></svg><span>Moving Ben Castillo to Recently Deleted</span></li>
+          <li class="bad" data-for="mg" data-v="half"><svg class="icon sm" aria-hidden="true"><use href="#i-alert"/></svg><span>Ben Castillo is still in your address book: the contacts service did not answer.</span></li>
+        </ol>
+        <div class="callout" data-for="mg" data-v="half" style="margin-top: var(--space-6)"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg><div><p>Nothing was lost: the merged contact is saved, and both originals are kept under Recently Deleted. You now see both until the last step works.</p></div></div>
+        <div class="acts" data-for="mg" data-v="half"><button type="button" class="btn btn-secondary">Undo The Merge</button><button type="button" class="btn btn-primary">Try The Last Step Again</button></div>
+      </div></div>
+      <div class="toast" data-for="mg" data-v="done" role="status"><svg class="icon" aria-hidden="true"><use href="#i-check-circle"/></svg><span>Merged into Benjamin Castillo. Ben Castillo is under Recently Deleted.</span><button type="button" class="link-btn">Undo</button></div>
+      <div class="scrim" data-for="mg" data-v="blocked"><div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="mx-h" aria-describedby="mx-d">
+        <h2 class="dlg-title" id="mx-h">These Contacts Cannot Be Merged</h2>
+        <p class="dlg-text" id="mx-d"><b>Mira Okafor</b> is in Personal Address Book of dana.reyes@example.com; <b>Mira Okafor</b> is in Personal Address Book of <b>dana@example.net</b>. Merging would move a contact from one mail account to another, so WeMailIt does not do it.</p>
+        <div class="acts"><button type="button" class="btn btn-secondary">Copy Details Into One…</button><button type="button" class="btn btn-primary">Close</button></div>
+      </div></div>
+      <footer class="statusbar"><span><span class="dot"></span>Contacts Synced · 10:32</span></footer>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-mg-h">
+    <h2 class="notes-h" id="n-mg-h">About This View</h2>
+    <p class="notes-p">Merge opens from Find Duplicates, from a card's "…" → Merge With…, or when two to five contacts are chosen (Merge on the choose bar), as in eM Client.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Mockup States</h3>
+      <span class="ctl-l" id="c-mg">Merge</span>
+      <div class="segmented" role="group" aria-labelledby="c-mg" data-ctl="mg">
+        <button type="button" data-v="choose" aria-pressed="true">Choosing</button>
+        <button type="button" data-v="busy" aria-pressed="false">Merging</button>
+        <button type="button" data-v="done" aria-pressed="false">Done, With Undo</button>
+        <button type="button" data-v="half" aria-pressed="false">Last Step Failed</button>
+        <button type="button" data-v="conflict" aria-pressed="false">Changed Meanwhile</button>
+        <button type="button" data-v="blocked" aria-pressed="false">Two Accounts</button>
+      </div>
+    </div>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>The kept contact</b> starts as the one in your account's own book, then the one changed most recently; Keep This Contact swaps. Its server address and its fields WeMailIt cannot show stay as they are.</li>
+        <li><b>Lists are kept whole.</b> Emails, phones, addresses and websites are joined (the same one once). For name, company, title, birthday, notes and photo you choose; notes can keep both.</li>
+        <li><b>Order of writing, so nothing is lost:</b> (1) copies of both originals go to Recently Deleted, (2) the kept contact is saved, only if nobody changed it, (3) lists that named the other contact are pointed to the kept one, (4) the other contact is deleted, only if nobody changed it. If any step fails, the steps before stay, the dialog says which, and Undo or Try Again are offered.</li>
+        <li><b>Undo</b> (10 seconds on the note, and later from Recently Deleted: Restore on the merged-away contact, and "Undo Merge" on the kept one for 30 days) puts both contacts and the lists back as they were, if nothing was changed since.</li>
+        <li><b>Never across accounts</b> or with a read-only contact; Copy Details Into… is offered instead.</li>
+        <li><b>Keyboard and screen readers.</b> The table is a real table with row and column headings; each row's choices are a radio group; the steps are announced as they finish.</li>
+      </ul>
+    </div>
+    <div class="notes-group"><h3 class="sub-head">Decisions</h3><p class="see-d">See view 6: <b>12</b> to <b>17</b>.</p></div>
+  </aside>
+</section>
+
+<!-- ===================== 5. Phone ===================== -->
+<section class="view" data-view="phone" aria-label="Phone Layout" hidden>
+  <div class="view-main">
+    <div class="devices">
+      <div class="device">
+        <div class="device-cap"><b>Edit List</b><span>Full screen, Save in the top bar</span></div>
+        <div class="phone"><div class="sys-top"><span>10:32</span><span class="sys-batt" aria-hidden="true"></span></div>
+          <div class="screen">
+            <div class="appbar"><button type="button" class="tap" aria-label="Close Without Saving"><svg class="icon lg" aria-hidden="true"><use href="#i-x"/></svg></button><div class="ab-title"><h2>Edit List</h2></div><button type="button" class="tap txt">Save</button></div>
+            <div class="scroll">
+              <div class="pf"><label for="pl-n">List Name</label><input class="ti" id="pl-n" value="Harbor Migration Team"></div>
+              <div class="pf"><label for="pl-a">Add A Member</label><input class="ti" id="pl-a" placeholder="Name or address"></div>
+              <div class="pf-group">5 Members</div>
+              <div class="prow"><span class="avatar touch av-2">BC</span><span><span class="nm">Ben Castillo</span><span class="sub">ben.castillo@example.com</span></span><button type="button" class="tap" aria-label="Remove Ben Castillo"><svg class="icon lg" aria-hidden="true"><use href="#i-minus"/></svg></button></div>
+              <div class="prow"><span class="avatar touch av-4">LA</span><span><span class="nm">Leeann Alvarez</span><span class="sub">leeann.alvarez@example.com</span></span><button type="button" class="tap" aria-label="Remove Leeann Alvarez"><svg class="icon lg" aria-hidden="true"><use href="#i-minus"/></svg></button></div>
+              <div class="prow"><span class="avatar touch av-5">MO</span><span><span class="nm">Mira Okafor</span><span class="sub">mira.okafor@example.com</span></span><button type="button" class="tap" aria-label="Remove Mira Okafor"><svg class="icon lg" aria-hidden="true"><use href="#i-minus"/></svg></button></div>
+              <div class="prow"><span class="avatar touch av-4">SO</span><span><span class="nm">Sam Ortiz</span><span class="sub">sam.ortiz@example.com</span></span><button type="button" class="tap" aria-label="Remove Sam Ortiz"><svg class="icon lg" aria-hidden="true"><use href="#i-minus"/></svg></button></div>
+              <div class="ph-pad"><button type="button" class="btn-touch secondary block" style="color: var(--color-danger); border-color: var(--color-danger)"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>Delete List…</button></div>
+            </div>
+          </div>
+          <div class="sys-bottom"><span class="home-ind"></span></div></div>
+      </div>
+      <div class="device">
+        <div class="device-cap"><b>Add To List</b><span>A sheet from the card's "…"</span></div>
+        <div class="phone"><div class="sys-top"><span>10:32</span><span class="sys-batt" aria-hidden="true"></span></div>
+          <div class="screen">
+            <div class="appbar"><button type="button" class="tap" aria-label="Back"><svg class="icon lg" aria-hidden="true"><use href="#i-chevron-left"/></svg></button><div class="ab-title"><h2>Mira Okafor</h2></div><button type="button" class="tap" aria-label="More"><svg class="icon lg" aria-hidden="true"><use href="#i-more"/></svg></button></div>
+            <div class="scroll"><div class="ph-pad"><p>Venue Manager · Harbour Hall</p></div></div>
+            <div class="ph-scrim" aria-hidden="true"></div>
+            <div class="sheet is-new" role="dialog" aria-modal="true" aria-labelledby="ph-al"><span class="sheet-handle" aria-hidden="true"></span><div class="sheet-head"><h3 id="ph-al">Add Mira Okafor To Lists</h3></div><div class="sheet-body">
+              <label class="sheet-item"><input type="checkbox" checked>Harbor Migration Team</label>
+              <label class="sheet-item"><input type="checkbox" checked>Book Club</label>
+              <label class="sheet-item"><input type="checkbox">Family</label>
+              <button type="button" class="sheet-item"><svg class="icon lg" aria-hidden="true"><use href="#i-plus"/></svg>New List…</button>
+              <p class="sheet-note">Only lists in Personal Address Book are shown: a list can hold contacts of its own address book.</p>
+              <div class="ph-pad" style="padding-top: var(--space-0)"><button type="button" class="btn-touch primary block">Done</button></div>
+            </div></div>
+          </div>
+          <div class="sys-bottom"><span class="home-ind"></span></div></div>
+      </div>
+      <div class="device">
+        <div class="device-cap"><b>Merge</b><span>A page, one field at a time</span></div>
+        <div class="phone"><div class="sys-top"><span>10:32</span><span class="sys-batt" aria-hidden="true"></span></div>
+          <div class="screen">
+            <div class="appbar"><button type="button" class="tap" aria-label="Cancel"><svg class="icon lg" aria-hidden="true"><use href="#i-x"/></svg></button><div class="ab-title"><h2>Merge 2 Contacts</h2><span class="sub">Ben Castillo, Benjamin Castillo</span></div></div>
+            <div class="scroll is-new">
+              <div class="ph-choice" role="radiogroup" aria-labelledby="pm-n"><span class="l" id="pm-n">Name</span><label><input type="radio" name="pmn">Ben Castillo</label><label><input type="radio" name="pmn" checked>Benjamin Castillo</label></div>
+              <div class="ph-choice" role="radiogroup" aria-labelledby="pm-b"><span class="l" id="pm-b">Birthday</span><label><input type="radio" name="pmb" checked>12 March</label><label><input type="radio" name="pmb">12 March 1988</label></div>
+              <div class="ph-choice"><span class="l">Kept From Both</span><span>1 email · 1 phone · both lists</span></div>
+              <div class="ph-choice" role="radiogroup" aria-labelledby="pm-o"><span class="l" id="pm-o">Notes</span><label><input type="radio" name="pmo">Met at the supplier fair.</label><label><input type="radio" name="pmo">Prefers calls before noon.</label><label><input type="radio" name="pmo" checked>Both</label></div>
+              <p class="sheet-note">Ben Castillo goes to Recently Deleted for 30 days.</p>
+            </div>
+            <div class="ph-foot"><button type="button" class="btn-touch primary block">Merge Into One Contact</button></div>
+          </div>
+          <div class="sys-bottom"><span class="home-ind"></span></div></div>
+      </div>
+    </div>
+  </div>
+  <aside class="notes" aria-labelledby="n-ph-h">
+    <h2 class="notes-h" id="n-ph-h">About This View</h2>
+    <p class="notes-p">The web client on a phone, on the frame of phone-layout.html. The desktop app has no phone layout; in a narrow window it uses the drawer as the Contacts window does today.</p>
+    <div class="notes-group">
+      <h3 class="sub-head">Behaviour</h3>
+      <ul class="notes-list">
+        <li><b>Edit List</b> fills the screen, as the contact editor does, with Close and Save in the top bar.</li>
+        <li><b>Add To List</b> is a bottom sheet with ticks and Done.</li>
+        <li><b>Merge</b> is a page with one block per field that differs; fields that are the same are not asked.</li>
+        <li><b>Find Duplicates</b> is reached from the list's "…" sheet and shows one group per card, stacked.</li>
+        <li>Touch targets are at least 44 pixels; inputs use 16-pixel text.</li>
+      </ul>
+    </div>
+  </aside>
+</section>
+
+<!-- ===================== 6. Decisions ===================== -->
+<section class="view" data-view="decisions" aria-label="Decisions" hidden>
+  <div class="view-main"><div class="ref">
+    <h1>Decisions</h1>
+    <p class="lede">Approve by number ("all as recommended", or "all except 8"). Items marked Data Safety decide how WeMailIt keeps the "nothing is permanently deleted" rule while writing to your mail server.</p>
+    <div class="ref-block"><ol class="decisions">
+      <li><b>The format new and changed lists are written in.</b><span class="opts">Options: SOGo's own list format in a SOGo address book (so SOGo's web page and its phone sync show it) and vCard 4 groups elsewhere; vCard 4 groups everywhere; or keep each list in the format it already has and make new ones as vCard 4.</span><span class="rec">SOGo's format for SOGo books (Mailcow), vCard 4 elsewhere; an existing list keeps its format. Lists are made for Mailcow users, who also use SOGo.</span><span class="unsure">Unsure: whether SOGo accepts a list written over CardDAV in its own format, and what it does with a member address that is not a contact. Needs a real Mailcow before building.</span></li>
+      <li><b>Who can be a member.</b><span class="opts">Options: contacts of the list's own address book (and plain addresses); contacts of any book of the same account; any contact at all.</span><span class="rec">The list's own address book, plus plain addresses. That is how SOGo works and how WeMailIt already reads lists; members of other books would not show in SOGo.</span></li>
+      <li><b>Adding an address that is not a contact.</b><span class="opts">Options: offer "Add As A New Contact" first and "Address Only" second; Address Only only; or always make a contact.</span><span class="rec">New Contact first, Address Only second. A contact makes the list work in SOGo and on phones; Address Only stays for one-off people.</span></li>
+      <li><b>Lists in books shared with you read only.</b><span class="opts">Options: Edit List off with the reason, and Copy List To My Contacts; off with the reason only; or hidden.</span><span class="rec">Off with the reason, plus Copy List To My Contacts (members copied as plain addresses). Same as contacts.</span></li>
+      <li><b>Limits.</b> <span class="tag tag-warn sec">Security</span><span class="opts">Options: up to 1,000 members a list and 500 added at once; no limit; or 200.</span><span class="rec">1,000 and 500, the numbers WeMailIt already reads and sends to. A list past 1,000 can be renamed but not edited member by member, and says so.</span></li>
+      <li><b>Deleting a list.</b> <span class="tag tag-warn sec">Data Safety</span><span class="opts">Options: kept 30 days under Recently Deleted with Restore, members untouched; deleted on the server with Undo only; or not offered.</span><span class="rec">Recently Deleted for 30 days, as contacts; a copy is stored before the server is asked, and "no copy, no delete" applies.</span></li>
+      <li><b>Undo after Add To List, Remove From List and Save List.</b><span class="opts">Options: Undo on the note for 10 seconds; no Undo (the list editor is the way back); or a history of list versions.</span><span class="rec">Undo for 10 seconds, only if the list was not changed elsewhere meanwhile. Quick mistakes are the common ones.</span></li>
+      <li><b>How duplicates are found.</b><span class="opts">Options: email, phone or full name, with email and phone "Likely" and name "Possible"; email only; or also similar names (typos).</span><span class="rec">Email, phone, or full name, marked Likely or Possible. Similar-name matching finds too many strangers in big books.</span></li>
+      <li><b>Where duplicates are looked for.</b><span class="opts">Options: on the stored copy (the server for the web client, the computer for the desktop app); asking the mail server; or both.</span><span class="rec">The stored copy. It is fast, private, and puts no load on Mailcow; the page says when the copy is old.</span></li>
+      <li><b>A hint in the contact list.</b><span class="opts">Options: none, Find Duplicates only when you ask; a small "Possible Duplicate" line on the card you open; or a banner above the list.</span><span class="rec">The small line on the card you open, linking to Merge. A banner nags; the line shows up exactly when you are looking at the person.</span></li>
+      <li><b>Not The Same Person.</b><span class="opts">Options: remembered by WeMailIt for the account (server for web, computer for desktop); written into the contacts on the mail server; or not remembered.</span><span class="rec">Remembered by WeMailIt, never written to the contacts. The mail server's cards stay exactly as they are.</span></li>
+      <li><b>What can be merged.</b> <span class="tag tag-warn sec">Data Safety</span><span class="opts">Options: two to five contacts of books you can change, in one account; also across accounts; also with a read-only contact (only the writable one changes).</span><span class="rec">Two to five, writable, one account. Across accounts would move data between mail accounts; read-only and cross-account pairs get Copy Details Into … instead.</span></li>
+      <li><b>Which values the merged contact keeps.</b><span class="opts">Options: multi-value fields (emails, phones, addresses, websites) joined and single-value fields chosen, defaulting to the fuller one; everything chosen field by field; or the newer contact wins.</span><span class="rec">Join multi-value fields, choose single-value ones, notes can keep both. Nobody loses a phone number by accident.</span></li>
+      <li><b>Fields WeMailIt cannot show.</b> <span class="tag tag-warn sec">Data Safety</span><span class="opts">Options: the kept contact keeps its own and gains the other's that it does not have; it keeps only its own; or merge is refused when such fields differ.</span><span class="rec">Keep its own and add the other's that it lacks. They are copied as written, byte for byte; the merged-away contact is in Recently Deleted anyway.</span></li>
+      <li><b>Lists that name the merged-away contact.</b><span class="opts">Options: pointed to the kept contact; left alone (they would then name a deleted contact); or asked each time.</span><span class="rec">Pointed to the kept contact, and the Result row says so. Otherwise the person silently drops out of the list.</span></li>
+      <li><b>Order of writing and what happens if a step fails.</b> <span class="tag tag-warn sec">Data Safety</span><span class="opts">Options: copies first, save the kept contact, fix lists, delete the other last, each only if unchanged; delete first; or one step that hopes for the best.</span><span class="rec">Copies first and delete last, each write checked against changes. A failure leaves both contacts and says which step to try again; no step can lose data.</span></li>
+      <li><b>Undoing a merge.</b> <span class="tag tag-warn sec">Data Safety</span><span class="opts">Options: Undo on the note for 10 seconds and Undo Merge from Recently Deleted for 30 days; only the note; or only Restore of the other contact.</span><span class="rec">Both. Undo puts back both originals exactly as they were and the lists as they were, if nothing changed since; otherwise it says what it can and cannot put back.</span></li>
+    </ol></div>
+
+    <div class="ref-block">
+      <h2>What Exists Today</h2>
+      <ul class="notes-list">
+        <li>Lists are read (vCard 4 <code>KIND:group</code>, Apple's form and SOGo's own format), shown with members, written to (New Message To List, Lists in To/Cc/Bcc), and filtered by Show All / People / Lists (docs/contacts.md "Lists"; web/src/contacts/ListCard.tsx).</li>
+        <li>Edit List is shown greyed with "Lists Are Read-Only In This Version"; Delete is off while a list is chosen and the Delete key leaves lists alone; lists are exported as their card only.</li>
+        <li>Contacts can be added, edited, deleted to Recently Deleted (30 days, 1,000 contacts, 64 MB per account, "no copy, no delete"), restored and exported; conflicts show This Contact Changed On The Server.</li>
+        <li>Not supported yet (docs/contacts.md): merging duplicates, making and changing lists, importing vCard files, the directory, changing photos.</li>
+        <li>contacts.html drew Find Duplicates and Merge as "Later" sketches; this mockup replaces them.</li>
+      </ul>
+    </div>
+
+    <div class="ref-block">
+      <h2>What It Needs From The Engine And Server</h2>
+      <ul class="notes-list">
+        <li><b>Engine (CardDAV):</b> write lists in SOGo's format and as vCard 4 groups with conditional writes (<code>If-Match</code>), keeping members and fields it cannot edit byte for byte; delete a list with a Recently Deleted copy; restore a list.</li>
+        <li><b>Merge:</b> a merge operation that builds the kept card from the two stored cards (changing only the chosen lines), stores both originals first, writes in the order of decision 16, rewrites list members, and records a merge journal for Undo (kept 30 days with Recently Deleted).</li>
+        <li><b>Duplicates:</b> a finder over the stored contacts of one account with normalised email, phone and name keys; a "not the same person" table per account.</li>
+        <li><b>Server routes</b> for the above, with the existing per-person contact limits and the audit log (list made, changed, deleted; contacts merged; in which account and book, never names or addresses).</li>
+        <li><b>Desktop app:</b> the same through its embedded engine; nothing special beyond the shared web UI.</li>
+      </ul>
+    </div>
+
+    <div class="ref-block">
+      <h2>Risks</h2>
+      <ul class="notes-list">
+        <li>SOGo's list format over CardDAV is the biggest unknown; nothing here was tried on a real Mailcow. Test first, before building the editor.</li>
+        <li>Merge is several writes to the mail server; a failure half way must leave a clear, recoverable state (designed in view 4, needs many tests with the fake SOGo).</li>
+        <li>Phones and SOGo may hold the merged-away card in their own caches for a while; they pick up the delete at their next sync.</li>
+        <li>Phone-number matching across countries can group strangers; that is why phone matches can be dismissed and never merge by themselves.</li>
+      </ul>
+    </div>
+
+    <div class="ref-block">
+      <h2>Build Split</h2>
+      <div class="tbl-wrap"><table class="ref-t">
+        <thead><tr><th scope="col">Part</th><th scope="col">What</th><th scope="col">Size</th></tr></thead>
+        <tbody>
+          <tr><td>Engine</td><td>List writing (two formats), list delete and restore, merge operation and journal, duplicate finder, not-the-same table.<span class="why">Largest part; the fake SOGo needs list writes.</span></td><td>L</td></tr>
+          <tr><td>Server</td><td>Routes, limits, audit entries, storage for the merge journal and the not-the-same pairs.</td><td>M</td></tr>
+          <tr><td>Web</td><td>List editor, Add To List, Lists on the card, Delete List, Find Duplicates page, Merge dialog and steps, Undo notes, phone layouts.</td><td>L</td></tr>
+          <tr><td>Desktop</td><td>Nothing of its own beyond the shared UI and the local store for the journal and pairs.</td><td>S</td></tr>
+        </tbody>
+      </table></div>
+      <p class="help" style="margin-top: var(--space-4)">Lists (decisions 1 to 7) and merging (8 to 17) can ship in separate rounds; lists first, because merge needs list rewriting.</p>
+    </div>
+  </div></div>
+  <aside class="notes" aria-labelledby="n-dc-h">
+    <h2 class="notes-h" id="n-dc-h">About This View</h2>
+    <p class="notes-p">A list for review, not a screen in the app.</p>
+    <div class="notes-group"><h3 class="sub-head">Rules Followed</h3>
+      <ul class="notes-list">
+        <li>Nothing is permanently deleted: deleted lists and merged-away contacts go to Recently Deleted; every merge can be undone.</li>
+        <li>Nothing written over without you seeing it: every write checks for changes first.</li>
+        <li>Everything from a card is shown as plain text.</li>
+        <li>Title Case for titles and buttons; meaning never carried by colour alone.</li>
+      </ul>
+    </div>
+  </aside>
+</section>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (s, r) { return (r || document).querySelector(s); };
+  var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  function icon(id, cls) { return '<svg class="icon' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use href="#' + id + '"/></svg>'; }
+
+  var root = document.documentElement, mq = window.matchMedia('(prefers-color-scheme: dark)'), mode = 'system', tb = $('#themeToggle');
+  function applyTheme() {
+    var dark = mode === 'dark' || (mode === 'system' && mq.matches);
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    tb.setAttribute('aria-pressed', String(dark));
+    tb.setAttribute('aria-label', dark ? 'Light Theme' : 'Dark Theme');
+    tb.title = dark ? 'Switch To Light Theme' : 'Switch To Dark Theme';
+    tb.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  mq.addEventListener('change', function () { if (mode === 'system') applyTheme(); });
+  tb.addEventListener('click', function () { mode = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; applyTheme(); });
+  applyTheme();
+  $('#markNew').addEventListener('change', function (e) { document.body.classList.toggle('mark-new', e.target.checked); });
+
+  /* Shell pieces */
+  var MODS = [['Mail', 'i-mail', 'mail'], ['Calendar', 'i-calendar', 'calendar'], ['Contacts', 'i-contacts', 'contacts'], ['Tasks', 'i-tasks', 'tasks'], ['Notes', 'i-notes', 'notes']];
+  $$('[data-rail]').forEach(function (r) {
+    var cur = r.getAttribute('data-rail');
+    r.innerHTML = '<div class="rail-logo" title="WeMailIt">' + icon('i-logo') + '<span class="visually-hidden">WeMailIt</span></div><ul>' +
+      MODS.map(function (m) { return '<li><button type="button" class="rail-btn"' + (m[2] === cur ? ' aria-current="page"' : '') + ' aria-label="' + m[0] + '" title="' + m[0] + '">' + icon(m[1], 'lg') + '</button></li>'; }).join('') +
+      '</ul><div class="rail-spacer"></div><button type="button" class="rail-btn" aria-label="Settings" title="Settings">' + icon('i-settings', 'lg') + '</button>';
+  });
+  $$('[data-top]').forEach(function (t) {
+    t.innerHTML = '<div class="search">' + icon('i-search', 'sm') + 'Search Contacts</div><span class="spacer"></span><span class="sync-chip">' + icon('i-check', 'sm') + 'Synced · 10:32</span><span class="account-btn"><span class="avatar av-1" aria-label="Account: Dana Reyes">DR</span></span>';
+  });
+  function book(ic, nm, cnt, cur, extra, isNew) {
+    return '<li><button type="button" class="book-item' + (isNew ? ' is-new' : '') + '"' + (cur ? ' aria-current="true"' : '') + '>' + icon(ic) + '<span class="nm">' + nm + '</span>' + (extra || '') + '<span class="cnt">' + cnt + '</span></button></li>';
+  }
+  $$('[data-books]').forEach(function (b) {
+    var k = b.getAttribute('data-books');
+    b.innerHTML = '<ul class="book-list">' + book('i-users', 'All Contacts', '61', false) + '</ul>' +
+      '<p class="book-acct"><span class="acct-dot dot-1"></span><span class="addr">dana.reyes@example.com</span></p><ul class="book-list">' +
+      book('i-book', 'Personal Address Book', '51', k === 'personal' || k === 'personal-rd') +
+      book('i-book', 'Shared Contacts', '7', false, '<span class="ro" title="Read Only">' + icon('i-lock', 'sm') + '</span>') +
+      '</ul><p class="book-acct"><span class="acct-dot dot-2"></span><span class="addr">dana@example.net</span></p><ul class="book-list">' +
+      book('i-book', 'Personal Address Book', '3', false) + '</ul>' +
+      '<div class="books-foot"><ul class="book-list">' + book('i-merge', 'Possible Duplicates', '3', k === 'dups', '', true) + book('i-recent', 'Recently Deleted', k === 'personal-rd' ? '2' : '1', false) + '</ul></div>';
+  });
+
+  /* Views */
+  function showView(v) {
+    $$('#viewSwitch button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-view') === v)); });
+    $$('.view').forEach(function (s) { s.hidden = s.getAttribute('data-view') !== v; });
+    $('#stage').scrollTop = 0;
+  }
+  $$('#viewSwitch button').forEach(function (b) { b.addEventListener('click', function () { showView(b.getAttribute('data-view')); }); });
+
+  /* States */
+  function setState(ctl, v) {
+    $$('[data-ctl="' + ctl + '"] button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-v') === v)); });
+    $$('[data-for="' + ctl + '"]').forEach(function (el) { el.hidden = el.getAttribute('data-v').split(' ').indexOf(v) < 0; });
+    if (ctl === 'ad') {
+      $$('[data-sel]').forEach(function (r) { r.setAttribute('aria-selected', String(r.getAttribute('data-sel').split(' ').indexOf(v) >= 0 || (v === 'added' && r.getAttribute('data-sel').indexOf('many') >= 0))); });
+      var list = $('[data-cls-many]'); if (list) list.classList.toggle('choosing', v === 'many' || v === 'added');
+    }
+    if (ctl === 'dp') { var g = $('[data-cls-focus]'); if (g) g.classList.toggle('focus-ring', false); }
+  }
+  $$('[data-ctl]').forEach(function (g) {
+    var ctl = g.getAttribute('data-ctl');
+    g.addEventListener('click', function (e) { var b = e.target.closest('button[data-v]'); if (b) setState(ctl, b.getAttribute('data-v')); });
+    var p = g.querySelector('[aria-pressed="true"]'); if (p) setState(ctl, p.getAttribute('data-v'));
+  });
+})();
+</script>
+</body>
+</html>

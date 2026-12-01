@@ -11,10 +11,12 @@
 //! - [`api`]: the JSON API under `/api/v1`, route access classes, CSRF, handlers.
 //! - [`mail`]: the mail engine inside the server: its store, the encrypted mail
 //!   password store, owners and the connect policy.
+//! - [`mailcow_control`]: Mailcow as the People page sees it (status, mailboxes,
+//!   block or allow mailbox sign-in), served by the adapter over [`mailcow`].
 //! - [`background`]: background mail sync for people who use WeMailIt now.
 //! - [`store`]: the server's own data in PostgreSQL (users, sessions, settings, audit
 //!   log); [`store_pg_schema`] makes its tables, [`legacy_sqlite`] describes the old
-//!   SQLite file.
+//!   SQLite file and [`import`] carries an old `server.db` over at start.
 //! - [`crypto`]: master key ring, encryption of stored secrets, tokens.
 //! - [`password`]: Argon2id hashing and the password policy.
 //! - [`settings`]: the configuration types and their validation.
@@ -36,9 +38,11 @@ pub mod clock;
 pub mod config;
 pub mod crypto;
 pub mod headers;
+pub mod import;
 pub mod legacy_sqlite;
 pub mod mail;
 pub mod mailcow;
+pub mod mailcow_control;
 pub mod net;
 pub mod oidc;
 pub mod password;
@@ -104,6 +108,12 @@ pub struct ServerOptions {
     pub mail: MailOptions,
     /// Single sign-on limits.
     pub sso: oidc::OidcOptions,
+    /// A stand-in for the Mailcow control People uses (tests only). `None`,
+    /// the default: the connection saved on Administration · Mailcow, through
+    /// [`mailcow::people::PeopleMailcow`].
+    pub people_mailcow: Option<Arc<dyn mailcow_control::MailcowControl>>,
+    /// How long Mailcow may take, per call and per request.
+    pub mailcow_limits: mailcow_control::MailcowLimits,
 }
 
 impl std::fmt::Debug for ServerOptions {
@@ -136,6 +146,8 @@ impl ServerOptions {
             audit_limits: AuditLimits::default(),
             mail: MailOptions::default(),
             sso: oidc::OidcOptions::default(),
+            people_mailcow: None,
+            mailcow_limits: mailcow_control::MailcowLimits::default(),
         }
     }
 }
@@ -180,6 +192,13 @@ struct Inner {
     oidc: oidc::Oidc,
     /// Mailcow control: transport, refused-key guard, link throttle.
     mailcow: mailcow::Runtime,
+    /// A stand-in for People's Mailcow control (tests), see
+    /// [`ServerOptions::people_mailcow`].
+    people_mailcow: Option<Arc<dyn mailcow_control::MailcowControl>>,
+    /// How long Mailcow may take.
+    mailcow_limits: mailcow_control::MailcowLimits,
+    /// One Mailcow change at a time per person.
+    mailcow_person_locks: mailcow_control::PersonLocks,
     hasher: Hasher,
     throttle: Throttle,
     clock: Clock,
@@ -238,9 +257,21 @@ impl AppState {
     /// sealed with a key that is not in `keys`.
     pub fn open(options: ServerOptions, keys: Keyring) -> Result<Self> {
         create_data_dir(&options.data_dir)?;
-        refuse_unimported_sqlite(&options)?;
-        let db = Db::open_with(&options.database, options.audit_limits)?;
         let now = options.clock.now();
+        // Before anything else touches the schema: an old `server.db` next
+        // to an empty schema is imported, or the server refuses to start
+        // (never a fresh setup next to data that is not imported). A schema
+        // already in use without an import of the file keeps its data and the
+        // file is ignored with a warning; one holding an import of another
+        // state of the file refuses to start (the operator chooses).
+        import::server::import_at_start(
+            &options.data_dir,
+            &options.database,
+            now,
+            &import::server::ImportOptions::default(),
+        )?;
+        let db = Db::open_with(&options.database, options.audit_limits)?;
+        import::server::remind(&db, &options.data_dir, now);
 
         db.call_sync(|conn| rotate_secrets(conn, &keys, now))?;
         // Inside the write lock: another process on the same schema must not
@@ -299,6 +330,9 @@ impl AppState {
                 deferred_mailboxes: api::two_step::DeferredMailboxes::default(),
                 mailcow: mailcow::Runtime::new(sso_tls.clone()),
                 oidc: oidc::Oidc::new(options.sso, sso_tls),
+                people_mailcow: options.people_mailcow,
+                mailcow_limits: options.mailcow_limits,
+                mailcow_person_locks: mailcow_control::PersonLocks::default(),
                 throttle: Throttle::new(options.throttle),
                 clock: options.clock,
                 secure_cookies: options.secure_cookies,
@@ -329,6 +363,29 @@ impl AppState {
             state.announce_setup_code(&code);
         }
         Ok(state)
+    }
+
+    /// Mailcow control as People sees it: the adapter over the connection
+    /// saved on Administration · Mailcow (or the stand-in a test put in its
+    /// place). `actor` is the administrator who acts (needed for a change).
+    pub fn people_mailcow(
+        &self,
+        actor: Option<mailcow::Actor>,
+    ) -> Arc<dyn mailcow_control::MailcowControl> {
+        match &self.inner.people_mailcow {
+            Some(m) => m.clone(),
+            None => Arc::new(mailcow::people::PeopleMailcow::new(self.clone(), actor)),
+        }
+    }
+
+    /// A new budget for the Mailcow calls of one request.
+    pub fn mailcow_budget(&self) -> mailcow_control::Budget {
+        mailcow_control::Budget::start(self.inner.mailcow_limits)
+    }
+
+    /// One Mailcow change at a time per person.
+    pub fn mailcow_person_locks(&self) -> &mailcow_control::PersonLocks {
+        &self.inner.mailcow_person_locks
     }
 
     /// The server database.
@@ -531,10 +588,12 @@ impl AppState {
     /// Starts the background housekeeping of the running server: every minute,
     /// drops the deferred mailboxes (and their passwords) whose pending sign-in
     /// expired or was deleted ([`api::two_step::sweep_deferred_mailboxes`]),
-    /// deletes expired permissions to re-link single sign-on, and deletes
+    /// deletes expired permissions to re-link single sign-on, deletes
     /// provisional people whose first sign-in is gone
-    /// ([`store::delete_orphan_provisional_people`]).
-    /// Call once, inside the Tokio runtime.
+    /// ([`store::delete_orphan_provisional_people`]) and desktop app link
+    /// requests that expired more than a day ago
+    /// ([`store::people::delete_expired_link_requests`]): one
+    /// [`Self::housekeeping_pass`] a minute. Call once, inside the Tokio runtime.
     pub fn spawn_housekeeping(&self) -> tokio::task::JoinHandle<()> {
         let state = self.clone();
         tokio::spawn(async move {
@@ -542,34 +601,52 @@ impl AppState {
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
-                if let Err(err) = api::two_step::sweep_deferred_mailboxes(&state).await {
-                    tracing::warn!(error = %err, "cannot sweep the mailboxes waiting for a second step");
-                }
-                let now = state.clock().now();
-                if let Err(err) = state
-                    .db()
-                    .call(move |c| {
-                        let tx = store::write_tx(c)?;
-                        store::delete_expired_relink_allowances(&tx, now)?;
-                        Ok(tx.commit()?)
-                    })
-                    .await
-                {
-                    tracing::warn!(error = %err, "cannot sweep expired permissions to re-link");
-                }
-                if let Err(err) = state
-                    .db()
-                    .call(move |c| {
-                        let tx = store::write_tx(c)?;
-                        store::delete_orphan_provisional_people(&tx, now)?;
-                        Ok(tx.commit()?)
-                    })
-                    .await
-                {
-                    tracing::warn!(error = %err, "cannot sweep abandoned first sign-ins of added people");
-                }
+                state.housekeeping_pass().await;
             }
         })
+    }
+
+    /// One pass of the housekeeping (see [`Self::spawn_housekeeping`]). Each
+    /// sweep runs in its own write transaction; a failed one is logged and the
+    /// others still run.
+    pub async fn housekeeping_pass(&self) {
+        if let Err(err) = api::two_step::sweep_deferred_mailboxes(self).await {
+            tracing::warn!(error = %err, "cannot sweep the mailboxes waiting for a second step");
+        }
+        let now = self.clock().now();
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::delete_expired_relink_allowances(&tx, now)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep expired permissions to re-link");
+        }
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::delete_orphan_provisional_people(&tx, now)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep abandoned first sign-ins of added people");
+        }
+        if let Err(err) = self
+            .db()
+            .call(move |c| {
+                let tx = store::write_tx(c)?;
+                store::people::delete_expired_link_requests(&tx, now)?;
+                Ok(tx.commit()?)
+            })
+            .await
+        {
+            tracing::warn!(error = %err, "cannot sweep expired desktop app link requests");
+        }
     }
 
     /// Starts background mail sync ([`background`]) with `options`, inside the
@@ -805,51 +882,6 @@ fn tighten_existing_dir(dir: &Path) {
 
 #[cfg(not(unix))]
 fn tighten_existing_dir(_dir: &Path) {}
-
-/// Refuses to start on a data directory that still holds the old SQLite server
-/// database (`server.db`) while the PostgreSQL schema is new: starting would
-/// begin with an empty server (setup again, nobody signed up) and leave the old
-/// data behind. The import of that file comes with a later version; until then
-/// such a server keeps running the version before this one. Once the schema
-/// holds data the old file is only noted.
-fn refuse_unimported_sqlite(options: &ServerOptions) -> Result<()> {
-    let old = options.data_dir.join(legacy_sqlite::DB_FILE_NAME);
-    // Fails closed: a path that cannot be checked (permissions, a broken
-    // mount) may well hide the old file, so that refuses to start too.
-    let exists = std::fs::symlink_metadata(&old).map_or_else(
-        |e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Ok(false)
-            } else {
-                Err(anyhow::anyhow!(
-                    "cannot check whether the data directory holds an old server database ({}): {}",
-                    old.display(),
-                    e.kind()
-                ))
-            }
-        },
-        |_| Ok(true),
-    )?;
-    if !exists {
-        return Ok(());
-    }
-    if store::schema_in_use(&options.database)? {
-        tracing::warn!(
-            file = %old.display(),
-            "an old server database file is in the data directory; this server uses \
-             PostgreSQL and ignores it. It still holds password hashes, sealed mail \
-             passwords and authenticator secrets: keep it where only the server's \
-             administrators can read it"
-        );
-        return Ok(());
-    }
-    anyhow::bail!(
-        "the data directory holds an old server database ({}), and the PostgreSQL schema \
-         has no server data yet. This version cannot import it: keep running the previous \
-         version for now",
-        old.display()
-    )
-}
 
 /// Re-seals authenticator secrets sealed with a previous key (inside the
 /// caller's transaction). Fails on an unknown key id. Returns how many.

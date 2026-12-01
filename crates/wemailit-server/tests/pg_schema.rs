@@ -28,24 +28,31 @@ fn a_fresh_schema_is_migrated_once_and_reopening_changes_nothing() {
     let Some((t, db, c)) = migrated("pgmigrate") else {
         return;
     };
-    // The baseline and Mailcow control.
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 2);
+    let migrations = i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap();
+    assert_eq!(
+        migrations, 3,
+        "the baseline, People And Devices, and Mailcow control"
+    );
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert_eq!(
         count(&c, "SELECT MAX(version)::bigint FROM schema_version"),
-        2
+        migrations
     );
     let tables = count(
         &c,
         "SELECT COUNT(*) FROM pg_tables WHERE schemaname = current_schema()",
     );
-    assert_eq!(tables, 29, "28 tables and schema_version");
+    assert_eq!(
+        tables, 32,
+        "24 baseline tables, 3 of People And Devices, 4 of Mailcow control, and schema_version"
+    );
     // The one-row tables have their row.
     assert_eq!(count(&c, "SELECT COUNT(*) FROM setup_state"), 1);
     assert_eq!(count(&c, "SELECT COUNT(*) FROM two_step_settings"), 1);
     drop(db);
     let again = Db::open(&t.config()).unwrap();
     drop(again);
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 2);
+    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), migrations);
     assert!(store::schema_in_use(&t.config()).unwrap());
 }
 
@@ -108,7 +115,10 @@ fn servers_starting_at_once_migrate_once() {
     }
     drop(results);
     let c = t.connect().unwrap();
-    assert_eq!(count(&c, "SELECT COUNT(*) FROM schema_version"), 2);
+    assert_eq!(
+        count(&c, "SELECT COUNT(*) FROM schema_version"),
+        i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap()
+    );
 }
 
 /// The write lock makes a second server on the same schema wait, as SQLite's
@@ -702,6 +712,87 @@ fn audit_pruning_keeps_the_configured_count_across_id_gaps() {
         ),
         0
     );
+}
+
+/// Code review (Part B, Low): pruning by count walks the newest entries
+/// only when the ids' span says the cap may be passed, and then deletes
+/// down to the cap less 1/64 of it, so the walk is not repeated after every
+/// entry; the log never holds more than the cap, anonymous entries never
+/// more than half.
+#[test]
+fn audit_pruning_by_count_runs_now_and_then() {
+    let Some(t) = TestDb::or_skip("pgauditslack") else {
+        return;
+    };
+    let db = Db::open_with(
+        &t.config(),
+        store::AuditLimits {
+            max_rows: 1_000,
+            retention_days: 0,
+        },
+    )
+    .unwrap();
+    let entry = |actor: &'static str| store::NewAudit {
+        actor_user_id: None,
+        actor,
+        action: "test.entry",
+        client_ip: None,
+        details: serde_json::json!({}),
+    };
+    let c = t.connect().unwrap();
+    let mut counts = Vec::new();
+    for round in 0..3 {
+        db.call_sync(move |c| {
+            for n in 0..700 {
+                let actor = if (n + round) % 2 == 0 {
+                    "system"
+                } else {
+                    store::ANONYMOUS_ACTOR
+                };
+                store::audit(c, &entry(actor), 1)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let all = count(&c, "SELECT COUNT(*) FROM audit_log");
+        let anonymous = count(
+            &c,
+            "SELECT COUNT(*) FROM audit_log WHERE actor = 'anonymous'",
+        );
+        assert!(all <= 1_000, "{all}");
+        assert!(anonymous <= 500, "{anonymous}");
+        counts.push(all);
+    }
+    // Past the cap, the log holds between the cap less 1/64 and the cap.
+    let last = *counts.last().unwrap();
+    assert!(last >= 1_000 - 1_000 / 64 - 500 / 64 - 1, "{counts:?}");
+}
+
+/// Security review A-L1: the server refuses a schema holding the mail
+/// store, and a version table of something else.
+#[test]
+fn the_server_refuses_a_schema_that_is_not_its_own() {
+    let Some(t) = TestDb::or_skip("pgservernotmine") else {
+        return;
+    };
+    t.connect()
+        .unwrap()
+        .batch("CREATE TABLE message_search (id INT)")
+        .unwrap();
+    let err = format!("{:#}", Db::open(&t.config()).unwrap_err());
+    assert!(err.contains("holds the mail store's data"), "{err}");
+
+    let other = t.another("pgservernotmine2").unwrap();
+    other
+        .connect()
+        .unwrap()
+        .batch(
+            "CREATE TABLE schema_version (version INT PRIMARY KEY, applied_at BIGINT NOT NULL);
+             INSERT INTO schema_version VALUES (1, 0)",
+        )
+        .unwrap();
+    let err = format!("{:#}", Db::open(&other.config()).unwrap_err());
+    assert!(err.contains("not the server's tables"), "{err}");
 }
 
 /// Security review M1 (server side) and code review L7: the store replaces a

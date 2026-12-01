@@ -50,10 +50,12 @@ interface MailcowPageProps {
   toast: (message: string) => void;
   /** Injected in tests; Unix milliseconds. */
   now?: () => number;
+  /** Opens Administration · People (with the person who has this address, if given). */
+  onOpenPeople?: (address: string | null) => void;
 }
 
-export function MailcowPage({ toast, now = Date.now }: MailcowPageProps) {
-  const { mailcow: client, account } = useClients();
+export function MailcowPage({ toast, now = Date.now, onOpenPeople }: MailcowPageProps) {
+  const { mailcow: client, account, people } = useClients();
   const proof = useProof(account);
   const [status, setStatus] = useState<MailcowStatus | null>(null);
   const [loadFailure, setLoadFailure] = useState<MailcowFailure | null>(null);
@@ -244,6 +246,17 @@ export function MailcowPage({ toast, now = Date.now }: MailcowPageProps) {
     adminPage: c.adminPage,
     setCount,
     select,
+    openPeople: onOpenPeople,
+    addPerson: async (address, name) => {
+      try {
+        const r = await people.addPerson(address, name || address);
+        if (r.kind === "ok") return null;
+        if (r.kind === "refused") return r.message;
+        return "Nothing was added. Reload the page.";
+      } catch (e: unknown) {
+        return e instanceof Error ? e.message : "WeMailIt could not be reached.";
+      }
+    },
   };
 
   const setChanges = async (allowed: boolean) => {

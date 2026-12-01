@@ -103,7 +103,9 @@ documentation: [First-Time Setup](first-time-setup.md) and [Sign-In](sign-in.md)
 | `settings.rs` | Request types and server-side validation for every setting (host names normalised, numeric-looking names refused); `SecretString` (write-only, redacted `Debug`) |
 | `store.rs` | PostgreSQL (schema `server`, see [Server Store On PostgreSQL](#server-store-on-postgresql)): the connection, the write lock, migrations, all SQL (including `mail_secrets`), audit log limits and coalescing |
 | `store_pg_schema.rs` | The PostgreSQL schema: the baseline (tables, then indexes and triggers) and the list of migrations |
-| `legacy_sqlite.rs` | The old SQLite `server.db` migrations, kept for the import of an old data directory (a later step) and its tests |
+| `legacy_sqlite.rs` | The old SQLite `server.db` migrations, kept for the import of an old data directory and its tests |
+| `import/mod.rs` | The generic parts of carrying an old SQLite file over into PostgreSQL (file copy, checks, row copy, sequences, verification, the import record, the rename); see [Importing An Old server.db](#importing-an-old-serverdb) |
+| `import/server.rs` | The import of an old `server.db` at start: the table list, the order of steps, the start-up reminder |
 | `crypto.rs` | Master key ring, HKDF subkeys, AES-256-GCM for stored secrets, tokens, CSRF tokens, setup code hash |
 | `password.rs` | Password rules and Argon2id hashing on the blocking pool, in three lanes (sign-in, recovery, signed-in work) with bounded queues |
 | `throttle.rs` | In-memory limits: per-address windows (IPv6 per /64 and /48), per-(account, address) locks, per-account budgets, the server-wide ceiling, remembered addresses; bounded tables with expiry sweeps |
@@ -797,13 +799,37 @@ read-only key with changes asked, a failed test), and Access By Protocol
 quarantine releases and queue retries have their own entries. The Changes tab lists
 them in words.
 
-**For People** (`mailcow/people.rs`): `MailcowControl::availability` (never contacts
-Mailcow) and `set_mailbox_sign_in_blocked` (reads first, one `edit` only when it changes
-something; a turned-off mailbox is left alone). `LiveControl` is the real one,
-`FakeControl` the test double. The caller must be an administrator route and call
-`api::mailcow::require_change` first. A read-only key is enough to show which people have
-a mailbox. `people_can_block_and_allow_sign_in` covers it. The People screens are not
-built yet.
+**For People** (`mailcow/people.rs`). People reaches Mailcow through one object-safe
+trait, `mailcow_control::MailcowControl`; the real one is the adapter
+`mailcow::people::PeopleMailcow`, built per request by `AppState::people_mailcow(actor)`
+on this module's client (status from the saved connection, mailboxes from one
+`get/mailbox/all`, and `set_mailbox_sign_in_blocked`, which reads first, sends one
+`edit` only when it changes something and leaves a turned-off mailbox alone). Tests
+inject a fake at the same seam (`ServerOptions::people_mailcow`,
+`tests/common/mailcow_fake.rs`). Rules:
+
+- States: a usable read-write key with changes on is `changes_allowed`; a read-only key
+  or changes off is `read_only`; a key Mailcow refuses is `key_refused` (never offers a
+  block); not set up is `not_set_up`.
+- Failures: only a lost answer (`OutcomeUnknown`) is `not_answering` (the person shows
+  "not known", pending); unreachable, paused or a database failure before sending are
+  `unreachable` (nothing was sent); a missing mailbox is `no_such_mailbox`, a turned-off
+  one `turned_off`.
+- People's Mailcow routes (Block Person with the Mailcow box, Try Again, Allow) pass
+  `MailcowControl::gate_change`, which is `api::mailcow::require_change` (changes on,
+  key present, Confirm It Is You once per session).
+- The client bounds its own calls (5 s permit, 5 s slot, 10 s request), so People does
+  not add its own timeout around the change (`bounds_itself`); People's request budget is
+  50 s.
+- Addresses are compared with `client::normalise_address` on both sides.
+- Audit: the sign-in change is recorded once, by People (`person.*`). This module adds
+  only `mailcow.mailbox.password_link_withdrawn` (with `via: people`) when blocking
+  withdraws open password links.
+
+Tests: `people_can_block_and_allow_sign_in`, `people_block_in_mailcow_in_each_state`,
+`people_mailcow_changes_need_the_mailcow_confirmation`,
+`people_block_withdraws_open_reset_links`,
+`a_people_block_cut_off_while_mailcow_is_asked_leaves_pending`.
 
 **Tests never contact a real Mailcow.** `tests/common/mailcowfake.rs` is a local HTTPS
 fake (127.0.0.1 with a test certificate trusted only through the engine's dev-only
@@ -815,8 +841,8 @@ time out, lose its answer or be refused.
 
 **Needs a real Mailcow.** Not yet tried against a real Mailcow: the key check's
 `403`/`404`, the `msg` shapes of refused writes, `active: 2` on every protocol, and app
-password protocols. The database holds four tables from migration 2
-(`mailcow_control`, `mailcow_confirmed_sessions`, `mailcow_password_links`,
+password protocols. The database holds four tables from migration 3 (migration 2 is
+People And Devices) (`mailcow_control`, `mailcow_confirmed_sessions`, `mailcow_password_links`,
 `mailcow_link_blocks`).
 
 ### Web UI Structure
@@ -1330,8 +1356,9 @@ the helper; the helper is the backstop, not a replacement.
   spinning worker whose parent was killed is gone within its CPU limit plus a margin.
   The start-up self-check and the real-sized messages at the minimum memory run on
   every platform. The built image is started with the `compose.yaml` settings
-  (read-only filesystem, no capabilities) by the pipeline's `images` and `release` jobs
-  (`scripts/smoke-image.sh`), which check that it starts and is healthy; they do not run
+  (read-only filesystem, no capabilities, a `postgres:18-alpine` database on an internal
+  network) by the pipeline's `images` and `release` jobs (`scripts/smoke-image.sh`),
+  which check that it starts, is healthy and created its schema; they do not run
   these containment tests inside it.
 
 **Sanitiser** (`wemailit-core/src/html.rs`, ammonia 4 on html5ever, an HTML5 parser):
@@ -4078,7 +4105,25 @@ may be the tail of a password with an unencoded `@`, `?` or `#`), and so are lib
 byte order mark at its start is dropped.
 
 In CI, job `rust:test` runs a `postgres:18-alpine` service with
-`WEMAILIT_REQUIRE_PG=1`, so a green job means the PostgreSQL tests ran.
+`WEMAILIT_REQUIRE_PG=1`, so a green job means the PostgreSQL tests ran: the
+adapter's, the server's, and the mail store's (Mail Store On PostgreSQL).
+`rust:linux-containment` has the same service, but runs only the server's
+`html_worker` tests (whose servers keep their data in PostgreSQL), not the
+store tests. `rust:test-engine-on-postgres` runs the engine's whole suite on
+PostgreSQL (The Whole Engine Suite On PostgreSQL, below) in scheduled
+pipelines, and by hand in any other. `rust:clippy` also checks
+`wemailit-core` alone, without the `postgres` feature, as the desktop app
+builds it.
+
+The adapter refuses a database whose encoding is not UTF8 when it connects
+("the database's encoding is LATIN1, not UTF8 ..."): the stores keep text
+that PostgreSQL would otherwise convert or refuse character by character
+(test `a_database_not_in_utf8_is_refused`, which creates a `LATIN1` database
+when the role may). Named prepared statements and session settings (the
+lock and statement timeouts, the audit limits, advisory locks held for a
+session) need each connection to be one server session for its whole life:
+a direct connection or a session-mode pooler. A transaction-mode pooler
+(PgBouncer `pool_mode = transaction`) is not supported.
 
 Without the URL, `cargo test` still runs everything that needs no server: the
 placeholder rewriter, conversions, error rendering, configuration parsing, TLS
@@ -4093,9 +4138,10 @@ the statement cache bound, a silent `COMMIT` of an aborted transaction), print
 ### Server Store On PostgreSQL
 
 The server keeps its own data (people, sessions, sign-in settings, stored secrets,
-the audit log) in PostgreSQL 18, in one schema (`server` by default); the mail
-engine still keeps `mail.db` in the data directory until its own move. The
-connection comes from these variables (`config.rs`):
+the audit log) in PostgreSQL 18, in one schema (`server` by default). The mail
+engine can keep its store in PostgreSQL too (Mail Store On PostgreSQL), but the
+server does not use that yet: it still keeps `mail.db` in the data directory
+until it is wired up. The connection comes from these variables (`config.rs`):
 
 | Variable | Meaning |
 |---|---|
@@ -4108,6 +4154,19 @@ At start the server warns when the password is inside the URL, and when
 `sslmode=disable` is used towards a host that is neither loopback nor a
 single-label name (a Compose service such as `db`): plain text is meant for a
 private container network only.
+
+`compose.yaml` runs the database as the `db` service (`postgres:18-alpine`, volume
+`wemailit-db` at `/var/lib/postgresql`, the PostgreSQL 18 image layout) on an
+internal network. Its superuser is `postgres` (password in the Compose secret
+`secrets/pg_admin_password`); `scripts/postgres-init/10-wemailit.sh`, run by the image
+only on an empty volume, creates the ordinary role `wemailit` (password from
+`secrets/db_password`, the same file the server reads) owning the database
+`wemailit`, which is all the server needs: as the database owner it may create its
+schemas, and advisory locks and its session settings need no privilege. The server
+gets `WEMAILIT_DATABASE_URL=postgres://wemailit@db:5432/wemailit?sslmode=disable`.
+`scripts/smoke-image.sh` sets up the same and checks the role is not a superuser.
+Install, upgrade, backup and external-database steps are in
+[Install: Database](install.md#database).
 
 `reset-two-step` uses the same variables. It never creates or migrates the schema
 (it refuses one at another version) and waits for a running server's write lock
@@ -4165,13 +4224,30 @@ How `store.rs` uses the database:
   the database. The trigger functions pin their `search_path` to the schema
   (`SET search_path FROM CURRENT`).
 - **Audit log limits** are settings of the connection
-  (`wemailit.audit_max_rows`, `wemailit.audit_retention`), set at connect. The row
-  limit is applied by count (identity values are never given back, so ids have
-  gaps).
-- **An old `server.db`**: when the data directory still holds one (or the path
-  cannot be checked) and the schema is empty, the server refuses to start (the
-  import comes in a later step); once the schema is in use, the file is ignored
-  with a warning that it still holds secrets.
+  (`wemailit.audit_max_rows`, `wemailit.audit_retention`), set at connect, and
+  applied after every new entry (`store::prune_audit`). The row limit is applied
+  by count (identity values are never given back, so ids have gaps), but the
+  count is only taken when needed: while `MAX(id) - MIN(id) + 1` (two index
+  lookups) is within the cap, so is the number of entries. Past it, the entry
+  just past the cap is looked up (a walk of up to `max_rows` index entries) and
+  the log is cut to the cap less 1/64 of it, so the next 1/64 of new entries
+  are settled by the span again. The log never holds more than the cap.
+  Anonymous entries (at most half the cap) are pruned only after an anonymous
+  entry; their ids are spread among the others', so such a write may walk up to
+  half the cap of the `audit_log_actor` index (test
+  `audit_pruning_by_count_runs_now_and_then`).
+- **Its own schema.** The server refuses a schema that holds the mail store's
+  tables (`message_search`), or a `schema_version` at a version above 0 without
+  its own `server_settings`; the mail store refuses the server's schema in the
+  same way. Both keep a `schema_version` table, so one schema for both would
+  make each read the other's version (`the_server_refuses_a_schema_that_is_not_its_own`,
+  `the_mail_store_refuses_a_schema_that_is_not_its_own`).
+- **An old `server.db`**: when the data directory still holds one and the schema
+  has no server data yet, the server imports it before anything else uses the
+  schema (see [Importing An Old server.db](#importing-an-old-serverdb)); if that
+  fails, or the path cannot be checked, it refuses to start. Once the schema is in
+  use without an import, the file is ignored with a warning that it still holds
+  secrets.
 
 SQL differences from the SQLite version, for anyone adding queries: flags are
 `BOOLEAN` (`TRUE`, `FALSE`, `NOT disabled`); a parameter that stands alone in an
@@ -4195,6 +4271,515 @@ lock between two servers and its isolation, the people cap under concurrent
 sign-ins, audit pruning across id gaps, replacing a connection it cannot trust,
 and the bounded wait for the connection. The role test creates a login role
 named after its schema and drops it at the end.
+
+### Mail Store On PostgreSQL
+
+The mail engine's store (`crates/wemailit-core/src/store`) runs on SQLite (the
+desktop app, and the server for now) or on PostgreSQL 18 behind the cargo feature
+`postgres` of `wemailit-core` (which turns on `wemailit-sql/postgres`). The desktop
+app does not enable it, so its build has no PostgreSQL client (`cargo tree -p
+wemailit-desktop -i postgres` finds nothing).
+
+**Opening it.** `EngineOptions::new(StoreLocation::Postgres(config), secrets)`,
+where `config` is a `wemailit_core::PgConfig` (re-exported from `wemailit-sql`)
+with the schema set, normally `config.with_schema(wemailit_core::DEFAULT_MAIL_SCHEMA)`
+(`mail`). The server's other store keeps its own schema (`server`); the two never
+share one. Inside, `Store::open_postgres` opens the writer connection and
+`Store::open_postgres_reader` the read-only ones. Like every PostgreSQL
+connection of the adapter, these must not be opened or used on an async worker
+thread; the engine already runs its store calls on the blocking pool.
+
+**Schema and migrations** (`store/pg_schema.rs`, `store/pg.rs`). The schema has
+the end state of the SQLite migrations in one baseline migration: the same
+tables, columns, defaults, NOT NULL, keys, foreign keys with their ON DELETE,
+CHECKs, the same index names, and the DAV totals triggers (in PL/pgSQL, with
+`SET search_path FROM CURRENT`). A test (`postgres_schema_matches_the_sqlite_schema`)
+compares the table names, each table's column names with NOT NULL, the foreign
+keys with their ON DELETE, and that every SQLite index name exists on
+PostgreSQL. It does not compare column defaults, CHECKs, column types or which
+columns an index covers; those are kept equal by review. Deliberate
+differences:
+
+- Text columns are `COLLATE "C"`, so sorting and comparing is by bytes, as on
+  SQLite. Where SQLite sorts with `COLLATE NOCASE` (folder names), PostgreSQL
+  sorts by `lower(...)`, which for `"C"` text folds ASCII letters only, as
+  `NOCASE` does.
+- Flags are `SMALLINT` with `CHECK (x IN (0, 1))`; the adapter reads them as
+  `bool`. Ids are identity columns.
+- Four tables whose rows SQLite orders by `rowid` (`send_keys`,
+  `recent_recipients`, `calendar_reminders`, `draft_sent_copies`) have a `seq`
+  identity column for that.
+- The search index is a table `message_search (message_id, doc tsvector)` with a
+  GIN index, written by the store itself (below), not an FTS5 table and triggers.
+- The version is a `schema_version` table, not `PRAGMA user_version`.
+
+Opening follows the server store's rules: the schema name is checked before it
+goes into SQL and may not be `public` or `information_schema`; the schema is
+created only when it does not exist; an existing one is used only when the
+connecting role owns it and everything in it; each migration runs in one
+transaction under a lock for the schema; a schema newer than the engine is
+refused, and a reader (or a writer connecting again) refuses a schema at another
+version. **One engine per schema:** the writer holds a session advisory lock
+(`wemailit.mail.instance/<schema>`) while it is connected. A writer that opens
+waits up to `MAIL_INSTANCE_LOCK_WAIT` (3 s) for it, since the engine's own
+previous writer session may still be closing when it connects again (it holds
+the lock until PostgreSQL has ended it); after that it is refused with "in use
+by another connection: another WeMailIt server, or a connection of this one
+that is still closing" (`the_instance_lock_waits_a_moment_then_refuses`). A
+schema that holds the server's own store (`server_settings`), or a
+`schema_version` without the mail store's tables, is refused (see Server Store
+On PostgreSQL, **Its own schema**). The database must be in UTF8 (Testing With
+PostgreSQL), and the connection direct or through a session-mode pooler, never
+a transaction-mode one.
+
+**Writes and transactions.** Every write transaction of the store starts with
+`store::sql::write_tx`: on PostgreSQL READ COMMITTED (whatever the database's
+default says) plus the schema's write lock (`pg_advisory_xact_lock`, keyed on
+`current_schema()`), so write transactions on one schema run one at a time, as
+on SQLite. The lock wait is bounded by `MAIL_LOCK_TIMEOUT` (5 s; 60 s during
+migrations), and `idle_in_transaction_session_timeout` is
+`MAIL_IDLE_IN_TRANSACTION_TIMEOUT` (60 s). Single statements outside a
+transaction (a sync outcome, a body's last use) run on the engine's one writer
+connection, one call at a time.
+
+**Connections.** The engine has one writer connection and a few readers
+(`Readers`), as on SQLite. A PostgreSQL connection unused for 10 s is checked with
+`SELECT 1` before it is used again; one that is closed, that the adapter could
+not confirm ended a transaction (`is_broken`), or that a call left inside a
+transaction is dropped and made again at the next call, and so is the writer's
+session after a call panicked while holding it (on SQLite the open transaction
+is rolled back and the connection used again). After a failed open, of the
+writer or of a reader, calls fail at once for 2 s (`CONNECT_BACKOFF`) instead of
+each waiting for the connect timeout, with the error of the failed open in
+their message, so a lasting one (a refused schema, a wrong password) stays
+visible. Store calls take their turn for the writer as futures (a one-permit
+semaphore) and reads for a reader slot, so a slow database never parks
+blocking-pool threads behind the store. A call waits there behind the other
+calls of the same engine as patiently as on SQLite (where it waits for the
+writer's mutex), at most `STORE_TURN_WAIT` (5 minutes), then fails as busy
+("the mail store's database is busy"). It is that long because one call can
+hold the writer for minutes by design (opening the store: migrating, then
+indexing stored contacts and events again for up to two minutes each) and a
+sync batch can take tens of seconds on a busy database: a 15 s bound failed
+calls queued behind such a call although the database was working. Waiting
+for the database itself keeps its short bounds: the schema's write lock
+(`MAIL_LOCK_TIMEOUT`, 5 s, as SQLite's busy timeout), the connect timeout and
+back-off, and TCP keepalive. Once the store has been opened, a read goes
+straight to a reader connection without waiting for the writer. A SQLite
+store is never replaced.
+
+**SQL written once.** Most statements are the same text on both back ends. What
+differs is in `store/sql.rs` only: `rowid` or `seq`, `LIMIT -1` or `LIMIT ALL`,
+`COLLATE NOCASE` or `lower()`, `instr` or `strpos`/`position`, `json_each` or
+`jsonb_array_elements_text`, `json_type` or `->`. The portable forms used
+elsewhere: `SUM(CASE WHEN ... THEN 1 ELSE 0 END)` instead of summing a truth
+value, `NULLS LAST` written out (SQLite sorts NULL first ascending, PostgreSQL
+last), `IS NOT DISTINCT FROM` instead of `IS` with a value, a window
+(`ROW_NUMBER`) instead of bare columns beside an aggregate, `(1 = 0)` instead of
+a bare `0`, `CAST(? AS BIGINT)` where PostgreSQL could not tell a parameter's
+type, and an alias on every subquery in `FROM`. Every statement is a round trip
+on PostgreSQL, so bulk work goes in few statements: a list's members are
+written in one statement on PostgreSQL (one JSON parameter read with
+`json_to_recordset`; SQLite: 500 rows per statement), and the cards a list
+names, the people its plain addresses match and the contacts named as
+recipients are looked up 500 keys per statement. Text the store keeps in a
+B-tree index that comes from a message (the normalised subject, `Message-ID`,
+`In-Reply-To` and `References` ids) is cut to `PG_MAX_KEY_BYTES` (2,000 bytes)
+on PostgreSQL, which refuses an index entry over 2,704 bytes; SQLite keeps it
+whole (`messages_with_huge_ids_and_subjects_are_stored_and_threaded`).
+U+0000 is replaced in JSON the store writes and PostgreSQL reads as `jsonb`
+(`keywords_json`, calendar event `data` and `details`): JSON writes it as the
+escape `\u0000`, which `jsonb` refuses, failing every query that reads the row
+(`nul_text::clean_json`, test `nul_in_stored_json_never_reaches_a_jsonb_read`).
+
+**Search.** On PostgreSQL the words are split in Rust (`search::tokens`), the same
+way for stored text and for what a person types: each character lower-cased on
+its own, accents removed from Latin letters, and a cut at every character that is
+not a letter, digit, mark or private-use character (what SQLite's `unicode61`
+tokenizer with `remove_diacritics 2` does). Each message's document
+(`search::tsvector_text`) holds the tokens of the subject, the people and the
+preview plus cached body text at their positions, one free position between those
+three (so a phrase never runs from one into the next), and the account's lexeme
+`#<id>`. The store writes it in the same transaction as every write that changes
+those (new mail, a cached or evicted body, its text filled in later, a move);
+rows that go take their document with them by the foreign key. A search is a
+`tsquery` built from the tokens only, each token a quoted lexeme, bound as one
+parameter: a word is the phrase of its tokens (`<->`), the last token of the last
+word is a prefix (`:*`), the words and the searched accounts' lexemes are joined
+with `&`. Nothing a person types can become `tsquery` syntax, and the search's
+deadline and cancel work as on SQLite (`Conn::watch`). Results are ordered by date
+on both back ends (no ranking). Where it differs from SQLite's FTS5, each pinned
+by a test in `store/search_tests.rs`:
+
+| Difference | PostgreSQL | Test |
+|---|---|---|
+| Words over 2047 bytes | Not indexed; searching for one finds nothing (no error) | `postgres_does_not_index_words_over_2047_bytes` |
+| Positions past 16383 | All 16383: single words found, phrases there not | `postgres_phrases_past_position_16383_do_not_match` |
+| A word more than 256 times in a message | Only its first 256 places count for phrases | `postgres_keeps_the_first_256_places_of_a_word` |
+| Long subject or people | Each column cut to its first 128 KiB (`MAX_INDEXED_COLUMN_BYTES`) before it is split into words; later words not found (SQLite indexes all) | `a_message_with_huge_headers_is_stored_and_found`, unit test `each_column_is_cut_before_it_is_tokenized` |
+| A message's document over the limit | PostgreSQL refuses a `tsvector` over 1,048,575 bytes (measured on 18.7: each lexeme costs its bytes, plus, with positions, alignment to 2 bytes, 2 for the count and 2 per position; 104,857 distinct 5-byte words with one position fit, 104,858 fail at 1,048,580). The document is budgeted at 1,000,000 by that count; words or places past it are left out | unit test `tsvectors_stay_within_postgres_document_limit`, `a_message_with_huge_headers_is_stored_and_found` |
+| A document refused anyway | Each batch's documents are written in a savepoint; if one is refused (data, limit or syntax errors), each is written alone and a refused one is replaced by the account lexeme only: the message is stored and listed, its words not found until it is written again (a warning is logged) | `postgres_a_refused_search_document_never_fails_the_write` |
+| Combining marks (Devanagari, Thai, Arabic) | Marks stay inside a word, so a search for the part of a word after a mark (`न्दी` in `हिन्दी`, `าว` in `ข่าว`, `ح` in `مَرْحَبًا`) finds nothing; SQLite's `unicode61` cuts at marks and finds it. Whole words, prefixes and phrases match on both | `words_with_combining_marks_are_searched` |
+| Prefix, punctuation, CJK | Same results as SQLite: a word is the phrase of its tokens, the last token a prefix, a CJK run one token | `postgres_prefix_and_phrases_follow_the_tokens` |
+| Accents | Removed from Latin letters only; Greek and Cyrillic keep theirs, a final sigma stays `ς` | `postgres_accents_are_removed_from_latin_letters_only` |
+| Query syntax | `!`, `&`, `\|`, `<->`, `:*`, quotes and `#` are plain text | `postgres_query_syntax_is_never_tsquery_syntax` |
+| Accounts | Narrowed by `#<id>` lexemes, which no typed word gives | `postgres_index_narrows_to_the_searched_accounts` |
+| Attachment names | Not searched (on SQLite neither) | `attachment_names_are_not_searched` |
+
+**Tests.** The store's tests (`store/tests.rs`, `store/search_tests.rs`) make
+their store with `test_store()`. Each module's `on_postgres!(...)` list runs the
+listed tests a second time on PostgreSQL, each in a schema of its own
+(`wemailit_sql::testing::TestDb`; see the schema pool below), as separate tests named
+`...::postgres::<test>`: when `WEMAILIT_TEST_DATABASE_URL` is set, and failing
+instead of printing `SKIPPED` when `WEMAILIT_REQUIRE_PG=1`. Only the tests that
+open a SQLite file or migrate an old SQLite database are left out.
+#### The Whole Engine Suite On PostgreSQL
+
+`WEMAILIT_TEST_ENGINE_PG=1` also makes every engine that a test opens in memory
+use a PostgreSQL schema of its own instead (`test_support::test_engines_on_postgres`;
+the engine then also takes the PostgreSQL paths: the call gate, replacing the
+session after a panic, the open back-off). It is a whole run of the engine's
+tests on PostgreSQL, by hand or in the scheduled CI job
+`rust:test-engine-on-postgres`:
+
+```powershell
+.\scripts\pg-test.ps1 env | Invoke-Expression
+$env:WEMAILIT_REQUIRE_PG = '1'; $env:WEMAILIT_TEST_ENGINE_PG = '1'
+cargo test -p wemailit-core --features postgres --lib -j 4
+Remove-Item Env:WEMAILIT_TEST_ENGINE_PG
+```
+
+The feature must be named (`-p wemailit-core` alone builds without it; the
+variable is then ignored). Tests that open a SQLite file, or that look at
+SQLite-only behaviour, still use SQLite.
+
+Test stores reuse migrated schemas (`test_support::pool`): creating and
+migrating a schema (some 130 tables, indexes and their files) was about two
+thirds of the whole suite's time on PostgreSQL, up to 40 s per store on a busy
+machine, and starved the tests themselves. When a test store drops, its schema
+is emptied (other sessions on it ended; each table that was written, the
+schema version excepted, emptied: truncated when over 1 MiB, so no test
+inherits earlier tests' dead rows, else its rows deleted, which creates no
+files; planner statistics cleared; every sequence set back to its start; a new
+store id comes at the next open) and the
+process's next test
+store opens it; one that cannot be emptied is dropped. Free schemas are named
+`t…_mailpool`; each test process holds an advisory lock for its process id
+while it runs, and the first test store of a later run drops the free schemas
+of runs that ended (`pg-test.ps1 reset` drops every test schema).
+### Importing An Old server.db
+
+`AppState::open` calls `import::server::import_at_start` before the store is
+opened. With no `server.db` (and no side file) in the data directory it removes any
+copy left in `import-tmp` and returns at once, without connecting. Otherwise, on a
+plain thread:
+
+1. **One importer per schema.** It connects (a database not in `UTF8` is refused,
+   `store::check_encoding`, also by `Db::open`) and takes a session advisory lock
+   (`store::import_lock_key`: `wemailit.server.import/<schema>`), held until the
+   rename is done and released when the connection closes, also on a crash.
+   `store::wait_for_import_lock` polls `pg_try_advisory_lock` without a time limit
+   and logs `another WeMailIt server is importing ...; waiting` every 30 s: a second
+   server starting at once waits as long as the import takes, then finds it done. A
+   session lock needs a direct connection (or a pooler in session mode); install.md
+   says so.
+2. **Clear left-overs.** Under the lock, `import::sweep_scratch` removes the four
+   names a copy can have in `import-tmp` (`server.db`, `-journal`, `-wal`, `-shm`,
+   whoever made them) and the directory when empty. It runs on every start path (also
+   without a file, after an import and when the schema is in use); a copy that cannot
+   be removed is a warning at every start. Only `import-tmp` is touched.
+3. **Decide.** The schema holds server data (version table, version above 0) and an
+   `import_log` row for `server.db`: the import is done; only the rename is finished
+   or checked, and a `server.db` that is not the imported file (by SHA-256: the
+   previous version ran on it again, or a backup was put back) **stops the start**
+   with a message giving both ways out (move the file away to keep PostgreSQL's data,
+   or empty the schema to import it again); the server never picks one. Server data
+   without an `import_log` row: the file is ignored with a warning, as before. No
+   server data and the file is there: import.
+4. **Copy, never touch.** `Scratch::create` sweeps `import-tmp`, refuses it when it
+   still holds other files, and makes it new (`DirBuilder::create` fails on anything
+   at the name, a link included; mode 0700 on Unix). The file and its `-journal` and
+   `-wal` are copied byte for byte into it, hashing the main file (SHA-256). Each is
+   opened without following links (`O_NOFOLLOW | O_NONBLOCK` on Unix,
+   `FILE_FLAG_OPEN_REPARSE_POINT` on Windows) and checked on the handle: a regular
+   file, one name only (a hard link is refused), and the same file (device and inode,
+   or volume serial and file index) as when first looked at. Size, modification time
+   and identity are compared before and after; at most the first size plus one byte is
+   read, so a growing file is refused instead of filling the disk. The main file and
+   its side files together may hold at most `Limits::file_bytes` (1 GiB). SQLite never
+   opens the original: opening it, even read-only, could roll back a hot journal,
+   replay a WAL or create a `-shm`.
+5. **Open the copy safely** (`import::open_copy`), before anything in it runs:
+   `SQLITE_DBCONFIG_DEFENSIVE` on, `trusted_schema` off, triggers and views off
+   (`SQLITE_DBCONFIG_ENABLE_TRIGGER`/`_VIEW`; `CREATE`/`DROP TRIGGER` in the old
+   migrations still work, and no old migration relies on a trigger firing), the FTS3
+   tokenizer off; SQLite's limits low (value length twice `Limits::value_bytes`, SQL
+   1 MiB, 200 columns, expression depth 100, 10 compound selects, 50 000 VDBE
+   operations, 16 function arguments, no attached database, `LIKE` pattern 100,
+   trigger depth 1, no worker threads); `temp_store = MEMORY` (no temporary file
+   outside the owner-only directory), `mmap_size = 0`, `cell_size_check = ON`; and a
+   progress handler that interrupts SQLite once `Limits::sqlite_time` (2 minutes) is
+   spent. The budget covers opening (a hot journal or WAL is applied to the copy
+   here), the structure check, `quick_check`, the old migrations and the column and
+   size checks; it is turned off for reading the rows, when only plain tables are
+   left and the time is bounded by the file size.
+6. **Check the structure** (`import::check_structure`) against
+   `legacy_sqlite::schema_at(user_version)`, the schema the old migrations make on an
+   empty in-memory database at the file's version: plain tables only (root page above
+   0, `CREATE TABLE`, no generated or hidden columns in the old server's tables); every
+   index and trigger exactly the old server's (name, table and SQL text; SQLite's own
+   unique indexes allowed); no view, no virtual table, none of SQLite's own tables but
+   `sqlite_sequence`. Tables the old server did not make are counted, never read.
+   Names from the file are never shown. Then `PRAGMA quick_check` and
+   `legacy_sqlite::migrate`.
+7. **Check the source** (`import::check_source`): every table of the fixed list
+   `import::server::TABLES` is a real table (`type = 'table'`, root page above 0)
+   with exactly the described columns, and `pragma_foreign_key_check` finds nothing;
+   `import::check_value_sizes`: no text or blob above `Limits::value_bytes` (16 MiB;
+   `octet_length` reads the size from the record header without loading the value),
+   naming table, column and `rowid`.
+8. **One transaction** under the migrations' lock: `prepare_schema` (create or check
+   ownership, version table), the version re-checked under the lock (above 0 means a
+   program that does not take the import lock set the schema up meanwhile: the import
+   is refused, never `Ignored` next to an unimported file), the baseline's tables,
+   every row of every table in foreign-key order (`import::copy_table`), the sequences
+   (`import::reset_sequences`), the baseline's indexes and triggers (created after the
+   load, so `sso_person_created` cannot delete invitations while people are loaded),
+   the verification of every table (`import::verify_table`), the later migrations, the
+   schema version rows, and the `import_log` row; then the commit. A commit that fails
+   because the connection was lost is reported as "may or may not have been saved;
+   start again" (the next start finds the `import_log` row or imports anew), any other
+   failure as "nothing was changed". The copy in `import-tmp` is removed afterwards.
+9. **Rename after the commit** (`import::finish_renames`): `server.db` becomes
+   `server.db.imported-<UTC time, YYYYMMDDTHHMMSSZ>` in the same directory, then its
+   `-journal`, `-wal` and `-shm` follow with the same suffixes, so SQLite still pairs
+   them if someone opens the renamed file. The record's names are checked first
+   (`import::check_record_names`: `source` is `server.db`, `renamed_to` exactly that
+   pattern; a changed record moves nothing and is a warning). A file at the old name is
+   renamed only when its SHA-256 matches the record. A rename never replaces a file:
+   it is a hard link under the new name (which fails when the name is taken) and then
+   the removal of the old name; when the new name already holds the same bytes (a
+   crash between the two), only the old name is removed. A taken new name is a
+   warning, nothing is deleted. On Unix the renamed files are made owner-only. A failed
+   rename is a warning: the server starts and tries again at the next start. A file
+   system without hard links cannot finish the rename; the warning then repeats and the
+   file keeps its old name (the next start finds it with the record and leaves it).
+
+**Setting up a schema waits for an import.** `store::migrate` (from `Db::open`) takes
+the same import lock while it sets up a schema that is not in use yet, and releases it
+afterwards. A server without `server.db` that shares the schema (another data
+directory) therefore waits until an import into it is done and then starts on the
+imported data, instead of making an empty schema next to the file being imported.
+Lock order is always the import lock, then the migrations' transaction lock.
+
+How values cross (`import::copy_table`): SQL names come only from the fixed list,
+checked as lowercase identifiers and quoted, never from the file. Rows are read in
+primary-key order (`COLLATE BINARY` in SQLite, `COLLATE "C"` in PostgreSQL: both byte
+order) and inserted in multi-row `INSERT`s inside a savepoint: at most 200 rows, and
+sent early once the values reach 8 MiB (checked after each row, so a batch can pass
+8 MiB by one row of at most 16 MiB per value). The values are bound by reference, not
+copied. When a batch fails, its rows are tried one by one to name the first that
+PostgreSQL refuses (by its SQLite `rowid`, with the SQLSTATE and the constraint name).
+Every value is checked against its column's kind first: integers stay 64-bit (the
+extremes included), 0/1 become `BOOLEAN` (anything else is refused), blobs become
+`BYTEA` byte for byte (empty stays empty), NULL stays NULL and an empty string stays
+empty, text must be valid UTF-8 without U+0000 (these are the server's own values, so a
+NUL means a damaged file and the import is refused, naming the table, column and row,
+never the value), and `rowid` fills the `seq` columns of `sessions`,
+`pending_sign_ins` and `trusted_browsers`. Ids are kept. Each identity sequence is set
+to the largest loaded value, and for `audit_log` (`AUTOINCREMENT`) at least SQLite's
+high-water mark in `sqlite_sequence`, so no id is ever handed out twice; an empty
+table's sequence starts at 1. The two one-row tables the baseline already fills
+(`setup_state`, `two_step_settings`) are replaced on conflict of `id`.
+
+Errors: SQLite's own messages are never shown (`import::sqlite` renders a class and
+the result code): for a failed constraint they quote the file's constraint names and
+CHECK expressions. Table, column and row are added where known.
+
+Verification: each table is read back from PostgreSQL in the same key order and
+must give the same row count and the same SHA-256 over every value (a kind tag, a
+length and the bytes; flags as 0/1) as the rows read from SQLite. A difference rolls
+everything back. Foreign keys and unique constraints are checked by PostgreSQL as
+the rows arrive.
+
+`import_log` (made by the import, not by a migration; a fresh schema has none; its
+shape is frozen):
+`source`, `source_bytes`, `source_sha256` (of the file as found), `legacy_version`
+(its SQLite version before its own migrations), `tables` (JSON row counts),
+`renamed_to`, `finished_at`. Written in the import's transaction, it is the marker:
+present means "imported, never again"; its `renamed_to` is the name to finish.
+
+| A crash or failure... | Leaves | Next start |
+|---|---|---|
+| before the transaction (copy, SQLite checks) | schema empty, file untouched, maybe a copy in `import-tmp` | removes the old copy, imports |
+| inside the transaction (any table, sequences, verification) | rollback: schema empty, file untouched | imports from scratch |
+| the connection lost during the commit | either of the rows above or below | imports, or finds the record and renames |
+| after the commit, before the copy's removal | schema complete, a copy in `import-tmp` | removes the copy (on every path) |
+| after the commit, before the rename | schema complete with `import_log`, file at its old name | renames (if the SHA-256 matches); never imports again |
+| between the hard link and the removal of the old name | both names, same file | removes the old name |
+| between the main file's rename and its side files' | schema complete, `server.db` renamed, side files at the old names | renames the side files |
+| after the renames | done | the reminder only |
+
+The reminder (`import::server::remind`, after the store opened): while the renamed
+file is there, the start-up log names it; from 30 days after the import on, as a
+warning that it still holds password hashes, sealed mail passwords and authenticator
+secrets. WeMailIt never deletes it.
+
+For the mail store import (`mail.db`, to come), the same module gives the generic
+steps: describe the tables as `import::Table` values, then `Scratch::create`,
+`copy_file_set`, `open_copy`, `check_structure` (against the engine's own schema at
+the file's version), `quick_check` (bring the copy up with the engine's own SQLite
+migrations), `check_source`, `check_value_sizes`, and in one transaction
+`copy_table`, `reset_sequences`, `verify_table`, `ensure_import_log` and
+`record_import`; after the commit `finish_renames`. `import_log` lives in each schema,
+keyed by source file name.
+
+Not built: a dry-run command (the plan has none); a `COPY`-based load (the server's
+tables are small; for `mail.db` binary `COPY` through the adapter may be worth it).
+Left as they are for now: the import applies later PostgreSQL migrations with its own
+loop rather than through `store::migrate` (only the baseline exists yet), and
+`import_log` is made outside the migration list.
+
+Tests (`tests/import.rs`, PostgreSQL required): the table list against both schemas
+(SQLite types against `Kind`, primary keys against `key`, `AUTOINCREMENT`, the
+baseline's default rows against `replaces_on`); every row identical from the latest
+schema (edge values in every table), from schemas 3 and 6, and every version 0 (a
+zero-byte file) to the last; changes still in a WAL; a hot rollback journal rolled
+back on the copy (the half-done change does not arrive, the journal is renamed with
+the file); sequences continue; triggers in force afterwards; a failure after several
+tables and just before the commit, a crash after the commit, and one between the
+renames, each followed by a restart; two importers at once (both seen waiting); a
+fresh schema waiting for an import; a schema in use ignores the file; a changed file
+after an import stops the start; the rename never replaces a file and finishes a half
+rename; a changed import record moves nothing; scratch copies removed on every start
+path, with a warning at each start while one cannot be removed; a scratch directory
+holding other files; NUL, invalid UTF-8, a flag of 2, a value a PostgreSQL CHECK
+refuses, a view (also an endless one in place of `users`), unknown and changed
+triggers (also an endless one), a virtual table, an endless CHECK stopped by the time
+budget, a value and a file above the limits, a hard-linked file (and a symbolic link
+on Unix), an injected column name, a newer version, a non-database file and a
+directory are all refused with nothing changed and the import lock released; SQLite's
+message naming a constraint from the file is not shown; and the whole server on
+imported data: no setup code, the old session works, the administrator signs in with
+password and two-step code, a person with their password. "Without connecting" is
+checked against an address where nothing listens. A subscriber captures every log
+line of the test binary, and no fixture value may appear in a log or an error; log
+checks count only lines naming the test's own path or schema.
+
+### People And Devices
+
+Administration · People and Devices (`design/mockups/people-and-devices.html`,
+the 23 approved decisions): block a person, add a person from a Mailcow mailbox,
+and lock, unlock or unlink linked desktop apps. The desktop side of linking is
+in [desktop-link.md](desktop-link.md).
+
+- **Tables** (migration `PEOPLE_AND_DEVICES` in `store_pg_schema.rs`):
+  `person_states` (one row per person: last activity, `blocked_at`, `blocked_by`,
+  the Mailcow sign-in state and its failure); `devices` (one per linked app, the token's SHA-256 only,
+  unique; lock and unlink are timestamps, never a delete) and
+  `device_link_requests` (the poll token's SHA-256 only; the code is never
+  stored; `wrong_codes` counts wrong codes typed). `person_states.mailcow_sign_in`
+  also has `block_pending` / `allow_pending`: "asked, outcome not known".
+  Store functions are in `store/people.rs`.
+- **Routes** (`api/people.rs`, `api/devices.rs`, tags `admin` for the administrator
+  routes, `account` for `GET /account/devices` and `devices` for the rest):
+  - administrator only: `GET /admin/people`, `GET /admin/people/{userId}`,
+    `POST /admin/people` (Add Person from a mailbox),
+    `POST /admin/people/{userId}/block | unblock`,
+    `POST /admin/people/{userId}/mailcow/block | allow`, `GET /admin/devices`,
+    `POST /admin/devices/{deviceId}/lock | unlock | unlink`;
+  - a signed-in person: `GET /account/devices` (own list, read-only),
+    `GET /device-links/{requestId}`, `POST .../approve | deny`;
+  - public, limited per address: `POST /device-links`,
+    `POST /device-links/{requestId}/poll`;
+  - device token (`Access::Device`): `POST /device/check-in`,
+    `POST /device/sign-in-requests`.
+- **Rules.** Every admin route checks the administrator role on the server,
+  and refuses the recovery sign-in, for reading as for changing (`403`).
+  Block, Unblock and the Mailcow calls need a fresh Confirm It Is You when the
+  administrator has two-step verification on (`403 confirm_required`; the page
+  asks only when the server does). Every
+  read-decide-write runs in `store::write_tx`. There is no separate
+  last-administrator rule: the transaction checks that the actor is still an
+  active administrator and refuses blocking yourself (`409 conflict`), so the
+  one who blocks always remains, and of two administrators blocking each other
+  only the first succeeds (the other is signed out). Blocking a blocked person
+  again is `409` unless only the Mailcow block is asked, which is recorded as
+  `person.mailcow_block_asked`. A link request is collected once. Mailcow
+  changes are made one at a time per person (a second one at once is `409`) and
+  share one time budget per request (15 s per call, 20 s in all). Allow in
+  Mailcow only lifts a block WeMailIt made. Lock and Unlock are `409` while a
+  device waits to unlink. The every-minute housekeeping (and start-up) deletes
+  link requests a day after they expire. Block ends the person's sessions, refuses
+  sign-in and Mailbox Login (it sets `users.disabled`, whose existing trigger
+  removes saved mail passwords, pending sign-ins and trusted browsers), drops
+  the mailbox passwords waiting in memory for those pending sign-ins at once
+  (`sweep_deferred_mailboxes`), and locks their devices at the next request.
+  People are never deleted.
+- **Linking** (owner-approved change to decision 18, 2026-11-30): the browser
+  page never shows the code; the person types the code their app shows, and
+  `approve` takes `{ "code" }`, derives the code again inside its write
+  transaction and compares it in constant time. A wrong code is `422`
+  (`code`/`wrong_code`, "That code does not match the one in your app."),
+  counted per request and audited (`device.link_wrong_code`); the fifth cancels
+  the request (`denied`). Wrong codes are also limited per person (their own
+  scope `device_wrong_codes`, keyed by the person). Approve and Cancel re-read the person and their session inside
+  the transaction, so a Block that commits after the session guard is never
+  undone by a late approval. The page states "Only continue if you started this
+  on your own computer just now. Linking gives that app access as you." and
+  shows the computer name as reported by the app.
+- **Devices.** Only an `active` check-in stores the name, platform, version and
+  account count; a locked, blocked or unlinking app cannot rename itself.
+  Check-in reads the device state first and never refuses a valid token because
+  of its body: bad details are ignored, shortened or clamped and listed in
+  `adjustedDetails`. An
+  unlinked app's token is told `unlinked` with no person. Unknown device tokens
+  are counted per address (`device_token_failures_ip`, `429` past it). Poll and
+  device tokens are `IssuedSecret` / `SecretString`: `[redacted]` in `Debug`,
+  zeroed on drop.
+- **Mailcow** (`mailcow_control.rs`): the `MailcowControl` trait (read the
+  mailboxes, block or allow sign-in with `active: 2`, which keeps mail
+  delivered). The real one is `mailcow::people::PeopleMailcow`, the adapter onto
+  Mailcow control's client (see "For People" under Mailcow Control); until
+  Mailcow control is set up it answers `not_set_up`, and Block Person still
+  blocks WeMailIt sign-in and says so. `NotSetUp` remains as a stub, and tests
+  inject `tests/common/mailcow_fake.rs` through `ServerOptions::people_mailcow`.
+  The Mailcow routes pass Mailcow control's change gate (`gate_change`: changes
+  on, key present, Confirm It Is You once per session). A Mailcow block is not instant: open sessions
+  stay, and Mailcow may accept a cached sign-in for about 5 minutes. The
+  Mailcow step is written as pending in the same transaction as the block (or,
+  for Try Again and Allow, before asking), so a request cut off half-way leaves
+  "not known" with Try Again; a timeout (`not_answering`) is recorded as not
+  known (`person.mailcow_block_unknown`, outcome `unknown`), never as failed.
+  Only failure classes are stored, never Mailcow's text: `not_set_up`,
+  `read_only`, `not_answering`, `unreachable`, `refused`, `key_refused`,
+  `no_such_mailbox`, `turned_off`; a key Mailcow refuses is also its own state,
+  `key_refused`. These `person.*` rows are the only audit record of a sign-in
+  change made from People.
+- **Audit**: `person.blocked`, `person.unblocked`, `person.mailcow_blocked`,
+  `person.mailcow_allowed`, `person.mailcow_block_failed`,
+  `person.mailcow_allow_failed`, `person.mailcow_block_unknown`,
+  `person.mailcow_allow_unknown`, `person.mailcow_block_asked`, `person.added`,
+  `device.link_approved`, `device.link_cancelled`, `device.link_wrong_code`,
+  `device.link_cancelled_wrong_codes`,
+  `device.linked`, `device.signed_in_again`, `device.locked`, `device.unlocked`,
+  `device.unlinked`, `device.checked_in_after_lock`, `device.unlink_delivered`.
+  No token, code or hash is ever written there.
+- **Limits** (`throttle.rs`): link requests and polls per client address,
+  unknown device tokens per address, requests per device, link lookups,
+  approvals and cancels per person, wrong link codes per person.
+- **Web**: `web/src/admin/PeoplePage.tsx`, `DevicesPage.tsx`,
+  `PeopleDialogs.tsx`, `DeviceDialogs.tsx`, `LinkDevicePage.tsx` (the
+  `/link-device` page) and `LinkedDevicesCard.tsx` (on Account Security); the
+  client is `HttpPeopleClient` in `api/http.ts`, the fake `api/fakePeople.ts`.
+- **Not done yet**: Link Mailbox (area A), single sign-on self-link (area E),
+  Administration · Mailcow (setting up the connection), and the desktop screens.
+
+Tests: `tests/people.rs` and `tests/devices.rs` (against PostgreSQL) check every
+route as anonymous, an ordinary person, an administrator, a blocked person and
+the wrong person, the races (two administrators blocking each other, approve
+against cancel, two Mailcow changes at once), the housekeeping, the audit rows, and that only hashes are stored; `web/src/admin/PeoplePage.test.tsx` and
+`DevicesPage.test.tsx` cover the mockup's screen states.
 
 ### Mail Filters: Sieve And ManageSieve
 
