@@ -1,9 +1,13 @@
 # WeMailIt web client with its PostgreSQL 18 database.
 #
-# Before the first start, make the database password file (once; never commit
-# it, never print it):
+# Before the first start, make the two database password files (once; never
+# commit them, never print them). Linux:
 #   mkdir -p secrets && chmod 700 secrets
-#   openssl rand -hex 32 > secrets/db_password && chmod 644 secrets/db_password
+#   openssl rand -hex 32 > secrets/db_password
+#   openssl rand -hex 32 > secrets/pg_admin_password
+#   chmod 644 secrets/db_password secrets/pg_admin_password
+# Windows PowerShell: see "Web Client (Docker)" in docs/install.md (">" in
+# PowerShell writes a file PostgreSQL cannot use).
 # Then:
 #   docker compose up -d --build
 #   docker compose logs wemailit | grep "Setup Code"
@@ -78,21 +82,26 @@ services:
     mem_limit: 2g
 
   # PostgreSQL 18 for the server's data (schema "server") and, once the mail
-  # engine has moved too, its data (schema "mail"). Not published on any host port: only the wemailit
-  # service reaches it. Back it up with pg_dump (docs/install.md, "Data And
-  # Backups").
+  # engine has moved too, its data (schema "mail"). Not published on any host
+  # port: only the wemailit service reaches it. Back it up with pg_dump
+  # (docs/install.md, "Data And Backups").
   db:
     image: postgres:18-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: wemailit
-      POSTGRES_DB: wemailit
-      # Read once, when the database is first created in an empty volume.
-      # Changing the file later does not change the password (see "Changing
-      # The Database Password" in docs/install.md).
-      POSTGRES_PASSWORD_FILE: /run/secrets/wemailit_db_password
+      # The cluster's superuser is "postgres" (for maintenance only, through
+      # docker compose exec, where local connections need no password). The
+      # server connects as "wemailit", an ordinary role that owns only the
+      # database "wemailit": scripts/postgres-init/10-wemailit.sh creates both
+      # on the first start with an empty volume.
+      POSTGRES_USER: postgres
+      # Both password files are read once, when the database is first created
+      # in an empty volume. Changing a file later does not change the password
+      # (see "Changing The Database Password" in docs/install.md).
+      POSTGRES_PASSWORD_FILE: /run/secrets/wemailit_pg_admin_password
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8"
     secrets:
+      - wemailit_pg_admin_password
       - wemailit_db_password
     volumes:
       # PostgreSQL 18 images keep their data in /var/lib/postgresql/18/docker
@@ -100,6 +109,8 @@ services:
       # 18), so the volume goes here. A later major version gets its own
       # directory beside it.
       - wemailit-db:/var/lib/postgresql
+      # Run by the image only when the volume is empty (a new database).
+      - ./scripts/postgres-init:/docker-entrypoint-initdb.d:ro
     networks:
       - wemailit-db
     security_opt:
@@ -119,12 +130,16 @@ services:
 
 secrets:
   # Made by you before the first start (see the top of this file). Compose
-  # mounts the file as it is on the host, so it must be readable inside both
-  # containers (the PostgreSQL user, UID 70, and WeMailIt's, UID 10001): mode
-  # 644 on the file, and chmod 700 on the secrets directory keeps other users
-  # of this host out.
+  # mounts each file as it is on the host (its uid/gid/mode options do not
+  # apply to files), so db_password must be readable by WeMailIt's user (UID
+  # 10001) and by PostgreSQL's (UID 70, which reads it in the init script):
+  # mode 644 on the files, and chmod 700 on the secrets directory keeps other
+  # users of this host out.
   wemailit_db_password:
     file: ./secrets/db_password
+  # The superuser's password; only the db container gets it.
+  wemailit_pg_admin_password:
+    file: ./secrets/pg_admin_password
 
 networks:
   # A network of its own with a fixed gateway, so the trusted proxy address

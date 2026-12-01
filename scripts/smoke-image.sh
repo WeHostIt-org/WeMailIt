@@ -2,20 +2,25 @@
 # Smoke-tests a built server image: the version it reports, and a real start
 # with the settings compose.yaml uses (read-only filesystem, no capabilities,
 # no-new-privileges, the data volume, a PostgreSQL 18 database on a network of
-# its own with the password in a file) until its health check passes, and that
-# the server then made its schema in the database.
+# its own, made by scripts/postgres-init/10-wemailit.sh, with the passwords in
+# files) until its health check passes, and that the server then made its
+# schema in the database as the ordinary role wemailit.
 #   scripts/smoke-image.sh IMAGE [EXPECTED_VERSION]
 # SMOKE_POSTGRES_IMAGE overrides the database image (default postgres:18-alpine,
-# as in compose.yaml).
+# as in compose.yaml; pulled by tag, not pinned by digest).
 #
 # Works against a remote Docker daemon (the CI's Docker-in-Docker service): the
-# password file is written into a Docker volume, not bind-mounted from this
-# machine's filesystem. The password is random, made here, never printed, and
-# removed with everything else at the end.
+# password files and the init script are written into Docker volumes, not
+# bind-mounted from this machine's filesystem. The passwords are random, made
+# here, never printed, and removed with everything else at the end.
+# Under Git Bash on Windows, run it with MSYS_NO_PATHCONV=1 (paths such as
+# /bin/sh would otherwise be rewritten into Windows paths).
 set -eu
 image=$1
 want=${2:-}
 pg_image=${SMOKE_POSTGRES_IMAGE:-postgres:18-alpine}
+init_script=$(dirname "$0")/postgres-init/10-wemailit.sh
+test -f "$init_script" || { echo "cannot find $init_script" >&2; exit 1; }
 
 got=$(docker run --rm "$image" --version)
 echo "$got"
@@ -27,20 +32,39 @@ fi
 name=wemailit-smoke-$$
 db=$name-db
 net=$name-net
-secrets=$name-secrets
+# Both passwords, for the db container; the application password alone, for
+# the server (as in compose.yaml, the server never gets the superuser's).
+db_secrets=$name-db-secrets
+app_secrets=$name-app-secrets
+init=$name-init
 cleanup() {
   docker rm -f -v "$name" "$db" > /dev/null 2>&1 || true
   docker network rm "$net" > /dev/null 2>&1 || true
-  docker volume rm "$secrets" > /dev/null 2>&1 || true
+  docker volume rm "$db_secrets" "$app_secrets" "$init" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
+# An interrupted run (Ctrl-C, a stopped job) cleans up too: a plain sh runs
+# the EXIT trap only on exit, not when killed by a signal.
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
-# The database password, as the owner's secrets/db_password: 32 random bytes
-# in hex, in a file readable by PostgreSQL (UID 70) and the server (UID 10001).
-docker volume create "$secrets" > /dev/null
-head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' \
-  | docker run --rm -i --entrypoint /bin/sh -v "$secrets:/secrets" "$pg_image" \
-      -c 'umask 022 && cat > /secrets/db_password && test -s /secrets/db_password'
+# put VOLUME FILE MODE: stdin into FILE in VOLUME (a throwaway container of the
+# database image, which is pulled anyway).
+put() {
+  docker run --rm -i --entrypoint /bin/sh -v "$1:/v" "$pg_image" \
+    -c "umask 022 && cat > /v/$2 && chmod $3 /v/$2 && test -s /v/$2"
+}
+random_hex() {
+  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+}
+docker volume create "$db_secrets" > /dev/null
+docker volume create "$app_secrets" > /dev/null
+docker volume create "$init" > /dev/null
+app_password=$(random_hex)
+printf '%s' "$app_password" | put "$db_secrets" wemailit_db_password 644
+printf '%s' "$app_password" | put "$app_secrets" wemailit_db_password 644
+random_hex | put "$db_secrets" wemailit_pg_admin_password 644
+put "$init" 10-wemailit.sh 755 < "$init_script"
 
 # --internal, like the wemailit-db network in compose.yaml; the alias "db"
 # makes the URL the same as there (a single-label host, so sslmode=disable is
@@ -48,13 +72,14 @@ head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' \
 docker network create --internal "$net" > /dev/null
 docker run -d --name "$db" --network "$net" --network-alias db \
   --security-opt no-new-privileges:true --shm-size 256m --memory 1g \
-  -e POSTGRES_USER=wemailit -e POSTGRES_DB=wemailit \
-  -e POSTGRES_PASSWORD_FILE=/run/secrets/db_password \
+  -e POSTGRES_USER=postgres \
+  -e POSTGRES_PASSWORD_FILE=/run/secrets/wemailit_pg_admin_password \
   -e POSTGRES_INITDB_ARGS="--encoding=UTF8 --locale-provider=builtin --builtin-locale=C.UTF-8" \
-  -v "$secrets:/run/secrets:ro" "$pg_image" > /dev/null
+  -v "$db_secrets:/run/secrets:ro" -v "$init:/docker-entrypoint-initdb.d:ro" \
+  "$pg_image" > /dev/null
 
-# Over TCP, as compose.yaml's health check: while it initialises, PostgreSQL
-# runs a temporary server on its socket only.
+# Over TCP, as compose.yaml's health check: while it initialises (and runs the
+# init script), PostgreSQL runs a temporary server on its socket only.
 ready=
 for i in $(seq 90); do
   if [ "$(docker inspect --format '{{.State.Running}}' "$db")" != true ]; then
@@ -75,11 +100,32 @@ if [ -z "$ready" ]; then
   exit 1
 fi
 
+# psql as the superuser over the socket inside the database container, where
+# local connections need no password.
+sql() {
+  docker exec "$db" psql -X -q -t -A -U postgres -d wemailit -c "$1"
+}
+role=$(sql "SELECT rolsuper::text || ' ' || rolcreatedb::text || ' ' || rolcreaterole::text
+              FROM pg_roles WHERE rolname = 'wemailit'") || role=
+db_owner=$(sql "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'wemailit'") || db_owner=
+if [ "$role" != "false false false" ] || [ "$db_owner" != wemailit ]; then
+  echo "the init script did not make an ordinary role wemailit owning the database wemailit (role: '$role', owner: '$db_owner'):" >&2
+  docker logs "$db" >&2
+  exit 1
+fi
+# The init script must not have logged the password (not shown if it did).
+if docker logs "$db" 2>&1 | grep -q -F -e "$app_password"; then
+  echo "the database log contains the wemailit password" >&2
+  exit 1
+fi
+app_password=
+echo "database role ok"
+
 docker run -d --name "$name" --network "$net" --read-only --cap-drop ALL \
   --security-opt no-new-privileges:true --memory 2g -v /var/lib/wemailit \
-  -v "$secrets:/run/secrets:ro" \
+  -v "$app_secrets:/run/secrets:ro" \
   -e WEMAILIT_DATABASE_URL="postgres://wemailit@db:5432/wemailit?sslmode=disable" \
-  -e WEMAILIT_DATABASE_PASSWORD_FILE=/run/secrets/db_password \
+  -e WEMAILIT_DATABASE_PASSWORD_FILE=/run/secrets/wemailit_db_password \
   "$image" > /dev/null
 
 # The image's HEALTHCHECK runs `wemailit-server --healthcheck` every 30 s;
@@ -99,10 +145,8 @@ for i in $(seq 60); do
       exit 1
     }
     echo "web UI ok"
-    # The server made its schema, owned by its role (psql over the socket
-    # inside the database container, where local connections need no password).
-    owner=$(docker exec "$db" psql -X -q -t -A -U wemailit -d wemailit \
-      -c "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'server'") || owner=
+    # The server made its schema, owned by its own role.
+    owner=$(sql "SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'server'") || owner=
     if [ "$owner" != wemailit ]; then
       echo "the server is healthy but its schema \"server\" is missing from the database (owner: '$owner')" >&2
       docker logs "$name" >&2
