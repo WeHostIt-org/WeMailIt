@@ -274,6 +274,9 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/calendars/{calendarId}/events"),
     ("PUT", "/mail/calendars/events/{eventId}"),
     ("POST", "/mail/calendars/events/{eventId}/delete"),
+    ("POST", "/mail/calendars/events/{eventId}/transfer"),
+    ("GET", "/mail/calendars/transfers"),
+    ("POST", "/mail/calendars/transfers/{transferId}"),
     ("GET", "/mail/calendars/deleted"),
     ("POST", "/mail/calendars/deleted/restore"),
     ("GET", "/mail/calendar-settings"),
@@ -474,6 +477,7 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("GET", "/mail/calendars/events"),
         ("GET", "/mail/calendars/events/{eventId}"),
         ("GET", "/mail/calendars/events/{eventId}/editor"),
+        ("GET", "/mail/calendars/transfers"),
         ("GET", "/mail/calendars/deleted"),
         ("GET", "/mail/calendar-settings"),
     ]

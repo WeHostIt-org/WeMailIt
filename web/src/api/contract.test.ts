@@ -343,7 +343,9 @@ describe("contract with api/openapi.json", () => {
     // change, delete (with a copy kept first) and restore; the settings and a reminder's
     // Snooze or Dismiss are WeMailIt's own. Calendar round three answers invitations (in the
     // calendar and from a message), brings an updated one into the calendar and removes a
-    // cancelled one; each only on a button press, never when a message is opened.
+    // cancelled one; each only on a button press, never when a message is opened. Moving an
+    // event to another calendar keeps a copy under Recently Deleted first; copying makes a new
+    // event without people.
     // Drafts (round one): saving writes only the person's own draft into their Drafts
     // folder (replacing the copy it saved before); the Drafts-folder choice creates or
     // remembers one folder, only when the person asks. The vacation reply is written into
@@ -366,7 +368,9 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/deleted/restore",
       "POST /mail/calendars/events/{eventId}/answer",
       "POST /mail/calendars/events/{eventId}/delete",
+      "POST /mail/calendars/events/{eventId}/transfer",
       "POST /mail/calendars/reminders/state",
+      "POST /mail/calendars/transfers/{transferId}",
       "POST /mail/calendars/{calendarId}/events",
       "POST /mail/calendars/{calendarId}/shown",
       "POST /mail/contacts/complete",
@@ -2831,6 +2835,105 @@ describe("contract with api/openapi.json", () => {
     expectContract(fake);
   });
 
+  it("calendar: moving and copying to another calendar match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    // Moved by the server: the safety copy is gone once the move is known (review H1).
+    const dentist = await mail.eventEditor?.("e7");
+    const moved = await mail.transferEvent?.("e7", {
+      calendarId: "k5",
+      mode: "move",
+      revision: dentist?.revision ?? "",
+    });
+    expect(moved).toMatchObject({ outcome: "moved", way: "server_move", withoutPeople: false });
+    expect(moved?.transfer ?? null).toBeNull();
+    expect(await mail.deletedEvents?.()).toEqual([]);
+    const movedId = moved?.eventId ?? "";
+    expect(await mail.eventEditor?.(movedId)).toMatchObject({ calendarId: "k5" });
+    // A server that does not move: copied, checked and removed.
+    fake.calendar.refuseMoves = true;
+    const again = await mail.eventEditor?.(movedId);
+    expect(
+      await mail.transferEvent?.(movedId, {
+        calendarId: "k1",
+        mode: "move",
+        revision: again?.revision ?? "",
+      }),
+    ).toMatchObject({ outcome: "moved", way: "copy_then_remove" });
+    // ...and a meeting is then not moved at all.
+    const budget = await mail.eventEditor?.("e5");
+    await expect(
+      mail.transferEvent?.("e5", {
+        calendarId: "k5",
+        mode: "move",
+        revision: budget?.revision ?? "",
+      }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+    fake.calendar.refuseMoves = false;
+    // Half way: both exist.
+    fake.calendar.halfDone = "removal_unanswered";
+    expect(
+      await mail.transferEvent?.("e5", {
+        calendarId: "k5",
+        mode: "move",
+        revision: budget?.revision ?? "",
+      }),
+    ).toMatchObject({
+      outcome: "half_done",
+      transfer: {
+        why: "removal_unanswered",
+        place: "both",
+        originalEventId: "e5",
+        canRemove: true,
+      },
+    });
+    fake.calendar.halfDone = null;
+    // Listed until resolved; Keep Both forgets it.
+    const open = await mail.openTransfers?.();
+    expect(open).toHaveLength(1);
+    expect(await mail.resolveTransfer?.(open?.[0]?.id ?? "", "keep_both")).toMatchObject({
+      outcome: "closed",
+    });
+    expect(await mail.openTransfers?.()).toEqual([]);
+    await expect(mail.resolveTransfer?.("t999", "check")).rejects.toMatchObject({ status: 404 });
+    // Changed elsewhere: nothing moved, the version there now.
+    expect(
+      await mail.transferEvent?.("e5", { calendarId: "k5", mode: "move", revision: '"old"' }),
+    ).toMatchObject({ outcome: "changed", current: { eventId: "e5" } });
+    // The fields: the same calendar, no revision for a move; read-only calendars.
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "k1", mode: "copy" }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "k5", mode: "move" }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "k3", mode: "copy" }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "not-mine", mode: "copy" }),
+    ).rejects.toMatchObject({ status: 404 });
+    // Copy To My Calendar from a read-only calendar: a new event without people.
+    await mail.setCalendarShown?.("k4", true);
+    const copied = await mail.transferEvent?.("e12", { calendarId: "k1", mode: "copy" });
+    expect(copied).toMatchObject({ outcome: "copied" });
+    expect(copied?.eventId).not.toBe("e12");
+    expect(fake.calendar.eventOf(FAKE_MAILBOX.email, "e12")).toBeDefined();
+    // A meeting copied: without people.
+    expect(await mail.transferEvent?.("e5", { calendarId: "k5", mode: "copy" })).toMatchObject({
+      outcome: "copied",
+      withoutPeople: true,
+    });
+    fake.calendar.failWrites = 502;
+    await expect(
+      mail.transferEvent?.("e5", { calendarId: "k5", mode: "copy" }),
+    ).rejects.toMatchObject({ status: 502 });
+    fake.calendar.failWrites = null;
+    expectContract(fake);
+  });
+
   it("calendar round two: another person's ids are a 404, the same as a missing one", async () => {
     const fake = new FakeServer({ start: "signedOut" });
     const { auth, mail } = fake;
@@ -2850,6 +2953,9 @@ describe("contract with api/openapi.json", () => {
       notFound,
     );
     await expect(mail.setReminderState?.("e7", 0, "dismiss")).rejects.toMatchObject(notFound);
+    await expect(
+      mail.transferEvent?.("e7", { calendarId: "k5", mode: "move", revision: "x" }),
+    ).rejects.toMatchObject(notFound);
     expect(await mail.deletedEvents?.()).toEqual([]);
   });
 

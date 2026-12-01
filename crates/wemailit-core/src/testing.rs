@@ -597,6 +597,13 @@ impl FakeContacts {
         });
     }
 
+    /// From now on, every `MOVE` is answered `status` and moves nothing (a
+    /// calendar server that does not move items between calendars); `None`:
+    /// items are moved again.
+    pub fn refuse_moves(&self, status: Option<u16>) {
+        self.dav.with(|s| s.refuse_move = status);
+    }
+
     /// From now on, no contacts service is found: the well-known address
     /// and the `SOGo` root answer `404`.
     pub fn hide_service(&self) {
@@ -646,13 +653,13 @@ impl FakeContacts {
         })
     }
 
-    /// The writes received so far (`PUT` and `DELETE`), each as its method
-    /// and path.
+    /// The writes received so far (`PUT`, `DELETE` and `MOVE`), each as its
+    /// method and path.
     pub fn writes(&self) -> Vec<(String, String)> {
         self.dav
             .log()
             .into_iter()
-            .filter(|l| matches!(l.method.as_str(), "PUT" | "DELETE"))
+            .filter(|l| matches!(l.method.as_str(), "PUT" | "DELETE" | "MOVE"))
             .map(|l| (l.method, l.path))
             .collect()
     }

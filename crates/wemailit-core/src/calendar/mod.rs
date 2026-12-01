@@ -47,11 +47,14 @@ pub mod meeting;
 pub(crate) mod rrule;
 pub(crate) mod sender;
 pub(crate) mod time;
+pub mod transfer;
 pub(crate) mod tz;
 pub mod write;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transfer_tests;
 
 use serde::Serialize;
 

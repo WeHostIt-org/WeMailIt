@@ -865,6 +865,40 @@ CREATE TABLE contact_list_undo (
 );
 CREATE INDEX contact_list_undo_account ON contact_list_undo (account_id, made_at);
 ",
+    // 25: moving an event to another calendar (`engine::calendar_transfer`).
+    //    `calendar_transfers` records a move before anything is sent: the
+    //    original (`from_*`, the version moved), where it goes (`to_*`), the
+    //    item sent there for the copy check (`sent`), and the copy kept under
+    //    Recently Deleted (`deleted_copy`, hidden while `state` is
+    //    'running'). A move that ends cleanly removes its row; one that ends
+    //    half done or unknown keeps it as 'half' (shown as Half Done with its
+    //    choices); a 'running' row of another run of the program (`boot`)
+    //    stopped between its steps and is shown the same way. At most
+    //    `MAX_TRANSFERS_PER_ACCOUNT` rows per account, 30 days.
+    r"
+CREATE TABLE calendar_transfers (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id    INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    host          TEXT    NOT NULL,
+    from_calendar INTEGER NOT NULL,
+    from_href     TEXT    NOT NULL,
+    from_etag     TEXT    NOT NULL,
+    event_key     TEXT    NOT NULL,
+    summary       TEXT    NOT NULL,
+    to_account_id INTEGER NOT NULL,
+    to_host       TEXT    NOT NULL,
+    to_calendar   INTEGER NOT NULL,
+    to_href       TEXT    NOT NULL,
+    sent          BLOB    NOT NULL,
+    way           TEXT    NOT NULL,
+    state         TEXT    NOT NULL,
+    reason        TEXT    NOT NULL DEFAULT '',
+    deleted_copy  INTEGER,
+    boot          TEXT    NOT NULL,
+    started_at    INTEGER NOT NULL
+);
+CREATE INDEX calendar_transfers_account ON calendar_transfers (account_id, started_at);
+",
 ];
 
 /// The `meta` key of the database's identifier ([`ensure_store_id`]).

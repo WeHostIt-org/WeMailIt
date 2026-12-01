@@ -313,6 +313,10 @@ END:VCARD
             )
         } else if path == "/mail/calendars/events/{eventId}/delete" {
             Some(json!({ "revision": "\"not-the-event's\"", "series": true }))
+        } else if path == "/mail/calendars/events/{eventId}/transfer" {
+            // B's own calendar, the one the event is in: refused once both
+            // ids are found to be B's.
+            Some(json!({ "calendarId": b_ids["calendarId"], "mode": "copy" }))
         } else if path == "/mail/calendars/events/{eventId}/answer" {
             Some(json!({ "answer": "accepted", "revision": editor["revision"] }))
         } else if path == "/mail/messages/{messageId}/invitation/answer" {
@@ -448,7 +452,12 @@ END:VCARD
         // (with a draft id that is none) and Save To Sent get
         // past the id checks and are refused (see tests/drafts.rs for the
         // ones that are done).
-        if r.path.ends_with("/draft/choose") || r.path.ends_with("/draft/save-to-sent") {
+        // B's event to the calendar it is in: past the id checks, refused
+        // (see tests/calendar_write.rs for the moves and copies done).
+        if r.path.ends_with("/draft/choose")
+            || r.path.ends_with("/draft/save-to-sent")
+            || r.path.ends_with("/transfer")
+        {
             assert_eq!(
                 own.status,
                 StatusCode::UNPROCESSABLE_ENTITY,
