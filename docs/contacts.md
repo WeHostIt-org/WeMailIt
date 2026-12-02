@@ -257,41 +257,62 @@ books on the left) shows contacts of one mail account that may be the same perso
 Nothing is changed until you merge.
 
 - **How they are found.** Two contacts are grouped when they share an email address
-  (ignoring upper and lower case) or a phone number (digits only; a leading 0 or a
-  country code does not matter): these groups are **Likely**. Contacts that only share
-  their full name (ignoring case, accents and spaces) are **Possible**. A number or
-  address shared by more than 50 contacts (a switchboard) groups nobody, and lists are
-  never grouped. Contacts of different mail accounts are never grouped; with more than
-  one account, the buttons at the top choose which one.
+  (ignoring upper and lower case) or the same phone number: these groups are **Likely**.
+  Numbers are compared by all their digits (spaces, dashes and brackets do not count).
+  The same number written with and without its country code (+44 20 7946 0000 and
+  020 7946 0000) is the same number only when the rest of the digits are identical and
+  the difference is exactly the country code or the leading 0. Numbers that only end
+  the same way are **Possible** ("Similar phone number"), and merging keeps both. Contacts
+  that only share their full name (ignoring case, accents and spaces) are **Possible**
+  too. A number or address shared by more than 50 contacts (a switchboard) groups
+  nobody, and lists are never grouped. Contacts of different mail accounts are never
+  grouped; with more than one account, the buttons at the top choose which one.
 - **It uses your contacts as last synced**, so it puts no load on your mail server. When
   they were last synced more than a day ago, or you are offline, the page says so.
-  WeMailIt compares at most 5,000 contacts of an account and says how many were left out.
+  WeMailIt compares at most 5,000 contacts of an account (by their names, addresses and
+  numbers only, never photos) and says how many were left out. Finding duplicates often
+  in a short time gets "Too many requests" (20 times in 5 minutes).
 - **Not The Same Person** hides a group for good. WeMailIt remembers it (on the WeMailIt
   server for the web client, on your computer for the desktop app); your contacts on the
   mail server are not changed. **Show Hidden** at the bottom shows those groups again,
   each with **Show As Possible Duplicates**.
 - **The card says so too.** A contact that may have a duplicate shows a small "Possible
-  duplicate of …" line on its card, with **Merge…**.
+  duplicate of …" line on its card, with **Merge…**. It names the contacts that share an
+  address, a number or the name with this one (not those found only through another
+  contact of the group).
 - **Merging** opens from a group's **Merge…**, from a card's "…" menu (**Merge With…**),
   or with two to five contacts chosen in the list (**Merge…** on the bar). Two to five
   contacts of address books you can change, in one mail account, are merged at a time.
 - **What the merged contact keeps.** Email addresses, phone numbers, postal addresses and
   websites of all of them are kept (the same one once). For the name, nickname, company
   and job title, birthday, notes and photo, choose which contact's to keep; the fuller
-  one is chosen to start with, and notes can keep **Both, one after the other**. Choose
+  one is chosen to start with, and notes can keep **Both, one after the other**. The photo
+  is asked when more than one contact has one, and a chosen photo is written the way the
+  kept contact's card needs it, so it shows. The same postal address written with other
+  upper and lower case is kept once. Choose
   **Keep This Contact** above a column to keep that contact (its place on the server
   stays). Fields WeMailIt cannot show stay on the kept contact, and the ones the others
   had that it lacks are added as they were written. The **Result** row says what the one
   contact will hold. On a phone, each field that differs is asked one after another.
-- **Lists that named a merged-away contact** now name the kept one, so nobody drops out of
-  a list. A list in another address book gets the kept contact's email address.
+- **Lists that named a merged-away contact** now name the kept one, with the same email
+  address the list used (the kept contact has it, since addresses are joined), so nobody
+  drops out of a list. A list in another address book keeps that address as a plain
+  address. A member WeMailIt cannot point anywhere stays as it was, and a list that could
+  not be changed (it changed meanwhile, or is in a format WeMailIt does not write) is
+  reported as not changed, with the reason.
 - **Nothing is lost.** Before anything is written, a copy of every contact (and every list
   that changes) is kept under **Recently Deleted**. Then the kept contact is saved, the
   lists are changed and the others are deleted, each only if nobody changed it on the
   server meanwhile. If a contact changed after you opened the merge, nothing is merged
   and the dialog shows the new version. If a step does not finish (the contacts service
   did not answer), the dialog lists every step and offers **Try The Last Step Again** and
-  **Undo The Merge**; until then you may see both contacts.
+  **Undo The Merge**; until then you may see both contacts. When the answer to a step was
+  lost, WeMailIt first reads what is really on the server before trying again or undoing,
+  and never removes a copy under Recently Deleted unless the same contact is on the
+  server as it was. Only one of Try Again, Undo and finishing runs for a merge at a time;
+  another one started meanwhile (in another tab, say) is told the merge is already in
+  progress. A merge that did not finish shows **Try Again** next to **Undo Merge** under
+  Recently Deleted.
 - **Undo.** The note after a merge offers **Undo** for 10 seconds. Later, for 30 days,
   **Undo Merge** on the kept contact's copy under Recently Deleted does the same, and the
   merged-away contacts there can be restored one by one. Undo puts every contact and

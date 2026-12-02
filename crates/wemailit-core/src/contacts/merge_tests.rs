@@ -48,6 +48,93 @@ fn phone_numbers_match_without_a_leading_zero_or_a_country_code() {
 }
 
 #[test]
+fn phone_numbers_are_the_same_only_by_the_full_digits() {
+    use super::merge::{phone_match, PhoneMatch};
+    // With and without the country code or the trunk 0: the same number.
+    assert_eq!(
+        phone_match("+44 20 7946 0181", "020 7946 0181"),
+        PhoneMatch::Equal
+    );
+    assert_eq!(
+        phone_match("0044 20 7946 0181", "020 7946 0181"),
+        PhoneMatch::Equal
+    );
+    assert_eq!(
+        phone_match("+1 (415) 555-0134", "415.555.0134"),
+        PhoneMatch::Equal
+    );
+    assert_eq!(
+        phone_match("+1 415 555 0134", "+1 (415) 555-0134"),
+        PhoneMatch::Same
+    );
+    assert_eq!(phone_match("020 7946 0181", "20 7946 0181"), PhoneMatch::Equal);
+    // The same last nine digits only: alike, never the same.
+    assert_eq!(
+        phone_match("+1 212 555 0134", "+1 312 555 0134"),
+        PhoneMatch::Alike
+    );
+    assert_eq!(phone_match("138 1234 5678", "158 1234 5678"), PhoneMatch::Alike);
+    assert_eq!(
+        phone_match("+1 312 555 0134", "212 555 0134"),
+        PhoneMatch::Alike
+    );
+    // A longer difference than a country code is not one.
+    assert_eq!(
+        phone_match("+4412 20 7946 0181", "020 7946 0181"),
+        PhoneMatch::Alike
+    );
+    assert_eq!(
+        phone_match("+1 415 555 0134", "+1 415 555 0135"),
+        PhoneMatch::Different
+    );
+}
+
+#[test]
+fn alike_numbers_are_possible_and_both_kept() {
+    let people = vec![
+        person(1, &["FN:Ben Castillo", "TEL:+1 212 555 0134"]),
+        person(2, &["FN:Benjamin C.", "TEL:+1 312 555 0134"]),
+        person(3, &["FN:Wei Chen", "TEL:138 1234 5678"]),
+        person(4, &["FN:Li Na", "TEL:158 1234 5678"]),
+    ];
+    let groups = find_groups(&people, &HashSet::new());
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    assert!(groups.iter().all(|g| g.reason == MatchReason::PhoneAlike));
+    assert!(groups.iter().all(|g| !g.reason.likely()));
+    assert_eq!(MatchReason::PhoneAlike.as_str(), "phone");
+
+    let kept = card(&[
+        "UID:k",
+        "FN:Ben Castillo",
+        "N:Castillo;Ben;;;",
+        "TEL:+1 212 555 0134",
+    ]);
+    let other = card(&[
+        "UID:o",
+        "FN:Benjamin C.",
+        "TEL:+1 312 555 0134",
+        "TEL:212-555-0134",
+    ]);
+    let built = merged_card(
+        Source {
+            id: DavItemId(1),
+            raw: &kept,
+        },
+        &[Source {
+            id: DavItemId(2),
+            raw: &other,
+        }],
+        &MergeChoices::default(),
+        NOW,
+    );
+    let Built::Card { body, .. } = built else {
+        panic!("not merged: {built:?}");
+    };
+    let phones: Vec<String> = read(&body).phones.into_iter().map(|p| p.text).collect();
+    assert_eq!(phones, ["+1 212 555 0134", "+1 312 555 0134"], "212-555-0134 is the first");
+}
+
+#[test]
 fn duplicates_are_found_by_email_phone_or_name() {
     let people = vec![
         person(1, &["FN:Ben Castillo", "EMAIL:ben.castillo@example.com"]),
@@ -220,6 +307,64 @@ fn the_kept_fields_stay_unless_chosen_and_the_photo_moves_as_written() {
     assert_eq!(c.formatted_name, "Mira Okafor");
     assert_eq!(c.title, "Manager");
     assert!(text(&body).contains("PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgo="));
+}
+
+#[test]
+fn a_chosen_photo_is_written_in_the_kept_cards_version() {
+    use super::merge::photo_for;
+    let v4 = |lines: &[&str]| {
+        let mut out = String::from("BEGIN:VCARD\r\nVERSION:4.0\r\n");
+        for l in lines {
+            out.push_str(l);
+            out.push_str("\r\n");
+        }
+        out.push_str("END:VCARD\r\n");
+        out.into_bytes()
+    };
+    let merge = |kept: &[u8], other: &[u8]| -> String {
+        let o = DavItemId(2);
+        let built = merged_card(
+            Source {
+                id: DavItemId(1),
+                raw: kept,
+            },
+            &[Source { id: o, raw: other }],
+            &MergeChoices {
+                photo: Some(o),
+                ..MergeChoices::default()
+            },
+            NOW,
+        );
+        let Built::Card { body, .. } = built else {
+            panic!("not merged: {built:?}");
+        };
+        text(&body)
+    };
+    // A vCard 3 photo into a vCard 4 card: a data URI.
+    let t = merge(
+        &v4(&["UID:k", "FN:Mira Okafor", "N:Okafor;Mira;;;"]),
+        &card(&["UID:o", "FN:Mira", "PHOTO;ENCODING=b;TYPE=PNG:iVBORw0KGgo="]),
+    );
+    assert!(
+        t.contains("PHOTO:data:image/png;base64,iVBORw0KGgo=\r\n"),
+        "{t}"
+    );
+    assert!(!t.contains("ENCODING"), "{t}");
+    // A vCard 4 photo into a vCard 3 card: ENCODING=b.
+    let t = merge(
+        &card(&["UID:k", "FN:Mira Okafor", "N:Okafor;Mira;;;"]),
+        &v4(&["UID:o", "FN:Mira", "PHOTO:data:image/jpeg;base64,/9j/4AAQ"]),
+    );
+    assert!(t.contains("PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ\r\n"), "{t}");
+    // Links.
+    assert_eq!(
+        photo_for("PHOTO:https://example.com/a.jpg", false).as_deref(),
+        Some("PHOTO;VALUE=uri:https://example.com/a.jpg")
+    );
+    assert_eq!(
+        photo_for("PHOTO;VALUE=uri:https://example.com/a.jpg", true).as_deref(),
+        Some("PHOTO:https://example.com/a.jpg")
+    );
 }
 
 #[test]

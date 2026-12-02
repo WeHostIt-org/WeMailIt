@@ -102,6 +102,11 @@ pub struct Policy {
     /// members), counted before anything is looked at. Server: 60 per
     /// minute (`mail_contacts_recipients`).
     pub contacts_recipients: WindowLimit,
+    /// Find Duplicates over a whole account (`mail_contact_duplicates`
+    /// without `contactId`; each compares up to 5,000 people), counted
+    /// before anything is looked at. Server: 20 per 5 minutes
+    /// (`mail_contacts_duplicates`).
+    pub contacts_duplicates: WindowLimit,
     /// Address completions (`mail_contacts_complete`). Server: 300 per
     /// minute (`mail_contacts_complete`).
     pub contacts_complete: WindowLimit,
@@ -209,6 +214,10 @@ impl Policy {
             contacts_recipients: WindowLimit {
                 max: 60,
                 window: Duration::from_secs(60),
+            },
+            contacts_duplicates: WindowLimit {
+                max: 20,
+                window: Duration::from_secs(5 * 60),
             },
             contacts_complete: WindowLimit {
                 max: 300,

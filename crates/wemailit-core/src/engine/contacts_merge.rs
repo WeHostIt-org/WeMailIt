@@ -1,9 +1,12 @@
 //! Finding and merging duplicate contacts (Contacts round five,
 //! `design/mockups/contact-lists-and-merge.html` decisions 8 to 17).
 //!
-//! - **Finding** reads the stored cards of one account only (decision 9):
-//!   nothing is asked of a server. Not The Same Person is remembered here
-//!   (decision 11).
+//! - **Finding** reads the stored index of one account only (decision 9,
+//!   review M6: names, addresses and numbers, never whole cards): nothing
+//!   is asked of a server. Not The Same Person is remembered here (decision
+//!   11). With `of`, `contact_duplicates` answers for one contact (the
+//!   card's Possible Duplicate line) from the people who share an address,
+//!   a name or a number with it, without comparing the whole account.
 //! - **What can be merged** (decision 12): two to five people of writable
 //!   address books of one account. Copy Details Into (read-only contacts,
 //!   other accounts) changes only the kept contact.
@@ -32,7 +35,7 @@
 //!   contact as it was; a part changed since stays as it is and its copy
 //!   stays under Recently Deleted.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::contacts::unix_now;
 use super::contacts_write::{blocking, fetch_one, refused, Put};
@@ -40,7 +43,7 @@ use super::Scope;
 use crate::contacts::edit::{Applied, FieldProblem, NotEditable, MAX_CARD_BYTES};
 use crate::contacts::lists::{self, ListChange, ListRefused, MemberLine};
 use crate::contacts::merge::{
-    self, candidate, find_groups, merged_card, pair, revised, Built, DuplicateContact,
+    self, find_groups, indexed_candidate, merged_card, pair, revised, Built, DuplicateContact,
     DuplicateGroup, Duplicates, MergeBlock, MergePreview, MergeRequest, MergeResult, MergeRun,
     MergeSide, MergeStep, MergeUndo, Source, StepKind, StepReason, StepState, UndoPart,
     UndoState, MAX_DUPLICATE_CONTACTS, MAX_GROUPS, MAX_GROUP_CONTACTS, MAX_HIDE_CONTACTS,
@@ -144,6 +147,7 @@ impl Scope {
         &self,
         account: AccountId,
         hidden: bool,
+        of: Option<DavItemId>,
     ) -> Result<Duplicates> {
         let visible = self.visible().await?;
         let Some(seen) = visible.iter().find(|v| v.account == account).cloned() else {
@@ -156,7 +160,16 @@ impl Scope {
         let host = seen.host.clone();
         let (people, total, books, synced_at) = self
             .db()
-            .read(move |s| s.duplicate_people(&owner, account, &host, MAX_DUPLICATE_CONTACTS))
+            .read(move |s| match of {
+                // One contact's (the card's Possible Duplicate line): a few
+                // indexed lookups, not the whole account.
+                Some(id) => {
+                    let near = s.duplicate_people_near(&owner, account, &host, id)?;
+                    let n = u32::try_from(near.len()).unwrap_or(u32::MAX);
+                    Ok((near, n, 0, None))
+                }
+                None => s.duplicate_people(&owner, account, &host, MAX_DUPLICATE_CONTACTS),
+            })
             .await?;
         let owner = self.owner.clone();
         let host = seen.host.clone();
@@ -164,22 +177,36 @@ impl Scope {
             .db()
             .read(move |s| s.not_same_pairs(&owner, account, &host))
             .await?;
-        // Comparing is bounded work on the stored cards.
+        // Comparing is bounded work on the index (never whole cards).
         let found = blocking(move || {
-            let people: Vec<merge::Candidate> = people
+            let changed: HashMap<DavItemId, Option<String>> = people
                 .iter()
-                .filter_map(|(id, key, raw)| candidate(*id, key, raw))
+                .map(|p| (p.id, p.dup.changed.clone()))
+                .collect();
+            let people: Vec<merge::Candidate> = people
+                .into_iter()
+                .map(|p| indexed_candidate(p.id, &p.key, &p.dup, p.emails))
                 .collect();
             find_groups(&people, &pairs)
                 .into_iter()
                 .map(|g| {
-                    let members: Vec<(DavItemId, Option<String>)> = g
+                    let members: Vec<(DavItemId, Option<String>, Option<String>)> = g
                         .members
                         .iter()
                         .filter_map(|i| people.get(*i))
-                        .map(|p| (p.id, p.phones.first().map(|(_, text)| text.clone())))
+                        .map(|p| {
+                            (
+                                p.id,
+                                p.phones.first().map(|(_, text)| text.clone()),
+                                changed.get(&p.id).cloned().flatten(),
+                            )
+                        })
                         .collect();
                     (g.reason, g.value, g.hidden, members)
+                })
+                .filter(|g| match of {
+                    Some(id) => g.3.iter().any(|m| m.0 == id),
+                    None => true,
                 })
                 .collect::<Vec<_>>()
         })
@@ -195,17 +222,22 @@ impl Scope {
         let groups = self
             .db()
             .read(move |s| {
+                let ids: Vec<DavItemId> = wanted
+                    .iter()
+                    .flat_map(|g| g.3.iter().take(MAX_GROUP_CONTACTS).map(|m| m.0))
+                    .collect();
+                let found = s.contact_summaries(&owner, &seen_all, &ids)?;
                 let mut out = Vec::with_capacity(wanted.len());
                 for (reason, value, is_hidden, members) in wanted {
                     let more = u32::try_from(members.len().saturating_sub(MAX_GROUP_CONTACTS))
                         .unwrap_or(u32::MAX);
                     let mut contacts = Vec::new();
-                    for (id, phone) in members.into_iter().take(MAX_GROUP_CONTACTS) {
-                        if let Some(stored) = s.contact(&owner, &seen_all, id)? {
+                    for (id, phone, changed) in members.into_iter().take(MAX_GROUP_CONTACTS) {
+                        if let Some((summary, book_name)) = found.get(&id).cloned() {
                             contacts.push(DuplicateContact {
-                                changed: revised(&stored.raw).map(|(date, _)| date),
-                                summary: stored.summary,
-                                book_name: stored.book_name,
+                                changed,
+                                summary,
+                                book_name,
                                 phone,
                             });
                         }

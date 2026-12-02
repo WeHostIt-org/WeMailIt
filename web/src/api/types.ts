@@ -2256,6 +2256,11 @@ export interface DeletedContactWire {
    * contact there). False: a contact merged away (Restore, or Undo Merge for the whole merge).
    */
   mergeKept?: boolean;
+  /**
+   * A step of the merge is not done (it stopped, or its answer was lost): offer Try Again
+   * (`finishMerge(mergeId)`) beside Undo Merge.
+   */
+  mergeUnfinished?: boolean;
 }
 
 // Round five: duplicate contacts and merging.
@@ -2356,7 +2361,8 @@ export interface MergeStepWire {
 }
 
 /** Why a merge left a list as it is. */
-export type MergeStepReason = "read_only" | "no_version" | "too_large" | "not_editable" | "no_address";
+export type MergeStepReason =
+  "read_only" | "no_version" | "too_large" | "not_editable" | "no_address";
 
 /** Wire: `MergeResultView`. */
 export type MergeResultWire =
@@ -3244,11 +3250,16 @@ export interface ContactsMethods {
   /** The lists of a contact's address book, each with the contact's member key. */
   contactLists?(contactId: string, options?: ReadOptions): Promise<ContactListEntryWire[]>;
   // Round five: duplicate contacts and merging.
-  /** The possible duplicates of one account (`hidden`: Not The Same Person groups too). */
+  /**
+   * The possible duplicates of one account (`hidden`: Not The Same Person groups too). With
+   * `contactId`, only that contact's groups: a cheap read for the card's Possible Duplicate line
+   * (the whole account has a small rate limit of its own).
+   */
   contactDuplicates?(
     accountId: string,
     hidden: boolean,
     options?: ReadOptions,
+    contactId?: string,
   ): Promise<DuplicatesWire>;
   /** Marks contacts Not The Same Person (`hide`), or shows them again; pairs changed. */
   hideDuplicates?(contactIds: string[], hide: boolean): Promise<number>;

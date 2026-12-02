@@ -7099,16 +7099,18 @@ owner_operations! {
     ContactLists => fn contact_lists(contact: DavItemId) -> Vec<crate::contacts::ListMembership>;
 
     /// The possible duplicates among the people of `account` (decision 8),
-    /// from the stored cards only (decision 9): the same email address or
-    /// phone number ("Likely"), or the same full name ("Possible"). Groups
-    /// marked Not The Same Person are counted, and answered (marked hidden)
-    /// with `hidden`.
+    /// from the stored index only (decision 9; names, addresses and numbers,
+    /// never whole cards): the same email address or phone number
+    /// ("Likely"), or numbers only alike or the same full name ("Possible").
+    /// Groups marked Not The Same Person are counted, and answered (marked
+    /// hidden) with `hidden`. With `of`, only the groups of that one contact,
+    /// found by a few indexed lookups (the card's Possible Duplicate line).
     ///
     /// # Errors
     ///
     /// [`ErrorCode::NotFound`] for an unknown account,
     /// [`ErrorCode::Internal`] if the store fails.
-    ContactDuplicates => fn contact_duplicates(account: AccountId, hidden: bool) -> crate::contacts::merge::Duplicates;
+    ContactDuplicates => fn contact_duplicates(account: AccountId, hidden: bool, of: Option<DavItemId>) -> crate::contacts::merge::Duplicates;
 
     /// Marks (`hide`) the contacts given (2 to
     /// [`crate::contacts::merge::MAX_HIDE_CONTACTS`], of one account) Not

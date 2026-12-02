@@ -583,6 +583,9 @@ pub struct MergeMark {
     /// only: the contact itself is still there); otherwise a contact merged
     /// away (Restore or Undo Merge).
     pub kept: bool,
+    /// A step of the merge is not done (it stopped, or its answer was
+    /// lost): Try Again is offered beside Undo Merge (review L1).
+    pub unfinished: bool,
 }
 
 /// What to export.
@@ -963,6 +966,10 @@ pub(crate) struct IndexRow {
     /// Whether the card could be read (a SOGo list member whose card cannot
     /// be read falls back to the address the list saved).
     pub readable: bool,
+    /// What Find Duplicates compares beside the addresses
+    /// ([`merge::DupIndex`]); `None` for a list or a card that cannot be
+    /// read.
+    pub dup: Option<merge::DupIndex>,
 }
 
 /// Bytes counted for each member row of a list beside its texts: the row
@@ -1015,7 +1022,10 @@ impl IndexRow {
                     + 32
             })
             .sum();
-        texts + emails + 64
+        let dup = self.dup.as_ref().map_or(0, |d| {
+            d.name.len() + d.phones.len() + d.changed.as_ref().map_or(0, String::len)
+        });
+        texts + emails + dup + 64
     }
 }
 
@@ -1058,6 +1068,7 @@ fn unreadable_row() -> IndexRow {
         members: Vec::new(),
         member_count: 0,
         readable: false,
+        dup: None,
     }
 }
 
@@ -1124,6 +1135,7 @@ pub(crate) fn index_row(raw: &[u8]) -> IndexRow {
     }
     let is_group = card.kind == CardKind::Group;
     IndexRow {
+        dup: (!is_group).then(|| merge::dup_index(&card, raw)),
         is_group,
         uid_key: card.uid_key.clone(),
         member_count: if is_group { card.member_count } else { 0 },

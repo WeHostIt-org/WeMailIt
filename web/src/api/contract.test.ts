@@ -354,9 +354,10 @@ describe("contract with api/openapi.json", () => {
     // Save To Sent removes the draft only once its copy is in Sent.
     // Pictures in mail: Always Load From This Sender adds the sender to the person's own
     // trusted senders, and Settings removes one; neither touches any mail.
-    // Contact merging: Not The Same Person is kept by WeMailIt only; a merge (and its
-    // finish and undo) keeps a restorable copy of every contact before it writes, and the
-    // preview reads only.
+    // Contact merging: Not The Same Person is kept by WeMailIt only; a merge keeps a copy
+    // of every contact (and changed list) before it writes, finish and undo first read
+    // what is really on the server when an answer was lost (a copy is removed only once
+    // the same contact is verified on the server), and the preview reads only.
     expect(mail.sort()).toEqual([
       "DELETE /mail/trusted-senders/{senderId}",
       "POST /mail/accounts/{accountId}/calendars/sync",
@@ -2601,10 +2602,19 @@ describe("contract with api/openapi.json", () => {
     if (half?.outcome !== "merged") throw new Error("not merged");
     expect(half.finished).toBe(false);
     expect(half.steps.at(-1)).toMatchObject({ kind: "delete", state: "unavailable" });
+    // Until it finishes, the kept contact's copy is listed as an unfinished merge (L1).
+    const before = await mail.deletedContacts?.({ byItself: true });
+    expect(before?.find((d) => d.mergeId === half.mergeId)).toMatchObject({
+      mergeKept: true,
+      mergeUnfinished: true,
+    });
     const done = await mail.finishMerge?.(half.mergeId);
     expect(done).toMatchObject({ outcome: "merged", finished: true });
     const deleted = await mail.deletedContacts?.({ byItself: true });
     expect(deleted?.find((d) => d.mergeId === half.mergeId && d.mergeKept === false)).toBeTruthy();
+    expect(deleted?.find((d) => d.mergeId === half.mergeId && d.mergeKept)).toMatchObject({
+      mergeUnfinished: false,
+    });
     // Undo puts both back as they were.
     const parts = await mail.undoMerge?.(half.mergeId);
     expect(parts?.map((p) => [p.kind, p.state])).toEqual([

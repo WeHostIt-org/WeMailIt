@@ -65,12 +65,17 @@ const MAX_REVISION_CHARS: usize = 1024;
 
 /// Query of `GET /mail/accounts/{accountId}/contact-duplicates`.
 #[derive(Debug, IntoParams)]
-#[into_params(parameter_in = Query)]
-#[allow(dead_code)] // documentation only; the query is parsed by `hidden_of`
+#[into_params(parameter_in = Query, rename_all = "camelCase")]
+#[allow(dead_code)] // documentation only; the query is parsed by `query_of`
 pub struct DuplicatesParams {
     /// `true`: the groups marked Not The Same Person too (last, `hidden`).
     /// Default `false`.
     hidden: Option<bool>,
+    /// Only the groups of this contact (of the account): a few indexed
+    /// lookups rather than the whole account, for the card's Possible
+    /// Duplicate line; counted as a contacts read. Without it the whole
+    /// account is compared, counted against its own smaller limit.
+    contact_id: Option<String>,
 }
 
 /// Contacts to mark Not The Same Person, or to show again.
@@ -185,8 +190,8 @@ pub struct DuplicateContactView {
 pub struct DuplicateGroupView {
     /// Why (the strongest reason of the group).
     pub reason: MatchReasonName,
-    /// `true` ("Likely") for an email address or phone number, `false`
-    /// ("Possible") for a name.
+    /// `true` ("Likely") for an email address or the same phone number,
+    /// `false` ("Possible") for numbers only alike (`phone`) or a name.
     pub likely: bool,
     /// The value they share, as written.
     pub value: String,
@@ -422,9 +427,11 @@ fn merge_error(err: &wemailit_core::MailError, field: &str) -> AppError {
     }
 }
 
-/// `hidden` of the query: `true` or `false` (default `false`).
-fn hidden_of(query: Option<&str>) -> ApiResult<bool> {
+/// `hidden` (`true` or `false`, default `false`) and `contactId` of the
+/// query (a malformed id is the same `404` as an unknown one).
+fn query_of(query: Option<&str>) -> ApiResult<(bool, Option<DavItemId>)> {
     let mut hidden = false;
+    let mut contact = None;
     for (k, v) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         if k == "hidden" {
             hidden = match v.as_ref() {
@@ -432,9 +439,11 @@ fn hidden_of(query: Option<&str>) -> ApiResult<bool> {
                 "false" => false,
                 _ => return Err(problem("hidden", "invalid", "Use true or false.")),
             };
+        } else if k == "contactId" {
+            contact = Some(DavItemId(id_of(&v)?));
         }
     }
-    Ok(hidden)
+    Ok((hidden, contact))
 }
 
 /// Contact ids of a body, `min` to `max` of them, each once (a malformed id
@@ -466,7 +475,8 @@ fn reason_name(r: wemailit_core::contacts::merge::MatchReason) -> MatchReasonNam
     use wemailit_core::contacts::merge::MatchReason;
     match r {
         MatchReason::Email => MatchReasonName::Email,
-        MatchReason::Phone => MatchReasonName::Phone,
+        // Alike numbers are answered as a phone match that is not likely.
+        MatchReason::Phone | MatchReason::PhoneAlike => MatchReasonName::Phone,
         MatchReason::Name => MatchReasonName::Name,
     }
 }
@@ -686,10 +696,12 @@ fn merge_request_of(r: MergeContactsRequest) -> ApiResult<MergeRequest> {
 // Handlers
 // ---------------------------------------------------------------------------
 
-/// The possible duplicate contacts of one account, from the cards stored
-/// here (nothing is asked of a mail server): grouped by the same email
-/// address or phone number ("likely") or the same full name ("possible").
-/// Lists are never grouped.
+/// The possible duplicate contacts of one account, from what is stored here
+/// (nothing is asked of a mail server; names, addresses and numbers, never
+/// whole cards): grouped by the same email address or phone number
+/// ("likely"), or numbers that are only alike (the same last nine digits)
+/// or the same full name ("possible"). Lists are never grouped. With
+/// `contactId`, only that contact's groups.
 #[utoipa::path(
     get,
     path = "/mail/accounts/{accountId}/contact-duplicates",
@@ -701,9 +713,9 @@ fn merge_request_of(r: MergeContactsRequest) -> ApiResult<MergeRequest> {
         (status = 200, description = "The groups", body = DuplicatesView),
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden`: a recovery or single sign-on session, or a browser request that is not from the app's own origin", body = ApiError),
-        (status = 404, description = "`not_found`: no such account of yours (or not one this sign-in opens)", body = ApiError),
+        (status = 404, description = "`not_found`: no such account of yours (or not one this sign-in opens), or a malformed `contactId`", body = ApiError),
         (status = 422, description = "`validation_failed`: `hidden` (`invalid`)", body = ApiError),
-        (status = 429, description = "`rate_limited` (300 contacts requests a minute)", body = ApiError),
+        (status = 429, description = "`rate_limited` (with `contactId`: 300 contacts requests a minute; the whole account: 20 every 5 minutes)", body = ApiError),
     )
 )]
 pub async fn contact_duplicates(
@@ -711,12 +723,19 @@ pub async fn contact_duplicates(
     Path(account): Path<String>,
     RawQuery(query): RawQuery,
 ) -> ApiResult<Json<DuplicatesView>> {
-    mail.count_contacts(Counted::Read)?;
+    // The whole account is compared at most every so often (review M6);
+    // one contact's groups are a cheap read. The limit is taken before
+    // anything is looked at; a malformed query still counts as a read.
+    let parsed = query_of(query.as_deref());
+    mail.count_contacts(match parsed {
+        Ok((_, None)) => Counted::Duplicates,
+        _ => Counted::Read,
+    })?;
     let account = AccountId(id_of(&account)?);
-    let hidden = hidden_of(query.as_deref())?;
+    let (hidden, of) = parsed?;
     let found = mail
         .mail()
-        .contact_duplicates(account, hidden)
+        .contact_duplicates(account, hidden, of)
         .await
         .map_err(|e| mail_error(&e))?;
     Ok(Json(duplicates_view(found)))

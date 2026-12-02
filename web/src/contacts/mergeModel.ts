@@ -57,7 +57,9 @@ export function valueOf(c: ContactWire, field: MergeField): string {
     case "note":
       return card.note.trim();
     case "photo":
-      return card.hasPhoto ? "Photo" : "";
+      // Two photos are never taken for the same (review M3): each side's is its own value, so
+      // the photo is asked whenever more than one contact has one.
+      return card.hasPhoto ? `photo:${c.summary.id}` : "";
   }
 }
 
@@ -115,28 +117,58 @@ export function joinedCounts(sides: readonly ContactWire[]): {
   websites: number;
 } {
   const emails = new Set<string>();
-  const phones = new Set<string>();
+  const phones: string[] = [];
   const addresses = new Set<string>();
   const websites = new Set<string>();
   for (const c of sides) {
     for (const e of c.card?.emails ?? []) emails.add(addressKey(e.address));
-    for (const p of c.card?.phones ?? []) phones.add(phoneKey(p.text) ?? p.text.trim());
+    for (const p of c.card?.phones ?? []) phones.push(p.text);
     for (const a of c.card?.addresses ?? [])
       addresses.add([a.street, a.locality, a.code, a.country].join("\n").toLowerCase());
     for (const w of c.card?.websites ?? []) websites.add(w);
   }
   return {
     emails: emails.size,
-    phones: phones.size,
+    phones: phones.filter((p, i) => !phones.slice(0, i).some((q) => samePhone(q, p))).length,
     addresses: addresses.size,
     websites: websites.size,
   };
 }
 
-/** Digits only, leading zeros dropped, the last nine (the engine's `phone_key`); null: short. */
-export function phoneKey(text: string): string | null {
-  const digits = text.replace(/\D/g, "").replace(/^0+/, "");
-  return digits.length < 6 ? null : digits.slice(-9);
+/** A number's digits, and whether it is written with a country code (`+` or `00`). */
+function phoneNumber(text: string): { digits: string; international: boolean } | null {
+  let digits = text.replace(/\D/g, "");
+  let international = text.trimStart().startsWith("+");
+  if (!international && digits.startsWith("00")) {
+    digits = digits.slice(2);
+    international = true;
+  }
+  return digits.replace(/^0+/, "").length < 6 ? null : { digits, international };
+}
+
+/** `intl` is `national` (one trunk 0 dropped) after a 1 to 3 digit country code. */
+function withCountry(intl: string, national: string): boolean {
+  const rest = national.startsWith("0") ? national.slice(1) : national;
+  if (rest.length < 6 || rest.startsWith("0") || !intl.endsWith(rest)) return false;
+  const code = intl.slice(0, intl.length - rest.length);
+  return code.length >= 1 && code.length <= 3 && !code.startsWith("0");
+}
+
+/**
+ * Two numbers are one when their digits are the same, or one is the other written with its
+ * country code or trunk 0 (the engine's `phone_match`): the merge keeps such a number once and
+ * every other number as well.
+ */
+export function samePhone(a: string, b: string): boolean {
+  const x = phoneNumber(a);
+  const y = phoneNumber(b);
+  if (!x || !y) return a.trim() === b.trim();
+  if (x.digits === y.digits && x.international === y.international) return true;
+  if (x.international && !y.international) return withCountry(x.digits, y.digits);
+  if (!x.international && y.international) return withCountry(y.digits, x.digits);
+  if (x.international) return false;
+  const trunk = (long: string, short: string) => long === `0${short}` && !short.startsWith("0");
+  return trunk(x.digits, y.digits) || trunk(y.digits, x.digits);
 }
 
 /** The Result row: what the one contact will hold. */
@@ -194,12 +226,17 @@ export function listsText(sides: readonly MergeSideWire[], keepId: string): stri
   return parts.filter(Boolean).join(" · ");
 }
 
-/** "Same email address", "Same phone number", "Same name". */
-export function reasonText(reason: DuplicateGroupWire["reason"]): string {
-  return reason === "email"
+/**
+ * "Same email address", "Same phone number", "Similar phone number" (the same last digits
+ * only, Possible), "Same name".
+ */
+export function reasonText(group: Pick<DuplicateGroupWire, "reason" | "likely">): string {
+  return group.reason === "email"
     ? "Same email address"
-    : reason === "phone"
-      ? "Same phone number"
+    : group.reason === "phone"
+      ? group.likely
+        ? "Same phone number"
+        : "Similar phone number"
       : "Same name";
 }
 

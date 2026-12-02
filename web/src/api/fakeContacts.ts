@@ -17,6 +17,7 @@ import {
   sameEmail,
   samePlace,
 } from "../contacts/contactEdit.ts";
+import { samePhone } from "../contacts/mergeModel.ts";
 import { addressKey, fold, letterOf, nameKey, wordsStart } from "../contacts/names.ts";
 import { safeFileName } from "../mail/saveFile.ts";
 import type {
@@ -726,10 +727,16 @@ export class FakeContacts {
     }
     if (method === "GET" && parts[0] === "accounts" && parts[2] === "contact-duplicates") {
       if (parts[1] !== accountId) return notFound;
-      const hidden = new URLSearchParams(query).get("hidden");
+      const search = new URLSearchParams(query);
+      const hidden = search.get("hidden");
       if (hidden !== null && hidden !== "true" && hidden !== "false")
         return fields("hidden", "invalid", "Use true or false.");
-      return ok(this.duplicates(of, hidden === "true"));
+      const found = this.duplicates(of, hidden === "true");
+      // One contact's groups (the card's line).
+      const one = search.get("contactId");
+      if (one !== null)
+        found.groups = found.groups.filter((g) => g.contacts.some((c) => c.contact.id === one));
+      return ok(found);
     }
     if (path === "POST contact-duplicates/hidden") return this.hideDuplicates(of, body);
     if (path === "POST contact-merges/preview") return this.mergePreview(of, body);
@@ -1314,6 +1321,15 @@ export class FakeContacts {
       const reason = key.slice(0, key.indexOf(" ")) as Reason;
       for (const [x, a] of members.entries())
         for (const b of members.slice(x + 1)) {
+          // The last nine digits only find numbers worth comparing; the same number joins
+          // (the engine's `phone_match`; numbers only alike are not shown by this fake).
+          if (
+            reason === "phone" &&
+            !(people[a]?.card.phones ?? []).some((p) =>
+              (people[b]?.card.phones ?? []).some((q) => samePhone(p.text, q.text)),
+            )
+          )
+            continue;
           const pairKey = `${String(Math.min(a, b))},${String(Math.max(a, b))}`;
           const was = edges.get(pairKey);
           const first = people[Math.min(a, b)];
@@ -1539,8 +1555,7 @@ export class FakeContacts {
       for (const e of o.card.emails)
         if (!emails.some((x) => addressKey(x.address) === addressKey(e.address))) emails.push(e);
       for (const t of o.card.phones)
-        if (!phones.some((x) => (phoneKey(x.text) ?? x.text) === (phoneKey(t.text) ?? t.text)))
-          phones.push(t);
+        if (!phones.some((x) => samePhone(x.text, t.text))) phones.push(t);
       for (const a of o.card.addresses)
         if (!addresses.some((x) => x.street === a.street && x.locality === a.locality))
           addresses.push(a);
@@ -1881,6 +1896,12 @@ export class FakeContacts {
   }
 
   private deletedList(of: ContactsOf): Answer {
+    // A merge with a merged-away contact not deleted yet did not finish (review L1).
+    const unfinished = new Set(
+      this.kept(of)
+        .filter((d) => d.mergePending === true && d.mergeId !== undefined)
+        .map((d) => d.mergeId),
+    );
     return ok({
       items: this.kept(of)
         .filter((d) => d.mergePending !== true)
@@ -1897,6 +1918,7 @@ export class FakeContacts {
             list: isList(d.card),
             mergeId: d.mergeId ?? null,
             mergeKept: d.mergeKept === true,
+            mergeUnfinished: d.mergeId !== undefined && unfinished.has(d.mergeId),
           };
         }),
     });
@@ -2230,7 +2252,7 @@ const pairOf = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${
 
 /**
  * The engine's `phone_key`: the ASCII digits, leading zeros dropped, the last nine; null under
- * six digits (so `+44 20 7946 0018` and `020 7946 0018` match).
+ * six digits. Only a first sieve: numbers sharing it are then compared in full (`samePhone`).
  */
 export function phoneKey(text: string): string | null {
   const digits = text.replace(/[^0-9]/g, "").replace(/^0+/, "");

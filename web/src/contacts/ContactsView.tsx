@@ -83,7 +83,15 @@ import {
   type MergeAsk,
   type MergeDone,
 } from "./MergeFlow.tsx";
-import { MERGE_MAX, MERGE_MIN, reasonText, undoText } from "./mergeModel.ts";
+import {
+  MERGE_MAX,
+  MERGE_MIN,
+  nameOf,
+  reasonText,
+  stepOk,
+  stepText,
+  undoText,
+} from "./mergeModel.ts";
 import { MoreMenu } from "./MoreMenu.tsx";
 import "./contacts.css";
 
@@ -803,17 +811,18 @@ export function ContactsView({
     };
   }, [client, personId, listRev]);
 
-  // The "Possible Duplicate" line on a person's card (decision 10): the duplicates of the
-  // shown person's account, read from the stored copy by itself, once per change.
+  // The "Possible Duplicate" line on a person's card (decision 10): the shown person's groups,
+  // read from the stored copy by itself with a cheap per-contact lookup (never the whole
+  // account's comparison, review M6), once per person and change.
   const dupAccount = personId !== null && contact ? contact.summary.accountId : null;
-  const dupKey = `${dupAccount ?? ""}\n${String(listRev)}`;
+  const dupKey = `${dupAccount ?? ""}\n${personId ?? ""}\n${String(listRev)}`;
   const [dupGroups, setDupGroups] = useState<{ key: string; groups: DuplicateGroupWire[] } | null>(
     null,
   );
   useEffect(() => {
-    if (dupAccount === null || !visible) return;
+    if (dupAccount === null || personId === null || !visible) return;
     let live = true;
-    client.contactDuplicates(dupAccount, false, { byItself: true }).then(
+    client.contactDuplicates(dupAccount, false, { byItself: true }, personId).then(
       (view) => {
         if (live) setDupGroups({ key: dupKey, groups: view.groups });
       },
@@ -825,7 +834,7 @@ export function ContactsView({
     return () => {
       live = false;
     };
-  }, [client, dupAccount, dupKey, visible]);
+  }, [client, dupAccount, dupKey, personId, visible]);
   const dupGroupOf = (id: string): DuplicateGroupWire | null =>
     dupGroups?.key === dupKey
       ? (dupGroups.groups.find((g) => g.contacts.some((c) => c.contact.id === id)) ?? null)
@@ -1820,23 +1829,56 @@ export function ContactsView({
       if (alive.current) setBusy(false);
     }
   };
+  /** Try Again of a merge that did not finish (the kept contact under Recently Deleted, L1). */
+  const finishMergeOf = async (mergeId: string) => {
+    if (blocked || busy) return;
+    setBusy(true);
+    try {
+      const r = await client.finishMerge(mergeId);
+      if (!alive.current) return;
+      if (r.outcome === "merged") {
+        const left = r.steps.filter((s) => !stepOk(s));
+        const keptName = r.contact ? nameOf(r.contact) : "";
+        say(
+          left.length === 0
+            ? "The merge is finished."
+            : `The merge is still not finished. ${left.map((s) => stepText(s, keptName)).join(" ")}`,
+        );
+      } else {
+        say("A contact changed on the mail server meanwhile, so nothing more was done.");
+      }
+      forgetSenderFacts(client);
+      void loadBooks(true).then(() => {
+        if (alive.current) setListRev((n) => n + 1);
+      });
+    } catch (e) {
+      if (alive.current) say(errorOf(e).message);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
   /** The card's "Possible Duplicate" line and what its button opens. */
   const duplicateHint = (c: ContactWire) => {
     const group = dupGroupOf(c.summary.id);
     if (!group) return null;
     const others = group.contacts.filter((x) => x.contact.id !== c.summary.id);
     const names = others.map((x) => x.contact.name || x.contact.email || "No Name");
-    const ids = group.contacts.map((x) => x.contact.id).slice(0, MERGE_MAX);
-    const readOnly = group.contacts.some((x) => x.contact.readOnly);
-    const into = c.summary.readOnly
-      ? (group.contacts.find((x) => !x.contact.readOnly)?.contact.id ?? null)
-      : c.summary.id;
-    if (readOnly && into === null) return null;
+    // The open contact always comes first (review L10); writable ones are merged even when
+    // the group also holds a read-only one, which Copy Details is only for when nothing else
+    // can be merged.
+    const writableOthers = others.filter((x) => !x.contact.readOnly);
+    const mergeable = !c.summary.readOnly && writableOthers.length > 0;
+    const ids = [
+      c.summary.id,
+      ...(mergeable ? writableOthers : others).map((x) => x.contact.id),
+    ].slice(0, MERGE_MAX);
+    const into = c.summary.readOnly ? (writableOthers[0]?.contact.id ?? null) : c.summary.id;
+    if (!mergeable && into === null) return null;
     return {
-      text: `Possible duplicate of ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${String(names.length - 3)} more` : ""} (${reasonText(group.reason).toLowerCase()}).`,
-      action: readOnly ? "Copy Details…" : "Merge…",
+      text: `Possible duplicate of ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${String(names.length - 3)} more` : ""} (${reasonText(group).toLowerCase()}).`,
+      action: mergeable ? "Merge…" : "Copy Details…",
       onAct: () => {
-        askMerge({ ids, copyInto: readOnly ? into : null });
+        askMerge({ ids, copyInto: mergeable ? null : into });
       },
     };
   };
@@ -2388,6 +2430,9 @@ export function ContactsView({
           onUndoMerge={(mergeId) => {
             void undoMergeOf(mergeId);
           }}
+          onFinishMerge={(mergeId) => {
+            void finishMergeOf(mergeId);
+          }}
         />
       ) : (
         <ContactList
@@ -2926,9 +2971,17 @@ export function ContactsView({
             <button
               type="button"
               className="link-btn"
-              disabled={busy || blocked !== null}
+              disabled={blocked !== null}
               onClick={() => {
                 const mergeId = toast.mergeUndo ?? "";
+                if (busy) {
+                  // Never dropped silently (review L10): the note stays, saying why.
+                  setToast({
+                    ...toast,
+                    text: "Another change is still being saved. Press Undo again in a moment.",
+                  });
+                  return;
+                }
                 setToast(null);
                 void undoMergeOf(mergeId);
               }}
@@ -3196,6 +3249,7 @@ function DeletedList({
   emailOf,
   onRestore,
   onUndoMerge,
+  onFinishMerge,
 }: {
   items: DeletedContactWire[] | null;
   error: string | null;
@@ -3206,6 +3260,8 @@ function DeletedList({
   onRestore: (id: string) => void;
   /** Undo Merge on the kept contact's copy (decision 17). */
   onUndoMerge: (mergeId: string) => void;
+  /** Try Again on a merge that did not finish (L1). */
+  onFinishMerge: (mergeId: string) => void;
 }) {
   // When the list was opened (the days left are counted from then).
   const [now] = useState(() => Date.now());
@@ -3256,12 +3312,29 @@ function DeletedList({
                 <span className="c-row-sub">
                   {d.mergeId
                     ? d.mergeKept
-                      ? `As it was before a merge ${syncedAt(d.deletedAt)}`
+                      ? d.mergeUnfinished
+                        ? `As it was before a merge that did not finish ${syncedAt(d.deletedAt)}`
+                        : `As it was before a merge ${syncedAt(d.deletedAt)}`
                       : `Merged away ${syncedAt(d.deletedAt)}`
                     : `Deleted ${syncedAt(d.deletedAt)}`}{" "}
                   · Kept {plural(daysLeft(d.deletedAt), "more day", "more days")}
                 </span>
               </span>
+              {d.mergeId && d.mergeKept && d.mergeUnfinished && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={blocked !== null || busy}
+                  title={blocked ?? "Tries the steps of this merge that did not finish again"}
+                  aria-label={`Try Again: Merge Into ${name}`}
+                  onClick={() => {
+                    onFinishMerge(d.mergeId ?? "");
+                  }}
+                >
+                  <Icon name="refresh" size="sm" />
+                  Try Again
+                </button>
+              )}
               {d.mergeId && d.mergeKept ? (
                 <button
                   type="button"

@@ -121,13 +121,17 @@ pub struct MergeContactsRequest {
     pub copy_only: bool,
 }
 
-/// `{ accountId, hidden? }` of `mail_contact_duplicates`.
+/// `{ accountId, hidden?, contactId? }` of `mail_contact_duplicates`.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DuplicatesArgs {
     account_id: i64,
     #[serde(default)]
     hidden: Option<bool>,
+    /// Only this contact's groups (a cheap read); without it the whole
+    /// account is compared (its own smaller limit).
+    #[serde(default)]
+    contact_id: Option<i64>,
 }
 
 /// `{ request }` of the commands with a body only.
@@ -495,12 +499,20 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
 }
 
 async fn duplicates(host: &MailHost, args: Value) -> Result<DuplicatesView, CommandError> {
-    host.hit_contacts()?;
+    // The whole account is compared at most every so often (review M6);
+    // one contact's groups are a cheap read. Counted before anything else.
+    let one = args.get("contactId").is_some_and(|v| !v.is_null());
+    if one {
+        host.hit_contacts()?;
+    } else {
+        host.hit_contacts_duplicates()?;
+    }
     let mail = host.mail()?;
     let args: DuplicatesArgs = parse(args)?;
     let account = AccountId(id(args.account_id)?);
+    let of = args.contact_id.map(id).transpose()?.map(DavItemId);
     let d = mail
-        .contact_duplicates(account, args.hidden.unwrap_or(false))
+        .contact_duplicates(account, args.hidden.unwrap_or(false), of)
         .await
         .map_err(|e| mail_error(&e))?;
     Ok(DuplicatesView {

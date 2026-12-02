@@ -413,6 +413,10 @@ pub struct DeletedContactView {
     /// Merge only: Restore would find the contact there); `false`: a contact
     /// merged away (Restore, or Undo Merge for the whole merge).
     pub merge_kept: bool,
+    /// `true`: a step of the merge is not done (it stopped, or its answer
+    /// was lost): offer Try Again (`POST /mail/contact-merges/{mergeId}/finish`)
+    /// beside Undo Merge.
+    pub merge_unfinished: bool,
 }
 
 /// Recently Deleted.
@@ -451,6 +455,7 @@ fn deleted_view(d: DeletedContact) -> DeletedContactView {
         list: d.list,
         merge_id: d.merge.map(|m| m.merge.to_string()),
         merge_kept: d.merge.is_some_and(|m| m.kept),
+        merge_unfinished: d.merge.is_some_and(|m| m.unfinished),
     }
 }
 

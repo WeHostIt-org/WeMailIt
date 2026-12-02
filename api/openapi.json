@@ -7592,7 +7592,7 @@
         "tags": [
           "mail"
         ],
-        "summary": "The possible duplicate contacts of one account, from the cards stored\nhere (nothing is asked of a mail server): grouped by the same email\naddress or phone number (\"likely\") or the same full name (\"possible\").\nLists are never grouped.",
+        "summary": "The possible duplicate contacts of one account, from what is stored here\n(nothing is asked of a mail server; names, addresses and numbers, never\nwhole cards): grouped by the same email address or phone number\n(\"likely\"), or numbers that are only alike (the same last nine digits)\nor the same full name (\"possible\"). Lists are never grouped. With\n`contactId`, only that contact's groups.",
         "operationId": "contact_duplicates",
         "parameters": [
           {
@@ -7611,6 +7611,15 @@
             "required": false,
             "schema": {
               "type": "boolean"
+            }
+          },
+          {
+            "name": "contactId",
+            "in": "query",
+            "description": "Only the groups of this contact (of the account): a few indexed\nlookups rather than the whole account, for the card's Possible\nDuplicate line; counted as a contacts read. Without it the whole\naccount is compared, counted against its own smaller limit.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -7646,7 +7655,7 @@
             }
           },
           "404": {
-            "description": "`not_found`: no such account of yours (or not one this sign-in opens)",
+            "description": "`not_found`: no such account of yours (or not one this sign-in opens), or a malformed `contactId`",
             "content": {
               "application/json": {
                 "schema": {
@@ -7666,7 +7675,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited` (300 contacts requests a minute)",
+            "description": "`rate_limited` (with `contactId`: 300 contacts requests a minute; the whole account: 20 every 5 minutes)",
             "content": {
               "application/json": {
                 "schema": {
@@ -21206,7 +21215,8 @@
           "account",
           "deletedAt",
           "list",
-          "mergeKept"
+          "mergeKept",
+          "mergeUnfinished"
         ],
         "properties": {
           "account": {
@@ -21251,6 +21261,10 @@
           "mergeKept": {
             "type": "boolean",
             "description": "`true`: the kept contact as it was before the merge (offer Undo\nMerge only: Restore would find the contact there); `false`: a contact\nmerged away (Restore, or Undo Merge for the whole merge)."
+          },
+          "mergeUnfinished": {
+            "type": "boolean",
+            "description": "`true`: a step of the merge is not done (it stopped, or its answer\nwas lost): offer Try Again (`POST /mail/contact-merges/{mergeId}/finish`)\nbeside Undo Merge."
           },
           "name": {
             "type": "string",
@@ -22085,7 +22099,7 @@
           },
           "likely": {
             "type": "boolean",
-            "description": "`true` (\"Likely\") for an email address or phone number, `false`\n(\"Possible\") for a name."
+            "description": "`true` (\"Likely\") for an email address or the same phone number,\n`false` (\"Possible\") for numbers only alike (`phone`) or a name."
           },
           "more": {
             "type": "integer",

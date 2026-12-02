@@ -144,9 +144,30 @@ async fn duplicates_are_found_hidden_and_shown_again() {
 
     let found = env
         .handle
-        .contact_duplicates(env.account.id, false)
+        .contact_duplicates(env.account.id, false, None)
         .await
         .unwrap();
+    // One contact's groups (the card's line), found by a few indexed
+    // lookups: the people sharing a value with it (Benjamin shares the
+    // address with Ben; the Team's Ben Castillo shares only Ben's name).
+    let near = env
+        .handle
+        .contact_duplicates(env.account.id, false, Some(benjamin))
+        .await
+        .unwrap();
+    assert_eq!(near.groups.len(), 1, "{near:?}");
+    let near_ids: Vec<_> = near.groups[0]
+        .contacts
+        .iter()
+        .map(|c| c.summary.id)
+        .collect();
+    assert_eq!(near_ids, [ben, benjamin]);
+    let of_ben = env
+        .handle
+        .contact_duplicates(env.account.id, false, Some(ben))
+        .await
+        .unwrap();
+    assert_eq!(of_ben.groups, found.groups, "{of_ben:?}");
     // Ben and Benjamin share an address; the Team Ben Castillo shares the
     // name with Ben (one group: joined by both).
     assert_eq!(found.groups.len(), 1, "{found:?}");
@@ -168,14 +189,14 @@ async fn duplicates_are_found_hidden_and_shown_again() {
     assert_eq!(hidden as usize, all.len() * (all.len() - 1) / 2);
     let found = env
         .handle
-        .contact_duplicates(env.account.id, false)
+        .contact_duplicates(env.account.id, false, None)
         .await
         .unwrap();
     assert!(found.groups.is_empty(), "{found:?}");
     assert_eq!(found.hidden, 1);
     let shown = env
         .handle
-        .contact_duplicates(env.account.id, true)
+        .contact_duplicates(env.account.id, true, None)
         .await
         .unwrap();
     assert_eq!(shown.groups.len(), 1);
@@ -186,7 +207,7 @@ async fn duplicates_are_found_hidden_and_shown_again() {
     env.handle.hide_duplicates(all, false).await.unwrap();
     let found = env
         .handle
-        .contact_duplicates(env.account.id, false)
+        .contact_duplicates(env.account.id, false, None)
         .await
         .unwrap();
     assert_eq!(found.groups.len(), 1);
@@ -265,9 +286,20 @@ async fn a_merge_saves_the_kept_contact_then_the_lists_then_deletes_and_undoes()
     let mark = |name: &str| copies.iter().find(|c| c.name == name).unwrap().merge;
     assert_eq!(
         mark("Benjamin Castillo"),
-        Some(MergeMark { merge, kept: false })
+        Some(MergeMark {
+            merge,
+            kept: false,
+            unfinished: false
+        })
     );
-    assert_eq!(mark("Ben Castillo"), Some(MergeMark { merge, kept: true }));
+    assert_eq!(
+        mark("Ben Castillo"),
+        Some(MergeMark {
+            merge,
+            kept: true,
+            unfinished: false
+        })
+    );
 
     // Undo: each part put back over what the merge wrote.
     env.dav.clear_log();
@@ -347,7 +379,8 @@ async fn a_merge_stopped_half_way_is_finished_or_undone() {
     // Only Ben's earlier version is offered (Benjamin is not deleted yet).
     let copies = env.handle.deleted_contacts().await.unwrap();
     assert_eq!(copies.len(), 1, "{copies:?}");
-    assert!(copies[0].merge.is_some_and(|m| m.kept));
+    // Offered with Try Again as well as Undo Merge (review L1).
+    assert!(copies[0].merge.is_some_and(|m| m.kept && m.unfinished));
 
     // Try The Last Step Again.
     env.dav.with(|s| s.canned.clear());

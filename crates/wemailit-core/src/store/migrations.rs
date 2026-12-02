@@ -919,6 +919,13 @@ CREATE INDEX calendar_transfers_account ON calendar_transfers (account_id, start
     //    pairs of contacts the person said are not the same person (by their
     //    stored item key, per account and the host it pointed at), at most
     //    `MAX_HIDDEN_PAIRS` per account; never written to a card.
+    //    `contact_index` gains what Find Duplicates compares beside the
+    //    addresses, so it never reads whole cards: the person name
+    //    (`dup_name`), the phone numbers as written (`dup_phones`, one per
+    //    line) and the `REV` date (`dup_changed`); all NULL for a list, and
+    //    for a card indexed before (read from its card then, one at a time,
+    //    until it is indexed again; the stored cards are indexed again at
+    //    the next open).
     r"
 ALTER TABLE contact_deleted ADD COLUMN merge_of INTEGER;
 ALTER TABLE contact_deleted ADD COLUMN merge_role INTEGER NOT NULL DEFAULT 0;
@@ -941,6 +948,12 @@ CREATE TABLE contact_not_same (
     made_at    INTEGER NOT NULL,
     UNIQUE (account_id, key_a, key_b)
 );
+
+ALTER TABLE contact_index ADD COLUMN dup_name TEXT;
+ALTER TABLE contact_index ADD COLUMN dup_phones TEXT;
+ALTER TABLE contact_index ADD COLUMN dup_changed TEXT;
+
+INSERT OR REPLACE INTO meta (key, value) VALUES ('contacts_reindex', '1');
 ",
 ];
 

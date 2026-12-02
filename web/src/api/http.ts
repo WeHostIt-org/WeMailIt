@@ -2190,7 +2190,12 @@ export interface MailExchange {
   undoListChange(undoId: string): Promise<Reply>;
   copyList(listId: string, request: { bookId: string }): Promise<Reply>;
   contactLists(contactId: string, options?: ReadOptions): Promise<Reply>;
-  contactDuplicates(accountId: string, hidden: boolean, options?: ReadOptions): Promise<Reply>;
+  contactDuplicates(
+    accountId: string,
+    hidden: boolean,
+    options?: ReadOptions,
+    contactId?: string,
+  ): Promise<Reply>;
   hideDuplicates(request: { contactIds: string[]; hide: boolean }): Promise<Reply>;
   mergePreview(request: { contactIds: string[] }): Promise<Reply>;
   mergeContacts(request: MergeRequestWire): Promise<Reply>;
@@ -2626,10 +2631,19 @@ class HttpMailExchange implements MailExchange {
     );
   }
 
-  contactDuplicates(accountId: string, hidden: boolean, options?: ReadOptions): Promise<Reply> {
+  contactDuplicates(
+    accountId: string,
+    hidden: boolean,
+    options?: ReadOptions,
+    contactId?: string,
+  ): Promise<Reply> {
+    const query = new URLSearchParams();
+    if (hidden) query.set("hidden", "true");
+    if (contactId !== undefined) query.set("contactId", contactId);
+    const q = query.toString();
     return this.http.request(
       "GET",
-      `/mail/accounts/${encodeURIComponent(accountId)}/contact-duplicates${hidden ? "?hidden=true" : ""}`,
+      `/mail/accounts/${encodeURIComponent(accountId)}/contact-duplicates${q ? `?${q}` : ""}`,
       "none",
       undefined,
       options,
@@ -3923,6 +3937,7 @@ export class ReplyMailClient implements MailClient {
       list: d.list === true,
       mergeId: typeof d.mergeId === "string" ? d.mergeId : null,
       mergeKept: typeof d.mergeId === "string" && d.mergeKept === true,
+      mergeUnfinished: typeof d.mergeId === "string" && d.mergeUnfinished === true,
     }));
   }
 
@@ -4040,13 +4055,14 @@ export class ReplyMailClient implements MailClient {
     }));
   }
 
-  /** GET /mail/accounts/{id}/contact-duplicates[?hidden=true] → 200 `DuplicatesView`. */
+  /** GET /mail/accounts/{id}/contact-duplicates[?hidden=true][&contactId=] → 200 `DuplicatesView`. */
   async contactDuplicates(
     accountId: string,
     hidden: boolean,
     options?: ReadOptions,
+    contactId?: string,
   ): Promise<DuplicatesWire> {
-    const reply = await this.exchange.contactDuplicates(accountId, hidden, options);
+    const reply = await this.exchange.contactDuplicates(accountId, hidden, options, contactId);
     if (reply.status !== 200) throw contactsFailure(reply, "Finding duplicates", this.texts);
     return duplicatesOf(reply.body);
   }

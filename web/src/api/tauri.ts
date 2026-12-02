@@ -591,8 +591,17 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_contact_lists", () => ({ contactId: id(contactId) }));
   }
 
-  contactDuplicates(accountId: string, hidden: boolean): Promise<Reply> {
-    return this.call("mail_contact_duplicates", () => ({ accountId: id(accountId), hidden }));
+  contactDuplicates(
+    accountId: string,
+    hidden: boolean,
+    _options?: unknown,
+    contactId?: string,
+  ): Promise<Reply> {
+    return this.call("mail_contact_duplicates", () =>
+      contactId === undefined
+        ? { accountId: id(accountId), hidden }
+        : { accountId: id(accountId), hidden, contactId: id(contactId) },
+    );
   }
 
   hideDuplicates(request: { contactIds: string[]; hide: boolean }): Promise<Reply> {

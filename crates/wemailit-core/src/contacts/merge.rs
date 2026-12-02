@@ -3,11 +3,12 @@
 //!
 //! - **Finding** (decisions 8, 9): over the stored cards of one account,
 //!   never asking a server. Two people are grouped by the same email address
-//!   (ASCII case ignored, [`super::address_key`]), the same phone number
-//!   ([`phone_key`]: digits only, leading zeros dropped, the last nine
-//!   compared, so a leading 0 or a country code does not matter) — both
-//!   "Likely" — or the same full name ([`super::name_key`]: case, accents and
-//!   spaces ignored), "Possible". A value shared by more than
+//!   (ASCII case ignored, [`super::address_key`]) or the same phone number
+//!   ([`phone_match`]: the full digits; the same number written with and
+//!   without its country code or trunk `0` is the same) — both "Likely" —
+//!   or numbers only alike (the same last nine digits) or the same full name
+//!   ([`super::name_key`]: case, accents and spaces ignored), "Possible".
+//!   A value shared by more than
 //!   [`MAX_SHARED_VALUE`] people (a switchboard number) groups nobody. Lists
 //!   are never grouped.
 //! - **Not The Same Person** (decision 11): pairs remembered by WeMailIt per
@@ -28,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use super::edit::{
     self, escape, Applied, CardLine, ContactFields, FieldProblem, NotEditable, MAX_CARD_BYTES,
 };
-use super::vcard::{read_card, Card, ReadCard, BOOKKEEPING, SHOWN};
+use super::vcard::{parse_line, read_card, Card, CardVersion, ReadCard, BOOKKEEPING, SHOWN};
 use super::{address_key, name_key};
 use crate::model::DavItemId;
 
@@ -52,12 +53,16 @@ pub const MAX_HIDDEN_PAIRS: i64 = 5_000;
 pub const MAX_HIDE_CONTACTS: usize = MAX_GROUP_CONTACTS;
 /// Fewest digits of a phone number that is compared.
 const MIN_PHONE_DIGITS: usize = 6;
-/// How many of the last digits of a phone number are compared.
+/// How many of the last digits of a phone number are compared to find the
+/// numbers worth comparing in full ([`phone_key`]).
 const PHONE_KEY_DIGITS: usize = 9;
+/// Most digits of a country calling code.
+const MAX_COUNTRY_DIGITS: usize = 3;
 
-/// The key two phone numbers are compared by: the ASCII digits, leading
-/// zeros dropped, the last nine (so `+44 20 7946 0181` and `020 7946 0181`
-/// match); `None` under six digits.
+/// The bucket two phone numbers are compared in: the ASCII digits, leading
+/// zeros dropped, the last nine; `None` under six digits. Only a first
+/// sieve: numbers of one bucket are then compared in full
+/// ([`phone_match`]).
 pub fn phone_key(text: &str) -> Option<String> {
     let digits: String = text.chars().filter(char::is_ascii_digit).collect();
     let digits = digits.trim_start_matches('0');
@@ -68,30 +73,118 @@ pub fn phone_key(text: &str) -> Option<String> {
     digits.get(start..).map(str::to_owned)
 }
 
+/// A phone number reduced to what is compared: its digits, and whether it
+/// is written with a country code (`+44 …` or `0044 …`; the `00` dropped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PhoneNumber {
+    digits: String,
+    international: bool,
+}
+
+fn phone_number(text: &str) -> Option<PhoneNumber> {
+    let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+    let plus = text.trim_start().starts_with('+');
+    let (digits, international) = match digits.strip_prefix("00") {
+        Some(rest) if !plus => (rest.to_owned(), true),
+        _ => (digits, plus),
+    };
+    (digits.trim_start_matches('0').len() >= MIN_PHONE_DIGITS).then_some(PhoneNumber {
+        digits,
+        international,
+    })
+}
+
+/// How alike two phone numbers are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PhoneMatch {
+    /// The same digits, written the same way (with or without a country
+    /// code).
+    Same,
+    /// The same number written with and without its country code or trunk
+    /// `0`: the rest of the digits are identical, and they differ by
+    /// exactly a country code (1 to 3 digits) or a leading `0`.
+    Equal,
+    /// Only alike (the same last nine digits): maybe the same person, never
+    /// joined as one number.
+    Alike,
+    /// Different numbers.
+    Different,
+}
+
+/// Compares two phone numbers as written (decision 8, review M2).
+pub(crate) fn phone_match(a: &str, b: &str) -> PhoneMatch {
+    let (Some(x), Some(y)) = (phone_number(a), phone_number(b)) else {
+        return if a.trim() == b.trim() {
+            PhoneMatch::Same
+        } else {
+            PhoneMatch::Different
+        };
+    };
+    if x.digits == y.digits && x.international == y.international {
+        return PhoneMatch::Same;
+    }
+    let equal = match (x.international, y.international) {
+        (true, false) => with_country(&x.digits, &y.digits),
+        (false, true) => with_country(&y.digits, &x.digits),
+        (false, false) => trunk_zero(&x.digits, &y.digits) || trunk_zero(&y.digits, &x.digits),
+        (true, true) => false,
+    };
+    if equal {
+        PhoneMatch::Equal
+    } else if phone_key(a).is_some() && phone_key(a) == phone_key(b) {
+        PhoneMatch::Alike
+    } else {
+        PhoneMatch::Different
+    }
+}
+
+/// `international` is `national` (its one trunk `0` dropped, if any) after
+/// a country code of 1 to 3 digits that does not start with `0`.
+fn with_country(international: &str, national: &str) -> bool {
+    let rest = national.strip_prefix('0').unwrap_or(national);
+    if rest.len() < MIN_PHONE_DIGITS || rest.starts_with('0') {
+        return false;
+    }
+    international.strip_suffix(rest).is_some_and(|code| {
+        (1..=MAX_COUNTRY_DIGITS).contains(&code.len()) && !code.starts_with('0')
+    })
+}
+
+/// `long` is `short` with one trunk `0` before it.
+fn trunk_zero(long: &str, short: &str) -> bool {
+    long.strip_prefix('0') == Some(short) && !short.starts_with('0')
+}
+
 /// Why contacts are grouped, strongest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MatchReason {
     /// The same email address ("Likely").
     Email,
-    /// The same phone number ("Likely").
+    /// The same phone number ("Likely"): the same digits, or with and
+    /// without the country code or trunk `0` ([`PhoneMatch::Equal`]).
     Phone,
+    /// Phone numbers that are only alike: the same last nine digits
+    /// ("Possible", [`PhoneMatch::Alike`]).
+    PhoneAlike,
     /// The same full name only ("Possible").
     Name,
 }
 
 impl MatchReason {
-    /// The wire name.
+    /// The wire name (an alike number is a phone match, answered as
+    /// "Possible").
     pub fn as_str(self) -> &'static str {
         match self {
             MatchReason::Email => "email",
-            MatchReason::Phone => "phone",
+            MatchReason::Phone | MatchReason::PhoneAlike => "phone",
             MatchReason::Name => "name",
         }
     }
 
-    /// "Likely" (email, phone) rather than "Possible" (name).
+    /// "Likely" (email, the same phone number) rather than "Possible"
+    /// (alike numbers, name).
     pub fn likely(self) -> bool {
-        self != MatchReason::Name
+        matches!(self, MatchReason::Email | MatchReason::Phone)
     }
 }
 
@@ -124,8 +217,89 @@ fn person_name(card: &Card) -> String {
         .join(" ")
 }
 
+/// Most phone numbers of a card Find Duplicates compares.
+pub(crate) const MAX_DUP_PHONES: usize = 20;
+/// Longest phone number (bytes, as written) Find Duplicates compares.
+const MAX_DUP_PHONE_BYTES: usize = 100;
+/// Longest person name (bytes) Find Duplicates keeps.
+const MAX_DUP_NAME_BYTES: usize = 1_000;
+
+/// What Find Duplicates compares of a person beside its addresses, kept
+/// with its index row (`contact_index.dup_*`, review M6), so finding
+/// duplicates never reads whole cards.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DupIndex {
+    /// The person name (`FN`, else given and family name).
+    pub name: String,
+    /// Its phone numbers as written, one per line (at most
+    /// [`MAX_DUP_PHONES`]).
+    pub phones: String,
+    /// The date of its last change (`REV`, `YYYY-MM-DD`), if the card says.
+    pub changed: Option<String>,
+}
+
+/// The [`DupIndex`] of a person's `card` (stored text `raw`).
+pub(crate) fn dup_index(card: &Card, raw: &[u8]) -> DupIndex {
+    let mut phones: Vec<&str> = Vec::new();
+    for p in &card.phones {
+        let text = p.text.trim();
+        if text.is_empty() || text.len() > MAX_DUP_PHONE_BYTES || text.contains(['\r', '\n']) {
+            continue;
+        }
+        if phones.len() >= MAX_DUP_PHONES {
+            break;
+        }
+        phones.push(text);
+    }
+    let mut name = person_name(card);
+    if name.len() > MAX_DUP_NAME_BYTES {
+        let mut end = MAX_DUP_NAME_BYTES;
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+    }
+    DupIndex {
+        name,
+        phones: phones.join("\n"),
+        changed: revised(raw).map(|(date, _)| date),
+    }
+}
+
+/// A person compared, from its index: item `id` at `key`, what
+/// [`DupIndex`] holds, and its addresses (key and as written, each once).
+pub(crate) fn indexed_candidate(
+    id: DavItemId,
+    key: &str,
+    dup: &DupIndex,
+    emails: Vec<(String, String)>,
+) -> Candidate {
+    let folded = name_key(&dup.name);
+    let mut phones: Vec<(String, String)> = Vec::new();
+    for text in dup.phones.lines() {
+        if let Some(k) = phone_key(text) {
+            if !phones
+                .iter()
+                .any(|(_, x)| phone_match(x, text) <= PhoneMatch::Equal)
+            {
+                phones.push((k, text.to_owned()));
+            }
+        }
+    }
+    Candidate {
+        id,
+        key: key.to_owned(),
+        name: dup.name.clone(),
+        name_key: (folded.chars().count() >= 2).then_some(folded),
+        emails,
+        phones,
+    }
+}
+
 /// The card `raw` of item `id` (at `key`) as a [`Candidate`]; `None` for a
-/// list or a card that cannot be read.
+/// list or a card that cannot be read (tests: the engine compares the
+/// index, [`indexed_candidate`]).
+#[cfg(test)]
 pub(crate) fn candidate(id: DavItemId, key: &str, raw: &[u8]) -> Option<Candidate> {
     let ReadCard::Card(card) = read_card(raw, false) else {
         return None;
@@ -133,8 +307,6 @@ pub(crate) fn candidate(id: DavItemId, key: &str, raw: &[u8]) -> Option<Candidat
     if card.kind == super::vcard::CardKind::Group {
         return None;
     }
-    let name = person_name(&card);
-    let folded = name_key(&name);
     let mut emails: Vec<(String, String)> = Vec::new();
     for e in &card.emails {
         let k = address_key(&e.address);
@@ -142,22 +314,7 @@ pub(crate) fn candidate(id: DavItemId, key: &str, raw: &[u8]) -> Option<Candidat
             emails.push((k, e.address.clone()));
         }
     }
-    let mut phones: Vec<(String, String)> = Vec::new();
-    for p in &card.phones {
-        if let Some(k) = phone_key(&p.text) {
-            if !phones.iter().any(|(x, _)| *x == k) {
-                phones.push((k, p.text.clone()));
-            }
-        }
-    }
-    Some(Candidate {
-        id,
-        key: key.to_owned(),
-        name,
-        name_key: (folded.chars().count() >= 2).then_some(folded),
-        emails,
-        phones,
-    })
+    Some(indexed_candidate(id, key, &dup_index(&card, raw), emails))
 }
 
 /// A group found: indexes into the candidates, in their order.
@@ -223,12 +380,15 @@ pub(crate) fn find_groups(
 ) -> Vec<FoundGroup> {
     // Every value shared by 2 to MAX_SHARED_VALUE people.
     let mut by_value: HashMap<(MatchReason, &str), Vec<usize>> = HashMap::new();
+    // Phone numbers by their last nine digits: only those are compared in
+    // full ([`phone_match`]).
+    let mut by_phone: HashMap<&str, Vec<(usize, &str)>> = HashMap::new();
     for (i, p) in people.iter().enumerate() {
         for (k, _) in &p.emails {
             by_value.entry((MatchReason::Email, k)).or_default().push(i);
         }
-        for (k, _) in &p.phones {
-            by_value.entry((MatchReason::Phone, k)).or_default().push(i);
+        for (k, text) in &p.phones {
+            by_phone.entry(k).or_default().push((i, text));
         }
         if let Some(k) = &p.name_key {
             by_value.entry((MatchReason::Name, k)).or_default().push(i);
@@ -236,6 +396,16 @@ pub(crate) fn find_groups(
     }
     // The edges, each pair once with its strongest reason.
     let mut edges: HashMap<(usize, usize), (MatchReason, String)> = HashMap::new();
+    let mut add_edge = |a: usize, b: usize, reason: MatchReason, value: String| {
+        edges
+            .entry((a.min(b), a.max(b)))
+            .and_modify(|e| {
+                if (reason, &value) < (e.0, &e.1) {
+                    *e = (reason, value.clone());
+                }
+            })
+            .or_insert((reason, value));
+    };
     let mut keys: Vec<_> = by_value
         .into_iter()
         .filter(|(_, v)| v.len() >= 2 && v.len() <= MAX_SHARED_VALUE)
@@ -244,18 +414,31 @@ pub(crate) fn find_groups(
     for ((reason, key), members) in keys {
         for (x, &a) in members.iter().enumerate() {
             for &b in members.iter().skip(x + 1) {
+                if a != b {
+                    add_edge(a, b, reason, shown_value(people.get(a), reason, key));
+                }
+            }
+        }
+    }
+    let mut buckets: Vec<_> = by_phone.into_values().collect();
+    buckets.sort();
+    for numbers in buckets {
+        let mut whose: Vec<usize> = numbers.iter().map(|(i, _)| *i).collect();
+        whose.dedup();
+        if whose.len() < 2 || whose.len() > MAX_SHARED_VALUE {
+            continue;
+        }
+        for (x, &(a, text_a)) in numbers.iter().enumerate() {
+            for &(b, text_b) in numbers.iter().skip(x + 1) {
                 if a == b {
                     continue;
                 }
-                let value = shown_value(people.get(a), reason, key);
-                edges
-                    .entry((a.min(b), a.max(b)))
-                    .and_modify(|e| {
-                        if reason < e.0 {
-                            *e = (reason, value.clone());
-                        }
-                    })
-                    .or_insert((reason, value));
+                let reason = match phone_match(text_a, text_b) {
+                    PhoneMatch::Same | PhoneMatch::Equal => MatchReason::Phone,
+                    PhoneMatch::Alike => MatchReason::PhoneAlike,
+                    PhoneMatch::Different => continue,
+                };
+                add_edge(a, b, reason, text_a.to_owned());
             }
         }
     }
@@ -312,7 +495,7 @@ fn shown_value(person: Option<&Candidate>, reason: MatchReason, key: &str) -> St
             .iter()
             .find(|(k, _)| k == key)
             .map(|(_, v)| v.clone()),
-        MatchReason::Phone => p
+        MatchReason::Phone | MatchReason::PhoneAlike => p
             .phones
             .iter()
             .find(|(k, _)| k == key)
@@ -850,10 +1033,9 @@ pub(crate) fn merged_card(
             }
         }
         for p in &f.phones {
-            let k = phone_key(&p.value);
-            let same = |x: &edit::FieldEntry| {
-                x.value == p.value || (k.is_some() && phone_key(&x.value) == k)
-            };
+            // Dropped only when it is the same number (review M2): numbers
+            // that are only alike are both kept.
+            let same = |x: &edit::FieldEntry| phone_match(&x.value, &p.value) <= PhoneMatch::Equal;
             if !target.phones.iter().any(same) {
                 target.phones.push(p.clone());
             }
@@ -900,12 +1082,22 @@ pub(crate) fn merged_card(
         other_lines.push(lines);
     }
     if let Some(i) = from(choices.photo) {
+        let version = cards.get(i).map(|(_, c, _)| c.version);
         if let Some(photo) = other_lines
             .get(i)
             .and_then(|lines| lines.iter().find(|l| l.name == "PHOTO"))
         {
-            drop.push("PHOTO");
-            add.push(photo.ungrouped().to_owned());
+            let text = photo.ungrouped();
+            // In the kept card's form when the versions differ (review M7).
+            let line = match (kept_card.version, version) {
+                (CardVersion::V4, Some(v)) if v != CardVersion::V4 => photo_for(text, true),
+                (CardVersion::V3, Some(CardVersion::V4)) => photo_for(text, false),
+                _ => Some(text.to_owned()),
+            };
+            if let Some(line) = line {
+                drop.push("PHOTO");
+                add.push(line);
+            }
         }
     }
     let mut websites: Vec<String> = kept_card.websites.clone();
@@ -951,6 +1143,62 @@ pub(crate) fn merged_card(
         body,
         unknown_added,
     }
+}
+
+/// The photo line `text` (without its group) in the form of a vCard 4
+/// (`v4`) or vCard 3 card (review M7): vCard 4 has no `ENCODING` and wants
+/// a URI (`data:image/jpeg;base64,…`); vCard 3 writes inline pictures as
+/// `ENCODING=b;TYPE=JPEG` and links with `VALUE=uri`. `None` when it cannot
+/// be read (the kept card's photo then stays).
+pub(crate) fn photo_for(text: &str, v4: bool) -> Option<String> {
+    let line = parse_line(text)?;
+    let value = line.value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let binary = line
+        .param("ENCODING")
+        .iter()
+        .any(|e| e == "b" || e == "base64");
+    let media_ok = |t: &str| {
+        !t.is_empty()
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '+' | '-' | '.'))
+    };
+    if v4 {
+        if !binary {
+            return Some(format!("PHOTO:{value}"));
+        }
+        let media = match line.param("TYPE").into_iter().find(|t| media_ok(t)) {
+            Some(t) if t.contains('/') => t,
+            Some(t) => format!("image/{t}"),
+            None => "image/jpeg".to_owned(),
+        };
+        let data: String = value.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+        return Some(format!("PHOTO:data:{media};base64,{data}"));
+    }
+    if binary {
+        return Some(text.to_owned());
+    }
+    let Some(rest) = value
+        .get(..5)
+        .filter(|p| p.eq_ignore_ascii_case("data:"))
+        .and_then(|_| value.get(5..))
+    else {
+        return Some(format!("PHOTO;VALUE=uri:{value}"));
+    };
+    let (head, data) = rest.split_once(',')?;
+    let mut parts = head.split(';');
+    let media = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    if !parts.any(|p| p.trim().eq_ignore_ascii_case("base64")) {
+        return None;
+    }
+    let kind = media
+        .strip_prefix("image/")
+        .filter(|t| media_ok(t))
+        .unwrap_or("jpeg")
+        .to_ascii_uppercase();
+    Some(format!("PHOTO;ENCODING=b;TYPE={kind}:{data}"))
 }
 
 /// The date of a card's `REV` (`YYYY-MM-DD`), and its digits for ordering;

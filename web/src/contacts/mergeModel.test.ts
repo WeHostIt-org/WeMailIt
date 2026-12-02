@@ -6,7 +6,8 @@ import {
   choicesOf,
   defaultPicks,
   joinedCounts,
-  phoneKey,
+  reasonText,
+  samePhone,
   stepOk,
   stepText,
   stepWarn,
@@ -96,14 +97,31 @@ describe("merge model", () => {
   });
 
   it("joins addresses and numbers as the engine does", () => {
-    expect(phoneKey("+1 415 555 0134")).toBe("4155550134".slice(-9));
-    expect(phoneKey("0134")).toBeNull();
+    expect(samePhone("+1 415 555 0134", "(415) 555-0134")).toBe(true);
+    expect(samePhone("+44 20 7946 0181", "020 7946 0181")).toBe(true);
+    expect(samePhone("+1 212 555 0134", "+1 312 555 0134")).toBe(false);
+    expect(samePhone("138 1234 5678", "158 1234 5678")).toBe(false);
     expect(joinedCounts([ben, benjamin])).toEqual({
       emails: 1,
       phones: 1,
       addresses: 0,
       websites: 0,
     });
+    const other = contact("3", { phones: [{ label: { kind: "work" }, text: "+1 312 555 0134" }] });
+    expect(joinedCounts([ben, other]).phones).toBe(2);
+  });
+
+  it("asks for the photo when two contacts have one", () => {
+    const a = contact("1", { hasPhoto: true });
+    const b = contact("2", { hasPhoto: true });
+    expect(asked([a, b], "photo")).toBe(true);
+    expect(asked([a, contact("3", {})], "photo")).toBe(false);
+    expect(defaultPicks([a, b], "2").photo).toBe("2");
+  });
+
+  it("says a phone match is only similar when it is not likely", () => {
+    expect(reasonText({ reason: "phone", likely: true })).toBe("Same phone number");
+    expect(reasonText({ reason: "phone", likely: false })).toBe("Similar phone number");
   });
 
   it("says each step and what Undo could not put back", () => {

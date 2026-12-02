@@ -495,7 +495,10 @@ CREATE INDEX calendar_transfers_account ON calendar_transfers (account_id, start
 
 /// Migration 5: merging contacts (SQLite migration 26). A merge's copies
 /// under Recently Deleted (`merge_of`, `merge_role`, the versions and the
-/// bodies its steps write), and the pairs marked Not The Same Person.
+/// bodies its steps write), the pairs marked Not The Same Person, and what
+/// Find Duplicates compares (`contact_index.dup_*`; NULL for cards indexed
+/// before, which are then read from their card one at a time until indexed
+/// again: a later migration may not ask for the cards to be indexed again).
 pub(super) const CONTACT_MERGE: &str = r#"
 ALTER TABLE contact_deleted ADD COLUMN merge_of BIGINT;
 ALTER TABLE contact_deleted
@@ -522,6 +525,10 @@ CREATE TABLE contact_not_same (
     made_at    BIGINT NOT NULL,
     UNIQUE (account_id, key_a, key_b)
 );
+
+ALTER TABLE contact_index ADD COLUMN dup_name TEXT COLLATE "C";
+ALTER TABLE contact_index ADD COLUMN dup_phones TEXT COLLATE "C";
+ALTER TABLE contact_index ADD COLUMN dup_changed TEXT COLLATE "C";
 "#;
 
 /// The migrations, in order: entry `i` takes the schema from version `i` to

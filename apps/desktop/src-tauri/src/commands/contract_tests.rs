@@ -1333,6 +1333,7 @@ fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                         list: full,
                         merge_id: full.then(|| "8".into()),
                         merge_kept: full,
+                        merge_unfinished: full,
                     }],
                 }),
                 full,

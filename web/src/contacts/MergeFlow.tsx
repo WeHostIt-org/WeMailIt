@@ -144,10 +144,16 @@ export function DuplicatesPage({
         group.contacts.map((c) => c.contact.id),
         hideIt,
       );
+      // At most 20 are marked at once (review L10): the rest of a larger group is said, not
+      // hidden silently.
+      const rest =
+        group.more > 0
+          ? ` Only the ${String(group.contacts.length)} shown were marked; ${plural(group.more, "other contact", "other contacts")} of the group may still show.`
+          : "";
       onSay(
         hideIt
-          ? "Marked Not The Same Person. They are not shown here again; Show Hidden brings them back."
-          : "Shown again as possible duplicates.",
+          ? `Marked Not The Same Person. They are not shown here again; Show Hidden brings them back.${rest}`
+          : `Shown again as possible duplicates.${rest}`,
       );
       setN((x) => x + 1);
     } catch (e) {
@@ -344,11 +350,25 @@ function DuplicateGroup({
   const target = group.contacts.find((c) => !c.contact.readOnly);
   const targetName = target ? target.contact.name || target.contact.email || "Your Contact" : "";
   const many = ids.length > MERGE_MAX;
+  const acts = (
+    <GroupActs
+      group={group}
+      ids={ids}
+      readOnly={readOnly}
+      target={target}
+      targetName={targetName}
+      many={many}
+      blocked={blocked}
+      busy={busy}
+      onMerge={onMerge}
+      onHide={onHide}
+    />
+  );
   return (
     <li className="c-dup-group" aria-labelledby={headId}>
       <div className="c-dup-why">
         <h2 id={headId}>
-          <b>{reasonText(group.reason)}</b>
+          <b>{reasonText(group)}</b>
           {group.value ? ` · ${group.value}` : ""}
         </h2>
         <span className={group.likely ? "tag c-tag c-tag-accent" : "tag c-tag"}>
@@ -356,6 +376,7 @@ function DuplicateGroup({
         </span>
         {group.hidden && <span className="tag c-tag">Not The Same Person</span>}
       </div>
+      {acts}
       <ul className="c-dup-cards">
         {group.contacts.map((c) => {
           const name = c.contact.name || c.contact.email || c.contact.company || "No Name";
@@ -402,59 +423,102 @@ function DuplicateGroup({
       {group.more > 0 && (
         <p className="c-help">{plural(group.more, "more contact", "more contacts")} not shown.</p>
       )}
-      <div className="c-dup-acts">
-        {readOnly ? (
-          <>
-            <span className="c-help c-dup-ro">
-              <Icon name="lock" size="sm" />
-              {target
-                ? " One is in a book shared with you read only, so they cannot be merged. Copy what you need into your own contact."
-                : " They are in books shared with you read only, so WeMailIt cannot change them."}
-            </span>
-            {target && (
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={blocked !== null || busy}
-                title={blocked ?? undefined}
-                onClick={() => {
-                  onMerge({ ids: ids.slice(0, MERGE_MAX), copyInto: target.contact.id });
-                }}
-              >
-                <Icon name="copy" size="sm" />
-                Copy Details Into {targetName}…
-              </button>
-            )}
-          </>
-        ) : (
+    </li>
+  );
+}
+
+/** A group's actions: before its cards in the tab order, shown under them (CSS `order`). */
+function GroupActs({
+  group,
+  ids,
+  readOnly,
+  target,
+  targetName,
+  many,
+  blocked,
+  busy,
+  onMerge,
+  onHide,
+}: {
+  group: DuplicateGroupWire;
+  ids: string[];
+  readOnly: boolean;
+  target: DuplicateGroupWire["contacts"][number] | undefined;
+  targetName: string;
+  many: boolean;
+  blocked: string | null;
+  busy: boolean;
+  onMerge: (ask: MergeAsk) => void;
+  onHide: (hide: boolean) => void;
+}) {
+  // Writable contacts are merged even when the group also holds a read-only one (review L10);
+  // Copy Details is for when fewer than two can be changed.
+  const writableIds = group.contacts.filter((c) => !c.contact.readOnly).map((c) => c.contact.id);
+  const canMerge = writableIds.length >= 2;
+  const mergeIds = readOnly ? writableIds : ids;
+  return (
+    <div className="c-dup-acts">
+      {readOnly && !canMerge ? (
+        <>
+          <span className="c-help c-dup-ro">
+            <Icon name="lock" size="sm" />
+            {target
+              ? " One is in a book shared with you read only, so they cannot be merged. Copy what you need into your own contact."
+              : " They are in books shared with you read only, so WeMailIt cannot change them."}
+          </span>
+          {target && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={blocked !== null || busy}
+              title={blocked ?? undefined}
+              onClick={() => {
+                onMerge({ ids: ids.slice(0, MERGE_MAX), copyInto: target.contact.id });
+              }}
+            >
+              <Icon name="copy" size="sm" />
+              Copy Details Into {targetName}…
+            </button>
+          )}
+        </>
+      ) : (
+        <>
           <button
             type="button"
             className={group.likely ? "btn btn-primary" : "btn btn-secondary"}
             disabled={blocked !== null || busy}
             title={
               blocked ??
-              (many ? "Merges the first 5; WeMailIt merges at most 5 at once" : undefined)
+              (many || mergeIds.length > MERGE_MAX
+                ? "Merges the first 5; WeMailIt merges at most 5 at once"
+                : undefined)
             }
             onClick={() => {
-              onMerge({ ids: ids.slice(0, MERGE_MAX), copyInto: null });
+              onMerge({ ids: mergeIds.slice(0, MERGE_MAX), copyInto: null });
             }}
           >
             <Icon name="merge" size="sm" />
             Merge…
           </button>
-        )}
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={busy}
-          onClick={() => {
-            onHide(!group.hidden);
-          }}
-        >
-          {group.hidden ? "Show As Possible Duplicates" : "Not The Same Person"}
-        </button>
-      </div>
-    </li>
+          {readOnly && (
+            <span className="c-help c-dup-ro">
+              <Icon name="lock" size="sm" /> The ones shared with you read only are left as they
+              are.
+            </span>
+          )}
+        </>
+      )}
+      <button
+        type="button"
+        className="btn btn-ghost"
+        disabled={busy}
+        onClick={() => {
+          onHide(!group.hidden);
+        }}
+      >
+        {group.hidden ? "Show As Possible Duplicates" : "Not The Same Person"}
+      </button>
+    </div>
   );
 }
 
@@ -723,8 +787,18 @@ export function MergeDialog({
               ? "Copying Details…"
               : "Merging…"}
         </h2>
+        {/* One status region for the whole run, there from the start, so the outcome is
+            announced when the steps come back (the server runs them in one request). */}
+        <p className="visually-hidden" role="status">
+          {run
+            ? `${plural(run.steps.filter(stepOk).length, "step", "steps")} of ${String(run.steps.length)} done. ${run.steps
+                .filter((s) => !stepOk(s))
+                .map((s) => stepText(s, keptName))
+                .join(" ")}`
+            : ""}
+        </p>
         {run ? (
-          <ol className="c-steps" aria-live="polite">
+          <ol className="c-steps">
             {run.steps.map((s, i) => (
               <li
                 key={`${s.kind}-${String(i)}`}
@@ -736,7 +810,7 @@ export function MergeDialog({
             ))}
           </ol>
         ) : (
-          <p className="dlg-text c-steps-now" role="status">
+          <p className="dlg-text c-steps-now">
             <Icon name="loader" size="sm" />
             Keeping copies of every contact under Recently Deleted, then saving {keptName}
             {copyOnly ? "." : ", pointing lists to it and moving the others to Recently Deleted."}
@@ -803,9 +877,11 @@ export function MergeDialog({
   const pick = (field: MergeField, value: string) => {
     setPicks((p) => ({ ...p, [field]: value }));
   };
+  // Keep This Contact keeps what the person chose (review L14): a choice names a contact, not
+  // "the kept one", so it stays right; only fields not chosen yet get their starting choice.
   const choose = (keep: string) => {
     setKeepId(keep);
-    setPicks(defaultPicks(contacts, keep));
+    setPicks((was) => ({ ...defaultPicks(contacts, keep), ...was }));
   };
   const canKeep = (c: ContactWire) => !copyOnly && writable(c);
 
@@ -1023,6 +1099,8 @@ function FieldRow({
                 type="radio"
                 name={name}
                 aria-describedby={`${name}-h`}
+                // The row's radios share a name (one group); each says its field and contact.
+                aria-label={`${label}: ${field === "photo" ? "the photo" : value}, from ${nameOf(c)}`}
                 checked={picks[field] === c.summary.id}
                 onChange={() => {
                   onPick(field, c.summary.id);

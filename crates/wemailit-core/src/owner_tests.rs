@@ -519,10 +519,13 @@ async fn attempt(
         Operation::ContactLists => vec![handle.contact_lists(ids.contact).await.map(drop)],
         Operation::ContactDuplicates => vec![
             handle
-                .contact_duplicates(ids.account, false)
+                .contact_duplicates(ids.account, false, None)
                 .await
                 .map(drop),
-            handle.contact_duplicates(ids.account, true).await.map(drop),
+            handle
+                .contact_duplicates(ids.account, true, Some(ids.contact))
+                .await
+                .map(drop),
         ],
         Operation::HideDuplicates => {
             let other = crate::model::DavItemId(ids.contact.0 + 100_000);

@@ -188,6 +188,11 @@ pub struct Policies {
     /// at up to 5,000 list members, so it has a window of its own, smaller
     /// than the reads'.
     pub mail_contacts_recipients: WindowLimit,
+    /// Find Duplicates over a whole account
+    /// (`GET /mail/accounts/{accountId}/contact-duplicates` without
+    /// `contactId`) per signed-in user. Each compares up to 5,000 people, so
+    /// it has a small window of its own.
+    pub mail_contacts_duplicates: WindowLimit,
     /// Calendar reads and show/hide (`/mail/calendars`, events of a range,
     /// one event, the sync status) per signed-in user. Nothing here asks a
     /// server: it bounds the store and expansion work.
@@ -348,6 +353,10 @@ impl Default for Policies {
             },
             mail_contacts_write: WindowLimit::per_minute(60),
             mail_contacts_recipients: WindowLimit::per_minute(60),
+            mail_contacts_duplicates: WindowLimit {
+                max: 20,
+                window: 5 * 60,
+            },
             mail_calendar: WindowLimit::per_minute(300),
             mail_calendar_sync: WindowLimit {
                 max: 20,
@@ -453,6 +462,8 @@ pub enum Scope {
     MailContactsWrite,
     /// Contacts and lists turned into recipients per signed-in user.
     MailContactsRecipients,
+    /// Find Duplicates over a whole account per signed-in user.
+    MailContactsDuplicates,
     /// Calendar reads per signed-in user.
     MailCalendar,
     /// Calendar syncs started per signed-in user.

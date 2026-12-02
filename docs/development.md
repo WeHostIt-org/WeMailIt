@@ -2343,7 +2343,7 @@ for one route of the server and returns that route's result shape:
 | `mail_list_copy` | `{listId, request: CopyListRequest}` | `ListSaveView` | `POST /mail/lists/{id}/copy` |
 | `mail_list_undo` | `{changeId}` | `ListSaveView` | `POST /mail/list-changes/{id}/undo` |
 | `mail_contact_lists` | `{contactId}` | `ContactListsView` | `GET /mail/contacts/{id}/lists` |
-| `mail_contact_duplicates` | `{accountId, hidden?}` | `DuplicatesView` | `GET /mail/accounts/{id}/contact-duplicates` |
+| `mail_contact_duplicates` | `{accountId, hidden?, contactId?}` | `DuplicatesView` | `GET /mail/accounts/{id}/contact-duplicates` |
 | `mail_hide_duplicates` | `{request: HideDuplicatesRequest}` | `HideDuplicatesView` | `POST /mail/contact-duplicates/hidden` |
 | `mail_merge_preview` | `{request: MergePreviewRequest}` | `MergePreviewView` | `POST /mail/contact-merges/preview` |
 | `mail_merge_contacts` | `{request: MergeContactsRequest}` | `MergeResultView` | `POST /mail/contact-merges` |
@@ -6300,15 +6300,28 @@ Decisions B8–B17 of `design/mockups/contact-lists-and-merge.html`. Server and 
 offer the same six operations (`crates/wemailit-core/src/engine/contacts_merge.rs`); the
 pure parts (keys, groups, the merged card) are `contacts/merge.rs`.
 
-- **Finding (B8, B9)** reads only the stored cards of one account, never a server:
-  `contact_duplicates(owner, account, hidden)`. Keys: `address_key` of every email,
-  `phone_key` (digits only, leading zeros dropped, the last nine; fewer than six digits
-  is no key) and `name_key` of the full name. Union-find over the shared keys; a group
-  is `email` or `phone` (Likely) when any of its pairs shares one, else `name`
-  (Possible). A key shared by more than `MAX_SHARED_VALUE` = 50 people groups nobody;
-  lists never take part. At most `MAX_DUPLICATE_CONTACTS` = 5,000 people are compared
-  (`notCompared` says how many were not), `MAX_GROUPS` = 500 groups, 20 contacts shown
-  per group (`more`).
+- **Finding (B8, B9)** reads only the stored index of one account, never a server and
+  never whole cards (review M6): `contact_duplicates(owner, account, hidden, of)`.
+  `contact_index` gains `dup_name` (the full name), `dup_phones` (at most 20 numbers,
+  one per line) and `dup_changed` (`REV`), written with every index row (SQLite
+  migration 26 sets `contacts_reindex`; a PostgreSQL row still NULL is read from its
+  card one at a time until the next reindex). Keys: `address_key` of every email,
+  `name_key` of the full name, and phone buckets by `phone_key` (the last nine digits,
+  a pre-filter only). Two numbers in a bucket are compared with `phone_match`
+  (review M2): `Same` (all digits equal), `Equal` (the same number with and without a
+  1 to 3 digit country code or a trunk 0, the rest identical; a number is international
+  when written with `+` or `00`), `Alike` (only the last digits match) or `Different`.
+  Same and Equal are `phone` (Likely); Alike is `PhoneAlike`, answered as `phone` with
+  `likely: false` ("Similar phone number"), and merging keeps both numbers. Union-find
+  over the shared keys; a group is Likely when any of its pairs is `email` or an equal
+  `phone`, else Possible. A key shared by more than `MAX_SHARED_VALUE` = 50 people
+  groups nobody; lists never take part. At most `MAX_DUPLICATE_CONTACTS` = 5,000 people
+  are compared (`notCompared` says how many were not), `MAX_GROUPS` = 500 groups, 20
+  contacts shown per group (`more`). With `of` (the card's hint, `?contactId=`), only
+  the people sharing an address, a name or a number with that contact are loaded
+  (`duplicate_people_near`), so the groups hold its direct matches only. The
+  whole-account GET has its own limit, `mail_contacts_duplicates` (20 per 5 minutes,
+  desktop the same); the `contactId` GET counts as a contacts read.
 - **Not The Same Person (B11)**: `contact_not_same (account_id, host, key_a, key_b,
   made_at)`, a pair of the two cards' stable keys (so it survives a sync), at most
   `MAX_HIDDEN_PAIRS` = 5,000 per account (the oldest go). Pairs of an account whose
@@ -6323,20 +6336,26 @@ pure parts (keys, groups, the merged card) are `contacts/merge.rs`.
   list among the ids is `422 mail_action_refused`.
 - **The merged card (B13, B14)**: the kept card is changed line by line
   (`edit::apply`): emails, phones, postal addresses and websites of all (each once,
-  by `address_key`, `phone_key` and the folded address), and name, nickname,
+  by `address_key`, `phone_match` Same or Equal, and the case-folded address), and name, nickname,
   company with title, birthday, note (or both notes, joined by a blank line) and photo
   from the contact chosen for each (`MergeChoices`; `null` keeps the kept card's own).
   Lines WeMailIt does not show stay byte for byte; the others' unknown lines the kept
   card lacks (by property name and text, groups renamed so they do not clash) are added
-  as written (`unknownAdded`). The photo line is copied as written.
+  as written (`unknownAdded`). The photo is a choice whenever more than one contact has
+  one (review M3); a chosen photo of another vCard version is rewritten
+  (`photo_for`: `data:` URI for 4.0, `ENCODING=b;TYPE=` or `VALUE=uri` for 3.0, M7).
 - **Writing order (B15, B16)**, each write checked: (1) copies of every contact and of
   every list that will change go to `contact_deleted` in one transaction, all or none
   ("no copy, no merge"); (2) the kept card `PUT` with `If-Match` of the revision shown;
   (3) every list of a merged-away card's book that names it (by card, not by a plain
   address, which the joined addresses still match) is changed to name the kept one
-  (`lists::apply_change`, `If-Match`; a list in another book than the kept card's gets
-  its first email address as a plain member); a list WeMailIt cannot change is
-  `skipped`; (4) each merged-away card `DELETE` with `If-Match`. A stale
+  (`lists::apply_change`, `If-Match`) with the same email address the list used for
+  that member (review M5; the kept card has it, since addresses are joined, and a SOGo
+  line whose address is not on the card keeps the list's own address text); a list in
+  another book than the kept card's gets that address as a plain member, and a member
+  with no address to point to stays as it was (M4). A list WeMailIt cannot change is
+  `skipped` with a `reason` and never shown as done; (4) each merged-away card `DELETE`
+  with `If-Match`. A stale
   `revision` or a `412` before anything was written is `changed` with the newer cards;
   later, a step that fails stops the run and the steps after it are `not_tried`
   (`finished: false`). `finish_merge(mergeId)` tries the steps not done again, in order.
@@ -6345,12 +6364,19 @@ pure parts (keys, groups, the merged card) are `contacts/merge.rs`.
 - **The journal** is the copies themselves: `contact_deleted` gains `merge_of` (the
   kept contact's copy id), `merge_role` (1 merged away, 2 the kept contact as it was, 3
   a list as it was; 0 an ordinary copy), `copy_etag` (the version copied),
-  `merge_etag` (the version the merge wrote), `merge_body` (what it wrote) and
-  `merge_done`. SQLite migration 26 (after the calendar moves' 25), PostgreSQL
+  `merge_etag` (the version the merge wrote), `merge_body` (what it wrote),
+  `merge_done`, `merge_tried` (a write was sent but its answer was lost, review H1),
+  `merge_busy`/`merge_busy_at` (one operation per merge at a time, claimed in the store
+  on both back ends; another one gets "already in progress", M1) and `merge_undo`.
+  Before Try Again or Undo acts on a tried step, the server's card is read: a PUT
+  already applied (the card equals `merge_body`) is taken as done, a DELETE already
+  applied as done, and Undo removes a copy only after it verified the same contact is
+  on the server with the same content; otherwise the copy stays. SQLite migration 26 (after the calendar moves' 25), PostgreSQL
   step 5 (after their step 4; flags `SMALLINT` 0/1, bodies `BYTEA`). The copies expire with
   Recently Deleted (30 days); a copy of a step not yet done is not listed there, and
   the kept contact's copy is listed with Undo Merge only (Restore would find the
-  contact there).
+  contact there), with `mergeUnfinished` and Try Again while any step is not done
+  (review L1).
 - **Undo (B17)**: `undo_merge(mergeId)`, in order: the merged-away contacts are written
   back with `If-None-Match: *` (`exists` when one is there again), then the lists and
   the kept contact with `If-Match` of `merge_etag`, so nothing changed since is written
@@ -6358,15 +6384,16 @@ pure parts (keys, groups, the merged card) are `contacts/merge.rs`.
   is released as an ordinary copy (role 0) that Restore can still use. Every part and
   how it ended is answered (`restored`, `untouched`, `changed`, `gone`, `exists`,
   `unavailable`).
-- **Routes** (`api/contacts_merge.rs`): the GET is counted in `mail_contacts_read`, the
-  POSTs in `mail_contacts_write`; the ids are checked before the work (another
+- **Routes** (`api/contacts_merge.rs`): the duplicates GET is counted in
+  `mail_contacts_duplicates` (with `contactId`, in `mail_contacts_read`), the other GETs
+  in `mail_contacts_read`, the POSTs in `mail_contacts_write`; the ids are checked before the work (another
   person's id or merge is `404`); bodies at most 16 KiB. Audit `mail.contacts_merged`
   (`count`, `lists`, `finished`, `copyOnly` or `retried`) and `mail.merge_undone`
   (`restored`, `left`): account and book, counts only, never a name or an address.
 
   | Route | Body / result |
   |---|---|
-  | `GET /mail/accounts/{accountId}/contact-duplicates?hidden=true` | `DuplicatesView` |
+  | `GET /mail/accounts/{accountId}/contact-duplicates?hidden=true&contactId=` | `DuplicatesView` |
   | `POST /mail/contact-duplicates/hidden` | `{contactIds, hide}` → `{changed}` |
   | `POST /mail/contact-merges/preview` | `{contactIds}` → `MergePreviewView` |
   | `POST /mail/contact-merges` | `{keepId, otherIds, revisions, choices?, copyOnly?}` → `MergeResultView` |

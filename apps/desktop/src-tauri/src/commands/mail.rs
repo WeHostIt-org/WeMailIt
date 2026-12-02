@@ -222,6 +222,7 @@ struct State {
     contacts_sync: Window,
     contacts_write: Window,
     contacts_recipients: Window,
+    contacts_duplicates: Window,
     calendar: Window,
     calendar_sync: Window,
     calendar_write: Window,
@@ -513,6 +514,12 @@ impl MailHost {
     /// anything is looked at.
     pub(super) fn hit_contacts_recipients(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.contacts_recipients, |p| p.contacts_recipients)
+    }
+
+    /// Counts one Find Duplicates over a whole account, before anything is
+    /// looked at.
+    pub(super) fn hit_contacts_duplicates(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.contacts_duplicates, |p| p.contacts_duplicates)
     }
 
     /// Counts one calendar read or show/hide (every calendar command but

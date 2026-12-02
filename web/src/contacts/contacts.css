@@ -1412,7 +1412,11 @@ a.sheet-item {
   list-style: none;
 }
 
+/* Merge… comes first in the tab order (the mockup: the group's action before its cards), and is
+   shown under the cards. */
 .c-dup-group {
+  display: flex;
+  flex-direction: column;
   padding: var(--space-5) var(--space-6);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
@@ -1501,6 +1505,7 @@ a.sheet-item {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  order: 1;
   gap: var(--space-3);
   margin-top: var(--space-5);
 }

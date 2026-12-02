@@ -8,9 +8,12 @@ use std::collections::HashSet;
 
 use wemailit_sql::{params, params_from_iter, OptionalExt, Value};
 
-use super::contacts::{purge_deleted, visible_clause, Visible, WritableContact};
+use super::contacts::{
+    placeholders, purge_deleted, visible_clause, Visible, WritableContact, KEYS_PER_STATEMENT,
+};
+use crate::contacts::merge::{phone_key, MAX_SHARED_VALUE};
 use super::{SqlResult, Store};
-use crate::contacts::merge::MAX_HIDDEN_PAIRS;
+use crate::contacts::merge::{DupIndex, MAX_HIDDEN_PAIRS};
 use crate::contacts::{DELETED_KEEP_SECS, MAX_DELETED_BYTES_PER_ACCOUNT, MAX_DELETED_PER_ACCOUNT};
 use crate::error::Result;
 use crate::model::{AccountId, DavCollectionId, DavItemId};
@@ -95,20 +98,32 @@ pub(crate) struct MergeRow {
 /// write is bounded well below this).
 pub(crate) const MERGE_BUSY_SECS: i64 = 300;
 
-/// A person of an account compared for duplicates: id, item key, card.
-pub(crate) type PersonCard = (DavItemId, String, Vec<u8>);
+/// A person of an account compared for duplicates, from the index (review
+/// M6): never its whole card.
+#[derive(Debug, Clone)]
+pub(crate) struct IndexedPerson {
+    pub id: DavItemId,
+    /// The stored item's key (Not The Same Person pairs name it).
+    pub key: String,
+    /// What is compared beside the addresses.
+    pub dup: DupIndex,
+    /// Its indexed addresses (key, as written), in the card's order.
+    pub emails: Vec<(String, String)>,
+}
 
 impl Store {
     /// The people (not lists) of account `account` of `owner` on `host`, in
-    /// shown address books, by id, at most `limit`; with how many there are
-    /// in all, how many books, and when they were last synced.
+    /// shown address books, by id, at most `limit`, from the index (a card
+    /// indexed before `contact_index.dup_*` existed is read on its own, one
+    /// at a time); with how many there are in all, how many books, and when
+    /// they were last synced.
     pub(crate) fn duplicate_people(
         &self,
         owner: &OwnerId,
         account: AccountId,
         host: &str,
         limit: usize,
-    ) -> Result<(Vec<PersonCard>, u32, u32, Option<i64>)> {
+    ) -> Result<(Vec<IndexedPerson>, u32, u32, Option<i64>)> {
         let from = "FROM contact_index i \
                     JOIN dav_collections c ON c.id = i.collection_id \
                     JOIN accounts a ON a.id = i.account_id \
@@ -120,15 +135,7 @@ impl Store {
             params![account.0, owner.as_str(), host],
             |r| r.get(0),
         )?;
-        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut stmt = self.conn.prepare(&format!(
-            "SELECT i.item_id, d.href_key, d.raw {from} ORDER BY i.item_id LIMIT ?4"
-        ))?;
-        let people = stmt
-            .query_map(params![account.0, owner.as_str(), host, limit], |r| {
-                Ok((DavItemId(r.get(0)?), r.get(1)?, r.get(2)?))
-            })?
-            .collect::<SqlResult<Vec<PersonCard>>>()?;
+        let people = self.indexed_people(owner, account, host, None, limit)?;
         let (books, synced): (i64, Option<i64>) = self.conn.query_row(
             "SELECT COUNT(*), MAX(c.last_synced_at) FROM dav_collections c \
              JOIN accounts a ON a.id = c.account_id \
@@ -143,6 +150,195 @@ impl Store {
             u32::try_from(books).unwrap_or(u32::MAX),
             synced,
         ))
+    }
+
+    /// Contact `id` (a person of account `account` of `owner` on `host`, in a
+    /// shown book) and the people who may be the same as it: those sharing
+    /// an address, the name, or a number's last nine digits with it, at most
+    /// one more per value than a value may be shared by (so a shared one
+    /// still groups nobody). A few indexed lookups, never the whole account's
+    /// cards (the card's Possible Duplicate line, review M6). Empty when `id`
+    /// is no such person.
+    pub(crate) fn duplicate_people_near(
+        &self,
+        owner: &OwnerId,
+        account: AccountId,
+        host: &str,
+        id: DavItemId,
+    ) -> Result<Vec<IndexedPerson>> {
+        let me = self.indexed_people(owner, account, host, Some(&[id.0]), 1)?;
+        let Some(me) = me.into_iter().next() else {
+            return Ok(Vec::new());
+        };
+        let per_value = i64::try_from(MAX_SHARED_VALUE + 1).unwrap_or(i64::MAX);
+        let mut near: Vec<i64> = vec![id.0];
+        let add = |found: Vec<i64>, near: &mut Vec<i64>| {
+            for n in found {
+                if !near.contains(&n) {
+                    near.push(n);
+                }
+            }
+        };
+        for (key, _) in &me.emails {
+            let found = self
+                .conn
+                .prepare_cached(
+                    "SELECT item_id FROM contact_emails WHERE account_id = ?1 \
+                     AND address_key = ?2 ORDER BY item_id LIMIT ?3",
+                )?
+                .query_map(params![account.0, key, per_value], |r| r.get(0))?
+                .collect::<SqlResult<Vec<i64>>>()?;
+            add(found, &mut near);
+        }
+        let name_key = crate::contacts::name_key(&me.dup.name);
+        if name_key.chars().count() >= 2 {
+            let found = self
+                .conn
+                .prepare_cached(
+                    "SELECT item_id FROM contact_index WHERE account_id = ?1 \
+                     AND name_key = ?2 AND is_group = 0 ORDER BY item_id LIMIT ?3",
+                )?
+                .query_map(params![account.0, name_key, per_value], |r| r.get(0))?
+                .collect::<SqlResult<Vec<i64>>>()?;
+            add(found, &mut near);
+        }
+        let mine: HashSet<String> = me.dup.phones.lines().filter_map(phone_key).collect();
+        if !mine.is_empty() {
+            // Only the numbers' column of the account's people.
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT item_id, dup_phones FROM contact_index WHERE account_id = ?1 \
+                 AND is_group = 0 AND dup_phones IS NOT NULL AND dup_phones <> '' \
+                 ORDER BY item_id",
+            )?;
+            let rows = stmt.query_map(params![account.0], |r| {
+                Ok((r.get::<i64>(0)?, r.get::<String>(1)?))
+            })?;
+            let mut per_key: std::collections::HashMap<String, i64> =
+                std::collections::HashMap::new();
+            let mut found = Vec::new();
+            for row in rows {
+                let (n, phones) = row?;
+                for k in phones.lines().filter_map(phone_key) {
+                    if mine.contains(&k) {
+                        let seen = per_key.entry(k).or_insert(0);
+                        if *seen < per_value {
+                            *seen += 1;
+                            found.push(n);
+                        }
+                        break;
+                    }
+                }
+            }
+            add(found, &mut near);
+        }
+        self.indexed_people(owner, account, host, Some(&near), near.len())
+    }
+
+    /// The people (not lists) of account `account` of `owner` on `host` in
+    /// shown books (only those of `only`, if given), by id, at most `limit`,
+    /// from the index; a card indexed before `contact_index.dup_*` existed
+    /// is read on its own, one at a time.
+    fn indexed_people(
+        &self,
+        owner: &OwnerId,
+        account: AccountId,
+        host: &str,
+        only: Option<&[i64]>,
+        limit: usize,
+    ) -> Result<Vec<IndexedPerson>> {
+        let mut values: Vec<Value> = vec![
+            Value::Integer(account.0),
+            Value::Text(owner.as_str().to_owned()),
+            Value::Text(host.to_owned()),
+        ];
+        let mut sql = String::from(
+            "SELECT i.item_id, d.href_key, i.dup_name, i.dup_phones, i.dup_changed \
+             FROM contact_index i \
+             JOIN dav_collections c ON c.id = i.collection_id \
+             JOIN accounts a ON a.id = i.account_id \
+             JOIN dav_items d ON d.id = i.item_id \
+             WHERE i.account_id = ? AND a.owner = ? AND c.host = ? \
+                 AND c.kind = 'contacts' AND c.shown = 1 AND i.is_group = 0",
+        );
+        if let Some(only) = only {
+            if only.is_empty() {
+                return Ok(Vec::new());
+            }
+            let only = only.get(..only.len().min(KEYS_PER_STATEMENT)).unwrap_or(only);
+            sql = format!("{sql} AND i.item_id IN ({})", placeholders(only.len()));
+            values.extend(only.iter().map(|n| Value::Integer(*n)));
+        }
+        sql.push_str(" ORDER BY i.item_id LIMIT ?");
+        values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        type Row = (i64, String, Option<String>, Option<String>, Option<String>);
+        let rows = {
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(params_from_iter(values.iter()), |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<SqlResult<Vec<Row>>>()?;
+            rows
+        };
+        let mut people: Vec<IndexedPerson> = Vec::with_capacity(rows.len());
+        for (id, key, name, phones, changed) in rows {
+            let dup = match name {
+                Some(name) => DupIndex {
+                    name,
+                    phones: phones.unwrap_or_default(),
+                    changed,
+                },
+                // Indexed before: its card, on its own.
+                None => {
+                    let raw: Option<Vec<u8>> = self
+                        .conn
+                        .query_row("SELECT raw FROM dav_items WHERE id = ?1", [id], |r| {
+                            r.get(0)
+                        })
+                        .optional()?;
+                    match raw.and_then(|raw| crate::contacts::index_row_guarded(&raw).dup) {
+                        Some(dup) => dup,
+                        None => continue,
+                    }
+                }
+            };
+            people.push(IndexedPerson {
+                id: DavItemId(id),
+                key,
+                dup,
+                emails: Vec::new(),
+            });
+        }
+        let at: std::collections::HashMap<i64, usize> = people
+            .iter()
+            .enumerate()
+            .map(|(n, p)| (p.id.0, n))
+            .collect();
+        let ids: Vec<i64> = people.iter().map(|p| p.id.0).collect();
+        for chunk in ids.chunks(KEYS_PER_STATEMENT) {
+            let sql = format!(
+                "SELECT item_id, address_key, address FROM contact_emails \
+                 WHERE item_id IN ({}) ORDER BY item_id, position",
+                placeholders(chunk.len())
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(chunk.iter()), |r| {
+                Ok((
+                    r.get::<i64>(0)?,
+                    r.get::<String>(1)?,
+                    r.get::<String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, k, address) = row?;
+                if let Some(p) = at.get(&id).and_then(|n| people.get_mut(*n)) {
+                    if !p.emails.iter().any(|(x, _)| *x == k) {
+                        p.emails.push((k, address));
+                    }
+                }
+            }
+        }
+        Ok(people)
     }
 
     /// The pairs of item keys of account `account` of `owner` (on `host`)
