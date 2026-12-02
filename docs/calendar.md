@@ -385,20 +385,36 @@ two, in this order, so nothing is lost:
 If the mail server refuses the new series, nothing was changed and the note says why. If
 it stops after the new series was written, **Half Done** says what was read just now:
 **The Split Is Not Finished** (the new series is there and the original still has those
-days, so they show twice), **The Split Happened**, **The Series Was Not Split**, or not
-known. **Check Again** reads the calendar again; **Finish The Split** ends the original
-before that day, and is offered only when the new series was compared and the original
-has not changed since; **Keep Both** (or **Leave It As It Is**) leaves both as they are;
-**Later** keeps it open, and it is shown again the next time the Calendar opens. While
-it is open, the copy of the series as it was is kept under **Recently Deleted**. Nothing
-is deleted for good.
+days, so they show twice), **The Split Happened** (only when the original ends exactly
+as this split ended it), **The Series Was Not Split**, **The Original Series Is Gone**
+(it was deleted or moved elsewhere meanwhile, so this is not a split), or not known. When
+another app ended or changed the original meanwhile, it is not taken as this split: the
+days may show twice, and Half Done says so. **Check Again** reads the calendar again;
+**Finish The Split** ends the original before that day, and is offered only when the new
+series was compared and the original has not changed since; **Keep Both** (or **Leave It
+As It Is**) changes nothing; **Later** keeps it open, and it is shown again the next time
+the Calendar opens. While it is open, the copy of the series as it was is kept under
+**Recently Deleted**; when the original is gone, Leave It As It Is keeps that copy there,
+to put back. Nothing is deleted for good.
+
+While a move or split of an event is not finished (running, or open in Half Done), another
+move or split of the same event is refused until the first is settled.
+
+Adding people to the new series sends them invitations, so it counts toward your sending
+limits as any change of a meeting does; over the limits, nothing is changed.
 
 Splitting has been tested only against a fake server shaped like SOGo. Whether a real
 Mailcow (SOGo) keeps the days changed on their own when the original series is ended
 earlier, and how its other devices show the two series, is not known yet.
 
-A split has no **Undo**: change the new series with **All Events In The Series**, or
-delete it, to go back.
+A split has no **Undo**. To go back, do both steps, in this order:
+
+1. Delete the new series (**All Events In The Series**; it goes to **Recently Deleted**).
+2. Open the original series and set its repeat end back to what it was (no end, the date
+   it had, or the number of times it had in all). Until you do, the original stops before
+   the day of the split, so the days from it on are missing.
+
+Deleting the new series alone loses every day from the split on.
 
 ## Meetings
 

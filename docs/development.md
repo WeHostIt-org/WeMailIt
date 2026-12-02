@@ -6910,7 +6910,8 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   `transfer` as read now). `OpenTransferView`: `id`, `account`, `fromCalendarId`,
   `toCalendarId`, `summary`, `why` (`not_removed`, `original_changed`,
   `removal_unanswered`, `not_checked`, `copy_differs`, `copy_unanswered`,
-  `move_unanswered`, `interrupted`), `place` (`both`, `target_only`, `source_only`,
+  `move_unanswered`, `interrupted`, and for a split `original_gone`: the original series
+  is no longer in the calendar, so it is not a split), `place` (`both`, `target_only`, `source_only`,
   `neither`, `unknown`), `originalEventId`, `eventId`, `canRemove`, `deletedId`,
   `startedAt`. Another person's or a missing id is `404`; a move still running in this
   run of the program is `429 busy`; a bad choice `422`. `remove_original` works only when
@@ -6925,7 +6926,9 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   meeting is never copied and removed, and an organizer-only event moved to another
   account loses its `ORGANIZER` (`without_organizer`). Before anything is sent the move
   is recorded (`calendar_transfers`, SQLite migration 25, PostgreSQL step 4:
-  `store/calendar_transfer.rs`, at most 50 per account, kept 30 days) with the
+  `store/calendar_transfer.rs`, kept 30 days; beyond 50 per account the oldest finished
+  rows go, never a running or half done one; one open move or split per event: a second
+  is refused with `422 mail_action_refused` until the first is settled) with the
   Recently Deleted copy's id; that copy is hidden from Recently Deleted while the row is
   `running` (`NOT_MOVING` in `store/calendar_write.rs`) and dropped as soon as the move is
   known to have happened. Put Back of a copy whose move arrived in the target answers
@@ -7022,12 +7025,25 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   the split runs; none → `CopyNotKept`, nothing written). The new series is written first
   (`If-None-Match: *`; a name taken is refused; no answer → re-read) and read back and
   compared; only then is the original shortened (`If-Match` the version read; `412` →
-  `original_changed`; no answer → re-read: gone from the split day on counts as done).
-  Only a split that ends half done stays recorded, with its copy. In the record, "source"
-  means the original still has the days from the split on (`still_holds`) and "target"
-  the new series is there; **Finish The Split** (`remove_original`) writes the shortened
-  original over `from_etag`, and a finished split answers `TransferResolved::Split`
-  (`moved` on the wire). Tests: `dav/calendar_split_tests.rs`.
+  `original_changed`; `404` or missing → `original_gone`; no answer → re-read). It counts
+  as done only when the original read back is the shortened body this split sent
+  (`Orig::Ours`: `still_holds` false and `transfer::same_copy`; Half Done remakes that
+  body from the kept copy, `deleted_event_raw`); an original ended or changed by another
+  app reads as still holding (`Both`, the days may show twice), a missing one is
+  `original_gone` with no original, which Check Again never calls done and Keep Both
+  leaves with its copy under Recently Deleted. The people the new series invites go
+  through the `SendGate` as for an update (`people_told(new, fields, 0)`: checked before
+  the record, counted once written). `start_transfer` refuses a second running or half
+  done move or split of the same item (`TRANSFER_OPEN`). Only a split that ends half done
+  stays recorded, with its copy. In the record, "source" means the original still has
+  the days from the split on and "target" the new series is there; **Finish The Split**
+  (`remove_original`) writes the shortened original over `from_etag`, and a finished
+  split answers `TransferResolved::Split` (`moved` on the wire). The new series leaves out
+  other programs' state lines and its reminders' `UID`/`X-WR-ALARMUID`
+  (`transfer::drop_client_state`); a day changed on its own is not split at, nor a series
+  with a `RANGE` override. Tests: `dav/calendar_split_tests.rs` (the fake DAV server's
+  `Canned::hang_up` is a real lost answer), `tests/calendar_write.rs`
+  (`a_series_is_split_through_the_route`).
 - **Server**: `POST /mail/calendars/events/{eventId}/split` (`split_calendar_series`,
   `SplitSeriesRequest` → `SeriesSplitView`: `split`, `half_done` with `transfer`,
   `changed` with `current`, `gone`, `copy_not_kept`); audited as

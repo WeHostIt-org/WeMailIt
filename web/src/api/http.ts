@@ -4645,6 +4645,7 @@ const EVENT_HALF_DONE = [
   "copy_unanswered",
   "move_unanswered",
   "interrupted",
+  "original_gone",
 ];
 const TRANSFER_PLACES = ["both", "target_only", "source_only", "neither", "unknown"];
 

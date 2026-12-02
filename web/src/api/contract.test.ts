@@ -2943,10 +2943,11 @@ describe("contract with api/openapi.json", () => {
     const swim = await mail.eventEditor?.("e11");
     const base = swim?.fields;
     if (!swim || !base) throw new Error("the editor");
-    // Four weeks after its first Friday, at 17:30 (local).
+    // Four weeks after its first Friday, at 17:30 (frame seconds: the wall-clock time
+    // written as if it were UTC, as the server words an occurrence).
     const [y, m, d] = base.startDate.split("-").map(Number);
     const occ = (days: number, minute = 30) =>
-      Math.floor(new Date(y ?? 1970, (m ?? 1) - 1, (d ?? 1) + days, 17, minute).getTime() / 1000);
+      Math.floor(Date.UTC(y ?? 1970, (m ?? 1) - 1, (d ?? 1) + days, 17, minute) / 1000);
     const day = await mail.eventEditor?.("e11", occ(28));
     const later = { ...base, ...(day?.fields ?? {}), repeat: base.repeat, startTime: "18:00" };
     later.endTime = "19:00";
@@ -2993,14 +2994,13 @@ describe("contract with api/openapi.json", () => {
       fields: { startTime: "18:00", repeat: { kind: "rule", frequency: "weekly" } },
     });
     // Half way: listed with the day it was split at; Finish The Split ends the original.
-    fake.calendar.halfDone = "not_removed";
+    // (As the engine: the original's end got no answer, read again unchanged.)
+    fake.calendar.halfDone = "removal_unanswered";
     const now = await mail.eventEditor?.(split?.eventId ?? "");
     const nb = now?.fields;
     if (!now || !nb) throw new Error("the new series");
     const [y2, m2, d2] = nb.startDate.split("-").map(Number);
-    const at = Math.floor(
-      new Date(y2 ?? 1970, (m2 ?? 1) - 1, (d2 ?? 1) + 7, 18, 0).getTime() / 1000,
-    );
+    const at = Math.floor(Date.UTC(y2 ?? 1970, (m2 ?? 1) - 1, (d2 ?? 1) + 7, 18, 0) / 1000);
     const half = await mail.splitSeries?.(now.eventId, {
       occurrence: at,
       revision: now.revision ?? "",

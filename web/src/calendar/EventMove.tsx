@@ -187,8 +187,8 @@ export function MoveSeriesQuestion({
 
 /**
  * The three choices of a repeating event, in the mockup's order: Only This One, This One
- * And All After It, All Events In The Series (each only where it is offered). Shared by
- * moving and by the editor's Save.
+ * And All After It, All Events In The Series (each only where it is offered). Used when
+ * moving; the editor's Save asks with its own choices (`CalendarWrite.tsx`).
  */
 export function SeriesChoices({
   group,
@@ -499,6 +499,22 @@ const HALF_WHY: Record<EventHalfDone, string> = {
   copy_unanswered: "The mail server did not answer when the new copy was being saved.",
   move_unanswered: "The mail server did not answer when the event was being moved.",
   interrupted: "WeMailIt was closed while the event was being moved.",
+  original_gone:
+    "The original is no longer in the calendar: it was deleted or moved elsewhere meanwhile.",
+};
+
+/** Why a split stopped, where the wording differs from a move's. */
+const SPLIT_WHY: Partial<Record<EventHalfDone, string>> = {
+  original_changed:
+    "The original series was changed elsewhere after it was read, so WeMailIt did not end it.",
+  removal_unanswered: "The mail server did not answer when the original series was being ended.",
+  copy_unanswered: "The mail server did not answer when the new series was being saved.",
+  copy_differs:
+    "The new series read back is not the same as the one sent, so the original was not ended.",
+  not_checked: "The new series could not be read back to check it, so the original was not ended.",
+  original_gone:
+    "The original series is no longer in the calendar: it was deleted or moved elsewhere meanwhile, so this is not a split.",
+  interrupted: "WeMailIt was closed while the series was being split.",
 };
 
 /**
@@ -671,10 +687,16 @@ function SplitHalfDone({
   const id = useId();
   const both = transfer.place === "both";
   const finish = both && transfer.canRemove;
-  const day = dayTitle(new Date((transfer.splitAt ?? 0) * 1000), new Date());
+  const gone = transfer.why === "original_gone";
+  // Frame seconds: the series' own wall-clock day written as if it were UTC (review M3).
+  const at = new Date((transfer.splitAt ?? 0) * 1000);
+  const day = dayTitle(
+    new Date(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()),
+    new Date(),
+  );
   const title = {
     both: <>The Split Is Not Finished</>,
-    target_only: <>The Split Happened</>,
+    target_only: gone ? <>The Original Series Is Gone</> : <>The Split Happened</>,
     source_only: <>The Series Was Not Split</>,
     neither: <>Not Found In The Calendar</>,
     unknown: <>The Split Is Not Known Yet</>,
@@ -686,10 +708,15 @@ function SplitHalfDone({
         they show twice in <bdi>{calendar}</bdi>.
       </>
     ),
-    target_only: (
+    target_only: gone ? (
       <>
-        {name} has a new series from {day} on, and the original ends before that day: the split
-        happened. Check Again finishes it.
+        {name} has a new series from {day} on in <bdi>{calendar}</bdi>, but the original series is
+        not there any more.
+      </>
+    ) : (
+      <>
+        {name} has a new series from {day} on, and the original ends before that day as the split
+        ended it: the split happened. Check Again finishes it.
       </>
     ),
     source_only: (
@@ -716,14 +743,16 @@ function SplitHalfDone({
         {title}
       </h2>
       <p className="dlg-text">
-        {where} {HALF_WHY[transfer.why]}
+        {where} {SPLIT_WHY[transfer.why] ?? HALF_WHY[transfer.why]}
         {both && !transfer.canRemove
           ? " Look at both before changing either: the new series was not checked, or the original changed."
           : ""}
       </p>
       {transfer.deletedId && (
         <p className="dlg-text">
-          A copy of the series as it was is kept under Recently Deleted until this is settled.
+          {gone
+            ? "A copy of the series as it was is under Recently Deleted. Leave It As It Is keeps it there, to put back."
+            : "A copy of the series as it was is kept under Recently Deleted until this is settled."}
         </p>
       )}
       <div className="acts ev-acts-wrap">

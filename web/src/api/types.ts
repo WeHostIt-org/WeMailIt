@@ -2958,7 +2958,8 @@ export type EventHalfDone =
   | "copy_differs"
   | "copy_unanswered"
   | "move_unanswered"
-  | "interrupted";
+  | "interrupted"
+  | "original_gone";
 
 /** Where a half done move's event is, as read just now. */
 export type TransferPlace = "both" | "target_only" | "source_only" | "neither" | "unknown";

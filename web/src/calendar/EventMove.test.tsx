@@ -662,12 +662,32 @@ describe("moving events: the questions", () => {
     expect(choices(fake)).toEqual(["remove_original"]);
   });
 
+  it("a split whose original is gone is not called a split", async () => {
+    const { fake, client, now } = await signedIn();
+    show(client, now);
+    fake.calendar.halfDone = "original_gone";
+    const ask = await moveSwimming("ArrowDown");
+    fireEvent.click(within(ask).getByRole("radio", { name: /^This One And All After It/ }));
+    fireEvent.click(within(ask).getByRole("button", { name: "Move" }));
+    const half = await screen.findByRole("alertdialog", { name: "The Original Series Is Gone" });
+    expect(half.textContent).toMatch(/so this is not a split/);
+    expect(half.textContent).toMatch(/Leave It As It Is keeps it there, to put back/);
+    expect(within(half).queryByRole("button", { name: "Finish The Split" })).toBeNull();
+    fake.calendar.halfDone = null;
+    fireEvent.click(within(half).getByRole("button", { name: "Leave It As It Is" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+    });
+    expect(choices(fake)).toEqual(["keep_both"]);
+  });
+
   it("split at the series' first day: the whole series changes", async () => {
     const fakeFirst = await signedIn();
     const s = await fakeFirst.fake.mail.eventEditor?.("e11");
     const first = await fakeFirst.fake.mail.splitSeries?.("e11", {
+      // Frame seconds: the wall-clock start written as if it were UTC.
       occurrence: Math.floor(
-        new Date(`${s?.fields?.startDate ?? ""}T${s?.fields?.startTime ?? ""}`).getTime() / 1000,
+        new Date(`${s?.fields?.startDate ?? ""}T${s?.fields?.startTime ?? ""}Z`).getTime() / 1000,
       ),
       revision: s?.revision ?? "",
       base: s?.fields ?? ({} as never),
