@@ -2446,6 +2446,23 @@ fn every_old_schema_version_is_imported() {
         });
         let want = i64::from(version >= 1);
         assert_eq!((users, sessions), (want, want), "version {version}");
+        // The later server migrations ran after the import, the last one
+        // (Link Mailbox's `mail_account_links`) included.
+        let (reached, links): (i64, i64) = dir.sql(|c| {
+            c.query_row(
+                "SELECT (SELECT MAX(version)::bigint FROM schema_version),
+                        (SELECT count(*) FROM mail_account_links)",
+                (),
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        });
+        assert_eq!(
+            reached,
+            i64::try_from(wemailit_server::store_pg_schema::PG_MIGRATIONS.len()).unwrap(),
+            "version {version}"
+        );
+        assert_eq!(links, 0, "version {version}");
         if version >= 1 {
             let method: String = dir.sql(|c| {
                 c.query_row("SELECT method FROM sessions", (), |r| r.get(0))
