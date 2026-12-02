@@ -298,8 +298,8 @@ impl LinkHost {
         self.paced()?;
         let now = self.inner.clock.monotonic();
         if let Some(until) = *lock(&self.inner.declined_until) {
-            if now < until {
-                let left = (until - now).as_secs().max(1);
+            if let Some(rest) = until.checked_sub(now).filter(|d| !d.is_zero()) {
+                let left = rest.as_secs().max(1);
                 return Err(CommandError::rate_limited(left));
             }
         }

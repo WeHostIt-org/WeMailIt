@@ -148,17 +148,21 @@ function useCoverOutside(locked: boolean, anchor: RefObject<HTMLElement | null>)
     if (!locked || !at) return;
     let top: HTMLElement = at;
     while (top.parentElement && top.parentElement !== document.body) top = top.parentElement;
-    const covered = new Map<HTMLElement, { hidden: boolean; inert: boolean; display: string }>();
+    // The attributes themselves (not the properties): what was there is put back exactly.
+    const covered = new Map<
+      HTMLElement,
+      { hidden: string | null; inert: string | null; display: string }
+    >();
     const cover = (node: Node) => {
       if (!(node instanceof HTMLElement) || node === top || covered.has(node)) return;
       if (node.tagName === "SCRIPT" || node.tagName === "STYLE" || node.tagName === "LINK") return;
       covered.set(node, {
-        hidden: node.hidden,
-        inert: node.inert,
+        hidden: node.getAttribute("hidden"),
+        inert: node.getAttribute("inert"),
         display: node.style.getPropertyValue("display"),
       });
-      node.hidden = true;
-      node.inert = true;
+      node.setAttribute("hidden", "");
+      node.setAttribute("inert", "");
       // `hidden` alone loses to a class that sets `display`.
       node.style.setProperty("display", "none", "important");
     };
@@ -170,8 +174,10 @@ function useCoverOutside(locked: boolean, anchor: RefObject<HTMLElement | null>)
     return () => {
       watch.disconnect();
       for (const [node, was] of covered) {
-        node.hidden = was.hidden;
-        node.inert = was.inert;
+        if (was.hidden === null) node.removeAttribute("hidden");
+        else node.setAttribute("hidden", was.hidden);
+        if (was.inert === null) node.removeAttribute("inert");
+        else node.setAttribute("inert", was.inert);
         if (was.display) node.style.setProperty("display", was.display);
         else node.style.removeProperty("display");
       }

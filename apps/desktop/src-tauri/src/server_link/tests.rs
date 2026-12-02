@@ -1671,7 +1671,7 @@ async fn equal_locks_take_the_seal_entrys_verdict() {
     // The file says the server forgot the app (as strict): the seal entry's
     // Sign In Again wins, and no Link Again with any account is offered.
     edit_file(&app, |v| {
-        v["link"]["verdict"] = json!({"status": "forgotten"})
+        v["link"]["verdict"] = json!({"status": "forgotten"});
     });
     fake.lock().check_in_status = Some(503);
     app.restart();

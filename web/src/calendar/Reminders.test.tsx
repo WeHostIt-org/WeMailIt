@@ -154,9 +154,7 @@ describe("reminder notices", () => {
     await new Promise((r) => setTimeout(r, 1200));
     expect(screen.queryByRole("article", { name: "Dentist" })).toBeNull();
     expect(requestAttention).not.toHaveBeenCalled();
-    expect(fake.exchanges.some((e) => e.path.startsWith("/mail/calendars/reminders?"))).toBe(
-      false,
-    );
+    expect(fake.exchanges.some((e) => e.path.startsWith("/mail/calendars/reminders?"))).toBe(false);
     // Unlocked: the reminder comes, once.
     rerender(view(LINKED));
     expect(
