@@ -270,7 +270,7 @@ async fn a_search_finds_each_event_once_at_its_next_time() {
 }
 
 #[tokio::test]
-async fn a_search_is_bounded_and_text_that_cannot_match_finds_nothing() {
+async fn text_over_the_limits_is_refused_and_text_that_cannot_match_finds_nothing() {
     use crate::calendar::search::{MAX_SEARCH_CHARS, MAX_SEARCH_WORDS};
     let env = env(DavState::default()).await;
     for bad in [
@@ -290,6 +290,286 @@ async fn a_search_is_bounded_and_text_that_cannot_match_finds_nothing() {
         .await
         .unwrap();
     assert!(none.hits.is_empty() && !none.truncated);
+}
+
+/// Five upcoming "Review" events, one a day from tomorrow, synced.
+async fn five_reviews() -> (Env, i64) {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let now = unix_now();
+    let h = now - now.rem_euclid(HOUR);
+    for i in 1..=5 {
+        env.dav.put_item(
+            &work,
+            &format!("r{i}.ics"),
+            &single(&format!("r{i}"), &format!("Review {i}"), h + i * DAY, ""),
+        );
+    }
+    sync_calendars_now(&env).await;
+    (env, h)
+}
+
+#[tokio::test]
+async fn each_cap_cuts_a_search_short_and_says_so() {
+    use crate::calendar::search::SearchCaps;
+    let (env, h) = five_reviews().await;
+    let run = |caps: SearchCaps, text: &'static str| {
+        let handle = &env.handle;
+        async move {
+            handle
+                .search_calendar_events_within(search(text, false), caps)
+                .await
+                .unwrap()
+        }
+    };
+    let all: Vec<(&str, i64, bool)> = ["Review 1", "Review 2", "Review 3", "Review 4", "Review 5"]
+        .into_iter()
+        .zip(1i64..)
+        .map(|(t, i)| (t, h + i * DAY, true))
+        .collect();
+    // Within the caps: all five, not cut; in batches of two the same.
+    let found = run(SearchCaps::default(), "review").await;
+    assert_eq!(titles(&found), all);
+    assert!(!found.truncated);
+    let found = run(
+        SearchCaps {
+            batch: 2,
+            ..SearchCaps::default()
+        },
+        "review",
+    )
+    .await;
+    assert_eq!(titles(&found), all, "the cursor reads every batch once");
+    assert!(!found.truncated);
+    // Each cap: cut, and said so, with results or without.
+    for (what, caps, kept) in [
+        (
+            "rows",
+            SearchCaps {
+                rows: 2,
+                batch: 1,
+                ..SearchCaps::default()
+            },
+            2,
+        ),
+        (
+            "bytes",
+            SearchCaps {
+                bytes: 1,
+                ..SearchCaps::default()
+            },
+            0,
+        ),
+        (
+            "matches",
+            SearchCaps {
+                matches: 3,
+                ..SearchCaps::default()
+            },
+            3,
+        ),
+        (
+            "results",
+            SearchCaps {
+                results: 2,
+                ..SearchCaps::default()
+            },
+            2,
+        ),
+        (
+            "time",
+            SearchCaps {
+                time: std::time::Duration::ZERO,
+                ..SearchCaps::default()
+            },
+            0,
+        ),
+    ] {
+        let found = run(caps.clone(), "review").await;
+        assert_eq!(found.hits.len(), kept, "{what}: {found:?}");
+        assert!(found.truncated, "{what}: a cut search says so");
+        if what == "results" {
+            assert_eq!(titles(&found), all[..kept], "the soonest ones");
+        }
+        // Nothing found within a cap is still a cut search, never a
+        // complete "no events match".
+        if what != "matches" && what != "results" {
+            let none = run(caps, "zebra").await;
+            assert!(none.hits.is_empty() && none.truncated, "{what}: {none:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn other_reads_go_on_while_a_search_waits_between_batches() {
+    use crate::calendar::search::{SearchCaps, SearchPause};
+    use std::sync::Arc;
+    let (env, h) = five_reviews().await;
+    let pause = Arc::new(SearchPause::default());
+    let caps = SearchCaps {
+        batch: 1,
+        pause: Some(pause.clone()),
+        ..SearchCaps::default()
+    };
+    let searching = env
+        .handle
+        .search_calendar_events_within(search("review", false), caps.clone());
+    let others = async {
+        // The search read its first batch and holds no reader now: the
+        // other reads of the store answer at once.
+        pause.read.notified().await;
+        let reads = async {
+            env.handle.accounts().await.unwrap();
+            env.handle
+                .calendar_events(crate::calendar::EventQuery {
+                    from: h,
+                    to: h + 7 * DAY,
+                    time_zone: "UTC".into(),
+                    show_declined: false,
+                })
+                .await
+                .unwrap()
+        };
+        let range = tokio::time::timeout(std::time::Duration::from_secs(10), reads)
+            .await
+            .expect("reads are not held up by a search");
+        assert_eq!(range.occurrences.len(), 5);
+        pause.go.add_permits(1_000);
+    };
+    let (found, ()) = tokio::join!(searching, others);
+    let found = found.unwrap();
+    assert_eq!(found.hits.len(), 5);
+    assert!(!found.truncated);
+
+    // A search whose caller went away stops and gives its turns back: the
+    // searches dropped while paused leave room for the next one.
+    let pause = Arc::new(SearchPause::default());
+    let caps = SearchCaps {
+        batch: 1,
+        pause: Some(pause.clone()),
+        ..SearchCaps::default()
+    };
+    for _ in 0..2 {
+        let dropped = env
+            .handle
+            .search_calendar_events_within(search("review", false), caps.clone());
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(300), dropped).await;
+    }
+    let found = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        env.handle.search_calendar_events(search("review", false)),
+    )
+    .await
+    .expect("the turns were given back")
+    .unwrap();
+    assert_eq!(found.hits.len(), 5);
+}
+
+#[tokio::test]
+async fn a_cancelled_day_is_never_the_next_time_and_rules_come_in_words() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let now = unix_now();
+    let h = now - now.rem_euclid(HOUR);
+    // A weekly series whose next day (tomorrow) was called off by the
+    // organizer: a changed occurrence with STATUS:CANCELLED and the same
+    // title.
+    let s0 = h + DAY - 21 * DAY;
+    let series = ics(&format!(
+        "BEGIN:VEVENT\r\nUID:design\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:Design Review\r\n\
+         DTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=WEEKLY\r\nEND:VEVENT\r\n\
+         BEGIN:VEVENT\r\nUID:design\r\nDTSTAMP:20260101T000000Z\r\nRECURRENCE-ID:{}\r\n\
+         SUMMARY:Design Review\r\nSTATUS:CANCELLED\r\nDTSTART:{}\r\nDTEND:{}\r\nEND:VEVENT\r\n",
+        utc(s0),
+        utc(s0 + HOUR),
+        utc(h + DAY),
+        utc(h + DAY),
+        utc(h + DAY + HOUR),
+    ));
+    env.dav.put_item(&work, "design.ics", &series);
+    // Only a called-off day matches: it is shown, as cancelled.
+    env.dav.put_item(
+        &work,
+        "offsite.ics",
+        &single("offsite", "Offsite", h + 3 * DAY, "STATUS:CANCELLED\r\n"),
+    );
+    sync_calendars_now(&env).await;
+
+    let found = env
+        .handle
+        .search_calendar_events(search("design review", false))
+        .await
+        .unwrap();
+    assert_eq!(
+        titles(&found),
+        [("Design Review", h + 8 * DAY, true)],
+        "the next day that is still on: {found:?}"
+    );
+    let hit = &found.hits[0];
+    assert_eq!(hit.occurrence.status, crate::calendar::EventStatus::Confirmed);
+    let rule = hit.rule.as_ref().expect("a series comes with its rule");
+    assert_eq!(rule.frequency, crate::calendar::Frequency::Weekly);
+
+    let off = env
+        .handle
+        .search_calendar_events(search("offsite", false))
+        .await
+        .unwrap();
+    assert_eq!(titles(&off), [("Offsite", h + 3 * DAY, true)]);
+    assert_eq!(
+        off.hits[0].occurrence.status,
+        crate::calendar::EventStatus::Cancelled
+    );
+    assert_eq!(off.hits[0].rule, None);
+}
+
+#[tokio::test]
+async fn an_all_day_event_keeps_its_day_in_every_zone() {
+    let env = env(DavState::default()).await;
+    let work = env.dav.add_collection(DavKind::Calendar, "work", "Work");
+    let now = unix_now();
+    // Ten days ahead (upcoming in every zone), as a date.
+    let day = jiff::Timestamp::from_second(now + 10 * DAY)
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date();
+    let next = day.tomorrow().unwrap();
+    let body = ics(&format!(
+        "BEGIN:VEVENT\r\nUID:holiday\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:Holiday\r\n\
+         DTSTART;VALUE=DATE:{}\r\nDTEND;VALUE=DATE:{}\r\nEND:VEVENT\r\n",
+        day.strftime("%Y%m%d"),
+        next.strftime("%Y%m%d"),
+    ));
+    env.dav.put_item(&work, "holiday.ics", &body);
+    sync_calendars_now(&env).await;
+    let mut starts = Vec::new();
+    for zone in ["Pacific/Auckland", "UTC", "America/Los_Angeles"] {
+        let found = env
+            .handle
+            .search_calendar_events(EventSearch {
+                time_zone: zone.into(),
+                ..search("holiday", false)
+            })
+            .await
+            .unwrap();
+        assert_eq!(found.hits.len(), 1, "{zone}");
+        let o = &found.hits[0].occurrence;
+        assert!(o.all_day && found.hits[0].upcoming, "{zone}");
+        assert_eq!(
+            o.start_date.as_deref(),
+            Some(day.strftime("%Y-%m-%d").to_string().as_str()),
+            "{zone}: the same day"
+        );
+        // The day's midnight in the viewer's zone.
+        let midnight = day
+            .to_zoned(jiff::tz::TimeZone::get(zone).unwrap())
+            .unwrap()
+            .timestamp()
+            .as_second();
+        assert_eq!(o.start, midnight, "{zone}");
+        starts.push(o.start);
+    }
+    assert!(starts[0] < starts[1] && starts[1] < starts[2]);
 }
 
 fn unix_now() -> i64 {

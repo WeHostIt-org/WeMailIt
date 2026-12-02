@@ -61,6 +61,35 @@ pub(crate) struct SearchRow {
     pub details: String,
 }
 
+/// Which batch of a search to read ([`Store::calendar_search_batch`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct EventSearchPage {
+    /// The window: spans overlapping `[from, to)`.
+    pub from: i64,
+    pub to: i64,
+    /// Rows with a higher id than this (the cursor).
+    pub after: i64,
+    /// Rows with an id at most this; `None` on the first batch.
+    pub upper: Option<i64>,
+    /// Most rows of this batch.
+    pub limit: usize,
+    /// Most bytes of text of this batch.
+    pub max_bytes: usize,
+}
+
+/// One batch of a search.
+#[derive(Debug, Clone)]
+pub(crate) struct SearchBatch {
+    pub rows: Vec<SearchRow>,
+    /// Rows the database gave (one more than `rows` when `cut`): fewer than
+    /// the limit means the last batch.
+    pub read: usize,
+    /// The search's upper id bound.
+    pub upper: i64,
+    /// The byte cap left a row out.
+    pub cut: bool,
+}
+
 /// An event row with what its details need.
 #[derive(Debug, Clone)]
 pub(crate) struct EventRow {
@@ -382,31 +411,40 @@ impl Store {
         })
     }
 
-    /// Reads, for a search ([`crate::calendar::search`]), the index rows of
-    /// the shown event calendars of the `visible` accounts of `owner` whose
-    /// span overlaps `[from, to)`, in id order (the same order on both back
-    /// ends), in batches of [`crate::calendar::search::SEARCH_BATCH`], and
-    /// hands each to `visit`, until `visit` breaks or `max_rows` rows or
-    /// about `max_bytes` of their text were read. Returns whether something
-    /// was left out (a cap reached, or `visit` broke off). Read in the
-    /// caller's one snapshot ([`Store::read`]).
-    #[allow(clippy::too_many_arguments)] // the scope, the window, the caps and the visitor
-    pub(crate) fn calendar_search_scan(
+    /// Reads one batch of a search ([`crate::calendar::search`]): the index
+    /// rows of the shown event calendars of the `visible` accounts of
+    /// `owner` whose span overlaps the window, with an id above
+    /// `page.after` and at most `page.upper`, in id order (a keyset cursor:
+    /// the same order on both back ends), at most `page.limit` rows and
+    /// `page.max_bytes` of their text (a row that would pass it is left
+    /// out, and `cut` is set). On the first batch (`upper` `None`) the
+    /// highest event id now stored becomes the search's upper bound, so a
+    /// row stored again under a new id while the search runs is never read
+    /// twice. Short: the caller matches the rows after the reader is given
+    /// back.
+    pub(crate) fn calendar_search_batch(
         &self,
         owner: &OwnerId,
         visible: &[Visible],
-        from: i64,
-        to: i64,
-        max_rows: usize,
-        max_bytes: usize,
-        mut visit: impl FnMut(SearchRow) -> ControlFlow<()>,
-    ) -> Result<bool> {
+        page: &EventSearchPage,
+    ) -> Result<SearchBatch> {
+        let upper = match page.upper {
+            Some(upper) => upper,
+            None => self.conn.query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM calendar_events",
+                params![],
+                |r| r.get::<i64>(0),
+            )?,
+        };
         let mut values = vec![
             Value::Text(owner.as_str().to_owned()),
-            Value::Integer(from),
-            Value::Integer(to),
+            Value::Integer(page.from),
+            Value::Integer(page.to),
         ];
         let clause = visible_clause("c", visible, &mut values);
+        values.push(Value::Integer(page.after));
+        values.push(Value::Integer(upper));
+        values.push(Value::Integer(i64::try_from(page.limit).unwrap_or(i64::MAX)));
         let mut stmt = self.conn.prepare(&format!(
             "SELECT e.id, e.item_id, e.collection_id, e.account_id, c.read_only, e.data, \
                  e.details \
@@ -414,45 +452,39 @@ impl Store {
              JOIN dav_collections c ON c.id = e.collection_id \
              JOIN accounts a ON a.id = c.account_id \
              WHERE a.owner = ? AND e.span_end > ? AND e.span_start < ? \
-                 AND c.shown = 1 AND {EVENT_CALENDAR} AND {clause} AND e.id > ? \
+                 AND c.shown = 1 AND {EVENT_CALENDAR} AND {clause} \
+                 AND e.id > ? AND e.id <= ? \
              ORDER BY e.id LIMIT ?"
         ))?;
-        let batch = i64::try_from(crate::calendar::search::SEARCH_BATCH).unwrap_or(500);
-        let (mut after, mut rows, mut bytes) = (0i64, 0usize, 0usize);
-        let mut left_out = false;
-        loop {
-            let mut params = values.clone();
-            params.push(Value::Integer(after));
-            params.push(Value::Integer(batch));
-            let mut got = 0usize;
-            stmt.query_until(params_from_iter(params), |r| {
-                if rows >= max_rows || bytes >= max_bytes {
-                    left_out = true;
-                    return Ok(ControlFlow::Break(()));
-                }
-                let row = SearchRow {
-                    id: CalendarEventId(r.get(0)?),
-                    item: r.get(1)?,
-                    calendar: DavCollectionId(r.get(2)?),
-                    account: AccountId(r.get(3)?),
-                    read_only: r.get(4)?,
-                    data: r.get(5)?,
-                    details: r.get(6)?,
-                };
-                got += 1;
-                rows += 1;
-                bytes = bytes.saturating_add(row.data.len() + row.details.len());
-                after = row.id.0;
-                if visit(row).is_break() {
-                    left_out = true;
-                    return Ok(ControlFlow::Break(()));
-                }
-                Ok(ControlFlow::Continue(()))
-            })?;
-            if left_out || i64::try_from(got).unwrap_or(0) < batch {
-                return Ok(left_out);
+        let mut out = SearchBatch {
+            rows: Vec::new(),
+            read: 0,
+            upper,
+            cut: false,
+        };
+        let mut bytes = 0usize;
+        stmt.query_until(params_from_iter(values), |r| {
+            out.read += 1;
+            let data: String = r.get(5)?;
+            let details: String = r.get(6)?;
+            let size = data.len().saturating_add(details.len());
+            if bytes.saturating_add(size) > page.max_bytes {
+                out.cut = true;
+                return Ok(ControlFlow::Break(()));
             }
-        }
+            bytes += size;
+            out.rows.push(SearchRow {
+                id: CalendarEventId(r.get(0)?),
+                item: r.get(1)?,
+                calendar: DavCollectionId(r.get(2)?),
+                account: AccountId(r.get(3)?),
+                read_only: r.get(4)?,
+                data,
+                details,
+            });
+            Ok(ControlFlow::Continue(()))
+        })?;
+        Ok(out)
     }
 
     /// Shows or hides calendar `id` of `owner` (an event calendar of one of

@@ -26,9 +26,21 @@
 //!   [`MAX_SEARCH_WORDS`] words (longer text is refused, never cut); at
 //!   most [`MAX_SEARCH_ROWS`] index rows and [`MAX_SEARCH_BYTES`] of them
 //!   read, [`MAX_SEARCH_MATCHES`] matching rows expanded within one work
-//!   budget, [`SEARCH_TIME`] in all, and [`MAX_SEARCH_RESULTS`] upcoming
+//!   budget, [`SEARCH_TIME`] from the moment the first reader connection is
+//!   held to the last result placed, and [`MAX_SEARCH_RESULTS`] upcoming
 //!   and as many past results (then `truncated`). A search takes one of the
-//!   events queries' turns ([`super::RANGES_PER_OWNER`]).
+//!   events queries' turns ([`super::RANGES_PER_OWNER`]) and one of the
+//!   engine's [`SEARCHES_ENGINE_WIDE`] search turns (fewer than the reader
+//!   connections); waiting longer than [`SEARCH_WAIT`] for either, or
+//!   [`SEARCH_READER_WAIT`] for a reader, answers busy (try again), never
+//!   an empty result.
+//! - **Never holding a reader while matching.** Each batch of
+//!   [`SEARCH_BATCH`] rows is read in a short read of its own (a keyset
+//!   cursor on the event id, up to the highest id stored when the search
+//!   began); the reader is given back, then the batch is parsed and matched
+//!   off the async threads. A row changed between two batches may be missed
+//!   or seen in either version, never twice. A search whose caller is gone
+//!   (the request was dropped) stops at the next batch.
 //! - **Privacy.** The words are never logged or audited.
 
 use serde::Serialize;
@@ -53,10 +65,68 @@ pub const MAX_SEARCH_ROWS: usize = 20_000;
 pub const MAX_SEARCH_BYTES: usize = 64 * 1024 * 1024;
 /// Most matching index rows one search expands (then `truncated`).
 pub const MAX_SEARCH_MATCHES: usize = 2_000;
-/// How long one search may read and match (then `truncated`).
+/// How long one search may read, match and place its results, from the
+/// moment its first reader connection is held (then `truncated`).
 pub const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(5);
 /// Index rows read in one batch.
 pub(crate) const SEARCH_BATCH: usize = 500;
+/// Searches running at once in the whole engine: fewer than its reader
+/// connections, so searches can never take them all.
+pub const SEARCHES_ENGINE_WIDE: usize = 2;
+/// The longest a search waits for its turn, then busy.
+pub const SEARCH_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// The longest a search waits for a reader connection, then busy.
+pub const SEARCH_READER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The caps of one search (the constants above; smaller in tests).
+#[derive(Debug, Clone)]
+pub(crate) struct SearchCaps {
+    pub rows: usize,
+    pub bytes: usize,
+    pub matches: usize,
+    pub results: usize,
+    pub batch: usize,
+    pub time: std::time::Duration,
+    /// Tests: the search waits here after reading each batch, before
+    /// matching it.
+    #[cfg(test)]
+    pub pause: Option<std::sync::Arc<SearchPause>>,
+}
+
+impl Default for SearchCaps {
+    fn default() -> Self {
+        Self {
+            rows: MAX_SEARCH_ROWS,
+            bytes: MAX_SEARCH_BYTES,
+            matches: MAX_SEARCH_MATCHES,
+            results: MAX_SEARCH_RESULTS,
+            batch: SEARCH_BATCH,
+            time: SEARCH_TIME,
+            #[cfg(test)]
+            pause: None,
+        }
+    }
+}
+
+/// Tests: holds a search between reading a batch and matching it.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct SearchPause {
+    /// Told each time a batch was read (and the reader given back).
+    pub read: tokio::sync::Notify,
+    /// One permit lets one batch be matched.
+    pub go: tokio::sync::Semaphore,
+}
+
+#[cfg(test)]
+impl Default for SearchPause {
+    fn default() -> Self {
+        Self {
+            read: tokio::sync::Notify::new(),
+            go: tokio::sync::Semaphore::new(0),
+        }
+    }
+}
 /// Most characters of an excerpt.
 pub const MAX_EXCERPT_CHARS: usize = 160;
 
@@ -99,6 +169,9 @@ pub struct SearchHit {
     /// When the title did not match: a short piece of the notes, or the
     /// person, where a word was found (plain text).
     pub excerpt: Option<String>,
+    /// How a series repeats (shown in words), `None` for one that does not
+    /// (or a changed occurrence).
+    pub rule: Option<super::RuleSummary>,
 }
 
 /// What a search found.
@@ -112,7 +185,8 @@ pub struct SearchResults {
     pub to: i64,
     /// The time "upcoming" and "past" were told apart at.
     pub now: i64,
-    /// Some were left out (a cap or the time ran out): add words.
+    /// Not everything could be searched or shown (a cap, or the time ran
+    /// out): the results may be incomplete, even when there are none.
     pub truncated: bool,
 }
 

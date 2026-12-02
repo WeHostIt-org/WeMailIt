@@ -36,7 +36,7 @@ mod sql;
 pub use pg::{DEFAULT_MAIL_SCHEMA, MAIL_IDLE_IN_TRANSACTION_TIMEOUT, MAIL_LOCK_TIMEOUT};
 
 pub(crate) use actions::{ActionTarget, Moved};
-pub(crate) use calendar::{RangeRow, RangeRows, SearchRow};
+pub(crate) use calendar::{EventSearchPage, RangeRow, RangeRows, SearchRow};
 pub(crate) use calendar_transfer::{NewTransfer, TransferRow};
 pub(crate) use calendar_write::{
     DeletedEventFacts, ReminderState, WritableCalendar, WritableEvent,
