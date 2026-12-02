@@ -295,10 +295,7 @@ async fn completed_setup_does_not_count_setup_code_attempts() {
 async fn restart_issues_a_new_code_and_old_one_stops_working() {
     let s = TestServer::new();
     let first = s.code();
-    let dir = {
-        let TestServer { dir, .. } = s;
-        dir
-    };
+    let dir = s.into_dir();
     let s2 = TestServer::builder().dir(dir).build();
     let second = s2.code();
     assert_ne!(first, second);

@@ -1131,23 +1131,25 @@ async fn mailbox_passwords_are_absent_from_responses_and_both_databases() {
         );
     }
 
-    // Nor do the engine's files.
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(s.dir.path()).unwrap() {
-        let p = entry.unwrap().path();
-        let name = p.file_name().unwrap().to_string_lossy().into_owned();
-        if name.starts_with("mail.db") {
-            found.push(name);
-            let bytes = std::fs::read(&p).unwrap();
-            for secret in [ADA_PASSWORD, "Wrong-Mailbox-Password-7"] {
-                assert!(
-                    !bytes.windows(secret.len()).any(|w| w == secret.as_bytes()),
-                    "{p:?} contains a mailbox password"
-                );
-            }
-        }
+    // Nor does the engine's mail store (its own PostgreSQL schema), which
+    // holds the synced mail.
+    let mail = s.dir.mail_db_bytes();
+    assert!(
+        mail.windows(b"Quarterly Numbers".len())
+            .any(|w| w == b"Quarterly Numbers"),
+        "the mail store holds no synced mail"
+    );
+    for secret in [ADA_PASSWORD, "Wrong-Mailbox-Password-7"] {
+        assert!(
+            !mail.windows(secret.len()).any(|w| w == secret.as_bytes()),
+            "the mail store contains a mailbox password"
+        );
     }
-    assert!(found.iter().any(|n| n == "mail.db"), "{found:?}");
+    // And no file of it in the data directory.
+    for entry in std::fs::read_dir(s.dir.path()).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.starts_with("mail.db"), "{name} in the data directory");
+    }
 }
 
 /// When the mail server stops accepting the stored password, it is deleted and
@@ -1414,11 +1416,7 @@ async fn mail_secrets_join_key_rotation() {
     let rotated = wemailit_server::crypto::Keyring::new(new_key).with_previous(vec![
         wemailit_server::crypto::MasterKey::from_base64(&text).unwrap(),
     ]);
-    let state = wemailit_server::AppState::open(
-        wemailit_server::ServerOptions::new(dir.path(), dir.database()),
-        rotated,
-    )
-    .unwrap();
+    let state = wemailit_server::AppState::open(dir.options(), rotated).unwrap();
     let ids: Vec<String> = state
         .db()
         .call(|c| {

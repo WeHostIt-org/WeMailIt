@@ -169,6 +169,8 @@ pub use owner::OwnerId;
 pub use remote_images::{PictureFailure, RemoteImagesReport};
 pub use secret::{MemorySecretStore, Secret, SecretKey, SecretKind, SecretStore};
 #[cfg(feature = "postgres")]
+pub use store::import_desc as mail_import;
+#[cfg(feature = "postgres")]
 pub use store::{DEFAULT_MAIL_SCHEMA, MAIL_IDLE_IN_TRANSACTION_TIMEOUT, MAIL_LOCK_TIMEOUT};
 #[cfg(feature = "postgres")]
 pub use wemailit_sql::PgConfig;

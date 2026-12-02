@@ -339,7 +339,19 @@ async fn downloads_are_limited_per_person_and_server_wide() {
     let probe = async {
         reached.notified().await;
         // Let the second download take its slot and wait for the connection.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        // Waited for, not slept: with the mail store in PostgreSQL its lookup
+        // before the slot takes a few round trips, which on a busy machine can
+        // outlast any fixed pause (then this probe took the slot instead).
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while s.state.downloads_running() < 2 && std::time::Instant::now() < until {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            s.state.downloads_running(),
+            2,
+            "the second download took no slot"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let third = ada.get(&path).await;
         let other = bea.get(&attachment_path(&bea_message, 0)).await;
         release.notify_one();

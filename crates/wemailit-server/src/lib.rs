@@ -83,10 +83,16 @@ use crate::throttle::{Policies, Throttle};
 /// Everything [`AppState::open`] needs besides the key ring.
 #[derive(Clone)]
 pub struct ServerOptions {
-    /// Directory for the mail store (and the generated key file).
+    /// Directory for the generated key file (and where an old `server.db` or
+    /// `mail.db` is looked for).
     pub data_dir: PathBuf,
     /// The PostgreSQL database and schema of the server's own data.
     pub database: wemailit_sql::PgConfig,
+    /// The schema of the mail engine's store in the same database (default
+    /// [`wemailit_core::DEFAULT_MAIL_SCHEMA`]); never the schema of
+    /// `database`. The engine connects with `database`'s settings and this
+    /// schema.
+    pub mail_schema: String,
     /// Mark cookies `Secure` and send HSTS. Only `false` for local development.
     pub secure_cookies: bool,
     /// Reverse proxies whose `X-Forwarded-For` is believed.
@@ -114,6 +120,10 @@ pub struct ServerOptions {
     pub people_mailcow: Option<Arc<dyn mailcow_control::MailcowControl>>,
     /// How long Mailcow may take, per call and per request.
     pub mailcow_limits: mailcow_control::MailcowLimits,
+    /// The administrator's settings for importing the old `server.db` and
+    /// `mail.db` at start (`WEMAILIT_IMPORT_WITHOUT`,
+    /// `WEMAILIT_IMPORT_SQLITE_MINUTES`).
+    pub import: import::StartOptions,
 }
 
 impl std::fmt::Debug for ServerOptions {
@@ -121,6 +131,7 @@ impl std::fmt::Debug for ServerOptions {
         f.debug_struct("ServerOptions")
             .field("data_dir", &self.data_dir)
             .field("database", &self.database)
+            .field("mail_schema", &self.mail_schema)
             .field("secure_cookies", &self.secure_cookies)
             .field("trusted_proxies", &self.trusted_proxies)
             .field("public_origin", &self.public_origin)
@@ -130,12 +141,14 @@ impl std::fmt::Debug for ServerOptions {
 
 impl ServerOptions {
     /// Defaults: secure cookies, no trusted proxies, system clock, default throttling,
-    /// setup codes to the log. `database` must name the schema (see
-    /// [`store::DEFAULT_SCHEMA`]).
+    /// setup codes to the log, the mail store in the schema
+    /// [`wemailit_core::DEFAULT_MAIL_SCHEMA`]. `database` must name the schema
+    /// (see [`store::DEFAULT_SCHEMA`]).
     pub fn new(data_dir: impl Into<PathBuf>, database: wemailit_sql::PgConfig) -> Self {
         Self {
             data_dir: data_dir.into(),
             database,
+            mail_schema: wemailit_core::DEFAULT_MAIL_SCHEMA.to_owned(),
             secure_cookies: true,
             trusted_proxies: TrustedProxies::default(),
             public_origin: None,
@@ -148,7 +161,14 @@ impl ServerOptions {
             sso: oidc::OidcOptions::default(),
             people_mailcow: None,
             mailcow_limits: mailcow_control::MailcowLimits::default(),
+            import: import::StartOptions::default(),
         }
+    }
+
+    /// The mail store's connection settings: `database`'s (server, database,
+    /// role, password, TLS) with the schema [`Self::mail_schema`].
+    pub fn mail_database(&self) -> wemailit_sql::PgConfig {
+        self.database.clone().with_schema(&self.mail_schema)
     }
 }
 
@@ -261,23 +281,48 @@ impl AppState {
     ///
     /// Fails if the data directory or database cannot be opened, or a stored secret was
     /// sealed with a key that is not in `keys`.
+    #[allow(clippy::too_many_lines)] // the start-up steps in their order
     pub fn open(options: ServerOptions, keys: Keyring) -> Result<Self> {
         create_data_dir(&options.data_dir)?;
+        let mail_database = check_mail_store_before_start(&options)?;
         let now = options.clock.now();
+        // A link or an unreadable path at `mail.db` stops the start here,
+        // before the `server.db` import below commits and renames its file.
+        import::mail::check_paths(&options.data_dir)?;
+        // Both old files together, before either import commits: only one
+        // of them next to empty stores refuses to start (the other would be
+        // set up empty and could never be imported later), unless
+        // WEMAILIT_IMPORT_WITHOUT names the missing one.
+        import::check_old_files(
+            &options.data_dir,
+            &options.database,
+            &mail_database,
+            &options.import,
+        )?;
+        let mut server_import = import::server::ImportOptions::default();
+        let mut mail_import = import::mail::ImportOptions::default();
+        if let Some(time) = options.import.sqlite_time() {
+            server_import.limits.sqlite_time = time;
+            mail_import.limits.sqlite_time = time;
+        }
         // Before anything else touches the schema: an old `server.db` next
         // to an empty schema is imported, or the server refuses to start
         // (never a fresh setup next to data that is not imported). A schema
         // already in use without an import of the file keeps its data and the
         // file is ignored with a warning; one holding an import of another
         // state of the file refuses to start (the operator chooses).
-        import::server::import_at_start(
-            &options.data_dir,
-            &options.database,
-            now,
-            &import::server::ImportOptions::default(),
-        )?;
+        import::server::import_at_start(&options.data_dir, &options.database, now, &server_import)?;
         let db = Db::open_with(&options.database, options.audit_limits)?;
         import::server::remind(&db, &options.data_dir, now);
+        // Then the old mail store, before the engine opens (and would set up)
+        // its schema: an old `mail.db` next to an empty mail schema is
+        // imported, or the server refuses to start (the `server.db` import
+        // above stays committed either way). A mail schema in use without an
+        // import of the file keeps its mail and the file is ignored with a
+        // warning; one holding an import of another state of the file
+        // refuses to start.
+        import::mail::import_at_start(&options.data_dir, &mail_database, now, &mail_import)?;
+        import::mail::remind(&options.data_dir, now);
 
         db.call_sync(|conn| rotate_secrets(conn, &keys, now))?;
         // Inside the write lock: another process on the same schema must not
@@ -291,8 +336,18 @@ impl AppState {
 
         let keys = Arc::new(keys);
         let policy = db.call_sync(|c| mail::stored_connect_policy(c))?;
+        let mail_store = format!(
+            "the PostgreSQL schema \"{}\" ({})",
+            options.mail_schema,
+            mail_database.redacted()
+        );
+        // Test builds only: a test that needs a store written by the SQLite
+        // engine may open one instead (always PostgreSQL in a release build).
         let mut engine_options = EngineOptions::new(
-            StoreLocation::File(options.data_dir.join(mail::MAIL_DB_FILE_NAME)),
+            options
+                .mail
+                .test_hooks
+                .store_location(StoreLocation::Postgres(mail_database)),
             Arc::new(MailSecrets::new(
                 db.clone(),
                 keys.clone(),
@@ -307,7 +362,14 @@ impl AppState {
         // Test builds only: the engine's test hooks (never in a release build) may
         // trust a test certificate; the single sign-on client uses the same.
         let sso_tls = options.mail.test_hooks.tls_client_config();
-        let engine = Engine::open(engine_options).context("cannot open the mail store")?;
+        // Opens (creates, migrates) the store now, on a thread of its own, and
+        // takes the schema's one-engine lock: the state, and so every route
+        // (`/health` included), exists only once the mail store is open. The
+        // connection's errors never carry the password or the database's own
+        // message (the adapter's rule).
+        let engine = Engine::open(engine_options)
+            .with_context(|| format!("cannot open the mail store in {mail_store}"))?;
+        tracing::info!(schema = %options.mail_schema, "mail store opened");
 
         let state = Self {
             inner: Arc::new(Inner {
@@ -924,6 +986,19 @@ fn tighten_existing_dir(dir: &Path) {
 
 #[cfg(not(unix))]
 fn tighten_existing_dir(_dir: &Path) {}
+
+/// The mail store's checks before anything else at start: its schema name
+/// (never the server's own). They come before the `server.db` import or
+/// anything else creates or migrates in the database, so a refusal leaves both
+/// the database and the files as they were. Returns the mail store's
+/// connection settings. The old `mail.db` is imported later, after the
+/// server's own data is open ([`import::mail`]).
+fn check_mail_store_before_start(options: &ServerOptions) -> Result<wemailit_sql::PgConfig> {
+    if let Some(server_schema) = options.database.schema() {
+        mail::check_mail_schema(&options.mail_schema, server_schema)?;
+    }
+    Ok(options.mail_database())
+}
 
 /// Re-seals authenticator secrets sealed with a previous key (inside the
 /// caller's transaction). Fails on an unknown key id. Returns how many.

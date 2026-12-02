@@ -133,6 +133,51 @@ pub fn lock_key(name: &str) -> i64 {
     hash.cast_signed()
 }
 
+/// Applies one PostgreSQL schema migration in the caller's transaction: runs
+/// each of its `parts` (one batch each), then records `version` with
+/// `applied_at` in the schema's `schema_version` table. The one step shared by
+/// both stores' migrations (the server's own and the mail store's) and by the
+/// imports of their old SQLite files, which run the migrations after the
+/// baseline inside the import's transaction.
+///
+/// # Errors
+///
+/// The first part that fails (the caller names the migration), or the
+/// `schema_version` insert.
+pub fn apply_migration(tx: &Conn, parts: &[&str], version: i64, applied_at: i64) -> Result<()> {
+    for part in parts {
+        tx.batch(part)?;
+    }
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2)",
+        crate::params![version, applied_at],
+    )?;
+    Ok(())
+}
+
+/// For an import that created a store's baseline (`migrations[0]`) itself in
+/// `tx`: records the baseline as version 1, then applies every later
+/// migration with [`apply_migration`], all with `applied_at`, as the store's
+/// own migration would have, one version after the other. Returns the last
+/// version (`migrations.len()`).
+///
+/// # Errors
+///
+/// The version whose migration failed, and the error.
+pub fn apply_after_baseline(
+    tx: &Conn,
+    migrations: &[&[&str]],
+    applied_at: i64,
+) -> std::result::Result<i64, (i64, Error)> {
+    let mut version = 1i64;
+    apply_migration(tx, &[], version, applied_at).map_err(|e| (version, e))?;
+    for parts in migrations.iter().skip(1) {
+        version += 1;
+        apply_migration(tx, parts, version, applied_at).map_err(|e| (version, e))?;
+    }
+    Ok(version)
+}
+
 /// Builds the parameter list of one statement, like rusqlite's `params!`:
 /// `conn.execute("UPDATE t SET a = ?1 WHERE id = ?2", params![a, id])`.
 #[macro_export]

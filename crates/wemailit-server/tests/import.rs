@@ -23,7 +23,7 @@ use serde_json::json;
 use wemailit_server::import::server::{
     import_at_start, remind, Fault, ImportOptions, Outcome, REMINDER_DAYS, TABLES,
 };
-use wemailit_server::import::{imported_name, Kind, RenameOutcome, Table};
+use wemailit_server::import::{imported_name, Kind, RenameOutcome, Table, MAX_IMPORTED_ID};
 use wemailit_server::legacy_sqlite::{self, DB_FILE_NAME, MIGRATIONS};
 use wemailit_server::store;
 use wemailit_server::store_pg_schema::BASELINE_TABLES;
@@ -427,7 +427,7 @@ fn fill_latest(conn: &Connection) {
         "INSERT INTO sso_removed_identities (id, user_id, provider_id, issuer, client_id,
                                              subject, removed_at)
          VALUES (?1, 7, 'p5', 'https://google.example.com/', ?2, ?3, 26)",
-        params![i64::MAX, marked("client"), marked("old-subject")],
+        params![MAX_IMPORTED_ID, marked("client"), marked("old-subject")],
     )
     .unwrap();
     conn.execute(
@@ -770,7 +770,7 @@ fn the_table_list_matches_both_schemas() {
         for (name, ty, _) in &info {
             let column = table.columns.iter().find(|c| c.name == *name).unwrap();
             let want = match column.kind {
-                Kind::Int | Kind::Bool => "INTEGER",
+                Kind::Int | Kind::Bool | Kind::IntFlag => "INTEGER",
                 Kind::Text => "TEXT",
                 Kind::Blob => "BLOB",
             };
@@ -833,6 +833,7 @@ fn the_table_list_matches_both_schemas() {
                     let ty = match col.kind {
                         Kind::Int => "bigint",
                         Kind::Bool => "boolean",
+                        Kind::IntFlag => "smallint",
                         Kind::Text => "text",
                         Kind::Blob => "bytea",
                     };
@@ -915,7 +916,7 @@ fn every_row_of_the_latest_schema_arrives_identical() {
     assert_eq!(sequence_last(&dir, "pending_sign_ins", "seq"), Some(12));
     assert_eq!(
         sequence_last(&dir, "sso_removed_identities", "id"),
-        Some(i64::MAX)
+        Some(MAX_IMPORTED_ID)
     );
     // An empty table's sequence starts at 1.
     dir.sql(|c| {
@@ -1375,6 +1376,30 @@ fn text_with_nul_is_refused_with_its_row() {
     );
 }
 
+/// An id above 2^62 (here `i64::MAX`, after which no new row could be stored
+/// in PostgreSQL), in a row or as SQLite's AUTOINCREMENT high-water mark:
+/// refused with a plain message. 2^62 itself is imported (`fill_latest`).
+#[test]
+fn an_id_above_the_import_range_is_refused() {
+    refused(
+        |c| {
+            c.execute("UPDATE sso_removed_identities SET id = ?1", [i64::MAX])
+                .unwrap();
+        },
+        &["table sso_removed_identities", "2^62"],
+    );
+    refused(
+        |c| {
+            c.execute_batch(&format!(
+                "UPDATE sqlite_sequence SET seq = {} WHERE name = 'audit_log';",
+                i64::MAX
+            ))
+            .unwrap();
+        },
+        &["table audit_log", "high-water mark"],
+    );
+}
+
 #[test]
 fn text_that_is_not_utf8_is_refused_with_its_row() {
     refused(
@@ -1578,7 +1603,15 @@ async fn the_server_starts_on_imported_data_and_people_sign_in() {
     .unwrap();
     let expected = expected_rows(dir.path());
 
-    let new = TestServer::builder().dir(dir).build();
+    // The old install's mail store is not part of this test: the
+    // administrator states there is no old mail.db.
+    let new = TestServer::builder()
+        .dir(dir)
+        .import(wemailit_server::import::StartOptions {
+            without: Some(wemailit_server::import::OldFile::MailDb),
+            ..Default::default()
+        })
+        .build();
     assert!(
         new.codes.lock().unwrap().is_empty(),
         "no setup code: setup was done"
@@ -1651,7 +1684,9 @@ async fn the_server_starts_on_imported_data_and_people_sign_in() {
             .count()
     };
     let before = mentions();
-    let TestServer { dir, .. } = new;
+    // The first server (and its mail store's one-engine lock) must be gone
+    // before the restart opens the same mail schema.
+    let dir = new.into_dir();
     assert_eq!(
         import_at_start(
             dir.path(),
@@ -2009,8 +2044,9 @@ fn a_linked_old_file_is_refused() {
     assert_eq!(relations(&dir), 0);
 }
 
-/// A scratch directory that holds other files is not used (it is made new
-/// by each import, so nobody else made it or can write in it).
+/// A scratch directory that holds other files is not used: each import
+/// makes a directory of its own (so nobody else made it or can write in
+/// it), warns about the other one and leaves its files alone.
 #[test]
 fn a_scratch_directory_with_other_files_is_not_used() {
     let dir = TempDir::new();
@@ -2018,14 +2054,23 @@ fn a_scratch_directory_with_other_files_is_not_used() {
     let scratch = dir.path().join("import-tmp");
     std::fs::create_dir(&scratch).unwrap();
     std::fs::write(scratch.join("someone-elses.txt"), b"x").unwrap();
-    let e = format!("{:#}", run(&dir, None).unwrap_err());
-    assert!(e.contains("holds files that are not the import's"), "{e}");
-    assert_eq!(relations(&dir), 0);
-    std::fs::remove_file(scratch.join("someone-elses.txt")).unwrap();
+    let shown = scratch.display().to_string();
+    let before = log_lines_with(&shown, "holds files that are not the import's");
     assert!(matches!(
         run(&dir, None).unwrap(),
         Outcome::Imported { renamed: true, .. }
     ));
+    assert!(log_lines_with(&shown, "holds files that are not the import's") > before);
+    assert_eq!(
+        std::fs::read(scratch.join("someone-elses.txt")).unwrap(),
+        b"x"
+    );
+    let entries: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("import-tmp"))
+        .collect();
+    assert_eq!(entries, ["import-tmp"], "the run's own directory is gone");
 }
 
 /// Copies of an old file left in the scratch directory (a crash after the
@@ -2247,6 +2292,113 @@ fn a_hot_rollback_journal_is_rolled_back_on_the_copy() {
     );
     assert!(!dir.path().join(format!("{DB_FILE_NAME}-journal")).exists());
     assert_no_values(None);
+}
+
+/// What the bundled SQLite (3.54) itself does with a hot rollback journal
+/// whose trailer names a super-journal by an absolute path outside the
+/// database's directory, opened with the import's own settings
+/// (`open_copy`): the first read plays the journal back and then deletes the
+/// named file only when its name has the shape SQLite gives super-journals
+/// (`…-mjXXXXXX9XX`) and the file lists this database's journal, as a real
+/// super-journal does; any other file is left alone. So with this SQLite a
+/// crafted journal cannot delete an arbitrary file; the import refuses
+/// every journal naming a super-journal anyway, before SQLite sees it
+/// (WeMailIt never wrote one, and an older or other SQLite may be laxer).
+#[test]
+fn sqlite_deletes_the_file_a_hot_journal_names() {
+    let dir = TempDir::new();
+    let staging = dir.path().join("staging");
+    let elsewhere = dir.path().join("elsewhere");
+    for d in [&staging, &elsewhere] {
+        std::fs::create_dir(d).unwrap();
+    }
+    for (i, (name, lists_journal, deleted)) in [
+        ("secret.key", false, false),
+        ("secret-mj0123459AB", false, false),
+        ("secret-mj0123459AC", true, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let copy = dir.path().join(format!("copy-{i}"));
+        std::fs::create_dir(&copy).unwrap();
+        common::hot_pair(&staging, &copy, "x.db");
+        for f in ["x.db", "x.db-journal"] {
+            std::fs::remove_file(staging.join(f)).ok();
+        }
+        let marker = elsewhere.join(name);
+        let mut content = b"a key\0".to_vec();
+        if lists_journal {
+            content.extend_from_slice(copy.join("x.db-journal").to_str().unwrap().as_bytes());
+            content.push(0);
+        }
+        std::fs::write(&marker, &content).unwrap();
+        common::name_super_journal(&copy.join("x.db-journal"), &marker);
+        let size = std::fs::metadata(copy.join("x.db")).unwrap().len();
+        let (conn, _budget) = wemailit_server::import::open_copy(
+            &copy.join("x.db"),
+            &wemailit_server::import::Limits::default(),
+        )
+        .unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert!(
+            std::fs::metadata(copy.join("x.db")).unwrap().len() < size,
+            "the hot journal was played back (the file cut to its old size)"
+        );
+        assert_eq!(!marker.exists(), deleted, "{name}");
+    }
+}
+
+/// A `server.db-journal` naming another file (a super-journal) is refused
+/// before SQLite opens the copy: the named file, the old files and the
+/// schema stay as they were.
+#[test]
+fn a_journal_naming_another_file_is_refused() {
+    let dir = TempDir::new();
+    let staging = dir.path().join("staging");
+    std::fs::create_dir(&staging).unwrap();
+    let staged = staging.join(DB_FILE_NAME);
+    let conn = legacy_at(&staged, MIGRATIONS.len());
+    fill_latest(&conn);
+    conn.execute_batch(
+        "PRAGMA cache_size = 10;
+         BEGIN;
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+         INSERT INTO audit_log (at, actor, action, details)
+         SELECT i, 'half-done', 'x', printf('%.300c', 'y') FROM n;",
+    )
+    .unwrap();
+    for suffix in ["", "-journal"] {
+        std::fs::copy(
+            staging.join(format!("{DB_FILE_NAME}{suffix}")),
+            dir.path().join(format!("{DB_FILE_NAME}{suffix}")),
+        )
+        .unwrap();
+    }
+    conn.execute_batch("ROLLBACK;").unwrap();
+    drop(conn);
+    std::fs::remove_dir_all(&staging).unwrap();
+    let elsewhere = std::env::temp_dir().join(format!("wemailit-marker-{}", std::process::id()));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let marker = elsewhere.join("server-mj0123459AB");
+    std::fs::write(&marker, b"a key").unwrap();
+    let journal_path = dir.path().join(format!("{DB_FILE_NAME}-journal"));
+    common::name_super_journal(&journal_path, &marker);
+    let main = file_bytes(&dir.path().join(DB_FILE_NAME));
+    let journal = file_bytes(&journal_path);
+
+    let e = format!("{:#}", run(&dir, None).unwrap_err());
+    assert!(e.contains("super-journal"), "{e}");
+    assert!(marker.exists(), "the named file is still there");
+    assert_eq!(file_bytes(&dir.path().join(DB_FILE_NAME)), main);
+    assert_eq!(file_bytes(&journal_path), journal);
+    assert!(!renamed_path(dir.path()).exists());
+    assert_eq!(relations(&dir), 0, "nothing in PostgreSQL");
+    assert_no_values(Some(&e));
+    std::fs::remove_dir_all(&elsewhere).unwrap();
 }
 
 /// Every old schema version, 0 (a file the old server made but never set
