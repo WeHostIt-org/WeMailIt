@@ -143,6 +143,21 @@ fn series(
             }
         }
     }
+    for o in overrides_of(doc, c) {
+        let Some(p) = doc.first(o, "RECURRENCE-ID").and_then(|i| doc.prop(i)) else {
+            continue;
+        };
+        // A change of "this and all after it" (RANGE): the days after it
+        // would lose it in the new series (review L2).
+        if p.param("RANGE").is_some() {
+            return Err(NotEditable::RuleUnsupported);
+        }
+        // A day changed on its own is not split at: it is its own event
+        // (review L1).
+        if moment(p, zones).is_some_and(|m| at_split(&m, &start, occurrence)) {
+            return Err(NotEditable::NotAnOccurrence);
+        }
+    }
     Ok(Series {
         master: c,
         uid: t.uid,
@@ -371,6 +386,9 @@ fn new_series(
         })
         .collect();
     for c in events {
+        // Not another program's state of the old series, nor its
+        // reminders' identities (review L3).
+        crate::calendar::transfer::drop_client_state(&mut doc, c, true);
         doc.set_or_add(c, "UID", &escape(uid));
         doc.set_or_add(c, "DTSTAMP", &utc);
         for name in ["CREATED", "LAST-MODIFIED"] {

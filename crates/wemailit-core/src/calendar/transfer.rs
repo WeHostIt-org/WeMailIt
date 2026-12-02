@@ -126,6 +126,9 @@ pub enum HalfDone {
     MoveUnanswered,
     /// The program stopped between the steps of the move.
     Interrupted,
+    /// A split's original series is no longer in the calendar (deleted or
+    /// moved elsewhere meanwhile); its copy is under Recently Deleted.
+    OriginalGone,
 }
 
 impl HalfDone {
@@ -140,6 +143,7 @@ impl HalfDone {
             Self::CopyUnanswered => "copy_unanswered",
             Self::MoveUnanswered => "move_unanswered",
             Self::Interrupted => "interrupted",
+            Self::OriginalGone => "original_gone",
         }
     }
 
@@ -153,6 +157,7 @@ impl HalfDone {
             "copy_differs" => Self::CopyDiffers,
             "copy_unanswered" => Self::CopyUnanswered,
             "move_unanswered" => Self::MoveUnanswered,
+            "original_gone" => Self::OriginalGone,
             _ => Self::Interrupted,
         }
     }
@@ -538,6 +543,30 @@ const CLIENT_STATE: &[&str] = &[
     "X-MOZ-SEND-INVITATIONS",
     "X-MOZ-SEND-INVITATIONS-UNDISCLOSED",
 ];
+
+/// Leaves out of event `c` of `doc` what one calendar program noted for
+/// itself ([`CLIENT_STATE`]; a reminder seen); with `alarm_ids`, also its
+/// reminders' own identities (`UID`, `X-WR-ALARMUID`), so two items never
+/// share them (a split's new series, review L3).
+pub(super) fn drop_client_state(doc: &mut Doc<'_>, c: usize, alarm_ids: bool) {
+    for name in CLIENT_STATE {
+        for i in doc.props(c, name) {
+            doc.set(i, Edit::Remove);
+        }
+    }
+    let alarm_lines: &[&str] = if alarm_ids {
+        &["ACKNOWLEDGED", "X-MOZ-LASTACK", "UID", "X-WR-ALARMUID"]
+    } else {
+        &["ACKNOWLEDGED", "X-MOZ-LASTACK"]
+    };
+    for alarm in doc.children(c, "VALARM") {
+        for name in alarm_lines {
+            for i in doc.props(alarm, name) {
+                doc.set(i, Edit::Remove);
+            }
+        }
+    }
+}
 
 /// The item `raw` as a new event of its own (decision 7): every event of it
 /// (the series and its changed days) gets `uid`; organizer and attendee

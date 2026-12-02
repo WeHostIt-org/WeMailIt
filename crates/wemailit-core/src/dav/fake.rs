@@ -59,12 +59,22 @@ pub(crate) struct Canned {
     pub no_length: bool,
     /// Announce this `Content-Length` instead of the real one (then close).
     pub declared_length: Option<u64>,
+    /// Close the connection without any answer (after `delay`).
+    pub hang_up: bool,
 }
 
 impl Canned {
     pub fn status(status: u16) -> Self {
         Self {
             status,
+            ..Self::default()
+        }
+    }
+
+    /// No answer at all: the connection closes (nothing done).
+    pub fn hang_up() -> Self {
+        Self {
+            hang_up: true,
             ..Self::default()
         }
     }
@@ -406,6 +416,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         let answer = answer(&state, &request, port);
         if let Some(delay) = answer.delay {
             tokio::time::sleep(delay).await;
+        }
+        if answer.hang_up {
+            return;
         }
         let reason = match answer.status {
             200 => "OK",

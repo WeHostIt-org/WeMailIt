@@ -43,9 +43,9 @@ END:VEVENT";
 const OVERRIDES: &str = "BEGIN:VEVENT
 UID:team-1
 DTSTAMP:20261001T000000Z
-RECURRENCE-ID;TZID=Europe/Berlin:20261103T090000
-DTSTART;TZID=Europe/Berlin:20261103T113000
-DTEND;TZID=Europe/Berlin:20261103T123000
+RECURRENCE-ID;TZID=Europe/Berlin:20261124T090000
+DTSTART;TZID=Europe/Berlin:20261124T113000
+DTEND;TZID=Europe/Berlin:20261124T123000
 SUMMARY:Team (later)
 END:VEVENT
 BEGIN:VEVENT
@@ -78,7 +78,7 @@ fn a_zoned_series_ends_at_the_instant_across_a_change_of_the_clocks() {
     assert!(old.contains("EXDATE;TZID=Europe/Berlin:20261027T090000\r\n"));
     assert!(!old.contains("20261110T090000"));
     assert!(old.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261013T090000"));
-    assert!(!old.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261103T090000"));
+    assert!(!old.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261124T090000"));
     assert!(!old.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261117T090000"));
     assert!(old.contains("SEQUENCE:3\r\n"));
     assert!(!old.contains("new-1"));
@@ -88,7 +88,7 @@ fn a_zoned_series_ends_at_the_instant_across_a_change_of_the_clocks() {
     assert!(new.contains("RRULE:FREQ=WEEKLY;BYDAY=TU\r\n"));
     assert!(new.contains("EXDATE;TZID=Europe/Berlin:20261110T090000\r\n"));
     assert!(!new.contains("20261027T090000"));
-    assert!(new.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261103T090000"));
+    assert!(new.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261124T090000"));
     assert!(new.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261117T090000"));
     assert!(!new.contains("20261013"));
     assert!(!new.contains("team-1"));
@@ -281,7 +281,7 @@ fn a_new_time_moves_the_new_series_exceptions_with_it() {
     };
     let t = text(&out);
     assert!(t.contains("DTSTART;TZID=Europe/Berlin:20261103T100000\r\n"));
-    assert!(t.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261103T100000"));
+    assert!(t.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261124T100000"));
     assert!(t.contains("RECURRENCE-ID;TZID=Europe/Berlin:20261117T100000"));
     assert!(t.contains("EXDATE;TZID=Europe/Berlin:20261110T100000"));
 }
@@ -324,4 +324,99 @@ fn the_new_series_keeps_what_is_left_of_the_repeat() {
         ..EventFields::default()
     };
     assert_eq!(split_fields(&base, &f, &new).repeat, rule(Some(4), 1));
+}
+
+#[test]
+fn a_day_changed_on_its_own_and_a_range_change_are_not_split_at() {
+    // Review L1: 17 November is changed on its own.
+    let raw = item(WEEKLY_BERLIN, OVERRIDES);
+    let k = key("team-1");
+    assert_eq!(
+        split_series(&raw, &k, at(2026, 11, 17, 9, 0), "x", NOW, OWN).unwrap_err(),
+        NotEditable::NotAnOccurrence
+    );
+    // Review L2: a change of "this and all after it" is not split.
+    let range = OVERRIDES.replacen(
+        "RECURRENCE-ID;TZID=Europe/Berlin:20261013T090000",
+        "RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=Europe/Berlin:20261013T090000",
+        1,
+    );
+    let raw = item(WEEKLY_BERLIN, &range);
+    assert_eq!(
+        split_series(&raw, &k, at(2026, 11, 3, 9, 0), "x", NOW, OWN).unwrap_err(),
+        NotEditable::RuleUnsupported
+    );
+}
+
+#[test]
+fn a_counted_series_with_a_day_left_out_counts_every_start() {
+    // Review L9: COUNT counts the starts of the rule, days left out too.
+    let raw = item(
+        "BEGIN:VEVENT
+UID:walk
+DTSTAMP:20261101T000000Z
+DTSTART:20261201T080000
+DTEND:20261201T083000
+RRULE:FREQ=DAILY;COUNT=10
+EXDATE:20261202T080000
+SUMMARY:Walk
+END:VEVENT",
+        "",
+    );
+    let s = split_series(
+        &raw,
+        &key("walk"),
+        at(2026, 12, 4, 8, 0),
+        "walk-2",
+        NOW,
+        OWN,
+    )
+    .unwrap();
+    let old = text(&s.shortened);
+    assert!(old.contains("RRULE:FREQ=DAILY;COUNT=3\r\n"));
+    assert!(old.contains("EXDATE:20261202T080000\r\n"));
+    let new = text(&s.new_series);
+    assert!(new.contains("RRULE:FREQ=DAILY;COUNT=7\r\n"));
+    assert!(!new.contains("EXDATE"));
+}
+
+#[test]
+fn the_new_series_leaves_out_other_programs_state() {
+    // Review L3: what Thunderbird noted, and the reminders' identities.
+    let raw = item(
+        "BEGIN:VEVENT
+UID:walk
+DTSTAMP:20261101T000000Z
+DTSTART:20261201T080000
+DTEND:20261201T083000
+RRULE:FREQ=DAILY
+SUMMARY:Walk
+X-MOZ-LASTACK:20261203T070000Z
+X-MOZ-GENERATION:4
+BEGIN:VALARM
+UID:alarm-1
+X-WR-ALARMUID:alarm-1
+ACTION:DISPLAY
+DESCRIPTION:Walk
+TRIGGER:-PT15M
+END:VALARM
+END:VEVENT",
+        "",
+    );
+    let s = split_series(
+        &raw,
+        &key("walk"),
+        at(2026, 12, 4, 8, 0),
+        "walk-2",
+        NOW,
+        OWN,
+    )
+    .unwrap();
+    let new = text(&s.new_series);
+    assert!(!new.contains("X-MOZ"), "{new}");
+    assert!(!new.contains("alarm-1"), "{new}");
+    assert!(new.contains("TRIGGER:-PT15M\r\n"));
+    // The original keeps its own.
+    let old = text(&s.shortened);
+    assert!(old.contains("X-WR-ALARMUID:alarm-1\r\n"));
 }

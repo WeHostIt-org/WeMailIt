@@ -24,7 +24,7 @@
 
 use super::{blocking, found, refused, Place, Put, Reread};
 use crate::calendar::edit::{self, Applied, EventFields, NotEditable};
-use crate::calendar::meeting::SendGate;
+use crate::calendar::meeting::{over_sending_limits, SendGate};
 use crate::calendar::transfer::{
     self, HalfDone, OpenTransfer, SeriesSplit, TransferChoice, TransferResolved,
 };
@@ -59,6 +59,37 @@ struct Splitting<'a> {
     occurrence: i64,
     /// The series as it was, under Recently Deleted.
     copy: i64,
+    /// The sending limits, and the people the new series tells.
+    gate: SendGate,
+    told: u32,
+}
+
+/// The original series as read again, against the split (review M2: only
+/// the end this split sent counts as done).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Orig {
+    /// It still has days from the split on.
+    Holds,
+    /// It ends before the day, as this split sent it.
+    Ours,
+    /// It has no days from the split on, but is not what this split sent
+    /// (another split, or another app, ended or changed it).
+    Other,
+    /// Not known.
+    Unknown,
+}
+
+impl Orig {
+    /// Whether the days from the split on may still be the original's, as
+    /// [`Place::of`] reads its source: only this split's end counts as
+    /// "no longer there"; another end may leave them twice.
+    fn holds(self) -> Option<bool> {
+        match self {
+            Self::Holds | Self::Other => Some(true),
+            Self::Ours => Some(false),
+            Self::Unknown => None,
+        }
+    }
 }
 
 impl Scope {
@@ -140,6 +171,10 @@ impl Scope {
         if !problems.is_empty() {
             return Ok(SeriesSplit::Invalid(problems));
         }
+        // The people the new series invites (a series with people is not
+        // split, so only the ones added): through the sending limits, as
+        // for an update.
+        let told = edit::people_told(&new.fields, &fields, 0);
         let (series, new_key, own_text) = (split.new_series.clone(), split.new_key.clone(), own);
         let body = blocking(move || edit::apply(&series, &new_key, &new, &fields, now, &own_text))
             .await?
@@ -150,6 +185,9 @@ impl Scope {
         };
         if body.len() > MAX_EVENT_ITEM_BYTES || split.shortened.len() > MAX_EVENT_ITEM_BYTES {
             return Err(refused(NotEditable::TooLarge));
+        }
+        if !gate.check(told) {
+            return Err(over_sending_limits());
         }
         // Recorded before anything is sent, with the copy of the series as
         // it was (hidden while the split runs).
@@ -222,6 +260,8 @@ impl Scope {
             started_at,
             occurrence,
             copy,
+            gate,
+            told,
         };
         let answer = self.split_steps(&s, etag, body, split.shortened).await;
         // Only a half done split stays recorded, with its copy.
@@ -245,7 +285,10 @@ impl Scope {
             .put_item(cal, &s.href, body.clone(), Condition::IfNoneMatchAny)
             .await;
         let (fetched, put_etag) = match put {
-            Ok(Put::Done { fetched, etag }) => (fetched, etag),
+            Ok(Put::Done { fetched, etag }) => {
+                s.gate.count(s.told);
+                (fetched, etag)
+            }
             Ok(Put::Changed(_)) => return Err(Error::Refused(SPLIT_NAME_TAKEN.into())),
             Ok(Put::Gone) => {
                 return Err(Error::NotFound {
@@ -259,6 +302,8 @@ impl Scope {
                 return match self.reread_at(cal, &s.href).await {
                     Reread::Missing => Err(err),
                     Reread::Found(item) => {
+                        // Written after all: its invitations may be sent.
+                        s.gate.count(s.told);
                         let (sent, got) = (body.clone(), item.body.clone());
                         let same = blocking(move || transfer::same_copy(&sent, &got)).await?;
                         let event = self
@@ -326,9 +371,11 @@ impl Scope {
                 Ok(SeriesSplit::Split { event })
             }
             Ok(Put::Changed(fetched)) => {
-                let holds = match fetched {
+                let orig = match fetched {
                     Some(item) => {
-                        let place = self.holds_now(&item.body, &e.event_key, s.occurrence).await;
+                        let orig = self
+                            .original_now(&item.body, &e.event_key, s.occurrence, Some(&shortened))
+                            .await;
                         self.store_written(
                             cal,
                             &e.href,
@@ -338,24 +385,23 @@ impl Scope {
                             e.event_key.clone(),
                         )
                         .await;
-                        place
+                        orig
                     }
-                    None => None,
+                    None => Orig::Unknown,
                 };
-                let place = Place::of(holds, Some(true));
+                if orig == Orig::Ours {
+                    return Ok(SeriesSplit::Split { event });
+                }
+                // Ended (or changed) by something else: not this split.
+                let place = Place::of(orig.holds(), Some(true));
                 self.split_half(s, HalfDone::OriginalChanged, place, event, false)
                     .await
             }
+            // Deleted or moved elsewhere meanwhile: not a split.
             Ok(Put::Gone) => {
                 self.forget_item(cal, &e.href_key).await?;
-                self.split_half(
-                    s,
-                    HalfDone::OriginalChanged,
-                    Place::TargetOnly,
-                    event,
-                    false,
-                )
-                .await
+                self.split_half(s, HalfDone::OriginalGone, Place::TargetOnly, event, false)
+                    .await
             }
             // No answer: the original says whether it was ended.
             Err(err) => {
@@ -368,8 +414,12 @@ impl Scope {
                 match self.reread_at(cal, &e.href).await {
                     Reread::Found(item) => {
                         let unchanged = item.etag.as_deref() == Some(etag.as_str());
-                        let holds = self.holds_now(&item.body, &e.event_key, s.occurrence).await;
-                        if !unchanged && holds == Some(false) {
+                        let orig = self
+                            .original_now(&item.body, &e.event_key, s.occurrence, Some(&shortened))
+                            .await;
+                        // Done only when what is there is what this split
+                        // sent (not another split's or app's end).
+                        if !unchanged && orig == Orig::Ours {
                             self.store_written(
                                 cal,
                                 &e.href,
@@ -386,19 +436,13 @@ impl Scope {
                         } else {
                             HalfDone::OriginalChanged
                         };
-                        let place = Place::of(holds, Some(true));
+                        let place = Place::of(orig.holds(), Some(true));
                         self.split_half(s, why, place, event, unchanged).await
                     }
                     Reread::Missing => {
                         self.forget_item(cal, &e.href_key).await?;
-                        self.split_half(
-                            s,
-                            HalfDone::OriginalChanged,
-                            Place::TargetOnly,
-                            event,
-                            false,
-                        )
-                        .await
+                        self.split_half(s, HalfDone::OriginalGone, Place::TargetOnly, event, false)
+                            .await
                     }
                     Reread::Unknown => {
                         self.split_half(
@@ -423,6 +467,32 @@ impl Scope {
             .await
             .ok()
             .flatten()
+    }
+
+    /// What original `raw` (series `key`) reads as against a split at
+    /// `occurrence` whose ended original is `shortened` (`None`: not known,
+    /// so an ended one is not taken as this split's).
+    async fn original_now(
+        &self,
+        raw: &[u8],
+        key: &str,
+        occurrence: i64,
+        shortened: Option<&[u8]>,
+    ) -> Orig {
+        match self.holds_now(raw, key, occurrence).await {
+            Some(true) => Orig::Holds,
+            None => Orig::Unknown,
+            Some(false) => {
+                let Some(sent) = shortened else {
+                    return Orig::Other;
+                };
+                let (sent, got) = (sent.to_vec(), raw.to_vec());
+                match blocking(move || transfer::same_copy(&sent, &got)).await {
+                    Ok(true) => Orig::Ours,
+                    _ => Orig::Other,
+                }
+            }
+        }
     }
 
     /// The split recorded as half done: `why`, `place` as read (the source
@@ -474,10 +544,18 @@ impl Scope {
             ),
             None => (Reread::Unknown, Reread::Unknown),
         };
-        let holds = match &source {
-            Reread::Found(item) => self.holds_now(&item.body, &row.event_key, at).await,
-            Reread::Missing => Some(false),
-            Reread::Unknown => None,
+        let (holds, why) = match &source {
+            Reread::Found(item) => {
+                let shortened = self.split_end_of(row, at).await;
+                let orig = self
+                    .original_now(&item.body, &row.event_key, at, shortened.as_deref())
+                    .await;
+                (orig.holds(), why)
+            }
+            // Gone: not this split's doing (its copy is under Recently
+            // Deleted).
+            Reread::Missing => (Some(false), HalfDone::OriginalGone),
+            Reread::Unknown => (None, why),
         };
         let place = Place::of(holds, found(&target));
         let unchanged = matches!(&source, Reread::Found(item)
@@ -530,6 +608,29 @@ impl Scope {
         }
     }
 
+    /// The original as split `row` (at `at`) ends it: made again from its
+    /// copy under Recently Deleted (`None`: no copy, or not one to split).
+    async fn split_end_of(&self, row: &TransferRow, at: i64) -> Option<Vec<u8>> {
+        let copy = row.deleted_copy?;
+        let account = row.account;
+        let raw = self
+            .db()
+            .call(move |s| s.deleted_event_raw(account, copy))
+            .await
+            .ok()
+            .flatten()?;
+        let own = self.own_address(row.account).await.ok()?;
+        let key = row.event_key.clone();
+        blocking(move || {
+            edit::split_series(&raw, &key, at, "split", unix_now(), &own)
+                .ok()
+                .map(|s| s.shortened)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// The person's choice for recorded split `row` (as read just now:
     /// `now`). Check Again finishes it when the original is found ended and
     /// the new series there; Finish The Split (`RemoveOriginal`) ends the
@@ -549,10 +650,11 @@ impl Scope {
         };
         match choice {
             TransferChoice::Check => Ok(match now.place {
-                // The copy of the series as it was goes only when that series
-                // is still there (ended); otherwise it stays to put back.
-                Place::TargetOnly => {
-                    self.close_split(row, now.original.is_some()).await?;
+                // Done only when the original is there, ended as this split
+                // sent it (`inspect_split`); a missing original is not a
+                // split, and its copy stays to put back.
+                Place::TargetOnly if now.original.is_some() => {
+                    self.close_split(row, true).await?;
                     done
                 }
                 Place::SourceOnly => {
@@ -561,10 +663,13 @@ impl Scope {
                 }
                 _ => TransferResolved::Open(Box::new(now)),
             }),
+            // Leave It As It Is: nothing written. The copy goes when the
+            // original is there (whole, or ended); when it is missing it
+            // stays under Recently Deleted to put back.
             TransferChoice::KeepBoth => {
-                let both = matches!(now.place, Place::Both | Place::SourceOnly);
-                self.close_split(row, both || row.deleted_copy.is_none())
-                    .await?;
+                let original_there =
+                    now.original.is_some() || matches!(now.place, Place::Both | Place::SourceOnly);
+                self.close_split(row, original_there).await?;
                 Ok(TransferResolved::Closed)
             }
             TransferChoice::RemoveOriginal => {
