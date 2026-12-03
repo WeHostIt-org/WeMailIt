@@ -1657,7 +1657,7 @@ fn merge_arguments() -> Vec<(&'static str, Value)> {
     vec![
         (
             "mail_contact_duplicates",
-            json!({ "accountId": 1, "hidden": true }),
+            json!({ "accountId": 1, "hidden": true, "contactId": 21 }),
         ),
         (
             "mail_hide_duplicates",
