@@ -5668,6 +5668,7 @@ dependencies = [
  "keyring",
  "open",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "tauri",
@@ -5678,6 +5679,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wemailit-core",
+ "windows-version",
  "zeroize",
 ]
 

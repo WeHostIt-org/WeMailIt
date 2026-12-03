@@ -57,6 +57,9 @@
 //!   copy ([`OwnerHandle::discover_dav`], [`OwnerHandle::sync_dav_collection`]).
 //! - [`detect`]: Detect Settings for a Mailcow server, without credentials
 //!   ([`Engine::detect_mailcow`]).
+//! - [`link_http`]: the HTTPS client a linked desktop app uses to talk to its
+//!   WeMailIt server (`docs/desktop-link.md`), over the same verified TLS and
+//!   connect policy.
 
 pub mod background;
 pub mod calendar;
@@ -75,6 +78,7 @@ mod html;
 mod html_cache;
 pub mod html_worker;
 mod imap;
+pub mod link_http;
 pub mod managesieve;
 mod mime;
 pub mod model;

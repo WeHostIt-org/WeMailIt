@@ -1,3 +1,4 @@
+import { LinkStatusItem } from "../link/LinkStatusItem.tsx";
 import { clock, storageSize } from "../mail/format.ts";
 import type { MailboxOverview } from "../mail/model.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -53,6 +54,7 @@ export function StatusBar({
           </span>
         )}
         <span className="spacer" />
+        <LinkStatusItem />
         {calendar.calendars > 0 && (
           <span className="item">
             {calendar.calendars} {calendar.calendars === 1 ? "Calendar" : "Calendars"}
@@ -117,6 +119,7 @@ export function StatusBar({
         </>
       )}
       <span className="spacer" />
+      <LinkStatusItem />
       {vacation && (
         <span className="item vac">
           <Icon name={vacation === "Vacation Reply Not Checked" ? "alert" : "away"} size="sm" />

@@ -96,6 +96,14 @@
     "allow-mail-save-pictures",
     "allow-window-close-guard",
     "allow-window-close",
-    "allow-window-request-attention"
+    "allow-window-request-attention",
+    "allow-link-state",
+    "allow-link-check-address",
+    "allow-link-start",
+    "allow-link-wait",
+    "allow-link-open-browser",
+    "allow-link-cancel",
+    "allow-link-sign-in-again",
+    "allow-link-check-now"
   ]
 }

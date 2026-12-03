@@ -363,7 +363,11 @@ pub struct ChangePasswordArgs {
 ///
 /// The command's error; `not_found` for a name that is not an account command.
 pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
-    let result = run(host, name, args).await;
+    // A locked app answers nothing, before the arguments are read.
+    let result = match host.check_unlocked() {
+        Ok(()) => run(host, name, args).await,
+        Err(err) => Err(err),
+    };
     if let Err(err) = &result {
         // The command and the code only: never arguments or content.
         if err.status >= 500 && err.code != ErrorCode::MailServerUnavailable {

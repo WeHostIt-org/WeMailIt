@@ -1,0 +1,119 @@
+/*
+ * Settings → WeMailIt Server and the lock screens of the desktop app. Values come from
+ * styles/tokens.css only. The lock screen reuses the start card (setup/setup.css).
+ */
+
+/* ---------- Settings page ---------- */
+.link-page__message:empty {
+  display: none;
+}
+
+.link-page__message {
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.link-kv {
+  margin: var(--space-0);
+}
+
+.link-warn-list {
+  margin: var(--space-0);
+  padding-left: var(--space-8);
+  display: grid;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-body);
+}
+
+/* ---------- The code to type in the browser ---------- */
+.link-code__label {
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.link-code__code {
+  margin: var(--space-0);
+  min-height: var(--code-field-h);
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  padding: var(--space-0) var(--space-7);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  letter-spacing: var(--letter-spacing-code);
+  background: var(--color-surface-sunken);
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-md);
+  user-select: all;
+}
+
+.link-code__status {
+  margin: var(--space-0);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+/* ---------- Lock screen ---------- */
+.link-lock__card {
+  max-width: var(--dialog-wide-w);
+}
+
+.link-lock__card .link-kv {
+  align-self: stretch;
+}
+
+.link-lock__card .kv-row {
+  padding-left: var(--space-0);
+  padding-right: var(--space-0);
+}
+
+.link-lock__message {
+  margin: var(--space-0);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.link-lock__message:empty {
+  display: none;
+}
+
+.link-lock__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.link-lock__flow {
+  width: 100%;
+  max-width: var(--dialog-wide-w);
+}
+
+/* ---------- Countdown in the status bar while too long without the server ---------- */
+.statusbar .item.link-countdown {
+  gap: var(--space-2);
+  color: var(--color-warning-text);
+}
+
+.link-countdown__result {
+  color: var(--color-text-muted);
+}
+
+.link-countdown__result:empty {
+  display: none;
+}
+
+/* ---------- The mail window, kept while locked ---------- */
+.link-mail {
+  display: contents;
+}
+
+.link-mail[hidden] {
+  display: none;
+}

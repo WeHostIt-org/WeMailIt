@@ -1,13 +1,16 @@
 /**
  * Settings in the desktop app (design/mockups/desktop-accounts.html), opened with the
  * Settings button at the bottom of the rail: a top bar with Back To Mail, and the
- * Settings navigation with Accounts, Mail and Filters (when the engine runs) and Appearance. Rendered inside the mail window's
+ * Settings navigation with Accounts, WeMailIt Server (docs/desktop-link.md), Mail and
+ * Filters (when the engine runs) and Appearance. Rendered inside the mail window's
  * grid, in place of the top bar and the workspace.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { DesktopAccount, DesktopAccountsClient } from "../api/tauriAccounts.ts";
+import type { DesktopLinkClient } from "../api/tauriLink.ts";
+import { ServerLinkPage } from "../link/ServerLinkPage.tsx";
 import type { VacationWire } from "../api/types.ts";
 import type { Person } from "../mail/model.ts";
 import type { PreferencesApi } from "../preferences/usePreferences.ts";
@@ -31,14 +34,16 @@ import { ServerSettingsDialog } from "./ServerSettingsDialog.tsx";
 import type { VacationClient } from "../settings/vacationModel.ts";
 import { VacationPage } from "../settings/VacationPage.tsx";
 
-type Page = "accounts" | "add" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
+type Page =
+  "accounts" | "add" | "server" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
 
 const NAV: {
-  page: "accounts" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
+  page: "accounts" | "server" | "mail" | "filters" | "calendar" | "vacation" | "appearance";
   icon: IconName;
   label: string;
 }[] = [
   { page: "accounts", icon: "mail", label: "Accounts" },
+  { page: "server", icon: "link", label: "WeMailIt Server" },
   { page: "mail", icon: "refresh", label: "Mail" },
   { page: "filters", icon: "filter", label: "Filters" },
   { page: "calendar", icon: "calendar", label: "Calendar" },
@@ -75,6 +80,8 @@ export interface DesktopSettingsProps {
   /** Opened with this page (Edit in the mail window's vacation bar), for this account. */
   startPage?: "vacation" | null | undefined;
   startAccountId?: string | null | undefined;
+  /** Settings → WeMailIt Server; without it there is no WeMailIt Server page. */
+  link?: DesktopLinkClient | null | undefined;
 }
 
 export function DesktopSettings({
@@ -94,6 +101,7 @@ export function DesktopSettings({
   onVacationSaved,
   startPage,
   startAccountId,
+  link,
 }: DesktopSettingsProps) {
   const [page, setPage] = useState<Page>(startPage ?? "accounts");
   const [accounts, setAccounts] = useState<DesktopAccount[] | null>(null);
@@ -170,6 +178,8 @@ export function DesktopSettings({
         }}
       />
     );
+  } else if (page === "server" && link) {
+    content = <ServerLinkPage client={link} />;
   } else if (page === "mail" && sync) {
     content = <MailSettingsPage client={sync} app="desktop" onSaved={onSyncSaved} />;
   } else if (page === "filters" && filters) {
@@ -262,6 +272,7 @@ export function DesktopSettings({
             <ul>
               {NAV.filter(
                 (n) =>
+                  (n.page !== "server" || link) &&
                   (n.page !== "mail" || sync) &&
                   (n.page !== "filters" || filters) &&
                   (n.page !== "calendar" || calendar) &&

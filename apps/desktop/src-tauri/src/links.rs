@@ -299,11 +299,71 @@ pub fn open_outside(url: &Url) {
     }
 }
 
+/// Whether `url` may be opened as a WeMailIt server's page (Link To A Server,
+/// Sign In Again; `crate::server_link`): `https` without a user name or
+/// password, with an IP address or a plain host name, nothing a program might
+/// read as anything but an address; `http` only to this computer when
+/// `plain_loopback` (debug builds, for development and tests).
+pub fn server_page_allowed(url: &Url, plain_loopback: bool) -> bool {
+    let address = url.as_str();
+    if address.len() > MAX_OUTSIDE_URL_BYTES || !plain_characters(address) {
+        return false;
+    }
+    let local = url.host_str().is_some_and(is_this_computer);
+    let scheme_ok = match url.scheme() {
+        "https" => true,
+        "http" => plain_loopback && local,
+        _ => false,
+    };
+    scheme_ok
+        && url.username().is_empty()
+        && url.password().is_none()
+        && wemailit_core::is_plain_link_host(url)
+}
+
+/// Opens a WeMailIt server's page in the default browser, on a thread of its
+/// own (see [`server_page_allowed`]). Not paced like [`open_outside`]: only
+/// the app's own link screens ask, one request at a time. Returns whether the
+/// address was handed to the browser.
+pub fn open_server_page(url: &Url, plain_loopback: bool) -> bool {
+    if !server_page_allowed(url, plain_loopback) {
+        tracing::warn!(code = "server_page_refused", "a server page was not opened");
+        return false;
+    }
+    let address = url.as_str().to_owned();
+    std::thread::Builder::new()
+        .name("open-server-page".into())
+        .spawn(move || {
+            if open::that_detached(&address).is_err() {
+                tracing::warn!(
+                    code = "server_page_open_failed",
+                    "the browser could not be opened"
+                );
+            }
+        })
+        .is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use LinkDecision::{Allow, OpenOutside, Refuse};
+
+    #[test]
+    fn server_pages_are_https_or_this_computer_in_development() {
+        let ok = |raw: &str, local: bool| server_page_allowed(&Url::parse(raw).unwrap(), local);
+        assert!(ok(
+            "https://webmail.example.com/link-device?request=abc",
+            false
+        ));
+        assert!(!ok("http://webmail.example.com/link-device", true));
+        assert!(!ok("http://127.0.0.1:8080/link-device?request=a", false));
+        assert!(ok("http://127.0.0.1:8080/link-device?request=a", true));
+        assert!(!ok("https://u:p@webmail.example.com/", false));
+        assert!(!ok("file:///C:/Windows", true));
+        assert!(!ok("https://webmail.example.com/a|b", false));
+    }
 
     const APP: &str = "http://tauri.localhost";
 

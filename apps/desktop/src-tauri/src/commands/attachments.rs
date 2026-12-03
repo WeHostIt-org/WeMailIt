@@ -263,7 +263,11 @@ pub fn write_time(base: Duration, rate: u64, length: usize) -> Duration {
 /// The command's error; `not_found` for a name that is not an attachment
 /// command.
 pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
-    let result = run(host, name, args).await;
+    // A locked app answers nothing, before the arguments are read.
+    let result = match host.check_unlocked() {
+        Ok(()) => run(host, name, args).await,
+        Err(err) => Err(err),
+    };
     if let Err(err) = &result {
         // The command and the code only: never arguments, names or paths.
         if err.status >= 500 {

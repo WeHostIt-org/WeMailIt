@@ -3347,6 +3347,8 @@ fn errors() -> Vec<CommandError> {
         CommandError::engine_not_running(),
         super::send::link_not_found(),
         super::mail::images_in_junk(),
+        // Every mail command while a linked app is locked (`crate::server_link`).
+        CommandError::locked(),
     ];
     all.extend(super::accounts::example_errors());
     all.extend(super::pictures::example_errors());

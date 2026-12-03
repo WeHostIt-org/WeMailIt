@@ -2203,6 +2203,8 @@ Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinG
 | `commands/send.rs` | Checking a send's arguments and building the draft (as the server). |
 | `commands/sent_copies.rs` | The in-memory Sent-copy outcomes. |
 | `commands/window.rs` | `CloseGuard`: holding the window's close while a contact has unsaved changes. |
+| `commands/link.rs` | The WeMailIt server link commands (see **Desktop Server Link**). |
+| `server_link/` | The link to a WeMailIt server: check-ins, the lock, the offline count (see **Desktop Server Link**). |
 | `commands/contract_tests.rs` | The commands against `api/openapi.json`. |
 
 ### Desktop Data And Passwords
@@ -2754,6 +2756,98 @@ seconds, or null) and `state` (`{status, at}` or null).
   sync; an account showing Password Needed after a restart left alone until a Sync
   works. `to_record` has a unit test (Cannot Connect only from a pressed Sync).
 - **Not available yet.** Changing the name an account sends as.
+
+### Desktop Server Link
+
+Linking the app to a WeMailIt server ([the contract](desktop-link.md), [the user
+guide](desktop-server-link.md)). Standalone stays the default; once linked only the
+server unlinks (no unlink command exists).
+
+| Module | What it does |
+|---|---|
+| `crates/wemailit-core/src/link_http.rs` | `parse_server_address` (an origin only: `https://host[:port]`; no credentials, path, query, fragment or other scheme; `http` to `localhost`/`127.0.0.1`/`::1` only when the caller allows it) and `LinkHttp::post_json`: one JSON `POST` with the engine's connect policy (`ConnectPolicy::desktop()`, every resolved address vetted with `check_connect`) and TLS cache (certificate checks always on), no redirects, 64 KB answers, a 10 s connect and 30 s request limit. The bearer header is marked sensitive. No new dependency. |
+| `server_link/mod.rs` | `LinkHost`: open (the file, the seal and the token decided together in `decide`), check in, the state for the page, the offline count, and `MailHost::set_locked`. One writer: `commit` changes the state, sets the mail lock and saves under the `saving` lock (taken before `live`), then tells the window (`LinkEvents`). `run` checks in at start and every `checkInSeconds`, and ticks every minute. |
+| `server_link/flow.rs` | Linking and Sign In Again: the native confirmation (`NativeLinkConfirm`, an rfd dialog naming the host) before any request, pacing (`Pace`, as `open_outside`), one poll task per request counting `expiresInSeconds` on the monotonic clock, the idempotent `link_wait` (a `watch` channel keeps the last result), and `finish`, which claims the request and links only if it is still current. |
+| `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token): sealed with HMAC-SHA256 (`ring`), bounded when read, written to a unique temporary file and renamed. The `SealState` (epoch, the `Guard`: server, verdict, offline count, limit, lost link; or the server that unlinked) is kept in the secret store with the key; the guard anchors the link and the stricter of file and guard wins. |
+| `server_link/clock.rs` | `Clock`: a monotonic clock and the wall clock; `TestClock` for tests. |
+| `server_link/tests.rs` | The tests below, against a fake server in the test. |
+| `commands/link.rs` | The eight `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`). |
+| `secrets.rs` | `DeviceTokenStore`: the device token in Credential Manager, target `WeMailIt/<store id>/device-link`, blob `{"v":1,"server","token"}`, and the seal `WeMailIt/<store id>/device-link-seal`, blob `{"v":1,"key","guard"}`, under the same process-wide lock as the mail passwords; `MemoryDeviceTokenStore` for tests. |
+
+- **Who decides http.** `LinkConfig::app` allows plain `http` to loopback only when
+  `cfg!(debug_assertions)`; release builds use https only. Opening the server's page
+  goes through `links::open_server_page` with the same rule, and only for a page on the
+  linked server.
+- **The token never leaves Rust and the secret store.** Commands return
+  `LinkStateView` / `PendingView` (server, person, dates, lock reason, the code to
+  show); the poll token stays in memory. Logging names a command and an error code
+  only. `the_whole_link_flow_keeps_the_token_only_in_the_secret_store` scans every file
+  in the data folder and the views for the token.
+- **The lock.** `MailHost` has a `locked` flag. `mail::dispatch`, `accounts::dispatch`,
+  `attachments::dispatch` and `MailHost::engine` (so the HTML frame scheme and
+  background sync too) call `check_unlocked` first and answer `403 forbidden` ("This
+  app is locked…"). `MailHost::account_count` reads the count for the check-in without
+  the gate. The link commands are not gated. Test:
+  `every_mail_contacts_calendar_and_account_command_is_refused_while_locked` calls every
+  name in `MAIL_COMMANDS`, `ACCOUNT_COMMANDS` and the attachment commands and the
+  frame.
+- **The clock.** `offline::tick_seconds(mono, wall) = max(mono, max(wall, 0))` per
+  tick, saved with a wall-clock checkpoint; at start the time since the checkpoint is
+  added only when positive. Tests: `offline_warning_then_lock_until_a_check_in_succeeds`,
+  `setting_the_clock_back_never_unlocks`, `a_computer_that_slept_counts_the_wall_clock`.
+- **Answers.** `200` applies `status` (bounded times: check-in 1 minute to 1 hour,
+  limit 1 hour to 90 days; texts cut); a `401 unauthenticated` body, or a file
+  without its token, locks as `unknown_to_server` and only `link_start` to the same
+  server is allowed, except that a saved `administrator` or `person_blocked` lock is
+  kept (with `linkLost`, no Link Again); `429` is retried after `Retry-After` and
+  counts as not reached; `unlinked` is recorded in the seal entry first, then the file,
+  then the token is deleted (a token left by a crash is deleted at the next start only
+  when the seal entry records the unlink for its server). A token without its file, a
+  file that fails its seal or carries another epoch, or a secret store that cannot be
+  read comes back linked and locked (`check_needed`) until a check-in. An answer for a
+  replaced token (`link_gen`) is ignored.
+- **The seal state.** The seal entry's `guard` is a `SealState` (`saved.rs`):
+  `epoch`, `link` (the `Guard`) and `unlinked` (the server that unlinked the app). The
+  epoch goes up on every link and unlink (and when an old unlink is cleared before a
+  new token is stored); `write` saves the seal first when the epoch changed. The file
+  is believed only when sealed and of the seal's epoch; a guard always names the
+  link's server, whatever the file says, and `merge_into` keeps the stricter of the
+  two (the guard's verdict at equal rank). An unparsable entry is unreadable: every
+  start is `check_needed`, and `repair_seal` writes a new key after an `active`
+  check-in. `proven_server` (believed file, guard, matching or recovered token, a
+  `401`, an active check-in, a finished link) decides whether a lost token may offer
+  Link Again. Tests: `a_token_deleted_and_the_server_edited_stays_locked`,
+  `a_sealed_file_from_an_earlier_unlink_put_back_stays_locked`,
+  `equal_locks_take_the_seal_entrys_verdict`,
+  `a_seal_entry_that_cannot_be_read_is_renewed_by_an_active_check_in`.
+- **Saving and pacing.** `tick` saves the offline count once a minute of it and
+  `commit` when the lock changes, so `link_state` never writes
+  (`asking_for_the_state_does_not_write_the_file_each_time`); `link_check_now` goes
+  through `check_now`, paced like `link_start`. One native confirmation at a time
+  (`409`), 5 s after a Cancel (`429`), hosts up to 253 characters
+  (`one_confirmation_at_a_time_and_a_pause_after_a_decline`); `finish` of a replaced
+  request leaves the new one alone.
+- **Platform.** `platform_name` sends the Windows major version only (`Windows 11`
+  from build 22000, `Windows 10`, `Windows Server`), read with `windows-version`.
+- **Errors.** `403 forbidden` for every gated command while locked (listed in
+  `commands/contract_tests.rs`); `502 server_unreachable` (desktop only, link commands
+  only) when the server cannot be reached or did not answer like a WeMailIt server;
+  `409 conflict` for starting while linked or Sign In Again when not asked.
+- **Web.** `web/src/api/tauriLink.ts` (client and parsing), `web/src/link/`
+  (`DesktopLinkGate`: polls `link_state` every 30 s and at once on the
+  `wemailit-link-changed` DOM event, shows the lock screen while locked and keeps an
+  open mail window mounted behind it, hidden and inert; `useCoverOutside` hides and
+  makes inert every other child of `document.body` (portaled sheets, dialogs, notes)
+  while locked, the app's toast renders inside the gate, and `Reminders` neither polls,
+  sounds nor notifies while locked; `LinkStatusItem`: the offline
+  countdown in the status bar; `ServerLinkPage`: Settings → WeMailIt Server;
+  `fakeLink.ts` for tests, with the app's one-result-for-every-waiter rule).
+  `web/src/api/desktopLinkWire.json` holds example views: the Rust test
+  `the_link_views_match_what_the_web_client_reads` builds them with the real `LinkHost`
+  (fields that depend on the moment are patched to the fixture's values) and compares,
+  and `web/src/link/link.test.tsx` parses each with the real client.
+- **Run the tests:** `cargo test -p wemailit-desktop server_link` and, in `web/`,
+  `npx vitest run src/link`.
 
 ## Checks
 
