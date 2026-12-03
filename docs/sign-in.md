@@ -162,11 +162,20 @@ its password:
   same answer as for a message that does not exist).
 - A session started with a WeMailIt password sees, and sends from, all of that
   person's accounts.
-- A single sign-on session opens mail only once the person has linked a mailbox with a
-  saved password (see [Linking Your Own Mailbox](#linking-your-own-mailbox)); it then
-  sees, and sends from, the accounts at the Mail Server's IMAP server, like a Mailbox
-  Login session checked by that server. Without such a mailbox every mail route answers
-  `403`, the sending limits included. A recovery session cannot open mail at all.
+- A single sign-on session opens mail only while the person has a linked (not hidden)
+  mailbox at the Mail Server's IMAP server with a saved password (see
+  [Linking Your Own Mailbox](#linking-your-own-mailbox)); a saved password for any other
+  account does not count. It then sees, and sends from, the accounts at the Mail
+  Server's IMAP server, like a Mailbox Login session checked by that server. Without
+  such a mailbox (none linked, unlinked, or its password removed after the mail server
+  refused it) every mail route answers `403`, the sending limits included. A recovery
+  session cannot open mail at all.
+- Such a session, and a Mailbox Login session checked by the Mail Server, reaches
+  **every** mailbox the person linked at the Mail Server, not only the one whose
+  password it used. With one mailbox per person this is the same thing; when more
+  mailboxes come, a shared mailbox someone linked will be opened by their Mailbox Login
+  too. The Mail Server's operator controls both mailboxes anyway (security review L9;
+  to revisit with **Add Another Mailbox**).
 - A mailbox the person unlinked is hidden from every session (its ids answer `404`) and
   left out of background sync until it is linked again.
 - **When the checking server changes** (Mailbox Login set to a custom IMAP server or
@@ -193,11 +202,27 @@ navigation) links the person's own mailbox at the administrator's Mail Server
 - Only a session signed in with the **WeMailIt password** links or replaces a password
   (`403` otherwise). A Mailbox Login, single sign-on or recovery session cannot, so a
   mailbox password or a provider alone never adds a mailbox to an account.
+- Linking needs a fresh **"Confirm It Is You"** (`403 confirm_required`, nothing is
+  checked or saved; the page asks and then sends the same request again), as does
+  Unlink. Replace Password does not: the mail server checking the new password is the
+  proof, and it changes nothing else.
+- Only one link, unlink or replace runs at a time per person (`409`: "being changed in
+  another window"); what is already linked is read after that is settled.
 - The Mail Server's IMAP server checks the password **first**; nothing is looked up or
   stored before it accepts it. A wrong password answers `422
   mail_authentication_failed`, an unreachable server `502 mail_server_unavailable`; both
-  store nothing. Wrong passwords are throttled per person (five free, then a growing
-  wait; `429` with `Retry-After`), and the requests themselves per person and address.
+  store nothing. Wrong passwords are counted per person **and mailbox address** (five
+  free, then a wait from 30 seconds doubling up to 15 minutes; `429` with
+  `Retry-After`); linking a mailbox clears only that address's count, so linking your
+  own mailbox again never resets guesses made at another. Each check also takes from
+  the address's own verification budget (the one Mailbox Login and sign-ins from new
+  places use: 20, one more every 3 minutes) and counts in the server-wide ceiling on
+  password checks that Mailbox Login shares. Refused passwords are recorded as
+  `mail.mailbox_link_refused` (reason `wrong_password` and the address, repeats
+  merged; never the password). The requests themselves are limited per person (20 in
+  15 minutes). Every refused check is also a failed IMAP sign-in at the Mail Server
+  from WeMailIt's address: on Mailcow, add WeMailIt's address to the netfilter
+  allow-list so that guesses cannot get it banned.
 - Only after the password was accepted is the address compared with other people's
   WeMailIt addresses: another person's address is refused (`409`, audited as
   `mail.mailbox_link_refused`). So the answer never tells someone without the password
@@ -206,14 +231,44 @@ navigation) links the person's own mailbox at the administrator's Mail Server
   not_own_address`). Linking does not let a mailbox password sign in an administrator:
   Mailbox Login still refuses administrators.
 - When Mailbox Login limits its domains, only those domains can be linked (`422
-  domain_not_allowed`). One mailbox for now; **Add Another Mailbox** comes later.
+  domain_not_allowed`), also while Mailbox Login itself is off. One mailbox for now;
+  **Add Another Mailbox** comes later. A shared mailbox that is nobody's WeMailIt
+  address can be linked by anyone who has its password: the mail server's password is
+  the proof.
 - The password is stored encrypted as described below and never answered again.
   **Replace Password** (`PUT /api/v1/account/mailbox/{accountId}/password`) checks the
-  new one with the mail server first, under the same rules.
+  new one with the mail server first, under the same rules, and moves the account to
+  the current Sieve Host. If the administrator changed the Mail Server since the
+  mailbox was linked, it is refused (`409`: unlink the mailbox and link it again).
+- If saving the link fails after the mail engine stored the account (a database
+  error), the engine step is undone and the answer says nothing was saved (`500`); if
+  even the undo failed, it says the mailbox may be linked and to reload the page. A
+  retry is never refused as "already linked" because of the failed attempt.
 - **Unlink** (`POST /api/v1/account/mailbox/{accountId}/unlink`, any normal session of
-  the person) removes the link and the stored passwords. WeMailIt deletes nothing on the
-  mail server and nothing in its own copy: the account and its cached mail are hidden,
-  not deleted, and shown again when the same address is linked again ("shown again").
+  the person, after a fresh "Confirm It Is You") removes the stored passwords, then
+  the link. It reaches only a mailbox the session itself opens at the Mail Server: a
+  Mailbox Login session checked by another server, or a single sign-on session, cannot
+  unlink the person's other accounts (`404`, as for an id that does not exist). If
+  removing a password fails, the answer is an error and the mailbox stays shown,
+  without a saved password; Unlink again finishes it (removing is idempotent). The
+  passwords go first so that a failure never leaves a hidden account with a usable
+  password. WeMailIt deletes nothing on the mail server and nothing in its own copy:
+  the account and its cached mail are hidden, not deleted, and shown again when the
+  same address at the same IMAP host is linked again ("shown again"), also after the
+  administrator changed the Mail Server's ports or SMTP side (the kept account is moved
+  to the new settings, never replaced). A single sign-on session has no "Confirm It Is
+  You" without two-step verification (see [Confirm It Is You](#confirm-it-is-you)), so
+  from such a session Unlink cannot be confirmed; the person unlinks from another
+  session.
+- **Mailbox Login links an unlinked mailbox again.** Signing in with the mailbox
+  password is the same proof Link Mailbox asks for, so a Mailbox Login sign-in shows
+  the kept account again, with the new password, and marks it linked. This is
+  deliberate: otherwise a person who unlinked would sign in with their mailbox and see
+  no mail at all. A Mailbox Login sign-in never deletes a hidden account; it only
+  replaces an automatically added, shown account whose settings no longer match. It
+  does not wait for a link or unlink running in another window; if the two meet, the
+  mailbox can end up shown without a saved password, which Replace Password (or the
+  next Mailbox Login) mends.
 - Audited: `mail.mailbox_linked`, `mail.password_replaced`, `mail.mailbox_unlinked`,
   `mail.mailbox_link_refused`.
 
@@ -524,9 +579,12 @@ sign-ins in progress through that provider end now. Nobody is deleted. Recorded 
 one card per provider (`GET /api/v1/account/sign-in-methods`). **Link** connects an
 existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
 
-- Only from a session signed in with the **WeMailIt password**, and only after a fresh
-  "Confirm It Is You" (the code when two-step verification is on, else the password).
-  The answer is the provider's address; the browser goes there with a single-use,
+- Only from a session signed in with the **WeMailIt password**, and only with
+  "Confirm It Is You" in the request itself: the WeMailIt password, and the
+  authenticator or recovery code too when two-step verification is on (`422
+  validation_failed` on `password` or `code`; the same lockouts as signing in). An
+  earlier confirmation does not count. The answer is the provider's address; the
+  browser goes there with a single-use,
   short-lived sign-in in progress bound to this session and this browser.
 - When the provider sends the browser back, the link is made only if, at that moment,
   the same session is still signed in in the same browser, the provider and single
@@ -534,14 +592,36 @@ existing account to a provider (`POST /api/v1/account/sso/{providerId}/link`):
   `true`) and equals the person's WeMailIt address, and the identity is not linked to,
   or was removed from, anyone else. Anything else links nothing and returns to
   `/settings/sign-in-methods?sso=link_failed&why=…` with only a reason class
-  (`mismatch`, `taken`, `administrator`, `failed`), never the provider's address. So a
+  (`mismatch`, `taken`, `administrator`, `removed`, `not_added`, `failed`), never the
+  provider's address. A return in another browser or after the session ended is
+  recorded too (`sso.self_link_refused`, reason `session_changed`). So a
   provider account can never take over another WeMailIt account, and a WeMailIt account
   cannot claim a provider account without both proofs.
 - **Administrators** link only while **Allow Administrators** is on (`403` at the start,
   refused again at the return), as for their sign-ins.
-- **Unlink** (`POST /api/v1/account/sso/{providerId}/unlink`) ends that provider's
-  sessions; it is refused (`409`) while it is the person's only way in (no usable
-  WeMailIt password and no other link).
+- A provider set to **"Only People An Administrator Has Added"** refuses self-links
+  (`403`; it is not offered on the page unless already linked): only an administrator
+  adds people to it.
+- **After an administrator's Remove Link** (or a provider change that removed links),
+  the person cannot link that provider again themselves unless an administrator
+  allowed a re-link that has not expired (`403`, `why=removed`). For this, the
+  provider's page lists everyone with a WeMailIt password whose link an administrator
+  removed, and **Allow Re-Link** can be given to them (whatever their origin or other
+  links); signing in with the provider still does not re-link them. **Allow Re-Link
+  For All** still covers only the people it always did. A person's own Unlink does not count as a removal: they may link again, and the
+  provider's page does not show them as "Link removed". The link history records who
+  removed it.
+- **Unlink** (`POST /api/v1/account/sso/{providerId}/unlink`) needs a fresh "Confirm It
+  Is You" and ends that provider's sessions. It is refused (`409`) while it is the
+  person's only way in. Only ways that work now count: the WeMailIt password (password
+  sign-in on and a password set); another linked provider that is usable (single
+  sign-on on, its client secret present, and administrators allowed if the person is
+  one); or Mailbox Login (on, the person is not an administrator, and they have a
+  linked main mailbox at the Mail Server).
+- **Linking a provider turns off Mailbox Login for that person** (security review L4):
+  Mailbox Login refuses anyone with a provider identity, so a person who signed in with
+  their mailbox password, set a WeMailIt password and then linked single sign-on gets
+  the usual `401` from Mailbox Login. It fails closed; the page does not say so yet.
 - Starting a link is limited per person (`429`). Audited: `sso.self_linked`,
   `sso.self_link_refused` (with the reason), `sso.self_unlinked`.
 
@@ -944,8 +1024,9 @@ used" codes count as wrong. Locks are recorded in the audit log (`two_step.locke
 
 ### Confirm It Is You
 
-Setting up or replacing the app, new recovery codes, turning it off, and the
-administrator's two-step settings, policy and resets need a proof made in the same
+Setting up or replacing the app, new recovery codes, turning it off, the
+administrator's two-step settings, policy and resets, and linking or unlinking your
+own mailbox and unlinking a single sign-on provider need a proof made in the same
 session within the last 5 minutes (`POST /api/v1/account/confirm`), otherwise `403
 confirm_required`. What confirms depends on the person and the session:
 
@@ -958,7 +1039,9 @@ confirm_required`. What confirms depends on the person and the session:
 | Off; single sign-on session | Cannot confirm (`409 conflict`) |
 
 The web client's dialog takes the 6-digit code; a recovery code is accepted by the API
-only for now.
+only for now. Linking a single sign-on provider does not use this proof: its request
+carries the WeMailIt password, and the code when two-step verification is on (see
+[Linking Single Sign-On Yourself](#linking-single-sign-on-yourself)).
 
 A Mail Account session of someone who also has a WeMailIt password proves only the
 mailbox password, so signing out other sessions from it (Account Security) also needs

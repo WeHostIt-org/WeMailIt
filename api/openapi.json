@@ -221,7 +221,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: this session was not signed in with the WeMailIt password; `csrf_rejected`",
+            "description": "`forbidden`: this session was not signed in with the WeMailIt password; `confirm_required`; `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -252,6 +252,16 @@
           },
           "429": {
             "description": "`rate_limited`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "`internal`: the link could not be recorded; it was undone (or, if undoing failed too, the message says to reload)",
             "content": {
               "application/json": {
                 "schema": {
@@ -342,7 +352,7 @@
             }
           },
           "409": {
-            "description": "`conflict`: another window is changing the mailbox",
+            "description": "`conflict`: another window is changing the mailbox, or the Mail Server's IMAP or SMTP side changed (unlink and link again)",
             "content": {
               "application/json": {
                 "schema": {
@@ -423,7 +433,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session; `csrf_rejected`",
+            "description": "`forbidden`: a recovery session; `confirm_required`; `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -433,7 +443,7 @@
             }
           },
           "404": {
-            "description": "`not_found`: not a shown mailbox of yours",
+            "description": "`not_found`: not a shown mailbox of yours at the Mail Server that this session reaches",
             "content": {
               "application/json": {
                 "schema": {
@@ -679,9 +689,19 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SsoLinkRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
-            "description": "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|taken|administrator|failed`",
+            "description": "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|taken|administrator|removed|not_added|failed`",
             "content": {
               "application/json": {
                 "schema": {
@@ -701,7 +721,7 @@
             }
           },
           "403": {
-            "description": "`confirm_required`; `forbidden`: not signed in with the WeMailIt password, or an administrator while administrators do not use single sign-on; `csrf_rejected`",
+            "description": "`forbidden`: not signed in with the WeMailIt password, an administrator while administrators do not use single sign-on, a provider only for people an administrator added, or a link an administrator removed without a re-link permission; `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -721,7 +741,17 @@
             }
           },
           "409": {
-            "description": "`conflict`: already linked to this provider",
+            "description": "`conflict`: already linked to this provider; `wrong_step`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed` (`password`: `required` or `incorrect`; `code`: `required`), `invalid_code` or `code_already_used`",
             "content": {
               "application/json": {
                 "schema": {
@@ -731,7 +761,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited`",
+            "description": "`rate_limited`: too many starts, or locked after wrong passwords or codes",
             "content": {
               "application/json": {
                 "schema": {
@@ -792,7 +822,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a recovery session; `csrf_rejected`",
+            "description": "`forbidden`: a recovery session; `confirm_required`; `csrf_rejected`",
             "content": {
               "application/json": {
                 "schema": {
@@ -30148,6 +30178,30 @@
           }
         }
       },
+      "SsoLinkRequest": {
+        "type": "object",
+        "description": "`POST /account/sso/{providerId}/link`: Confirm It Is You for adding a way\nin (the approved mockup): the WeMailIt password, and the code when two-step\nverification is on.",
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A code from the authenticator app, or a recovery code (used up);\nrequired when two-step verification is on.",
+            "writeOnly": true
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "password",
+            "description": "The person's WeMailIt password.",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
       "SsoLinkStartResponse": {
         "type": "object",
         "description": "`POST /account/sso/{providerId}/link`.",
@@ -30282,7 +30336,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "When their link to this provider was last removed."
+            "description": "When an administrator last removed their link to this provider (not\nset when the person unlinked it themselves)."
           }
         }
       },
