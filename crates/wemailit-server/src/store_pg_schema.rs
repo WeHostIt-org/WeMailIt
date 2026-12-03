@@ -635,6 +635,39 @@ CREATE INDEX audit_log_panel_target ON audit_log ((details::jsonb ->> 'target'),
 "
 );
 
+/// Migration 4: Link Mailbox (design/mockups/people-and-devices.html, view 1,
+/// decisions 3 and 4). Self-contained: it only adds a table.
+///
+/// - `mail_account_links`: what the person last did with one of their mail
+///   accounts (the mail engine's account id under the engine owner
+///   `user:<public id>`): `linked` (Link Mailbox, or Mailbox Login storing its
+///   password) or `unlinked` (Unlink Mailbox). An account with no row, or a
+///   `linked` row, is shown; an `unlinked` one is hidden from every session and
+///   from background sync, with its downloaded mail kept, and shown again when
+///   the same mailbox is linked again. Never a password: the stored password is
+///   in `mail_secrets` (removed by Unlink).
+/// - `sso_link_history.unlinked_by_person`: the last removal of the person's
+///   link to the provider was their own Unlink (Settings → Sign-In Methods),
+///   not an administrator's Remove Link or a provider change. After an
+///   administrator's removal the person links it again themselves only with an
+///   unexpired re-link permission.
+pub const LINK_MAILBOX: &str = r"
+ALTER TABLE sso_link_history ADD COLUMN unlinked_by_person BOOLEAN NOT NULL DEFAULT FALSE;
+
+CREATE TABLE mail_account_links (
+    owner TEXT NOT NULL,
+    account_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('linked', 'unlinked')),
+    linked_at BIGINT,
+    unlinked_at BIGINT,
+    changed_at BIGINT NOT NULL,
+    PRIMARY KEY (owner, account_id)
+);
+CREATE INDEX mail_account_links_by_user ON mail_account_links (user_id);
+";
+
 /// The migrations, in order: entry `i` takes the schema from version `i` to
 /// `i + 1`. Each entry is run as one batch per part, all parts in one
 /// transaction.
@@ -642,4 +675,5 @@ pub const PG_MIGRATIONS: &[&[&str]] = &[
     &[BASELINE_TABLES, BASELINE_INDEXES],
     &[PEOPLE_AND_DEVICES],
     &[MAILCOW_CONTROL],
+    &[LINK_MAILBOX],
 ];

@@ -5403,8 +5403,22 @@ in [desktop-link.md](desktop-link.md).
   `PeopleDialogs.tsx`, `DeviceDialogs.tsx`, `LinkDevicePage.tsx` (the
   `/link-device` page) and `LinkedDevicesCard.tsx` (on Account Security); the
   client is `HttpPeopleClient` in `api/http.ts`, the fake `api/fakePeople.ts`.
-- **Not done yet**: Link Mailbox (area A), single sign-on self-link (area E),
-  Administration · Mailcow (setting up the connection), and the desktop screens.
+- **Link Mailbox and single sign-on self-link** (decisions 3, 4, 20 to 23):
+  `src/api/links.rs` (routes `/account/mailbox*`, `/account/sign-in-methods`,
+  `/account/sso/{providerId}/link|unlink`), `src/store/links.rs` (migration 4,
+  table `mail_account_links`: an unlinked account is hidden through
+  `OwnerHandle::without_accounts` in the engine, its cache kept), the return of a
+  self-link in `src/api/oidc.rs` (`finish_self_link`, a flow with `link` set is
+  bound to the starting session and browser), and the mail scope of a single
+  sign-on session in `src/api/mail.rs` (`MailScope::SingleSignOn`, only with a
+  linked mailbox that has a saved password). Rules and answers:
+  [Linking Your Own Mailbox](sign-in.md#linking-your-own-mailbox) and
+  [Linking Single Sign-On Yourself](sign-in.md#linking-single-sign-on-yourself).
+  Web: `web/src/settings/MailAccountsPage.tsx`, `SignInMethodsPage.tsx` and
+  `AccountNav.tsx`; the fake is `api/fakeLinks.ts`. Tests: `tests/link_mailbox.rs`,
+  the self-link section of `tests/sso.rs`, the two page tests and the contract test.
+- **Not done yet**: Administration · Mailcow (setting up the connection), more than
+  one linked mailbox per person, and the desktop screens.
 
 Tests: `tests/people.rs` and `tests/devices.rs` (against PostgreSQL) check every
 route as anonymous, an ordinary person, an administrator, a blocked person and

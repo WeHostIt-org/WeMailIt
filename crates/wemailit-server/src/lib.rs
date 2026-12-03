@@ -190,6 +190,8 @@ struct Inner {
     background: Mutex<Option<background::Running>>,
     /// Users with a send request in progress (one at a time per person).
     sending: Mutex<HashSet<i64>>,
+    /// Mail owners whose own mailbox link is being changed (see `api::links`).
+    linking_mailbox: Arc<Mutex<HashSet<String>>>,
     /// Attachment downloads in progress, per user (see `api::mail`).
     downloading: Mutex<std::collections::HashMap<i64, usize>>,
     /// Picture lists being worked out, per user (see `api::mail_pictures`).
@@ -390,6 +392,7 @@ impl AppState {
                 sync_slots: wemailit_core::background::SyncSlots::new(),
                 background: Mutex::new(None),
                 sending: Mutex::new(HashSet::new()),
+                linking_mailbox: Arc::default(),
                 downloading: Mutex::new(std::collections::HashMap::new()),
                 listing_pictures: Mutex::new(std::collections::HashMap::new()),
                 picture_list_permits: Arc::new(tokio::sync::Semaphore::new(
@@ -846,6 +849,11 @@ impl AppState {
     /// Throttle state.
     pub fn throttle(&self) -> &Throttle {
         &self.inner.throttle
+    }
+
+    /// The mail owners whose own mailbox link is being changed right now.
+    pub(crate) fn linking_mailbox(&self) -> &Arc<Mutex<HashSet<String>>> {
+        &self.inner.linking_mailbox
     }
 
     /// Time source.

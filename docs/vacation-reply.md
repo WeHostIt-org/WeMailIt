@@ -113,7 +113,8 @@ Saving changes nothing on the server when:
   are the same as for Filters; see
   [When Filters Are Not Available](filters.md#when-filters-are-not-available).
 
-A recovery sign-in or a single sign-on session cannot open mail yet, so it cannot read
+A recovery sign-in, or a single sign-on session of someone who has not linked a mailbox
+(Settings → Mail Accounts), cannot open mail, so it cannot read
 or change the vacation reply either: **Vacation Reply Needs Your Mail Account**.
 **Sign In With Mail Account** signs you out, so you can sign in again with your mail
 account (Mailbox Login); **Back To Mail** leaves Settings.

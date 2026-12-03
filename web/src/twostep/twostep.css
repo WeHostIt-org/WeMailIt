@@ -518,6 +518,16 @@ body:has(.settings-shell) {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
+/* A card's action, beside its title (Mail Accounts, Sign-In Methods); nothing when empty. */
+.set-head > .head-act {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.set-head > .head-act:empty {
+  display: none;
+}
+
 .set-icon {
   width: var(--avatar-md);
   height: var(--avatar-md);
@@ -826,7 +836,8 @@ table.people {
   }
 
   .set-head > .tag,
-  .set-head > .btn {
+  .set-head > .btn,
+  .set-head > .head-act {
     justify-self: start;
   }
 

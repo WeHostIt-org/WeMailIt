@@ -21,6 +21,7 @@ import { FakeCalendar, fakeInvitationMail } from "./fakeCalendar.ts";
 import { FakeContacts } from "./fakeContacts.ts";
 import { FakeMailcow, type MailcowCaller } from "./fakeMailcow.ts";
 import type { MailcowClient } from "./mailcow.ts";
+import { FakeLinks } from "./fakeLinks.ts";
 import { FakePeople, type HostPerson, type PeopleCaller, type PeopleHost } from "./fakePeople.ts";
 import type { PeopleClient } from "./peopleTypes.ts";
 import { createHttpClients, PASSIVE_HEADER } from "./http.ts";
@@ -982,6 +983,8 @@ export class FakeServer implements ApiClients {
   readonly people: PeopleClient;
   /** Administration · People and Devices, and link requests (tests change it directly). */
   readonly peopleState: FakePeople;
+  /** Your own links: Link Mailbox and the single sign-on self-link (tests change it). */
+  readonly linksState: FakeLinks = new FakeLinks(() => this.now);
 
   /** Every request and answer, for tests (secrets included: this never leaves the test). */
   readonly exchanges: Exchange[] = [];
@@ -1667,6 +1670,15 @@ export class FakeServer implements ApiClients {
         if (path.startsWith("/device-links/"))
           return this.withSession(csrf, method !== "GET", (_token, session) =>
             this.peopleState.linkRoute(method, path, body, this.peopleCaller(session)),
+          );
+        if (
+          path === "/account/mailbox" ||
+          path.startsWith("/account/mailbox/") ||
+          path === "/account/sign-in-methods" ||
+          path.startsWith("/account/sso/")
+        )
+          return this.withSession(csrf, method !== "GET", (_token, session) =>
+            this.linksRoute(method, path, body, session),
           );
         if (path.startsWith("/account/"))
           return this.withSession(csrf, method !== "GET", (token, session) =>
@@ -2452,6 +2464,67 @@ export class FakeServer implements ApiClients {
           .filter((s) => s.email === email)
           .map((s) => ({ label: s.label, method: s.method, lastSeenAt: s.lastSeenAt })),
     };
+  }
+
+  /** `/account/mailbox*`, `/account/sign-in-methods`, `/account/sso/*` (see fakeLinks.ts). */
+  private linksRoute(method: string, path: string, body: unknown, session: Session): Answer {
+    const account = this.accounts.find((a) => a.email === session.email);
+    if (!account) return err(401, "unauthenticated", "Sign in to continue.");
+    return this.linksState.route(method, path, body, {
+      email: account.email,
+      administrator: account.role === "administrator",
+      method: session.method,
+      recovery: session.kind === "recovery",
+      proofFresh: this.proofOk(session),
+      hasPassword: account.password !== "",
+      passwordSignInOn: this.signIn.local,
+      mailboxLoginOn: this.signIn.mailbox,
+      // As the server: Mailbox Login's domains apply even while it is off.
+      allowedDomains: this.signIn.mailboxDomains,
+      // The fake keeps no separate switch: single sign-on is off when no provider is set.
+      ssoOn: this.signIn.sso.length > 0,
+      ssoProviders: this.signIn.sso.map((p) => ({ id: p.slug, name: p.buttonName })),
+      administratorsMayUseSso: this.ssoAllowAdministrators,
+      otherAddresses: this.accounts.filter((a) => a !== account).map((a) => a.email),
+      checkLinkProof: (password, code) => this.linkProofProblem(account, password, code),
+    });
+  }
+
+  /**
+   * Confirm It Is You for linking single sign-on, as the server checks it: the WeMailIt
+   * password, and the code (or a recovery code) when two-step verification is on.
+   */
+  private linkProofProblem(account: Account, password: unknown, code: unknown): Answer | null {
+    const invalid = (name: string, reason: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: name, code: reason, message }],
+      });
+    if (typeof password !== "string" || password === "")
+      return invalid("password", "required", "Enter your WeMailIt password to confirm it is you.");
+    const secret = account.twoStep.secret;
+    if (secret && (typeof code !== "string" || code === ""))
+      return invalid(
+        "code",
+        "required",
+        "Enter a code from your authenticator app to confirm it is you.",
+      );
+    const wait = this.loginLockout.retryAfter(account.email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    if (password !== account.password) {
+      this.loginLockout.fail(account.email, this.now);
+      return invalid("password", "incorrect", "The password is incorrect.");
+    }
+    this.loginLockout.succeed(account.email);
+    if (secret && typeof code === "string") {
+      const recovery = normaliseRecoveryCode(code);
+      const index = account.twoStep.recoveryCodes.indexOf(recovery);
+      if (recovery.length === 10 && index >= 0) account.twoStep.recoveryCodes.splice(index, 1);
+      else return this.checkCode(account, secret, code);
+    }
+    return null;
   }
 
   private peopleCaller(session: Session): PeopleCaller {

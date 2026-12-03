@@ -85,6 +85,12 @@ async fn ids_of(c: &mut Client<'_>) -> HashMap<&'static str, String> {
         ("eventId", "1".to_owned()),
         // The first trusted sender's id (tests/pictures.rs covers real ones).
         ("senderId", "1".to_owned()),
+        // Lists, their undo and calendar transfers (merged from
+        // claude/next-wave): the first ids they would get.
+        ("listId", "1".to_owned()),
+        ("changeId", "1".to_owned()),
+        ("transferId", "1".to_owned()),
+        ("mergeId", "1".to_owned()),
     ])
 }
 
@@ -136,6 +142,9 @@ fn action_body(method: &Method, path: &str, ids: &HashMap<&'static str, String>)
         return Some(
             json!({ "calendarId": ids["calendarId"], "mode": "move", "revision": "\"1\"" }),
         );
+    }
+    if path == "/mail/calendars/transfers/{transferId}" {
+        return Some(json!({ "choice": "keep_both" }));
     }
     // The meeting answers and invitation actions: valid ones.
     if path == "/mail/calendars/events/{eventId}/answer" {
@@ -442,6 +451,10 @@ async fn every_mail_route_forbidden(c: &mut Client<'_>, s: &TestServer) {
         "calendarId",
         "eventId",
         "senderId",
+        "listId",
+        "changeId",
+        "transferId",
+        "mergeId",
     ]
     .into_iter()
     .map(|k| (k, "1".to_owned()))
@@ -654,6 +667,66 @@ async fn a_custom_verifier_does_not_open_existing_mail() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(atk.get("/api/v1/mail/accounts").await.body, "[]");
     none_reachable(&mut atk, &s, &bea_ids).await;
+}
+
+/// Link Mailbox review H1: a Mailbox Login session checked by another server
+/// cannot unlink (nor reach in any way) the person's account at the Mail
+/// Server, even after it confirmed it is you with that server's password:
+/// `404` as for an unknown account, and the account is not hidden.
+#[tokio::test]
+async fn a_custom_verifier_session_cannot_unlink_the_mail_server_account() {
+    let (_real, attacker, s) = real_and_attacker_servers(None).await;
+    let mut bea = mailbox_user(&s, BEA, BEA_PASSWORD).await;
+    let bea_ids = ids_of(&mut bea).await;
+    let account = bea_ids["accountId"].clone();
+
+    let mut admin = s.client();
+    admin.login(ADMIN_EMAIL, ADMIN_PASSWORD).await;
+    admin.confirm_password(ADMIN_PASSWORD).await;
+    let si = admin.get("/api/v1/admin/settings/sign-in").await.json();
+    let body = sign_in_body(
+        &si,
+        si["localAccounts"].clone(),
+        custom_imap(attacker.port()),
+    );
+    let r = admin.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let mut atk = s.client();
+    let r = atk.login_mailbox(BEA, ATTACKER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = atk
+        .post(
+            "/api/v1/account/confirm",
+            &json!({ "password": ATTACKER_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    for id in [account.as_str(), "1", "2", "3"] {
+        let r = atk
+            .post(&format!("/api/v1/account/mailbox/{id}/unlink"), &json!({}))
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{id}: {}", r.body);
+        let r = atk
+            .put(
+                &format!("/api/v1/account/mailbox/{id}/password"),
+                &json!({ "password": ATTACKER_PASSWORD }),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{id}: {}", r.body);
+    }
+    assert_eq!(
+        count(
+            &s,
+            "SELECT COUNT(*) FROM mail_account_links WHERE state = 'unlinked'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        audit_entries(&s, "mail.mailbox_unlinked").await,
+        Vec::<Value>::new()
+    );
 }
 
 /// Finding 1, Mail Server re-point: the administrator points the Mail Server at
@@ -1366,7 +1439,17 @@ async fn recovery_and_single_sign_on_sessions_cannot_use_mail_routes() {
     rec.csrf = r.json()["csrfToken"].as_str().map(str::to_owned);
     every_mail_route_forbidden(&mut rec, &s).await;
 
-    // A session of Bea's (who has mail) that came from single sign-on.
+    // A session of Bea's (who has mail) that came from single sign-on. Since
+    // Link Mailbox, such a session opens the linked mailbox at the Mail Server
+    // while its password is stored (tests/sso.rs); without one it opens no mail.
+    s.state
+        .db()
+        .call(|c| {
+            c.batch("DELETE FROM mail_secrets")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
     let mut sso = s.client();
     assert_eq!(sso.login(BEA, USER_PASSWORD).await.status, StatusCode::OK);
     s.state

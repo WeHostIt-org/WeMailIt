@@ -231,6 +231,20 @@ pub struct Policies {
     /// Wrong link codes typed per signed-in person, across all requests (each
     /// request also cancels itself at its fifth wrong code).
     pub device_wrong_codes: WindowLimit,
+    /// Link Mailbox and Replace Password (`POST /account/mailbox`, `PUT
+    /// /account/mailbox/{accountId}/password`): mail passwords the mail server
+    /// refused, per signed-in person and mailbox address (a success clears only
+    /// that address). Each attempt is counted before the mail server is asked,
+    /// given back only when the password was never checked. The same attempts
+    /// also take from the address's `login_account_budget` and count in
+    /// `unauthenticated_verifications`, the ceiling Mailbox Login shares.
+    pub mailbox_link: BackoffPolicy,
+    /// Link Mailbox, Replace Password and Unlink: requests per signed-in
+    /// person (each may ask the mail server).
+    pub mailbox_link_requests: WindowLimit,
+    /// Single sign-on self-link starts and unlinks (`POST
+    /// /account/sso/{providerId}/link` and `.../unlink`) per signed-in person.
+    pub sso_self_link: WindowLimit,
     /// IPv6 limits for the /48 network are this many times the /64 ones.
     pub ipv6_wide_factor: u32,
     /// How long a successful (account, address) pair stays known, in seconds.
@@ -389,6 +403,20 @@ impl Default for Policies {
                 max: 10,
                 window: 15 * 60,
             },
+            mailbox_link: BackoffPolicy {
+                free_failures: 5,
+                base: 30,
+                max: 15 * 60,
+                forget_after: 24 * 3600,
+            },
+            mailbox_link_requests: WindowLimit {
+                max: 20,
+                window: 15 * 60,
+            },
+            sso_self_link: WindowLimit {
+                max: 10,
+                window: 15 * 60,
+            },
             ipv6_wide_factor: 8,
             known_address_ttl: 30 * 24 * 3600,
             max_entries: MAX_ENTRIES,
@@ -488,6 +516,12 @@ pub enum Scope {
     DeviceRequests,
     /// Unknown device tokens per address.
     DeviceTokenIp,
+    /// Refused mail passwords at Link Mailbox per signed-in person.
+    MailboxLink,
+    /// Link Mailbox requests per signed-in person.
+    MailboxLinkRequests,
+    /// Single sign-on self-link starts and unlinks per signed-in person.
+    SsoSelfLink,
     /// (account, address) pairs with a successful sign-in.
     KnownAddress,
 }

@@ -137,7 +137,8 @@ pub struct SsoPerson {
     /// The current link was made by a re-link in the last 7 days (the page
     /// shows "Re-Linked").
     pub relinked_recently: bool,
-    /// When their link to this provider was last removed.
+    /// When an administrator last removed their link to this provider (not
+    /// set when the person unlinked it themselves).
     pub unlinked_at: Option<i64>,
     /// When a permission to re-link was last cancelled.
     pub relink_cancelled_at: Option<i64>,
@@ -279,7 +280,10 @@ fn person_view(row: store::SsoPersonRow, allow_admins: bool, now: i64) -> SsoPer
     };
     let relink_blocked = match status {
         SsoLinkStatus::Linked => None,
-        _ if row.has_password => Some(RelinkBlock::Password),
+        // A person whose link an administrator removed may be allowed even
+        // with a password (`store::relink_grant_refused`): the permission lets
+        // them link it again themselves.
+        _ if row.has_password && row.unlinked_at.is_none() => Some(RelinkBlock::Password),
         _ if row.user.role == Role::Administrator && !allow_admins => {
             Some(RelinkBlock::Administrator)
         }
@@ -505,8 +509,19 @@ pub async fn allow_relink(
             let Some(target) = store::user_by_public_id(&tx, &user_id)? else {
                 return Ok(Err(not_found("person")));
             };
+            // As for Remove Link: never for oneself (security recheck L-C).
+            if target.id == current.session.user.id {
+                return Ok(Err(AppError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "You cannot allow yourself to re-link. Ask another administrator.",
+                )));
+            }
+            // A person who linked it themselves and whose link an
+            // administrator removed may be allowed too (Settings → Sign-In
+            // Methods uses the permission); see `store::relink_grant_refused`.
             if let Some(why) =
-                store::relink_refused(&tx, &target, &p.public_id, allow_admins(&tx)?)?
+                store::relink_grant_refused(&tx, &target, &p.public_id, allow_admins(&tx)?)?
             {
                 return Ok(Err(refused(why)));
             }
@@ -579,7 +594,10 @@ pub async fn allow_relink_all(
                 if row.link.is_some() || row.allowance.is_some() {
                     continue;
                 }
-                if store::relink_refused(&tx, &row.user, &p.public_id, admins)?.is_some() {
+                // Never the administrator asking (as for the single one).
+                if row.user.id == current.session.user.id
+                    || store::relink_refused(&tx, &row.user, &p.public_id, admins)?.is_some()
+                {
                     left_out += 1;
                     continue;
                 }
@@ -1306,7 +1324,8 @@ pub async fn remove_link(
                     "You cannot remove your own link. Ask another administrator.",
                 )));
             }
-            let Some(ended) = store::remove_sso_link(&tx, &p.public_id, target.id, now)? else {
+            let Some(ended) = store::remove_sso_link(&tx, &p.public_id, target.id, false, now)?
+            else {
                 return Ok(Err(AppError::new(
                     StatusCode::CONFLICT,
                     ErrorCode::Conflict,

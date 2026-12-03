@@ -103,7 +103,7 @@ window waits a moment and asks again.
 | **The Calendar Service Cannot Be Reached** | The calendar service did not answer; your calendars as last synced are still shown, with the time, and **Try Again**. |
 | **Offline** | Your device has no connection. The days already loaded stay; other days load when the connection is back. |
 | **Cannot Load The Events** | The events could not be loaded. This is never shown as an empty calendar; **Try Again** asks again. |
-| **Calendars Need Your Mail Account** | This sign-in (single sign-on, or the administrator recovery sign-in) cannot open mail, so it has no calendars. |
+| **Calendars Need Your Mail Account** | This sign-in (single sign-on without a linked mailbox, or the administrator recovery sign-in) cannot open mail, so it has no calendars. |
 
 ### On A Phone
 

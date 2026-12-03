@@ -22,7 +22,10 @@
 //! session only those at the IMAP server that checked its password (recorded on
 //! the session), through [`wemailit_core::OwnerHandle::restricted_to_imap`], so
 //! whoever controls another checking server cannot open mail synced elsewhere;
-//! any other session (single sign-on) cannot open mail yet (`403`).
+//! a single sign-on session only the person's linked mailboxes at the Mail
+//! Server, and only once the person stored a mail password themselves (Link
+//! Mailbox or Mailbox Login), else `403`. Mailboxes the person unlinked are
+//! hidden from every session ([`wemailit_core::OwnerHandle::without_accounts`]).
 //!
 //! # What is exposed
 //!
@@ -195,16 +198,29 @@ pub async fn authorize(
     let owner = crate::mail::owner_of(&current.session.user.public_id)
         .map_err(|e| Box::new(AppError::from(e).into_response()))?;
     let owner_text = owner.as_str().to_owned();
-    let (origin, versions) = state
+    let (origin, versions, hidden, mail_server) = state
         .db()
         .call(move |c| {
             Ok((
                 store::session_origin(c, &hash)?,
                 store::mail_secret_versions(c, &owner_text)?,
+                store::links::hidden_accounts(c, &owner_text)?,
+                store::mail_server(c)?,
             ))
         })
         .await
         .map_err(|e| Box::new(AppError::from(e).into_response()))?;
+    let no_mail = || {
+        Box::new(
+            AppError::new(
+                StatusCode::FORBIDDEN,
+                ErrorCode::Forbidden,
+                "This sign-in cannot open mail. Sign in with your WeMailIt password or \
+                 your mailbox password.",
+            )
+            .into_response(),
+        )
+    };
     let scope = match origin {
         Some(o) if o.method == store::SESSION_METHOD_LOCAL => MailScope::Everything,
         Some(o) if o.method == store::SESSION_METHOD_MAILBOX => match o.verified_endpoint {
@@ -212,25 +228,43 @@ pub async fn authorize(
             // No record of which server checked it: open nothing.
             None => return Err(Box::new(AppError::unauthenticated().into_response())),
         },
-        // Any other method (single sign-on today) proves no mailbox and gets
-        // no mail until it has its own rule: fail closed.
-        _ => {
-            return Err(Box::new(
-                AppError::new(
-                    StatusCode::FORBIDDEN,
-                    ErrorCode::Forbidden,
-                    "This sign-in cannot open mail. Sign in with your WeMailIt password or \
-                     your mailbox password.",
-                )
-                .into_response(),
-            ))
+        // Single sign-on (decision 22): once the person linked a mailbox
+        // (a mail password they gave themselves, stored for the Mail
+        // Server), only those mailboxes at the Mail Server. A provider's
+        // identity proves no mailbox by itself: without a stored mail
+        // password, no mail (fail closed).
+        // The stored password must be one of a shown account at the Mail
+        // Server (code review M1, security review L8): a password stored for
+        // an account elsewhere, or for an unlinked one, opens nothing.
+        Some(o) if o.method.starts_with(&store::session_method_sso("")) => {
+            let Some(server) = &mail_server else {
+                return Err(no_mail());
+            };
+            let fingerprint = crate::mail::mail_server_endpoints(server).0.fingerprint();
+            let at_server = state
+                .engine()
+                .for_owner(owner.clone())
+                .restricted_to_imap(&fingerprint)
+                .accounts()
+                .await
+                .map_err(|e| Box::new(mail_error(&e).into_response()))?;
+            let usable = at_server
+                .iter()
+                .any(|a| !hidden.contains(&a.id.0) && versions.iter().any(|(id, _)| *id == a.id.0));
+            if !usable {
+                return Err(no_mail());
+            }
+            MailScope::SingleSignOn(fingerprint)
         }
+        // Any other method proves no mailbox: fail closed.
+        _ => return Err(no_mail()),
     };
     let client_ip = super::extract::request_client_ip(req, state).await;
     let access = MailAccess::new(
         state,
         &current.session.user,
         &scope,
+        &hidden,
         versions,
         state.clock().now(),
         Some(hash),
@@ -269,6 +303,10 @@ pub enum MailScope {
     /// session, whose password check proves control of a mailbox at that server
     /// only.
     CheckedBy(String),
+    /// A single sign-on session of a person who linked a mailbox: only the
+    /// accounts at the Mail Server (this IMAP fingerprint), whose passwords
+    /// the person gave themselves (Link Mailbox or Mailbox Login).
+    SingleSignOn(String),
 }
 
 /// The capability handed to mail handlers. Its fields are private to this
@@ -302,6 +340,10 @@ mod access {
         user_id: i64,
         user_email: String,
         mailbox_session: bool,
+        /// A single sign-on session (decision 22).
+        sso_session: bool,
+        /// The person's unlinked accounts, hidden from this access.
+        hidden: Vec<AccountId>,
         /// The version of each stored IMAP password, by account, when the request
         /// started: a rejection removes exactly the password that was used.
         versions: Vec<(i64, i64)>,
@@ -315,6 +357,19 @@ mod access {
         /// The client's address (`None` for background sync), for the audit
         /// log.
         client_ip: Option<std::net::IpAddr>,
+    }
+
+    impl Ctx {
+        /// How the session signed in, for the audit log.
+        fn method(&self) -> &'static str {
+            if self.mailbox_session {
+                "mailbox_login"
+            } else if self.sso_session {
+                "single_sign_on"
+            } else {
+                "local_accounts"
+            }
+        }
     }
 
     impl std::fmt::Debug for MailAccess {
@@ -479,20 +534,25 @@ mod access {
         /// by background sync (`crate::background`), from a person with a live,
         /// recently active session. `session`: the request's session token
         /// hash (`None` for background sync).
+        /// `hidden`: the person's unlinked accounts (never opened).
+        #[allow(clippy::too_many_arguments)] // the facts the guard read, in one place
         pub(crate) fn new(
             state: &AppState,
             user: &User,
             scope: &super::MailScope,
+            hidden: &[i64],
             versions: Vec<(i64, i64)>,
             started: i64,
             session: Option<[u8; 32]>,
             client_ip: Option<std::net::IpAddr>,
         ) -> Result<Self> {
             let owner = crate::mail::owner_of(&user.public_id)?;
-            let handle = state.engine().for_owner(owner);
+            let hidden: Vec<AccountId> = hidden.iter().copied().map(AccountId).collect();
+            let handle = state.engine().for_owner(owner).without_accounts(&hidden);
+            let sso_session = matches!(scope, super::MailScope::SingleSignOn(_));
             let (handle, checked_by) = match scope {
                 super::MailScope::Everything => (handle, None),
-                super::MailScope::CheckedBy(imap) => {
+                super::MailScope::CheckedBy(imap) | super::MailScope::SingleSignOn(imap) => {
                     (handle.restricted_to_imap(imap), Some(imap.clone()))
                 }
             };
@@ -502,7 +562,9 @@ mod access {
                     state: state.clone(),
                     user_id: user.id,
                     user_email: user.email.clone(),
-                    mailbox_session: checked_by.is_some(),
+                    mailbox_session: checked_by.is_some() && !sso_session,
+                    sso_session,
+                    hidden,
                     versions,
                     started,
                     session,
@@ -521,11 +583,18 @@ mod access {
                 return Ok(true);
             };
             let checked_by = self.ctx.checked_by.clone();
+            let sso = self.ctx.sso_session;
             let now = self.ctx.state.clock().now();
             self.ctx
                 .state
                 .db()
-                .call(move |c| store::session_opens_mail(c, &hash, checked_by.as_deref(), now))
+                .call(move |c| {
+                    if sso {
+                        store::sso_session_opens_mail(c, &hash, now)
+                    } else {
+                        store::session_opens_mail(c, &hash, checked_by.as_deref(), now)
+                    }
+                })
                 .await
                 .map_err(AppError::from)
         }
@@ -554,11 +623,7 @@ mod access {
             }
             let user_id = self.ctx.user_id;
             let actor = self.ctx.user_email.clone();
-            let method = if self.ctx.mailbox_session {
-                "mailbox_login"
-            } else {
-                "local_accounts"
-            };
+            let method = self.ctx.method();
             let ip = self.ctx.client_ip.map(|ip| ip.to_string());
             let now = self.ctx.state.clock().now();
             self.ctx
@@ -606,11 +671,7 @@ mod access {
         ) -> Result<(), AppError> {
             let user_id = self.ctx.user_id;
             let actor = self.ctx.user_email.clone();
-            details["method"] = serde_json::Value::from(if self.ctx.mailbox_session {
-                "mailbox_login"
-            } else {
-                "local_accounts"
-            });
+            details["method"] = serde_json::Value::from(self.ctx.method());
             let ip = self.ctx.client_ip.map(|ip| ip.to_string());
             let now = self.ctx.state.clock().now();
             self.ctx
@@ -651,11 +712,7 @@ mod access {
         ) -> Result<(), AppError> {
             let user_id = self.ctx.user_id;
             let actor = self.ctx.user_email.clone();
-            let method = if self.ctx.mailbox_session {
-                "mailbox_login"
-            } else {
-                "local_accounts"
-            };
+            let method = self.ctx.method();
             let ip = self.ctx.client_ip.map(|ip| ip.to_string());
             let now = self.ctx.state.clock().now();
             self.ctx
@@ -705,11 +762,7 @@ mod access {
         ) -> Result<(), AppError> {
             let user_id = self.ctx.user_id;
             let actor = self.ctx.user_email.clone();
-            let method = if self.ctx.mailbox_session {
-                "mailbox_login"
-            } else {
-                "local_accounts"
-            };
+            let method = self.ctx.method();
             let ip = self.ctx.client_ip.map(|ip| ip.to_string());
             let now = self.ctx.state.clock().now();
             let mut details = serde_json::json!({
@@ -914,11 +967,14 @@ mod access {
         /// some of the person's accounts, or none; database errors.
         pub async fn set_sync_choice(&self, choice: SyncChoice) -> Result<(), AppError> {
             if self.ctx.checked_by.is_some() {
+                // Every account the person has linked (unlinked ones are not
+                // theirs to sync).
                 let everything = self
                     .ctx
                     .state
                     .engine()
-                    .for_owner(self.handle.owner().clone());
+                    .for_owner(self.handle.owner().clone())
+                    .without_accounts(&self.ctx.hidden);
                 let all = everything
                     .accounts()
                     .await
@@ -1801,8 +1857,9 @@ mod access {
                 AppError::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     ErrorCode::MailAuthenticationFailed,
-                    "The mail server no longer accepts the stored mailbox password. Sign in \
-                     with your Mail Account to store the new one.",
+                    "The mail server no longer accepts the saved mailbox password. Replace \
+                     it in Settings, Mail Accounts, while signed in with your WeMailIt \
+                     password, or sign in with your new mailbox password.",
                 )
             }
         }

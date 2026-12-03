@@ -37,6 +37,7 @@ import {
   type Exchange,
 } from "./fake.ts";
 import { mondayOf } from "./fakeCalendar.ts";
+import { FAKE_LINK_PASSWORD } from "./fakeLinks.ts";
 import { FieldsError, type FilterRuleWire, type MailServerInput } from "./types.ts";
 
 type Schema = Record<string, unknown>;
@@ -311,6 +312,12 @@ describe("contract with api/openapi.json", () => {
       "/admin/devices/{deviceId}/unlock",
       "/admin/devices/{deviceId}/unlink",
       "/account/devices",
+      "/account/mailbox",
+      "/account/mailbox/{accountId}/password",
+      "/account/mailbox/{accountId}/unlink",
+      "/account/sign-in-methods",
+      "/account/sso/{providerId}/link",
+      "/account/sso/{providerId}/unlink",
       "/device-links",
       "/device-links/{requestId}",
       "/device-links/{requestId}/poll",
@@ -2081,6 +2088,85 @@ describe("contract with api/openapi.json", () => {
     expect(answers.length).toBeGreaterThan(10);
     expect(JSON.stringify(answers)).not.toMatch(/token|hash|password"\s*:\s*"/i);
     expect(JSON.stringify(answers)).not.toMatch(/K7F|CDE-?FGH/);
+    expectContract(fake);
+  });
+
+  it("your own links: mailbox and single sign-on, every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedIn", singleSignOn: { allowAdministrators: true } });
+    const { people, account } = fake;
+    await fake.auth.getSession();
+    const before = await people.mailbox();
+    expect(before).toMatchObject({ address: FAKE_ADMIN.email, canLink: true, mailboxes: [] });
+    // Linking and unlinking need a fresh Confirm It Is You.
+    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toEqual({
+      kind: "confirmRequired",
+    });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({
+      kind: "ok",
+    });
+    // Administrators link only their own address.
+    expect(await people.linkMailbox("other@example.test", FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "invalid",
+      field: "email",
+    });
+    expect(await people.linkMailbox(FAKE_ADMIN.email, "")).toMatchObject({
+      kind: "invalid",
+      field: "password",
+    });
+    expect(await people.linkMailbox(FAKE_ADMIN.email, "wrong")).toMatchObject({
+      kind: "wrongPassword",
+    });
+    fake.linksState.mailServerDown = true;
+    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "unreachable",
+    });
+    fake.linksState.mailServerDown = false;
+    const linked = await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD);
+    expect(linked).toMatchObject({ kind: "ok", shownAgain: false, mailbox: { main: true } });
+    const id = linked.kind === "ok" ? (linked.mailbox?.accountId ?? "") : "";
+    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "refused",
+    });
+    expect(await people.replaceMailboxPassword(id, "wrong")).toMatchObject({
+      kind: "wrongPassword",
+    });
+    expect(await people.replaceMailboxPassword(id, FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "ok",
+    });
+    expect(await people.replaceMailboxPassword("999", FAKE_LINK_PASSWORD)).toEqual({
+      kind: "notFound",
+    });
+    expect(await people.unlinkMailbox(id)).toEqual({ kind: "ok" });
+    expect(await people.unlinkMailbox(id)).toEqual({ kind: "notFound" });
+    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toMatchObject({
+      kind: "ok",
+      shownAgain: true,
+    });
+
+    const methods = await people.signInMethods();
+    expect(methods).toMatchObject({ canLink: true, linkedMailbox: FAKE_ADMIN.email });
+    const pid = methods.providers[0]?.id ?? "";
+    // Linking a provider asks for the WeMailIt password in the request itself.
+    expect(await people.linkSso(pid, { password: "" })).toMatchObject({
+      kind: "invalid",
+      field: "password",
+    });
+    expect(await people.linkSso(pid, { password: "wrong" })).toMatchObject({
+      kind: "invalid",
+      field: "password",
+    });
+    const proof = { password: FAKE_ADMIN.password };
+    expect(await people.linkSso("no-such-provider", proof)).toEqual({ kind: "notFound" });
+    expect(await people.linkSso(pid, proof)).toMatchObject({ kind: "ok" });
+    expect(await people.linkSso(pid, proof)).toMatchObject({ kind: "refused" });
+    expect(await people.unlinkSso(pid)).toEqual({ kind: "ok" });
+    expect(await people.unlinkSso(pid)).toEqual({ kind: "notFound" });
+
+    // The mailbox password is sent, never answered.
+    const answers = fake.exchanges
+      .filter((e) => e.path.startsWith("/account/mailbox") || e.path.startsWith("/account/sso"))
+      .map((e) => e.response);
+    expect(JSON.stringify(answers)).not.toContain(FAKE_LINK_PASSWORD);
     expectContract(fake);
   });
 

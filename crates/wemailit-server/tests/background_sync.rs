@@ -408,6 +408,37 @@ async fn a_background_sync_ends_when_its_authorization_ends() {
     }
 }
 
+/// An unlinked (hidden) account takes no part in background sync: it is not a
+/// candidate, and a sync of it is skipped without a login (Link Mailbox code
+/// review, Low).
+#[tokio::test]
+async fn background_sync_skips_unlinked_accounts() {
+    let (fake, s) = mailfake::start().await;
+    let host = ServerHost::new(s.state.clone(), ACTIVE_WINDOW_SECONDS);
+    let mut c = s.client();
+    assert_eq!(
+        c.login_mailbox(ADA, ADA_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let list = host.candidates().await.unwrap();
+    assert_eq!(list.len(), 1, "{list:?}");
+    let key: Key = list[0].key;
+    let accounts = c.get("/api/v1/mail/accounts").await.json();
+    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    c.confirm_password(ADA_PASSWORD).await;
+    let r = c
+        .post(
+            &format!("/api/v1/account/mailbox/{id}/unlink"),
+            &serde_json::json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(host.candidates().await.unwrap().len(), 0);
+    let logins = fake.logins();
+    assert_eq!(host.sync(key).await, Attempt::Skipped);
+    assert_eq!(fake.logins(), logins, "no login was tried");
+}
+
 /// Only people whose session was seen in the last 30 minutes take part, and
 /// only their accounts with a stored password (an account without one is
 /// listed as not ready, and a sync of it is skipped without a login); a

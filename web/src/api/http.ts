@@ -208,13 +208,19 @@ import {
 import type {
   BlockOutcome,
   DevicesPage,
+  LinkedMailbox,
   LinkRequest,
   LinkRequestResult,
+  MailboxLink,
+  MailboxLinkResult,
   OwnDevice,
+  OwnSignInMethods,
   PeopleClient,
   PeoplePage,
   PeopleResult,
   PersonPanel,
+  SsoLinkProof,
+  SsoLinkResult,
 } from "./peopleTypes.ts";
 
 export const API_BASE = "/api/v1";
@@ -1533,11 +1539,137 @@ function peopleFailure(reply: Reply, what: string): PeopleResult<never> {
   throw accountFailure(reply, what);
 }
 
+/** A refusal of one of your own links: proof, reason (403/409/422/429), gone (404). */
+function ownLinkFailure(reply: Reply, what: string): PeopleResult<never> {
+  if (reply.status === 403 && errorCode(reply.body) === "confirm_required")
+    return { kind: "confirmRequired" };
+  if ([403, 409, 422, 429].includes(reply.status))
+    return { kind: "refused", message: errorMessage(reply.body) };
+  if (reply.status === 404) return { kind: "notFound" };
+  throw accountFailure(reply, what);
+}
+
+/** The answer of Link Mailbox or Replace Password. */
+function mailboxLinkResult(reply: Reply, what: string): MailboxLinkResult {
+  if (reply.status === 200 || reply.status === 204) {
+    const body = isObject(reply.body) ? reply.body : {};
+    return {
+      kind: "ok",
+      mailbox: isObject(body.mailbox) ? (body.mailbox as unknown as LinkedMailbox) : null,
+      shownAgain: body.shownAgain === true,
+    };
+  }
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "mail_authentication_failed")
+    return { kind: "wrongPassword", message: errorMessage(reply.body) };
+  if (reply.status === 422 && isObject(reply.body) && Array.isArray(reply.body.fields)) {
+    const f: unknown = reply.body.fields[0];
+    if (isObject(f) && (f.field === "email" || f.field === "password"))
+      return {
+        kind: "invalid",
+        field: f.field,
+        message: typeof f.message === "string" ? f.message : errorMessage(reply.body),
+      };
+  }
+  if (reply.status === 502 || reply.status === 504)
+    return { kind: "unreachable", message: errorMessage(reply.body) };
+  if (reply.status === 404) return { kind: "notFound" };
+  if (reply.status === 403 && code === "confirm_required") return { kind: "confirmRequired" };
+  if ([403, 409, 422, 429].includes(reply.status))
+    return { kind: "refused", message: errorMessage(reply.body) };
+  throw accountFailure(reply, what);
+}
+
+/** The answer of POST /account/sso/{id}/link. */
+function ssoLinkResult(reply: Reply): SsoLinkResult {
+  if (reply.status === 200 && isObject(reply.body) && typeof reply.body.url === "string")
+    return { kind: "ok", url: reply.body.url };
+  if (reply.status === 422) {
+    if (isObject(reply.body) && Array.isArray(reply.body.fields)) {
+      const f: unknown = reply.body.fields[0];
+      if (isObject(f) && (f.field === "password" || f.field === "code"))
+        return {
+          kind: "invalid",
+          field: f.field,
+          message: typeof f.message === "string" ? f.message : errorMessage(reply.body),
+        };
+    }
+    // `invalid_code` or `code_already_used`.
+    return { kind: "invalid", field: "code", message: errorMessage(reply.body) };
+  }
+  if (reply.status === 404) return { kind: "notFound" };
+  if ([403, 409, 429].includes(reply.status))
+    return { kind: "refused", message: errorMessage(reply.body) };
+  throw accountFailure(reply, "Linking single sign-on");
+}
+
 class HttpPeopleClient implements PeopleClient {
   private readonly http: Transport;
 
   constructor(http: Transport) {
     this.http = http;
+  }
+
+  async mailbox(): Promise<MailboxLink> {
+    const reply = await this.http.request("GET", "/account/mailbox", "none");
+    if (reply.status !== 200 || !isObject(reply.body) || !Array.isArray(reply.body.mailboxes))
+      throw accountFailure(reply, "Loading your mailbox");
+    return reply.body as unknown as MailboxLink;
+  }
+
+  async linkMailbox(email: string, password: string): Promise<MailboxLinkResult> {
+    const reply = await this.http.request("POST", "/account/mailbox", "session", {
+      email,
+      password,
+    });
+    return mailboxLinkResult(reply, "Linking your mailbox");
+  }
+
+  async replaceMailboxPassword(accountId: string, password: string): Promise<MailboxLinkResult> {
+    const reply = await this.http.request(
+      "PUT",
+      `/account/mailbox/${encodeURIComponent(accountId)}/password`,
+      "session",
+      { password },
+    );
+    return mailboxLinkResult(reply, "Replacing the password");
+  }
+
+  async unlinkMailbox(accountId: string): Promise<PeopleResult<object>> {
+    const reply = await this.http.request(
+      "POST",
+      `/account/mailbox/${encodeURIComponent(accountId)}/unlink`,
+      "session",
+    );
+    if (reply.status === 204) return { kind: "ok" };
+    return ownLinkFailure(reply, "Unlinking your mailbox");
+  }
+
+  async signInMethods(): Promise<OwnSignInMethods> {
+    const reply = await this.http.request("GET", "/account/sign-in-methods", "none");
+    if (reply.status !== 200 || !isObject(reply.body) || !Array.isArray(reply.body.providers))
+      throw accountFailure(reply, "Loading your sign-in methods");
+    return reply.body as unknown as OwnSignInMethods;
+  }
+
+  async linkSso(providerId: string, proof: SsoLinkProof): Promise<SsoLinkResult> {
+    const reply = await this.http.request(
+      "POST",
+      `/account/sso/${encodeURIComponent(providerId)}/link`,
+      "session",
+      proof.code ? { password: proof.password, code: proof.code } : { password: proof.password },
+    );
+    return ssoLinkResult(reply);
+  }
+
+  async unlinkSso(providerId: string): Promise<PeopleResult<object>> {
+    const reply = await this.http.request(
+      "POST",
+      `/account/sso/${encodeURIComponent(providerId)}/unlink`,
+      "session",
+    );
+    if (reply.status === 204) return { kind: "ok" };
+    return ownLinkFailure(reply, "Unlinking single sign-on");
   }
 
   async people(): Promise<PeoplePage> {

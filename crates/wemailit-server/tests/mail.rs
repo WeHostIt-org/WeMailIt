@@ -158,6 +158,98 @@ async fn calendar_of(c: &mut Client<'_>, account: &str) -> (String, String) {
     (calendar, event)
 }
 
+/// The id of the first contact the contacts query finds for `email` exactly.
+async fn contact_with(c: &mut Client<'_>, email: &str) -> String {
+    let page = c
+        .post("/api/v1/mail/contacts/query", &json!({ "limit": 50 }))
+        .await
+        .json();
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["email"] == email)
+        .unwrap_or_else(|| panic!("{email}: {page}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// A merge of the person's: Daniel's company copied into Dan (Copy Details
+/// Into, so only Dan changes). Returns its id.
+async fn merge_of(c: &mut Client<'_>) -> String {
+    let dan = contact_with(c, "dan@example.net").await;
+    let daniel = contact_with(c, "Dan@example.net").await;
+    let preview = c
+        .post(
+            "/api/v1/mail/contact-merges/preview",
+            &json!({ "contactIds": [dan, daniel] }),
+        )
+        .await
+        .json();
+    let revisions: Vec<serde_json::Value> = preview["sides"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{preview}"))
+        .iter()
+        .map(|s| json!({ "contactId": s["contact"]["summary"]["id"], "revision": s["contact"]["revision"] }))
+        .collect();
+    let r = c
+        .post(
+            "/api/v1/mail/contact-merges",
+            &json!({ "keepId": dan, "otherIds": [daniel], "revisions": revisions,
+                     "choices": { "companyId": daniel }, "copyOnly": true }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "merged", "{}", r.body);
+    r.json()["mergeId"].as_str().unwrap().to_owned()
+}
+
+/// Splits the person's weekly series (calendar at `work` of `service`) at
+/// its second day while the original's end gets no answer; returns the id
+/// of the open move that leaves.
+async fn open_split_of(c: &mut Client<'_>, service: &FakeContacts, work: &str) -> String {
+    let range = c
+        .get("/api/v1/mail/calendars/events?from=1736726400&to=1737331200&timeZone=UTC")
+        .await
+        .json();
+    let o = range["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["summary"] == "Weekly")
+        .unwrap_or_else(|| panic!("{range}"))
+        .clone();
+    let id = o["eventId"].as_str().unwrap().to_owned();
+    let first: i64 = o["key"]
+        .as_str()
+        .unwrap()
+        .split_once('@')
+        .unwrap()
+        .1
+        .parse()
+        .unwrap();
+    let editor = c
+        .get(&format!("/api/v1/mail/calendars/events/{id}/editor"))
+        .await
+        .json();
+    let mut later = editor["fields"].clone();
+    later["startDate"] = json!("2025-01-20");
+    later["endDate"] = json!("2025-01-20");
+    later["startTime"] = json!("10:00");
+    later["endTime"] = json!("10:30");
+    service.fail_writes_to(&format!("{work}weekly.ics"));
+    let r = c
+        .post(
+            &format!("/api/v1/mail/calendars/events/{id}/split"),
+            &json!({ "occurrence": first + 7 * 86_400, "revision": editor["revision"],
+                     "base": editor["fields"], "fields": later }),
+        )
+        .await;
+    service.answer_writes();
+    assert_eq!(r.json()["outcome"], "half_done", "{}", r.body);
+    r.json()["transfer"]["id"].as_str().unwrap().to_owned()
+}
+
 /// The route-table path with each `{param}` replaced by `ids[param]`.
 fn fill(path: &str, ids: &HashMap<&'static str, String>) -> String {
     let mut out = String::from("/api/v1");
@@ -259,12 +351,30 @@ EMAIL:cy@example.net
 END:VCARD
 ",
     );
+    // Two more that are the same person (one address, case aside), for a
+    // merge of B's; after Cy by name, so Cy stays the first contact.
+    contacts.put_card(
+        &book,
+        "dan.vcf",
+        b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:dan-1\r\nFN:Dan Rowe\r\nEMAIL:dan@example.net\r\nEND:VCARD\r\n",
+    );
+    contacts.put_card(
+        &book,
+        "daniel.vcf",
+        b"BEGIN:VCARD\r\nVERSION:3.0\r\nUID:dan-2\r\nFN:Daniel Rowe\r\nORG:Northwind\r\nEMAIL:Dan@example.net\r\nEND:VCARD\r\n",
+    );
     // ... and one event (the same service is her calendar service).
     let work = contacts.add_calendar("work", "Work", None);
     contacts.put_event(
         &work,
         "board.ics",
         b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:board\r\nDTSTART:20250106T100000Z\r\nDTEND:20250106T110000Z\r\nSUMMARY:Board\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+    );
+    // A weekly series from the week after, for a split of B's left open.
+    contacts.put_event(
+        &work,
+        "weekly.ics",
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:weekly\r\nDTSTART:20250113T090000Z\r\nDTEND:20250113T093000Z\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
     );
     let (_fakes, s) = mailfake::start_with_contacts(&contacts).await;
     let mut a = mailbox_user(&s, ADA, ADA_PASSWORD).await;
@@ -273,10 +383,34 @@ END:VCARD
     let mut b_ids = ids_of(&mut b).await;
     b_ids.insert("contactId", contact_of(&mut b, &b_ids["accountId"]).await);
     b_ids.insert("bookId", book_of(&mut b).await);
+    // A merge of B's (Copy Details Into Dan: Cy is not touched).
+    b_ids.insert("mergeId", merge_of(&mut b).await);
+    // A list of B's, made in B's book.
+    let r = b
+        .post(
+            &fill("/mail/address-books/{bookId}/lists", &b_ids),
+            &json!({ "name": "Board Members", "members": [{ "address": "cy@example.net" }] }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "saved", "{}", r.body);
+    let list = r.json()["contact"]["summary"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    b_ids.insert("listId", list);
     let change = change_of(&mut b, &b_ids["contactId"]).await;
     let (calendar, event) = calendar_of(&mut b, &b_ids["accountId"]).await;
     b_ids.insert("calendarId", calendar);
     b_ids.insert("eventId", event);
+    // An open split of B's weekly series: the original's end gets no answer.
+    b_ids.insert("transferId", open_split_of(&mut b, &contacts, &work).await);
+    // The open moves (a route without ids) list only one's own: B's open
+    // split is B's, never A's.
+    let open = b.get("/api/v1/mail/calendars/transfers").await.json();
+    assert_eq!(open["transfers"].as_array().unwrap().len(), 1, "{open}");
+    let open = a.get("/api/v1/mail/calendars/transfers").await;
+    assert_eq!(open.status, StatusCode::OK, "{}", open.body);
+    assert_eq!(open.json()["transfers"], json!([]), "{}", open.body);
     // B trusts no sender: an id that would be one (see tests/pictures.rs for
     // a sender another person really trusts).
     b_ids.insert("senderId", "1".to_owned());
@@ -289,6 +423,30 @@ END:VCARD
     assert_eq!(editor["editable"], true, "{editor}");
     let mut event_fields = editor["fields"].clone();
     event_fields["location"] = json!("Room 4");
+    // The occurrence of B's event, for a split of it (tests/calendar_write.rs
+    // covers splits done).
+    let range = b
+        .get("/api/v1/mail/calendars/events?from=1736121600&to=1736726400&timeZone=UTC")
+        .await
+        .json();
+    let board_at: i64 = range["occurrences"][0]["key"]
+        .as_str()
+        .unwrap()
+        .split_once('@')
+        .unwrap()
+        .1
+        .parse()
+        .unwrap();
+    // A change of B's list, for its Undo (good for two minutes: made last).
+    let r = b
+        .put(
+            &fill("/mail/lists/{listId}", &b_ids),
+            &json!({ "add": [{ "address": "dee@example.net" }] }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "saved", "{}", r.body);
+    let undo = r.json()["undoId"].as_str().unwrap().to_owned();
+    b_ids.insert("changeId", undo);
     // The body each route needs for the owner's own request to succeed. B's send
     // below makes B's idempotency key known (the send route comes before the
     // sent-copy route in the table). The flag and move routes come last, so B's
@@ -313,6 +471,20 @@ END:VCARD
             )
         } else if path == "/mail/calendars/events/{eventId}/delete" {
             Some(json!({ "revision": "\"not-the-event's\"", "series": true }))
+        } else if path == "/mail/calendars/events/{eventId}/split" {
+            Some(
+                json!({ "occurrence": board_at, "revision": editor["revision"],
+                "base": editor["fields"], "fields": event_fields }),
+            )
+        } else if path == "/mail/calendars/transfers/{transferId}" {
+            // B's open split is left as it is (forgotten).
+            Some(json!({ "choice": "keep_both" }))
+        } else if path == "/mail/address-books/{bookId}/lists" {
+            Some(json!({ "name": "Readers", "members": [] }))
+        } else if method == Method::PUT && path == "/mail/lists/{listId}" {
+            Some(json!({ "add": [{ "address": "eve@example.net" }] }))
+        } else if path == "/mail/lists/{listId}/copy" {
+            Some(json!({ "bookId": b_ids["bookId"] }))
         } else if path == "/mail/calendars/events/{eventId}/transfer" {
             // B's own calendar, the one the event is in: refused once both
             // ids are found to be B's.
@@ -469,6 +641,24 @@ END:VCARD
             checked += 1;
             continue;
         }
+        // B's split of B's event gets past the id check and finds the event
+        // changed since its editor was read (B's own change above).
+        if r.path.ends_with("/split") {
+            assert_eq!(own.json()["outcome"], "changed", "{}", own.body);
+        }
+        // B's open split, left as it is: an answer, not a saved event.
+        if r.path == "/mail/calendars/transfers/{transferId}" || r.path.ends_with("/split") {
+            assert_eq!(
+                own.status,
+                StatusCode::OK,
+                "{} {}: {}",
+                r.method,
+                r.path,
+                own.body
+            );
+            checked += 1;
+            continue;
+        }
         // B's message has no pictures sent inside (only `a.pdf`) and no
         // verified sender, and B trusts nobody: B's own requests get past the
         // id check and find no picture, or are refused (tests/pictures.rs
@@ -529,7 +719,7 @@ END:VCARD
     }
     let without_ids = mail_routes.iter().filter(|r| !r.path.contains('{')).count();
     assert_eq!(
-        without_ids, 25,
+        without_ids, 30,
         "GET /mail/accounts, GET /mail/limits, POST /mail/search, GET \
          /mail/trusted-senders (each person's own; see tests/pictures.rs), GET and PUT \
          /mail/sync-settings, GET /mail/sync-status (each person's own; see \
@@ -541,7 +731,12 @@ END:VCARD
          GET /mail/calendars and the events of a range (see tests/calendar.rs), \
          calendar Recently Deleted and restoring, GET and PUT \
          /mail/calendar-settings, the reminders and a reminder's state (ids in \
-         the body: see tests/calendar_write.rs)"
+         the body: see tests/calendar_write.rs), GET /mail/calendars/transfers \
+         (each person's own: checked above, B's open split is not in A's list), \
+         POST /mail/calendars/search (each person's own: see tests/calendar.rs, \
+         events_are_searched_in_the_shown_calendars_only_for_their_owner), Not \
+         The Same Person, the merge preview and merging (ids in the body: see \
+         tests/contacts_merge.rs, another_persons_contacts_and_merges_are_not_found)"
     );
     assert_eq!(
         checked,
@@ -905,6 +1100,11 @@ async fn administrators_cannot_read_other_peoples_mail() {
     b_ids.insert("calendarId", "1".to_owned());
     b_ids.insert("eventId", "1".to_owned());
     b_ids.insert("senderId", "1".to_owned());
+    // Lists, their undo and calendar transfers (merged from claude/next-wave).
+    b_ids.insert("listId", "1".to_owned());
+    b_ids.insert("changeId", "1".to_owned());
+    b_ids.insert("transferId", "1".to_owned());
+    b_ids.insert("mergeId", "1".to_owned());
 
     let mut admin = s.client();
     assert_eq!(
@@ -917,8 +1117,11 @@ async fn administrators_cannot_read_other_peoples_mail() {
         .iter()
         .filter(|r| r.access == Access::Mail && r.path.contains('{'))
     {
+        // The open-move choice reads its body before the id (a valid one here).
+        let body = (r.path == "/mail/calendars/transfers/{transferId}")
+            .then(|| json!({ "choice": "keep_both" }));
         let res = admin
-            .send(r.method.clone(), &fill(r.path, &b_ids), None, &[])
+            .send(r.method.clone(), &fill(r.path, &b_ids), body.as_ref(), &[])
             .await;
         assert_eq!(res.status, StatusCode::NOT_FOUND, "{} {}", r.method, r.path);
     }

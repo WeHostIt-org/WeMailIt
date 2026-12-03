@@ -1552,7 +1552,10 @@ async fn only_people_created_by_single_sign_on_without_a_password_can_be_allowed
         let (_, listed) = row(&mut a, email).await;
         assert_eq!(listed, Value::Null, "{email} is listed");
     }
-    // A person created by single sign-on who has a WeMailIt password.
+    // A person created by single sign-on who has a WeMailIt password, whose
+    // link an administrator's issuer change removed: since security review M2
+    // they may be allowed, so that they can link it again themselves from
+    // Settings → Sign-In Methods (a single sign-on sign-in still refuses them).
     sql(
         &s,
         "INSERT INTO password_credentials (user_id, phc, changed_at)
@@ -1560,9 +1563,9 @@ async fn only_people_created_by_single_sign_on_without_a_password_can_be_allowed
     )
     .await;
     let (_, sam) = row(&mut a, SAM).await;
-    assert_eq!(sam["relinkBlocked"], "password", "{sam}");
+    assert_eq!(sam["relinkBlocked"], Value::Null, "{sam}");
     let r = allow(&mut a, &s, SAM).await;
-    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     // Unknown people and providers.
     let (provider, _) = row(&mut a, SAM).await;
     let r = a
@@ -1579,9 +1582,10 @@ async fn only_people_created_by_single_sign_on_without_a_password_can_be_allowed
         )
         .await;
     assert_eq!(r.status, StatusCode::NOT_FOUND);
+    // Only Sam's.
     assert_eq!(
         count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
-        0
+        1
     );
 }
 
@@ -3812,6 +3816,43 @@ async fn an_administrator_cannot_remove_their_own_link() {
     assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
 }
 
+/// Security recheck L-C: after another administrator removed their link, an
+/// administrator (with a WeMailIt password, administrators allowed) cannot
+/// give themself the permission to link it again, alone or in bulk.
+#[tokio::test]
+async fn an_administrator_cannot_allow_themself_to_re_link() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    // (`d`: the administrator's own session, confirmed with the code.)
+    let (_a, mut a) = administrator_by_single_sign_on(&s, &idp).await;
+    // As another administrator's Remove Link leaves it.
+    sql(
+        &s,
+        "INSERT INTO sso_link_history (user_id, provider_id, unlinked_at, unlinked_by_person)
+         SELECT user_id, provider_id, 5, FALSE FROM sso_identities
+         ON CONFLICT (user_id, provider_id)
+         DO UPDATE SET unlinked_at = 5, unlinked_by_person = FALSE;
+         DELETE FROM sso_identities;",
+    )
+    .await;
+    let r = allow(&mut a, &s, ADMIN_EMAIL).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("allow yourself"), "{}", r.body);
+    let (provider, _) = row(&mut a, ADMIN_EMAIL).await;
+    let r = a
+        .post(
+            &format!("{PAGE}/providers/{provider}/allow-relink-all"),
+            &json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["allowed"], 0, "{}", r.body);
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
+        0
+    );
+}
+
 #[tokio::test]
 async fn a_removed_link_does_not_come_back_as_a_new_person() {
     let idp = FakeIdp::start().await;
@@ -4102,4 +4143,883 @@ async fn the_link_conflict_is_marked_for_clients() {
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
     assert_eq!(r.json()["fields"][0]["field"], "removeIdentityLinks");
     assert_eq!(r.json()["fields"][0]["code"], "links_at_risk");
+}
+
+// ---------------------------------------------------------------------------
+// The person's own link (Settings → Sign-In Methods; people-and-devices.html
+// view 2, decisions 20 to 23)
+// ---------------------------------------------------------------------------
+
+// The self-link tests use `LEE` (above), added with a WeMailIt password.
+const METHODS: &str = "/api/v1/account/sign-in-methods";
+
+/// Lee, added with a password and signed in with it in browser `n`.
+async fn lee(s: &TestServer, n: u8) -> Client<'_> {
+    s.add_user(LEE, common::USER_PASSWORD).await;
+    let mut c = browser(s, n);
+    let r = c.login(LEE, common::USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    c
+}
+
+async fn own_provider(c: &mut Client<'_>) -> String {
+    let r = c.get(METHODS).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    r.json()["providers"][0]["id"].as_str().unwrap().to_owned()
+}
+
+/// `POST /account/sso/{pid}/link` with Confirm It Is You for adding a way in:
+/// the WeMailIt `password` (two-step verification is off in these tests).
+async fn link_request(c: &mut Client<'_>, pid: &str, password: &str) -> Res {
+    c.post(
+        &format!("/api/v1/account/sso/{pid}/link"),
+        &json!({ "password": password }),
+    )
+    .await
+}
+
+/// Starts a self-link of a person with `common::USER_PASSWORD`; returns the
+/// provider URL.
+async fn start_link(c: &mut Client<'_>) -> String {
+    start_link_with(c, common::USER_PASSWORD).await
+}
+
+/// Starts a self-link with the WeMailIt `password`; returns the provider URL.
+async fn start_link_with(c: &mut Client<'_>, password: &str) -> String {
+    let pid = own_provider(c).await;
+    let r = link_request(c, &pid, password).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(c.cookies.contains_key(FLOW));
+    r.json()["url"].as_str().unwrap().to_owned()
+}
+
+/// The provider's answer to a self-link started at `to`, in browser `c`.
+async fn finish_link(c: &mut Client<'_>, idp: &FakeIdp, to: &str, spec: Spec) -> Res {
+    let code = idp.authorize(to);
+    idp.set_next(spec);
+    c.get(&format!(
+        "/auth/oidc/{SLUG}/callback?code={code}&state={}",
+        query(to, "state")
+    ))
+    .await
+}
+
+fn link_failed(r: &Res, why: &str) {
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(
+        location(r),
+        format!("/settings/sign-in-methods?sso=link_failed&why={why}")
+    );
+}
+
+async fn self_audit(s: &TestServer) -> Vec<(String, Value)> {
+    let mut a = admin(s).await;
+    let log = a.get("/api/v1/admin/audit-log?limit=200").await.json();
+    log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| {
+            e["action"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("sso.self_"))
+        })
+        .map(|e| {
+            (
+                e["action"].as_str().unwrap().to_owned(),
+                e["details"].clone(),
+            )
+        })
+        // Oldest first.
+        .rev()
+        .collect()
+}
+
+async fn unlink(c: &mut Client<'_>, pid: &str) -> Res {
+    c.send(
+        Method::POST,
+        &format!("/api/v1/account/sso/{pid}/unlink"),
+        None,
+        &[],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_person_links_their_own_identity_and_unlinks_it() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = lee(&s, 1).await;
+    let page = c.get(METHODS).await.json();
+    assert_eq!(page["canLink"], true);
+    assert_eq!(page["hasPassword"], true);
+    assert_eq!(page["providers"][0]["linked"], false);
+    let pid = own_provider(&mut c).await;
+
+    // Confirm It Is You in the request (code review M5): the password is
+    // needed, and must be right. An earlier confirmation is not enough.
+    c.confirm_password(common::USER_PASSWORD).await;
+    let r = c
+        .post(&format!("/api/v1/account/sso/{pid}/link"), &json!({}))
+        .await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["fields"][0]["field"], "password");
+    assert_eq!(r.json()["fields"][0]["code"], "required");
+    let r = link_request(&mut c, &pid, "not-the-password").await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    assert_eq!(r.json()["fields"][0]["code"], "incorrect");
+    assert!(!c.cookies.contains_key(FLOW));
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", "Lee@Example.net")).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.body);
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+    assert!(!c.cookies.contains_key(FLOW));
+    // Still the same password session.
+    assert_eq!(session(&mut c).await.json()["user"]["email"], LEE);
+    assert_eq!(c.get(METHODS).await.json()["providers"][0]["linked"], true);
+
+    // Sign In With the provider now opens Lee's account.
+    let mut d = browser(&s, 2);
+    let r = sign_in(&mut d, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_signed_in(&r, &d);
+    assert_eq!(session(&mut d).await.json()["user"]["email"], LEE);
+    assert_eq!(count(&s, "SELECT count(*) FROM users").await, 2);
+    // A single sign-on session cannot start another link.
+    let r = link_request(&mut d, &pid, common::USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    // Already linked.
+    let r = link_request(&mut c, &pid, common::USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+
+    // Unlink needs a fresh Confirm It Is You (security review L1): a new
+    // password session of Lee that has not confirmed is refused.
+    let mut f = browser(&s, 4);
+    assert_eq!(
+        f.login(LEE, common::USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    let r = unlink(&mut f, &pid).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required")
+    );
+    assert_eq!(c.get(METHODS).await.json()["providers"][0]["linked"], true);
+    // Unlink: the single sign-on session ends; the password session stays.
+    c.confirm_password(common::USER_PASSWORD).await;
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    assert_eq!(session(&mut d).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(session(&mut c).await.status, StatusCode::OK);
+    assert_eq!(c.get(METHODS).await.json()["providers"][0]["linked"], false);
+    // Recorded as the person's own removal, not an administrator's.
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM sso_link_history WHERE unlinked_by_person"
+        )
+        .await,
+        1
+    );
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    // The identity does not come back as a new person.
+    let mut e = browser(&s, 3);
+    let r = sign_in(&mut e, &idp, token(&s, "sub-lee", LEE)).await;
+    assert_refused(&r, &e);
+    // Lee can link it again (both sides proved once more).
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", LEE)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+
+    let audit = self_audit(&s).await;
+    let actions: Vec<&str> = audit.iter().map(|(a, _)| a.as_str()).collect();
+    assert_eq!(
+        actions,
+        vec!["sso.self_linked", "sso.self_unlinked", "sso.self_linked"]
+    );
+    assert_eq!(audit[1].1["sessionsEnded"], 1);
+}
+
+#[tokio::test]
+async fn a_self_link_is_refused_without_both_proofs() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = lee(&s, 1).await;
+    // Another person, created by single sign-on with their own identity.
+    let mut o = browser(&s, 2);
+    let r = sign_in(&mut o, &idp, token(&s, "sub-other", "other@example.net")).await;
+    assert_signed_in(&r, &o);
+
+    for (n, spec, why) in [
+        // The provider's address is not Lee's.
+        (0, token(&s, "sub-lee", "someone@example.com"), "mismatch"),
+        // Lee's address, not verified.
+        (
+            1,
+            {
+                let mut t = token(&s, "sub-lee", LEE);
+                t.email_verified = false;
+                t
+            },
+            "mismatch",
+        ),
+        // Lee's address as a string "true": not exactly verified.
+        (
+            2,
+            {
+                let mut t = token(&s, "sub-lee", LEE);
+                t.verified_claim = Some(json!("true"));
+                t
+            },
+            "mismatch",
+        ),
+        // Somebody else's identity naming Lee's address: neutral.
+        (3, token(&s, "sub-other", LEE), "taken"),
+    ] {
+        c.confirm_password(common::USER_PASSWORD).await;
+        let to = start_link(&mut c).await;
+        let r = finish_link(&mut c, &idp, &to, spec).await;
+        link_failed(&r, why);
+        assert!(
+            !r.headers
+                .get("location")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains('@'),
+            "{n}"
+        );
+    }
+    // Only the other person's own link exists; they still sign in as themselves.
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+    assert_eq!(
+        session(&mut o).await.json()["user"]["email"],
+        "other@example.net"
+    );
+
+    // The flow cookie in another browser (without Lee's session): refused.
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let mut x = browser(&s, 3);
+    x.cookies
+        .insert(FLOW.to_owned(), c.cookies.get(FLOW).unwrap().clone());
+    let r = finish_link(&mut x, &idp, &to, token(&s, "sub-lee", LEE)).await;
+    link_failed(&r, "failed");
+    assert!(!x.cookies.contains_key(SESSION));
+    // A failure before the person is known comes back to the same page.
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = c
+        .get(&format!(
+            "/auth/oidc/{SLUG}/callback?code=x&state={}-wrong",
+            query(&to, "state")
+        ))
+        .await;
+    link_failed(&r, "failed");
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 1);
+
+    let reasons: Vec<String> = self_audit(&s)
+        .await
+        .into_iter()
+        .map(|(_, d)| d["reason"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![
+            "email_mismatch",
+            "email_unverified",
+            "email_unverified",
+            "identity_taken",
+            // The other browser: recorded with Lee, who started it (security
+            // review L7).
+            "session_changed"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn administrators_link_only_while_allowed() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut a = admin(&s).await;
+    let page = a.get(METHODS).await.json();
+    assert_eq!(page["administrator"], true);
+    assert_eq!(page["administratorsMayUseSso"], false);
+    let pid = page["providers"][0]["id"].as_str().unwrap().to_owned();
+    let r = link_request(&mut a, &pid, ADMIN_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert_eq!(r.code(), "forbidden");
+
+    // Allowed: the administrator links, then signs in with it. (Changing the
+    // setting needs its own Confirm It Is You.)
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    body["singleSignOn"]["allowAdministrators"] = json!(true);
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let to = start_link_with(&mut a, ADMIN_PASSWORD).await;
+    // Turned off while the administrator is at the provider: refused.
+    body["singleSignOn"]["allowAdministrators"] = json!(false);
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = finish_link(&mut a, &idp, &to, token(&s, "sub-dana", ADMIN_EMAIL)).await;
+    link_failed(&r, "administrator");
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+}
+
+#[tokio::test]
+async fn unlink_is_refused_while_it_is_the_only_way_in() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    session(&mut c).await;
+    let page = c.get(METHODS).await.json();
+    assert_eq!(page["hasPassword"], false);
+    assert_eq!(page["canLink"], false);
+    let pid = page["providers"][0]["id"].as_str().unwrap().to_owned();
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("only way to sign in"), "{}", r.body);
+    assert_eq!(session(&mut c).await.status, StatusCode::OK);
+    // Link Mailbox is not open to a single sign-on session either.
+    let r = c
+        .post(
+            "/api/v1/account/mailbox",
+            &json!({ "email": SAM, "password": "anything" }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_single_sign_on_session_opens_mail_once_a_mailbox_is_linked() {
+    use common::mailfake::{ADA, ADA_PASSWORD};
+    let idp = FakeIdp::start().await;
+    let imap = wemailit_core::testing::FakeImap::start().await;
+    imap.add_user(ADA, ADA_PASSWORD);
+    let roots = [idp.cert.clone(), imap.certificate_der().to_vec()];
+    let s = TestServer::builder()
+        .public_origin(PUBLIC_URL)
+        .mail(MailOptions {
+            test_hooks: TestHooks::trust_roots(&roots)
+                .unwrap()
+                .with_sieve_port(common::mailfake::closed_port())
+                .with_dav_port(common::mailfake::closed_port()),
+            ..MailOptions::default()
+        })
+        .build();
+    let mut setup = s.client();
+    setup.start_setup(&s.code()).await;
+    let r = setup
+        .post("/api/v1/setup/complete", &setup_body(&idp))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    common::mailfake::point_mail_server(&s, imap.port()).await;
+
+    // Ada: a WeMailIt password, then her own single sign-on link.
+    s.add_user(ADA, common::USER_PASSWORD).await;
+    let mut c = browser(&s, 1);
+    assert_eq!(
+        c.login(ADA, common::USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-ada", ADA)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+
+    let mut d = browser(&s, 2);
+    let r = sign_in(&mut d, &idp, token(&s, "sub-ada", ADA)).await;
+    assert_signed_in(&r, &d);
+    session(&mut d).await;
+    // No mailbox linked yet: mail stays closed.
+    let r = d.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+
+    // Linked (in the password session): the single sign-on session opens it.
+    let r = c
+        .post(
+            "/api/v1/account/mailbox",
+            &json!({ "email": ADA, "password": ADA_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let id = r.json()["mailbox"]["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = d.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json().as_array().unwrap().len(), 1);
+
+    // Unlinked: closed again.
+    let r = c
+        .send(
+            Method::POST,
+            &format!("/api/v1/account/mailbox/{id}/unlink"),
+            None,
+            &[],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    let r = d.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+}
+
+/// Security review M2: after an administrator's Remove Link, Lee cannot link
+/// the provider again by themselves; an administrator's re-link permission
+/// lets them, once (the link uses it up). After Lee's own Unlink no
+/// permission is needed.
+#[tokio::test]
+async fn after_an_administrators_remove_link_a_self_link_needs_a_permission() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = lee(&s, 1).await;
+    let pid = own_provider(&mut c).await;
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", LEE)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = remove_link(&mut a, &s, LEE).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = link_request(&mut c, &pid, common::USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    assert!(r.body.contains("removed this link"), "{}", r.body);
+    assert!(!c.cookies.contains_key(FLOW));
+    // The provider's page lists Lee as removed, with Allow Re-Link offered.
+    let (_, listed) = row(&mut a, LEE).await;
+    assert_eq!(listed["status"], "not_linked", "{listed}");
+    assert!(listed["unlinkedAt"].is_i64(), "{listed}");
+    assert_eq!(listed["relinkBlocked"], Value::Null, "{listed}");
+
+    // Allowed again: Lee links it, and the permission is used up.
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let r = allow(&mut a, &s, LEE).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", LEE)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM sso_relink_allowances").await,
+        0
+    );
+
+    // Lee's own Unlink: linking again needs no permission.
+    c.confirm_password(common::USER_PASSWORD).await;
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", LEE)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+    // ... and the page never showed Lee's own Unlink as a removal.
+    c.confirm_password(common::USER_PASSWORD).await;
+    assert_eq!(unlink(&mut c, &pid).await.status, StatusCode::NO_CONTENT);
+    let (_, listed) = row(&mut a, LEE).await;
+    assert_eq!(listed, Value::Null, "{listed}");
+}
+
+/// Security review M2: a provider set to "Only People An Administrator Has
+/// Added" is not offered for self-linking, refuses a start and refuses at the
+/// return a link started before the change.
+#[tokio::test]
+async fn a_provider_only_for_added_people_refuses_self_links() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = lee(&s, 1).await;
+    let pid = own_provider(&mut c).await;
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let _a = admin_added_only(&s).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-lee", LEE)).await;
+    link_failed(&r, "not_added");
+    assert_eq!(count(&s, "SELECT count(*) FROM sso_identities").await, 0);
+    assert_eq!(c.get(METHODS).await.json()["providers"], json!([]));
+    let r = link_request(&mut c, &pid, common::USER_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    let reasons: Vec<String> = self_audit(&s)
+        .await
+        .into_iter()
+        .map(|(_, d)| d["reason"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(reasons, vec!["not_added"]);
+}
+
+/// Fake identity provider, fake IMAP server with Ada, and a set-up server
+/// whose Mail Server is that IMAP server and whose single sign-on is on.
+async fn sso_with_mail() -> (FakeIdp, wemailit_core::testing::FakeImap, TestServer) {
+    let imap = wemailit_core::testing::FakeImap::start().await;
+    sso_with_mail_at(imap, &[]).await
+}
+
+/// [`sso_with_mail`] with the given fake IMAP server, trusting `more`
+/// certificates too.
+async fn sso_with_mail_at(
+    imap: wemailit_core::testing::FakeImap,
+    more: &[Vec<u8>],
+) -> (FakeIdp, wemailit_core::testing::FakeImap, TestServer) {
+    use common::mailfake::{ADA, ADA_PASSWORD};
+    let idp = FakeIdp::start().await;
+    imap.add_user(ADA, ADA_PASSWORD);
+    let mut roots = vec![idp.cert.clone(), imap.certificate_der().to_vec()];
+    roots.extend(more.iter().cloned());
+    let s = TestServer::builder()
+        .public_origin(PUBLIC_URL)
+        .mail(MailOptions {
+            test_hooks: TestHooks::trust_roots(&roots)
+                .unwrap()
+                .with_sieve_port(common::mailfake::closed_port())
+                .with_dav_port(common::mailfake::closed_port()),
+            ..MailOptions::default()
+        })
+        .build();
+    let mut setup = s.client();
+    setup.start_setup(&s.code()).await;
+    let r = setup
+        .post("/api/v1/setup/complete", &setup_body(&idp))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    common::mailfake::point_mail_server(&s, imap.port()).await;
+    (idp, imap, s)
+}
+
+/// Link Mailbox review H1: a single sign-on session reaches only the Mail
+/// Server's accounts. Once the Mail Server moved, Ada's account is not one of
+/// them: `404`, nothing hidden, the password session still sees it.
+#[tokio::test]
+async fn a_single_sign_on_session_cannot_unlink_an_account_outside_the_mail_server() {
+    use common::mailfake::{ADA, ADA_PASSWORD};
+    let (idp, _imap, s) = sso_with_mail().await;
+    s.add_user(ADA, common::USER_PASSWORD).await;
+    let mut c = browser(&s, 1);
+    assert_eq!(
+        c.login(ADA, common::USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, &idp, &to, token(&s, "sub-ada", ADA)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+    c.confirm_password(common::USER_PASSWORD).await;
+    let r = c
+        .post(
+            "/api/v1/account/mailbox",
+            &json!({ "email": ADA, "password": ADA_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let id = r.json()["mailbox"]["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mut d = browser(&s, 2);
+    let r = sign_in(&mut d, &idp, token(&s, "sub-ada", ADA)).await;
+    assert_signed_in(&r, &d);
+    session(&mut d).await;
+    common::mailfake::point_mail_server(&s, common::mailfake::closed_port()).await;
+    for path in [
+        format!("/api/v1/account/mailbox/{id}/unlink"),
+        "/api/v1/account/mailbox/999/unlink".to_owned(),
+    ] {
+        let r = d.send(Method::POST, &path, None, &[]).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{path}: {}", r.body);
+    }
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM mail_account_links WHERE state = 'unlinked'"
+        )
+        .await,
+        0
+    );
+    let r = c.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.json().as_array().unwrap().len(), 1, "{}", r.body);
+}
+
+/// Ada with a WeMailIt password, her own single sign-on link and her mailbox
+/// linked at the Mail Server; returns her password session, a single sign-on
+/// session and the mailbox's account id.
+async fn ada_linked_both_ways<'a>(
+    s: &'a TestServer,
+    idp: &FakeIdp,
+) -> (Client<'a>, Client<'a>, String) {
+    use common::mailfake::{ADA, ADA_PASSWORD};
+    s.add_user(ADA, common::USER_PASSWORD).await;
+    let mut c = browser(s, 1);
+    assert_eq!(
+        c.login(ADA, common::USER_PASSWORD).await.status,
+        StatusCode::OK
+    );
+    c.confirm_password(common::USER_PASSWORD).await;
+    let to = start_link(&mut c).await;
+    let r = finish_link(&mut c, idp, &to, token(s, "sub-ada", ADA)).await;
+    assert_eq!(location(&r), "/settings/sign-in-methods?sso=linked");
+    let r = c
+        .post(
+            "/api/v1/account/mailbox",
+            &json!({ "email": ADA, "password": ADA_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let id = r.json()["mailbox"]["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut d = browser(s, 2);
+    let r = sign_in(&mut d, idp, token(s, "sub-ada", ADA)).await;
+    assert_signed_in(&r, &d);
+    session(&mut d).await;
+    let r = d.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    (c, d, id)
+}
+
+/// Code review M3 / security review L3: a link to a provider that cannot be
+/// used (no client secret) is not another way in. Sam (created by single sign-on,
+/// no password) cannot unlink the provider that works.
+#[tokio::test]
+async fn unlink_does_not_count_a_provider_that_cannot_be_used() {
+    let idp = FakeIdp::start().await;
+    let s = server(&idp).await;
+    let mut c = browser(&s, 1);
+    let r = sign_in(&mut c, &idp, token(&s, "sub-sam", SAM)).await;
+    assert_signed_in(&r, &c);
+    session(&mut c).await;
+    let pid = own_provider(&mut c).await;
+    // A second provider without a client secret, and Sam's link to it.
+    sql(
+        &s,
+        &format!(
+            "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name,
+                 issuer, client_id, scopes, email_claim, admin_group, new_people,
+                 require_verified_email, private_network, created_at, updated_at)
+             SELECT 'prov-unusable', 'unusable', position + 1, provider_type, 'Unusable',
+                 issuer, client_id || '-b', scopes, email_claim, admin_group, new_people,
+                 require_verified_email, private_network, created_at, updated_at
+               FROM sso_providers WHERE public_id = '{pid}';
+             INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at)
+             SELECT id, 'prov-unusable', 'https://unusable.example', 'b', 'sub-sam-b', 1
+               FROM users WHERE email = '{SAM}';"
+        ),
+    )
+    .await;
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("only way to sign in"), "{}", r.body);
+    assert_eq!(session(&mut c).await.status, StatusCode::OK);
+}
+
+/// Code review M3: Mailbox Login counts as another way in when it is on, for
+/// a person who is not an administrator and has their own mailbox linked.
+#[tokio::test]
+async fn unlink_counts_mailbox_login_when_it_works() {
+    use common::mailfake::ADA;
+    let (idp, _imap, s) = sso_with_mail().await;
+    let (mut c, _d, _id) = ada_linked_both_ways(&s, &idp).await;
+    // Ada has no WeMailIt password any more.
+    sql(
+        &s,
+        &format!(
+            "DELETE FROM password_credentials WHERE user_id = (SELECT id FROM users WHERE email = '{ADA}')"
+        ),
+    )
+    .await;
+    let pid = own_provider(&mut c).await;
+    // Mailbox Login off: the link is the only way in.
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // (The password session confirmed it is Ada when she linked.)
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    // Mailbox Login on: Ada can still sign in with her mailbox.
+    body["mailboxLogin"] = json!({ "enabled": true, "allowedDomains": ["example.com"] });
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+}
+
+/// Security recheck L-E: with password sign-in off, Mailbox Login counts as
+/// another way in only for a person it would sign in: not while another
+/// provider link is left (even an unusable one), not for a person single
+/// sign-on created.
+#[tokio::test]
+async fn unlink_counts_mailbox_login_only_for_people_it_admits() {
+    use common::mailfake::ADA;
+    let (idp, _imap, s) = sso_with_mail().await;
+    let (mut c, _d, _id) = ada_linked_both_ways(&s, &idp).await;
+    let pid = own_provider(&mut c).await;
+    let mut a = admin(&s).await;
+    a.confirm_password(ADMIN_PASSWORD).await;
+    let current = a.get("/api/v1/admin/settings/sign-in").await.json();
+    let mut body = sign_in_body(&current);
+    body["mailboxLogin"] = json!({ "enabled": true, "allowedDomains": ["example.com"] });
+    let r = a.put("/api/v1/admin/settings/sign-in", &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Password sign-in off (as stored; Ada's session stays open here).
+    sql(
+        &s,
+        "UPDATE sign_in_methods SET settings = replace(settings, '\"enabled\":true', '\"enabled\":false')
+          WHERE method = 'local_accounts'",
+    )
+    .await;
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM sign_in_methods
+              WHERE method = 'local_accounts' AND settings LIKE '%\"enabled\":false%'"
+        )
+        .await,
+        1
+    );
+    // (b) A link to a provider that cannot be used: Mailbox Login would
+    // refuse Ada while it is there, so it does not count.
+    sql(
+        &s,
+        &format!(
+            "INSERT INTO sso_providers (public_id, slug, position, provider_type, button_name,
+                 issuer, client_id, scopes, email_claim, admin_group, new_people,
+                 require_verified_email, private_network, created_at, updated_at)
+             SELECT 'prov-unusable', 'unusable', position + 1, provider_type, 'Unusable',
+                 issuer, client_id || '-b', scopes, email_claim, admin_group, new_people,
+                 require_verified_email, private_network, created_at, updated_at
+               FROM sso_providers WHERE public_id = '{pid}';
+             INSERT INTO sso_identities (user_id, provider_id, issuer, client_id, subject, created_at)
+             SELECT id, 'prov-unusable', 'https://unusable.example', 'b', 'sub-ada-b', 1
+               FROM users WHERE email = '{ADA}';"
+        ),
+    )
+    .await;
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    assert!(r.body.contains("only way to sign in"), "{}", r.body);
+    sql(
+        &s,
+        "DELETE FROM sso_identities WHERE provider_id = 'prov-unusable'",
+    )
+    .await;
+    // (a) A person single sign-on created: never signed in by Mailbox Login.
+    sql(
+        &s,
+        &format!(
+            "CREATE TABLE ada_origin AS SELECT origin FROM users WHERE email = '{ADA}';
+             UPDATE users SET origin = 'single_sign_on' WHERE email = '{ADA}';"
+        ),
+    )
+    .await;
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.body);
+    // Neither: Mailbox Login would sign Ada in, so the unlink goes through.
+    sql(
+        &s,
+        &format!("UPDATE users SET origin = (SELECT origin FROM ada_origin) WHERE email = '{ADA}'"),
+    )
+    .await;
+    let r = unlink(&mut c, &pid).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+}
+
+/// Code review M1, scenario A: the only stored password is for an account that
+/// is not at the Mail Server (here: the Mail Server moved). The single sign-on
+/// session opens no mail (`403`), not an empty list.
+#[tokio::test]
+async fn single_sign_on_mail_needs_a_password_at_the_mail_server() {
+    let (idp, _imap, s) = sso_with_mail().await;
+    let (mut c, mut d, _id) = ada_linked_both_ways(&s, &idp).await;
+    // A password stored for another server (as a custom Mailbox Login server
+    // would have checked it): the Mail Server's change deletes Ada's, so it is
+    // put back to stand for one.
+    sql(
+        &s,
+        "CREATE TABLE kept_secrets AS SELECT * FROM mail_secrets",
+    )
+    .await;
+    common::mailfake::point_mail_server(&s, common::mailfake::closed_port()).await;
+    sql(&s, "INSERT INTO mail_secrets SELECT * FROM kept_secrets").await;
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM mail_secrets WHERE kind = 'imap-password'"
+        )
+        .await,
+        1
+    );
+    let r = d.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
+    // The password session still opens the account.
+    let r = c.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.json().as_array().unwrap().len(), 1, "{}", r.body);
+}
+
+/// Code review M1, scenario B: the Mail Server account's password was removed
+/// (as after a rejection) while a password of another account is still stored.
+/// The single sign-on session opens no mail.
+#[tokio::test]
+async fn single_sign_on_mail_closes_when_the_mail_server_password_is_gone() {
+    use common::mailfake::{ADA, ADA_PASSWORD};
+    let other = wemailit_core::testing::FakeImap::start().await;
+    other.add_user(ADA, ADA_PASSWORD);
+    let first_imap = wemailit_core::testing::FakeImap::start().await;
+    let (idp, _imap, s) = sso_with_mail_at(first_imap, &[other.certificate_der().to_vec()]).await;
+    let (mut c, mut d, first) = ada_linked_both_ways(&s, &idp).await;
+    // The Mail Server moves to a second server (the first account's password
+    // is put back, as above); Ada links her mailbox there.
+    sql(
+        &s,
+        "CREATE TABLE kept_secrets AS SELECT * FROM mail_secrets",
+    )
+    .await;
+    common::mailfake::point_mail_server(&s, other.port()).await;
+    sql(&s, "INSERT INTO mail_secrets SELECT * FROM kept_secrets").await;
+    c.confirm_password(common::USER_PASSWORD).await;
+    let r = c
+        .post(
+            "/api/v1/account/mailbox",
+            &json!({ "email": ADA, "password": ADA_PASSWORD }),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let second = r.json()["mailbox"]["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(first, second);
+    let r = d.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The second account's password is removed; the first's stays.
+    let account: i64 = second.parse().unwrap();
+    s.state
+        .db()
+        .call(move |c| {
+            c.execute(
+                "DELETE FROM mail_secrets WHERE account = ?1",
+                wemailit_sql::params![account],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        count(
+            &s,
+            "SELECT count(*) FROM mail_secrets WHERE kind = 'imap-password'"
+        )
+        .await,
+        1
+    );
+    let r = d.get("/api/v1/mail/accounts").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.body);
 }
