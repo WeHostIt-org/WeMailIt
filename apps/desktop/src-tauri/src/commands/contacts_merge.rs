@@ -290,13 +290,14 @@ pub struct MergeUndoView {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// The server's `merge_error`.
-fn merge_error(err: &MailError, field: &str) -> CommandError {
+/// The server's `merge_error`; `most`: how many contacts the command takes
+/// at most (review L8).
+fn merge_error(err: &MailError, field: &str, most: usize) -> CommandError {
     match err.code {
         MailCode::InvalidInput => CommandError::problem(
             field,
             "invalid",
-            "Choose 2 to 5 contacts of one account, each once.",
+            &format!("Choose 2 to {most} contacts of one account, each once."),
         ),
         _ => write_error(err),
     }
@@ -539,7 +540,7 @@ async fn hide(host: &MailHost, args: Value) -> Result<HideDuplicatesView, Comman
     let changed = mail
         .hide_duplicates(ids, request.hide)
         .await
-        .map_err(|e| merge_error(&e, "contactIds"))?;
+        .map_err(|e| merge_error(&e, "contactIds", MAX_HIDE_CONTACTS))?;
     Ok(HideDuplicatesView { changed })
 }
 
@@ -552,7 +553,7 @@ async fn preview(host: &MailHost, args: Value) -> Result<MergePreviewView, Comma
     let preview = mail
         .merge_preview(ids)
         .await
-        .map_err(|e| merge_error(&e, "contactIds"))?;
+        .map_err(|e| merge_error(&e, "contactIds", MAX_MERGE))?;
     Ok(preview_view(preview))
 }
 
@@ -570,7 +571,7 @@ async fn merge(host: &MailHost, args: Value) -> Result<MergeResultView, CommandE
     let result = mail
         .merge_contacts(request)
         .await
-        .map_err(|e| merge_error(&e, "otherIds"))?;
+        .map_err(|e| merge_error(&e, "otherIds", MAX_MERGE))?;
     result_view(result)
 }
 

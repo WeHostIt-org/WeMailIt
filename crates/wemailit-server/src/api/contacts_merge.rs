@@ -415,13 +415,15 @@ fn problem(field: &str, code: &'static str, message: &str) -> AppError {
 
 /// An engine error of a merge: input the engine refuses (contacts of more
 /// than one account, a contact named twice) is a field problem of `field`;
-/// everything else as for any contacts change.
-fn merge_error(err: &wemailit_core::MailError, field: &str) -> AppError {
+/// everything else as for any contacts change. `most`: how many contacts
+/// the operation takes at most (5 to merge, 20 for Not The Same Person,
+/// review L8).
+fn merge_error(err: &wemailit_core::MailError, field: &str, most: usize) -> AppError {
     match err.code {
         wemailit_core::ErrorCode::InvalidInput => problem(
             field,
             "invalid",
-            "Choose 2 to 5 contacts of one account, each once.",
+            &format!("Choose 2 to {most} contacts of one account, each once."),
         ),
         _ => write_error(err),
     }
@@ -780,7 +782,7 @@ pub async fn hide_duplicates(mail: MailAccess, req: Request) -> ApiResult<Respon
         .mail()
         .hide_duplicates(ids, request.hide)
         .await
-        .map_err(|e| merge_error(&e, "contactIds"))?;
+        .map_err(|e| merge_error(&e, "contactIds", MAX_HIDE_CONTACTS))?;
     Ok(Json(HideDuplicatesView { changed }).into_response())
 }
 
@@ -818,7 +820,7 @@ pub async fn merge_preview(mail: MailAccess, req: Request) -> ApiResult<Response
         .mail()
         .merge_preview(ids)
         .await
-        .map_err(|e| merge_error(&e, "contactIds"))?;
+        .map_err(|e| merge_error(&e, "contactIds", MAX_MERGE))?;
     Ok(Json(preview_view(preview)).into_response())
 }
 
@@ -867,7 +869,7 @@ pub async fn merge_contacts(mail: MailAccess, req: Request) -> ApiResult<Respons
         .mail()
         .merge_contacts(request)
         .await
-        .map_err(|e| merge_error(&e, "otherIds"))?;
+        .map_err(|e| merge_error(&e, "otherIds", MAX_MERGE))?;
     Ok(
         result_view(&mail, result, serde_json::json!({ "copyOnly": copy_only }))
             .await?

@@ -884,13 +884,16 @@ pub(crate) enum Built {
     Refused(NotEditable),
 }
 
-/// Whether two postal addresses are the same place.
+/// Whether two postal addresses are the same place: each part the same,
+/// ignoring upper and lower case and spaces around it (review L7, as the
+/// Result row counts them).
 fn same_place(a: &edit::AddressEntry, b: &edit::AddressEntry) -> bool {
-    a.street == b.street
-        && a.locality == b.locality
-        && a.region == b.region
-        && a.code == b.code
-        && a.country == b.country
+    let same = |x: &str, y: &str| x.trim().to_lowercase() == y.trim().to_lowercase();
+    same(&a.street, &b.street)
+        && same(&a.locality, &b.locality)
+        && same(&a.region, &b.region)
+        && same(&a.code, &b.code)
+        && same(&a.country, &b.country)
 }
 
 /// The highest `N` of the groups named `itemN` (any case) in `lines`.
@@ -908,16 +911,73 @@ fn last_item_group(lines: &[CardLine]) -> u32 {
         .unwrap_or(0)
 }
 
-/// The lines of `other` that WeMailIt cannot show and that `kept_texts`
-/// (the kept card's lines without their group) lack, as written (decision
-/// 14). A group (`item3.`) whose lines are all such is copied whole under a
-/// group name the kept card does not use; a group holding a field WeMailIt
-/// shows (an email with its label) is left: that field is joined already.
-fn unknown_lines(
-    other: &[CardLine],
-    kept_texts: &mut HashSet<String>,
-    next_group: &mut u32,
-) -> Vec<String> {
+/// Properties a vCard 4 card holds at most once that WeMailIt does not show
+/// (review L5): another contact's is not added when the kept card has one.
+const AT_MOST_ONCE: &[&str] = &["ANNIVERSARY", "GENDER", "X-ANNIVERSARY", "X-GENDER"];
+
+/// vCard 3 properties that vCard 4 dropped (review L5): never added to a
+/// vCard 4 card.
+const ONLY_V3: &[&str] = &["LABEL", "AGENT", "NAME", "MAILER", "CLASS", "SORT-STRING"];
+
+/// Whether property `name` (upper case) says how to show or sort the name
+/// (review L5): it belongs with the name and moves only when that name is
+/// chosen.
+fn is_name_hint(name: &str) -> bool {
+    matches!(name, "X-ABSHOWAS" | "SORT-STRING" | "X-EVOLUTION-FILE-AS")
+        || name.starts_with("X-PHONETIC-")
+}
+
+/// Line `text` (without its group) to compare by: the property name,
+/// parameters in a fixed order with their names and values upper case, and
+/// the value as written, so lines that differ only in the case or order of
+/// their parameters are one (review L5). A line that does not parse is
+/// compared as written.
+fn line_key(text: &str) -> String {
+    let Some(line) = parse_line(text) else {
+        return text.to_owned();
+    };
+    let mut params: Vec<String> = line
+        .params
+        .iter()
+        .map(|p| {
+            let mut values: Vec<String> = p.values.iter().map(|v| v.to_uppercase()).collect();
+            values.sort();
+            format!("{}={}", p.name.to_ascii_uppercase(), values.join(","))
+        })
+        .collect();
+    params.sort();
+    format!("{};{}:{}", line.name, params.join(";"), line.value)
+}
+
+/// What the kept card holds, for [`unknown_lines`].
+struct Kept {
+    /// Its lines without their group ([`line_key`]), and those added.
+    keys: HashSet<String>,
+    /// Its property names (upper case), and those added.
+    names: HashSet<String>,
+    /// Whether it is a vCard 4 card.
+    v4: bool,
+}
+
+impl Kept {
+    /// Whether line `l` of another card may be added (by its kind; whether
+    /// the kept card has it already is asked apart).
+    fn takes(&self, l: &CardLine) -> bool {
+        let name = l.name.as_str();
+        !(is_name_hint(name)
+            || (self.v4 && ONLY_V3.contains(&name))
+            || (AT_MOST_ONCE.contains(&name) && self.names.contains(name)))
+    }
+}
+
+/// The lines of `other` that WeMailIt cannot show and that the kept card
+/// lacks, as written (decision 14). A group (`item3.`) whose lines are all
+/// such is copied whole under a group name the kept card does not use; a
+/// group holding a field WeMailIt shows (an email with its label) is left:
+/// that field is joined already. Name hints, properties held at most once
+/// that the kept card has, and vCard 3 properties in a vCard 4 card are
+/// left out (review L5).
+fn unknown_lines(other: &[CardLine], kept: &mut Kept, next_group: &mut u32) -> Vec<String> {
     let upper = |g: &str| g.to_ascii_uppercase();
     let shown_groups: HashSet<String> = other
         .iter()
@@ -933,7 +993,8 @@ fn unknown_lines(
         }
         match line.group.as_deref() {
             None => {
-                if kept_texts.insert(line.text.clone()) {
+                if kept.takes(line) && kept.keys.insert(line_key(&line.text)) {
+                    kept.names.insert(line.name.clone());
                     out.push(line.text.clone());
                 }
             }
@@ -947,7 +1008,8 @@ fn unknown_lines(
                     .filter(|l| l.group.as_deref().map(upper).as_deref() == Some(g_up.as_str()))
                     .collect();
                 let had = members.iter().any(|l| {
-                    !BOOKKEEPING.contains(&l.name.as_str()) && kept_texts.contains(l.ungrouped())
+                    !BOOKKEEPING.contains(&l.name.as_str())
+                        && (kept.keys.contains(&line_key(l.ungrouped())) || !kept.takes(l))
                 });
                 if had {
                     continue;
@@ -955,7 +1017,8 @@ fn unknown_lines(
                 *next_group += 1;
                 let new_group = format!("item{next_group}");
                 for l in members {
-                    kept_texts.insert(l.ungrouped().to_owned());
+                    kept.keys.insert(line_key(l.ungrouped()));
+                    kept.names.insert(l.name.clone());
                     out.push(format!("{new_group}.{}", l.ungrouped()));
                 }
             }
@@ -986,7 +1049,12 @@ pub(crate) fn merged_card(
         let ReadCard::Card(card) = read_card(o.raw, false) else {
             return Built::Refused(NotEditable::Unreadable);
         };
-        let fields = ContactFields::of_card(&card).normalized();
+        // The stored values, as for the kept card (review L4): a chosen note
+        // or name is written as the other card holds it, not as shown.
+        let fields = match edit::editor_fields(o.raw) {
+            Ok(stored) => stored.fields,
+            Err(_) => ContactFields::of_card(&card).normalized(),
+        };
         cards.push((o.id, card, fields));
     }
     let from = |choice: Option<DavItemId>| -> Option<usize> {
@@ -1058,19 +1126,8 @@ pub(crate) fn merged_card(
 
     // What the fields do not carry: the shown name, the photo, the other
     // websites, and the lines WeMailIt cannot show.
-    let mut drop: Vec<&str> = Vec::new();
+    let mut drop: Vec<String> = Vec::new();
     let mut add: Vec<String> = Vec::new();
-    if let Some((_, card, _)) = from(choices.name).and_then(|i| cards.get(i)) {
-        let wanted = card.formatted_name.trim();
-        let now_shown = match read_card(&body, false) {
-            ReadCard::Card(c) => c.formatted_name,
-            ReadCard::Unreadable(_) => String::new(),
-        };
-        if !wanted.is_empty() && wanted != now_shown {
-            drop.push("FN");
-            add.push(format!("FN:{}", escape(wanted)));
-        }
-    }
     let Some(kept_lines) = edit::content_lines(kept.raw) else {
         return Built::Refused(NotEditable::Unreadable);
     };
@@ -1080,6 +1137,56 @@ pub(crate) fn merged_card(
             return Built::Refused(NotEditable::Unreadable);
         };
         other_lines.push(lines);
+    }
+    // The card whose name was taken, when it is another name than the kept
+    // card's: its name hints come along (review L5).
+    let mut hints_from: Option<usize> = None;
+    if let Some(i) = from(choices.name) {
+        // The chosen name whole (review L6): its `N` with prefix and suffix,
+        // and every `FN` with its `ALTID`/`LANGUAGE` alternatives, as
+        // written; the kept card's name hints go with its name.
+        let written = |lines: &[CardLine], name: &str| -> Vec<String> {
+            lines
+                .iter()
+                .filter(|l| l.name == name)
+                .map(|l| l.ungrouped().to_owned())
+                .collect()
+        };
+        let lines = other_lines.get(i).map_or(&[][..], Vec::as_slice);
+        let fns = written(lines, "FN");
+        let ns = written(lines, "N");
+        let mut replaced = false;
+        if !fns.is_empty() && fns != written(&kept_lines, "FN") {
+            drop.push("FN".to_owned());
+            add.extend(fns);
+            replaced = true;
+        } else if fns.is_empty() {
+            if let Some((_, card, _)) = cards.get(i) {
+                let wanted = card.formatted_name.trim();
+                let now_shown = match read_card(&body, false) {
+                    ReadCard::Card(c) => c.formatted_name,
+                    ReadCard::Unreadable(_) => String::new(),
+                };
+                if !wanted.is_empty() && wanted != now_shown {
+                    drop.push("FN".to_owned());
+                    add.push(format!("FN:{}", escape(wanted)));
+                    replaced = true;
+                }
+            }
+        }
+        if !ns.is_empty() && ns != written(&kept_lines, "N") {
+            drop.push("N".to_owned());
+            add.extend(ns);
+            replaced = true;
+        }
+        if replaced {
+            hints_from = Some(i);
+            for l in &kept_lines {
+                if is_name_hint(&l.name) && !drop.contains(&l.name) {
+                    drop.push(l.name.clone());
+                }
+            }
+        }
     }
     if let Some(i) = from(choices.photo) {
         let version = cards.get(i).map(|(_, c, _)| c.version);
@@ -1095,7 +1202,7 @@ pub(crate) fn merged_card(
                 _ => Some(text.to_owned()),
             };
             if let Some(line) = line {
-                drop.push("PHOTO");
+                drop.push("PHOTO".to_owned());
                 add.push(line);
             }
         }
@@ -1109,18 +1216,28 @@ pub(crate) fn merged_card(
             }
         }
     }
-    let mut kept_texts: HashSet<String> = kept_lines
-        .iter()
-        .map(|l| l.ungrouped().to_owned())
-        .collect();
+    let mut known = Kept {
+        keys: kept_lines.iter().map(|l| line_key(l.ungrouped())).collect(),
+        names: kept_lines.iter().map(|l| l.name.clone()).collect(),
+        v4: kept_card.version == CardVersion::V4,
+    };
     let mut next_group = std::iter::once(&kept_lines)
         .chain(other_lines.iter())
         .map(|l| last_item_group(l))
         .max()
         .unwrap_or(0);
     let mut unknown_added: u32 = 0;
-    for lines in &other_lines {
-        let found = unknown_lines(lines, &mut kept_texts, &mut next_group);
+    for (i, lines) in other_lines.iter().enumerate() {
+        let mut found = unknown_lines(lines, &mut known, &mut next_group);
+        if hints_from == Some(i) {
+            // The chosen name's hints, as written (ungrouped).
+            found.extend(
+                lines
+                    .iter()
+                    .filter(|l| is_name_hint(&l.name))
+                    .map(|l| l.ungrouped().to_owned()),
+            );
+        }
         unknown_added =
             unknown_added.saturating_add(u32::try_from(found.len()).unwrap_or(u32::MAX));
         add.extend(found);
@@ -1128,6 +1245,7 @@ pub(crate) fn merged_card(
     let body = if drop.is_empty() && add.is_empty() {
         body
     } else {
+        let drop: Vec<&str> = drop.iter().map(String::as_str).collect();
         match edit::with_lines(&body, &drop, &add, now) {
             Some(body) => body,
             None => return Built::Refused(NotEditable::Unreadable),

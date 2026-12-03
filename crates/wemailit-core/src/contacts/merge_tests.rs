@@ -275,6 +275,115 @@ fn merging_joins_lists_and_takes_the_chosen_fields() {
 }
 
 #[test]
+fn the_chosen_name_moves_whole_with_its_hints_and_stored_values() {
+    // Review L4, L6, L5 (name hints) and L7.
+    let kept = card(&[
+        "UID:k",
+        "FN:Ben Castillo",
+        "N:Castillo;Ben;;;",
+        "X-PHONETIC-FIRST-NAME:ben",
+        "ADR;TYPE=HOME:;;1 Main St;Springfield;;12345;USA",
+    ]);
+    let other = card(&[
+        "UID:o",
+        "FN:Dr. Benjamin Castillo Jr.",
+        "FN;LANGUAGE=es:Dr. Benjamín Castillo Jr.",
+        "N:Castillo;Benjamin;;Dr.;Jr.",
+        "X-PHONETIC-FIRST-NAME:benjamin",
+        "X-ABShowAs:PERSON",
+        "NOTE:Line one\\n\\n\\n\\nLine two",
+        "ADR;TYPE=HOME:;;1 MAIN ST;springfield;;12345;usa",
+    ]);
+    let o = DavItemId(2);
+    let choices = MergeChoices {
+        name: Some(o),
+        note: Some(o),
+        ..MergeChoices::default()
+    };
+    let built = merged_card(
+        Source {
+            id: DavItemId(1),
+            raw: &kept,
+        },
+        &[Source { id: o, raw: &other }],
+        &choices,
+        NOW,
+    );
+    let Built::Card { body, .. } = built else {
+        panic!("not merged: {built:?}");
+    };
+    let t = text(&body);
+    assert!(t.contains("\r\nN:Castillo;Benjamin;;Dr.;Jr.\r\n"), "{t}");
+    assert!(t.contains("\r\nFN:Dr. Benjamin Castillo Jr.\r\n"), "{t}");
+    assert!(t.contains("FN;LANGUAGE=es:Dr. Benjamín Castillo Jr.\r\n"), "{t}");
+    assert!(!t.contains("FN:Ben Castillo"), "{t}");
+    assert!(t.contains("X-PHONETIC-FIRST-NAME:benjamin\r\n"), "{t}");
+    assert!(!t.contains("X-PHONETIC-FIRST-NAME:ben\r\n"), "{t}");
+    assert!(t.contains("X-ABShowAs:PERSON\r\n"), "{t}");
+    // The note as stored, blank lines and all.
+    assert!(t.contains("Line one\\n\\n\\n\\nLine two"), "{t}");
+    // The same place written in other case is kept once.
+    assert_eq!(read(&body).addresses.len(), 1, "{t}");
+}
+
+#[test]
+fn unknown_lines_keep_cardinality_version_and_the_kept_name_hints() {
+    // Review L5: the kept name stays with its hints; GENDER once; LABEL not
+    // into a vCard 4 card; parameters in another case or order are one line.
+    let kept = format!(
+        "BEGIN:VCARD\r\nVERSION:4.0\r\n{}END:VCARD\r\n",
+        [
+            "UID:k",
+            "FN:Ben Castillo",
+            "N:Castillo;Ben;;;",
+            "GENDER:M",
+            "X-PHONETIC-FIRST-NAME:ben",
+            "IMPP;TYPE=home,pref:xmpp:ben@example.com",
+        ]
+        .map(|l| format!("{l}\r\n"))
+        .concat()
+    )
+    .into_bytes();
+    let other = card(&[
+        "UID:o",
+        "FN:Benjamin Castillo",
+        "N:Castillo;Benjamin;;;",
+        "GENDER:M;male",
+        "X-PHONETIC-FIRST-NAME:benjamin",
+        "X-EVOLUTION-FILE-AS:Castillo\\, Benjamin",
+        "LABEL;TYPE=HOME:1 Main St",
+        "IMPP;type=PREF,HOME:xmpp:ben@example.com",
+        "X-SOCIAL:new",
+    ]);
+    let o = DavItemId(2);
+    let built = merged_card(
+        Source {
+            id: DavItemId(1),
+            raw: &kept,
+        },
+        &[Source { id: o, raw: &other }],
+        &MergeChoices::default(),
+        NOW,
+    );
+    let Built::Card {
+        body,
+        unknown_added,
+    } = built
+    else {
+        panic!("not merged: {built:?}");
+    };
+    let t = text(&body);
+    assert!(t.contains("FN:Ben Castillo\r\n"), "{t}");
+    assert_eq!(t.matches("GENDER").count(), 1, "{t}");
+    assert!(!t.contains("LABEL"), "{t}");
+    assert!(!t.contains("benjamin"), "{t}");
+    assert!(!t.contains("X-EVOLUTION-FILE-AS"), "{t}");
+    assert_eq!(t.matches("IMPP").count(), 1, "{t}");
+    assert!(t.contains("X-SOCIAL:new\r\n"), "{t}");
+    assert_eq!(unknown_added, 1);
+}
+
+#[test]
 fn the_kept_fields_stay_unless_chosen_and_the_photo_moves_as_written() {
     let kept = card(&[
         "UID:k",
