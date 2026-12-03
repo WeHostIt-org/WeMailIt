@@ -585,6 +585,46 @@ other way round). Until this is tested on a real server:
   and accepting it may add it a second time; let the calendar sync first (or open the
   calendar) when you can.
 
+### Scheduling Assistant
+
+The editor of a timed event has two views at the top: **Details** and **Scheduling
+Assistant**. The Scheduling Assistant shows the meeting's day from 08:00 to 19:00, in
+your time zone, with one row for you (**Organiser**) and one for each person invited
+(**Required**):
+
+- **Busy**, **Tentative** (striped) and **Away** times only. Never what anyone's events
+  are: no titles, places, notes or people, not even your own. WeMailIt's server keeps
+  only these times from what the mail server answers, whatever else it sends.
+- People on another mail server (an address with another domain than the calendar's
+  account) show **Not known: outside your mail server**. They are never named to any
+  server. People your mail server does not answer for show **Not known**.
+- The meeting is the band over the rows. Drag it, or focus it and use the arrow keys, to
+  move it a quarter of an hour at a time; the length stays.
+- **Free For Everyone Required** offers up to three half-hour starts, between 08:00 and
+  19:00 that day, when you and everyone required whose busy times are known are free,
+  the nearest to the meeting's time first. People not known are not counted, and the
+  line under the times names them. **Next Day** moves the meeting to the same time the
+  next day.
+- When the meeting clashes, a line names who is busy, tentative or away then.
+- Each row has a text summary for screen readers ("Busy 09:30 to 10:30, Tentative 13:00
+  to 14:00").
+- On a phone it is a list of the people with **Free**, **Busy**, **Tentative**, **Away**
+  or **Not known** for the chosen time.
+
+The busy times are asked of the mail server of the calendar's account only (the
+standard CalDAV way, a free/busy question to your schedule outbox), through that account
+and its saved password. Each time the day or the people change, it asks again; nothing is
+kept. A calendar server that does not answer such questions shows **Busy Times Are Not
+Available**: you can still invite people and choose a time yourself. A refused password
+or a server that does not answer in time (20 seconds) says so, with **Try Again** when
+it may help. Offline, it waits for the connection. At most 30 questions a minute are
+asked per person.
+
+Saving works as in **Details**: the same **Save And Send Invitations** button.
+
+Whether Mailcow's SOGo answers busy-time questions this way has not been tested on a
+real server yet ([development notes](development.md#scheduling-assistant-real-sogo-checks)).
+
 ## Reminders
 
 A reminder shows as a notice in the corner of the WeMailIt window, never as a dialog
@@ -641,7 +681,9 @@ Mail Account sign-in sees only the calendars of that mail account. Nothing in an
 makes WeMailIt fetch anything from the internet. WeMailIt's records of what you
 added, changed, deleted or answered say which calendar and which answer, never the
 title, the people, a comment or anything else of the event or the mail. The words of a
-search are sent in the request itself, never in an address, and are not recorded.
+search are sent in the request itself, never in an address, and are not recorded. The
+Scheduling Assistant's addresses are sent the same way, asked of your own mail server
+only, and neither they nor the busy times are recorded.
 
 ## Not Supported Yet
 
@@ -652,7 +694,9 @@ search are sent in the request itself, never in an address, and are not recorded
   nothing to do here).
 - Counter proposals (an answer suggesting another time), delegating, and room or
   resource booking.
-- Seeing whether invited people are free (free/busy).
+- In the Scheduling Assistant: optional people (everyone invited counts as required),
+  busy times of people with another domain on the same Mailcow, and more than one day at
+  a time.
 - **Subscribe To A Calendar** (web calendar addresses).
 - Searching events further than two years back or ahead, or searching hidden calendars
   without showing them.

@@ -37,6 +37,7 @@ import {
   customText,
   dateWords,
   editProblems,
+  instantOf,
   isAttendeeAddress,
   knownZone,
   MAX_ATTENDEES,
@@ -48,10 +49,12 @@ import {
   repeatPresets,
   sameFields,
   updatesSent,
+  wallText,
   withAllDay,
   withoutControls,
   type RepeatPreset,
 } from "./eventEdit.ts";
+import { SchedulingAssistant } from "./SchedulingAssistant.tsx";
 import { writeErrorText, zoneNames } from "./writeHelpers.ts";
 
 /** A calendar the editor can save a new event in. */
@@ -155,6 +158,8 @@ export function EventEditor({
   const [conflict, setConflict] = useState<{ current: EventEditorWire | null } | null>(null);
   const [gone, setGone] = useState(false);
   const [asking, setAsking] = useState(false);
+  // calendar-next.html, view 4: Details or the Scheduling Assistant (when the client has it).
+  const [view, setView] = useState<"details" | "assistant">("details");
   const [zonesOpen, setZonesOpen] = useState(
     () => !!start && !start.allDay && (start.startZone ?? zone) !== (start.endZone ?? zone),
   );
@@ -379,6 +384,20 @@ export function EventEditor({
         ? "Edit This Event Only"
         : "Edit Event";
   const calendar = calendars.find((c) => c.id === calendarId);
+  // The Scheduling Assistant: a timed event whose times exist, in a calendar of the person's
+  // (its account asks its own mail server).
+  const meetingZone = fields.startZone ?? zone;
+  const meetingStart = fields.allDay
+    ? null
+    : instantOf(fields.startDate, fields.startTime, meetingZone);
+  const meetingEnd = fields.allDay
+    ? null
+    : instantOf(fields.endDate, fields.endTime, fields.endZone ?? meetingZone);
+  const assistant =
+    writer.freeBusy && calendarId !== "" && meetingStart !== null && meetingEnd !== null
+      ? { ask: writer.freeBusy, start: meetingStart, end: Math.max(meetingStart, meetingEnd) }
+      : null;
+  const showAssistant = view === "assistant" && assistant !== null;
 
   const form = (
     <form className="ev-form" onSubmit={onSubmit} noValidate aria-labelledby={f("t")}>
@@ -409,502 +428,547 @@ export function EventEditor({
           </span>
         </p>
       )}
-      <div className="field">
-        <label htmlFor={f("title")}>Title</label>
-        <input
-          id={f("title")}
-          ref={titleRef}
-          className="input"
-          value={fields.summary}
-          maxLength={1000}
-          data-autofocus
-          disabled={isLocked("summary")}
-          aria-invalid={problems.summary ? true : undefined}
-          aria-describedby={described("summary")}
-          onChange={(e) => {
-            set({ summary: withoutControls(e.target.value, false) });
-          }}
-        />
-        {problem("summary")}
-        {lockedHelp("summary")}
-      </div>
-      <div className="field">
-        <label htmlFor={f("cal")}>Calendar</label>
-        {isNew ? (
-          <select
-            id={f("cal")}
-            className="select"
-            value={calendarId}
-            aria-invalid={problems.calendar ? true : undefined}
-            aria-describedby={described("calendar")}
-            onChange={(e) => {
-              setCalendarId(e.target.value);
-              setProblems({});
+      {assistant && (
+        <div className="segmented ev-views" role="group" aria-label="Editor View">
+          <button
+            type="button"
+            aria-pressed={!showAssistant}
+            onClick={() => {
+              setView("details");
             }}
           >
-            {calendars.map((c) => (
-              <option key={c.id} value={c.id}>
-                {clean(c.name) || "Calendar"}
-                {c.email ? ` (${c.email})` : ""}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <p className={`ev-cal ${colorClass(calendar?.colorIndex ?? null)}`} id={f("cal")}>
-            <span className="sw-dot" aria-hidden="true" />
-            <bdi>{clean(stored?.calendarName) || "Calendar"}</bdi>
-          </p>
-        )}
-        {problem("calendar")}
-        {!isNew && (
-          <p className="help">An event stays in its calendar; moving it is not possible yet.</p>
-        )}
-      </div>
-      <label className="check ev-allday">
-        <input
-          type="checkbox"
-          checked={fields.allDay}
-          disabled={isLocked("allDay")}
-          aria-describedby={described("allDay")}
-          onChange={(e) => {
-            setFields((x) => (x ? withAllDay(x, e.target.checked, zone) : x));
+            Details
+          </button>
+          <button
+            type="button"
+            aria-pressed={showAssistant}
+            onClick={() => {
+              setView("assistant");
+            }}
+          >
+            Scheduling Assistant
+          </button>
+        </div>
+      )}
+      {showAssistant ? (
+        <SchedulingAssistant
+          ask={assistant.ask}
+          calendarId={calendarId}
+          people={attendees}
+          start={assistant.start}
+          end={assistant.end}
+          zone={zone}
+          phone={phone}
+          online={online}
+          onMove={(at) => {
+            const w = wallText(at, meetingZone);
+            setFields((x) => (x ? moveStart(x, w.date, w.time) : x));
             setProblems({});
+            setError(null);
           }}
         />
-        All Day
-      </label>
-      {problem("allDay")}
-      <fieldset className="ev-when" disabled={timeLocked}>
-        <legend className="visually-hidden">When</legend>
-        <div className="ev-row">
+      ) : (
+        <>
           <div className="field">
-            <label htmlFor={f("sd")}>Starts</label>
-            <div className="ev-pair">
-              <input
-                id={f("sd")}
-                type="date"
-                className="input"
-                value={fields.startDate}
-                aria-invalid={problems.startDate ? true : undefined}
-                aria-describedby={described("startDate")}
-                onChange={(e) => {
-                  if (!e.target.value) return;
-                  const date = e.target.value;
-                  // A repeat that follows the start (its weekday, its day of the month)
-                  // follows it to the new date; one day of a series keeps the series' rule.
-                  const follow = scope !== "occurrence" && !isLocked("repeat");
-                  setFields((x) => {
-                    if (!x) return x;
-                    const moved = moveStart(x, date, x.startTime);
-                    return follow ? repeatFollowingStart(x, moved) : moved;
-                  });
-                  setProblems({});
-                }}
-              />
-              {!fields.allDay && (
-                <input
-                  type="time"
-                  className="input"
-                  aria-label="Start Time"
-                  value={fields.startTime}
-                  aria-invalid={problems.startTime ? true : undefined}
-                  aria-describedby={described("startTime")}
-                  onChange={(e) => {
-                    if (!e.target.value) return;
-                    setFields((x) => (x ? moveStart(x, x.startDate, e.target.value) : x));
-                    setProblems({});
-                  }}
-                />
-              )}
-            </div>
-            {problem("startDate")}
-            {problem("startTime")}
-          </div>
-          <div className="field">
-            <label htmlFor={f("ed")}>{fields.allDay ? "Last Day" : "Ends"}</label>
-            <div className="ev-pair">
-              <input
-                id={f("ed")}
-                type="date"
-                className="input"
-                value={fields.endDate}
-                aria-invalid={problems.endDate ? true : undefined}
-                aria-describedby={described("endDate")}
-                onChange={(e) => {
-                  if (e.target.value) set({ endDate: e.target.value });
-                }}
-              />
-              {!fields.allDay && (
-                <input
-                  type="time"
-                  className="input"
-                  aria-label="End Time"
-                  value={fields.endTime}
-                  aria-invalid={problems.endTime ? true : undefined}
-                  aria-describedby={described("endTime")}
-                  onChange={(e) => {
-                    if (e.target.value) set({ endTime: e.target.value });
-                  }}
-                />
-              )}
-            </div>
-            {problem("endDate")}
-            {problem("endTime")}
-          </div>
-        </div>
-        {!fields.allDay && (
-          <div className="ev-zone">
-            {!zonesOpen ? (
-              <p className="help">
-                <Icon name="globe" size="sm" />{" "}
-                {fields.startZone === null ? (
-                  // A floating time: the same clock time wherever you are, in no zone.
-                  "Time Zone: None (Floating Time)"
-                ) : (
-                  <>
-                    Time Zone: <bdi>{fields.startZone}</bdi>
-                  </>
-                )}{" "}
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => {
-                    setZonesOpen(true);
-                  }}
-                >
-                  Change Time Zone
-                </button>
-              </p>
-            ) : (
-              <div className="ev-row">
-                <div className="field">
-                  <label htmlFor={f("sz")}>Start Time Zone</label>
-                  <select
-                    id={f("sz")}
-                    className="select"
-                    value={zoneOf(fields.startZone)}
-                    aria-describedby={described("startZone")}
-                    onChange={(e) => {
-                      const z = e.target.value;
-                      set({
-                        startZone: z,
-                        endZone: fields.startZone === fields.endZone ? z : fields.endZone,
-                      });
-                    }}
-                  >
-                    {withCurrent(zones, zoneOf(fields.startZone)).map((z) => (
-                      <option key={z} value={z}>
-                        {z}
-                      </option>
-                    ))}
-                  </select>
-                  {problem("startZone")}
-                </div>
-                <div className="field">
-                  <label htmlFor={f("ez")}>End Time Zone</label>
-                  <select
-                    id={f("ez")}
-                    className="select"
-                    value={zoneOf(fields.endZone)}
-                    aria-describedby={described("endZone")}
-                    onChange={(e) => {
-                      set({ endZone: e.target.value });
-                    }}
-                  >
-                    {withCurrent(zones, zoneOf(fields.endZone)).map((z) => (
-                      <option key={z} value={z}>
-                        {z}
-                      </option>
-                    ))}
-                  </select>
-                  {problem("endZone")}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-        {timeLocked && <p className="help">WeMailIt cannot change the time of this event here.</p>}
-      </fieldset>
-      <div className="field">
-        <label htmlFor={f("rep")}>Repeat</label>
-        <select
-          id={f("rep")}
-          className="select"
-          value={preset}
-          disabled={isLocked("repeat")}
-          aria-describedby={described("repeat")}
-          onChange={(e) => {
-            setPreset(e.target.value as RepeatPreset);
-          }}
-        >
-          {presets.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.label}
-            </option>
-          ))}
-          {(preset === "kept" || base?.repeat.kind === "kept") && (
-            <option value="kept">Repeats (Rule Made Elsewhere)</option>
-          )}
-        </select>
-        {problem("repeat")}
-        {scope === "occurrence" ? (
-          <p className="help">The repeat is set for the whole series.</p>
-        ) : (
-          lockedHelp("repeat")
-        )}
-        {preset === "kept" && !isLocked("repeat") && (
-          <p className="help">
-            This series repeats by a rule made in another program. WeMailIt keeps it as it is unless
-            you choose another repeat.
-          </p>
-        )}
-      </div>
-      {preset === "custom" && rule.kind === "rule" && (
-        <fieldset className="ev-custom">
-          <legend>Custom Repeat</legend>
-          <div className="ev-pair">
-            <label htmlFor={f("int")}>Every</label>
+            <label htmlFor={f("title")}>Title</label>
             <input
-              id={f("int")}
-              type="number"
-              className="input ev-num"
-              min={1}
-              max={99}
-              value={rule.interval ?? 1}
+              id={f("title")}
+              ref={titleRef}
+              className="input"
+              value={fields.summary}
+              maxLength={1000}
+              data-autofocus
+              disabled={isLocked("summary")}
+              aria-invalid={problems.summary ? true : undefined}
+              aria-describedby={described("summary")}
               onChange={(e) => {
-                const n = Math.trunc(Number(e.target.value));
-                setRule({ interval: Number.isFinite(n) ? n : 1 });
+                set({ summary: withoutControls(e.target.value, false) });
               }}
             />
-            <select
-              className="select"
-              aria-label="Repeat Unit"
-              value={rule.frequency ?? "weekly"}
+            {problem("summary")}
+            {lockedHelp("summary")}
+          </div>
+          <div className="field">
+            <label htmlFor={f("cal")}>Calendar</label>
+            {isNew ? (
+              <select
+                id={f("cal")}
+                className="select"
+                value={calendarId}
+                aria-invalid={problems.calendar ? true : undefined}
+                aria-describedby={described("calendar")}
+                onChange={(e) => {
+                  setCalendarId(e.target.value);
+                  setProblems({});
+                }}
+              >
+                {calendars.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {clean(c.name) || "Calendar"}
+                    {c.email ? ` (${c.email})` : ""}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <p className={`ev-cal ${colorClass(calendar?.colorIndex ?? null)}`} id={f("cal")}>
+                <span className="sw-dot" aria-hidden="true" />
+                <bdi>{clean(stored?.calendarName) || "Calendar"}</bdi>
+              </p>
+            )}
+            {problem("calendar")}
+            {!isNew && (
+              <p className="help">An event stays in its calendar; moving it is not possible yet.</p>
+            )}
+          </div>
+          <label className="check ev-allday">
+            <input
+              type="checkbox"
+              checked={fields.allDay}
+              disabled={isLocked("allDay")}
+              aria-describedby={described("allDay")}
               onChange={(e) => {
-                const frequency = e.target.value as NonNullable<EventRepeatWire["frequency"]>;
-                const fresh = presetRepeat(
-                  frequency === "daily"
-                    ? "day"
-                    : frequency === "weekly"
-                      ? "week"
-                      : frequency === "monthly"
-                        ? "month"
-                        : "year",
-                  fields.startDate,
-                );
-                setRule({
-                  frequency,
-                  byDay: fresh.byDay ?? [],
-                  byMonthDay: fresh.byMonthDay ?? [],
-                });
+                setFields((x) => (x ? withAllDay(x, e.target.checked, zone) : x));
+                setProblems({});
+              }}
+            />
+            All Day
+          </label>
+          {problem("allDay")}
+          <fieldset className="ev-when" disabled={timeLocked}>
+            <legend className="visually-hidden">When</legend>
+            <div className="ev-row">
+              <div className="field">
+                <label htmlFor={f("sd")}>Starts</label>
+                <div className="ev-pair">
+                  <input
+                    id={f("sd")}
+                    type="date"
+                    className="input"
+                    value={fields.startDate}
+                    aria-invalid={problems.startDate ? true : undefined}
+                    aria-describedby={described("startDate")}
+                    onChange={(e) => {
+                      if (!e.target.value) return;
+                      const date = e.target.value;
+                      // A repeat that follows the start (its weekday, its day of the month)
+                      // follows it to the new date; one day of a series keeps the series' rule.
+                      const follow = scope !== "occurrence" && !isLocked("repeat");
+                      setFields((x) => {
+                        if (!x) return x;
+                        const moved = moveStart(x, date, x.startTime);
+                        return follow ? repeatFollowingStart(x, moved) : moved;
+                      });
+                      setProblems({});
+                    }}
+                  />
+                  {!fields.allDay && (
+                    <input
+                      type="time"
+                      className="input"
+                      aria-label="Start Time"
+                      value={fields.startTime}
+                      aria-invalid={problems.startTime ? true : undefined}
+                      aria-describedby={described("startTime")}
+                      onChange={(e) => {
+                        if (!e.target.value) return;
+                        setFields((x) => (x ? moveStart(x, x.startDate, e.target.value) : x));
+                        setProblems({});
+                      }}
+                    />
+                  )}
+                </div>
+                {problem("startDate")}
+                {problem("startTime")}
+              </div>
+              <div className="field">
+                <label htmlFor={f("ed")}>{fields.allDay ? "Last Day" : "Ends"}</label>
+                <div className="ev-pair">
+                  <input
+                    id={f("ed")}
+                    type="date"
+                    className="input"
+                    value={fields.endDate}
+                    aria-invalid={problems.endDate ? true : undefined}
+                    aria-describedby={described("endDate")}
+                    onChange={(e) => {
+                      if (e.target.value) set({ endDate: e.target.value });
+                    }}
+                  />
+                  {!fields.allDay && (
+                    <input
+                      type="time"
+                      className="input"
+                      aria-label="End Time"
+                      value={fields.endTime}
+                      aria-invalid={problems.endTime ? true : undefined}
+                      aria-describedby={described("endTime")}
+                      onChange={(e) => {
+                        if (e.target.value) set({ endTime: e.target.value });
+                      }}
+                    />
+                  )}
+                </div>
+                {problem("endDate")}
+                {problem("endTime")}
+              </div>
+            </div>
+            {!fields.allDay && (
+              <div className="ev-zone">
+                {!zonesOpen ? (
+                  <p className="help">
+                    <Icon name="globe" size="sm" />{" "}
+                    {fields.startZone === null ? (
+                      // A floating time: the same clock time wherever you are, in no zone.
+                      "Time Zone: None (Floating Time)"
+                    ) : (
+                      <>
+                        Time Zone: <bdi>{fields.startZone}</bdi>
+                      </>
+                    )}{" "}
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => {
+                        setZonesOpen(true);
+                      }}
+                    >
+                      Change Time Zone
+                    </button>
+                  </p>
+                ) : (
+                  <div className="ev-row">
+                    <div className="field">
+                      <label htmlFor={f("sz")}>Start Time Zone</label>
+                      <select
+                        id={f("sz")}
+                        className="select"
+                        value={zoneOf(fields.startZone)}
+                        aria-describedby={described("startZone")}
+                        onChange={(e) => {
+                          const z = e.target.value;
+                          set({
+                            startZone: z,
+                            endZone: fields.startZone === fields.endZone ? z : fields.endZone,
+                          });
+                        }}
+                      >
+                        {withCurrent(zones, zoneOf(fields.startZone)).map((z) => (
+                          <option key={z} value={z}>
+                            {z}
+                          </option>
+                        ))}
+                      </select>
+                      {problem("startZone")}
+                    </div>
+                    <div className="field">
+                      <label htmlFor={f("ez")}>End Time Zone</label>
+                      <select
+                        id={f("ez")}
+                        className="select"
+                        value={zoneOf(fields.endZone)}
+                        aria-describedby={described("endZone")}
+                        onChange={(e) => {
+                          set({ endZone: e.target.value });
+                        }}
+                      >
+                        {withCurrent(zones, zoneOf(fields.endZone)).map((z) => (
+                          <option key={z} value={z}>
+                            {z}
+                          </option>
+                        ))}
+                      </select>
+                      {problem("endZone")}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+            {timeLocked && (
+              <p className="help">WeMailIt cannot change the time of this event here.</p>
+            )}
+          </fieldset>
+          <div className="field">
+            <label htmlFor={f("rep")}>Repeat</label>
+            <select
+              id={f("rep")}
+              className="select"
+              value={preset}
+              disabled={isLocked("repeat")}
+              aria-describedby={described("repeat")}
+              onChange={(e) => {
+                setPreset(e.target.value as RepeatPreset);
               }}
             >
-              <option value="daily">{(rule.interval ?? 1) === 1 ? "Day" : "Days"}</option>
-              <option value="weekly">{(rule.interval ?? 1) === 1 ? "Week" : "Weeks"}</option>
-              <option value="monthly">{(rule.interval ?? 1) === 1 ? "Month" : "Months"}</option>
-              <option value="yearly">{(rule.interval ?? 1) === 1 ? "Year" : "Years"}</option>
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label}
+                </option>
+              ))}
+              {(preset === "kept" || base?.repeat.kind === "kept") && (
+                <option value="kept">Repeats (Rule Made Elsewhere)</option>
+              )}
             </select>
+            {problem("repeat")}
+            {scope === "occurrence" ? (
+              <p className="help">The repeat is set for the whole series.</p>
+            ) : (
+              lockedHelp("repeat")
+            )}
+            {preset === "kept" && !isLocked("repeat") && (
+              <p className="help">
+                This series repeats by a rule made in another program. WeMailIt keeps it as it is
+                unless you choose another repeat.
+              </p>
+            )}
           </div>
-          {rule.frequency === "weekly" && (
-            <div className="ev-days" role="group" aria-label="On These Days">
-              {DAY_CODES.map((d) => {
-                const on = rule.byDay?.includes(d) ?? false;
-                return (
-                  <button
-                    key={d}
-                    type="button"
-                    className="ev-day"
-                    aria-pressed={on}
-                    aria-label={DAY_LONG[d]}
-                    onClick={() => {
-                      const days = on
-                        ? (rule.byDay ?? []).filter((x) => x !== d)
-                        : DAY_CODES.filter((x) => x === d || rule.byDay?.includes(x));
-                      setRule({ byDay: [...days] });
+          {preset === "custom" && rule.kind === "rule" && (
+            <fieldset className="ev-custom">
+              <legend>Custom Repeat</legend>
+              <div className="ev-pair">
+                <label htmlFor={f("int")}>Every</label>
+                <input
+                  id={f("int")}
+                  type="number"
+                  className="input ev-num"
+                  min={1}
+                  max={99}
+                  value={rule.interval ?? 1}
+                  onChange={(e) => {
+                    const n = Math.trunc(Number(e.target.value));
+                    setRule({ interval: Number.isFinite(n) ? n : 1 });
+                  }}
+                />
+                <select
+                  className="select"
+                  aria-label="Repeat Unit"
+                  value={rule.frequency ?? "weekly"}
+                  onChange={(e) => {
+                    const frequency = e.target.value as NonNullable<EventRepeatWire["frequency"]>;
+                    const fresh = presetRepeat(
+                      frequency === "daily"
+                        ? "day"
+                        : frequency === "weekly"
+                          ? "week"
+                          : frequency === "monthly"
+                            ? "month"
+                            : "year",
+                      fields.startDate,
+                    );
+                    setRule({
+                      frequency,
+                      byDay: fresh.byDay ?? [],
+                      byMonthDay: fresh.byMonthDay ?? [],
+                    });
+                  }}
+                >
+                  <option value="daily">{(rule.interval ?? 1) === 1 ? "Day" : "Days"}</option>
+                  <option value="weekly">{(rule.interval ?? 1) === 1 ? "Week" : "Weeks"}</option>
+                  <option value="monthly">{(rule.interval ?? 1) === 1 ? "Month" : "Months"}</option>
+                  <option value="yearly">{(rule.interval ?? 1) === 1 ? "Year" : "Years"}</option>
+                </select>
+              </div>
+              {rule.frequency === "weekly" && (
+                <div className="ev-days" role="group" aria-label="On These Days">
+                  {DAY_CODES.map((d) => {
+                    const on = rule.byDay?.includes(d) ?? false;
+                    return (
+                      <button
+                        key={d}
+                        type="button"
+                        className="ev-day"
+                        aria-pressed={on}
+                        aria-label={DAY_LONG[d]}
+                        onClick={() => {
+                          const days = on
+                            ? (rule.byDay ?? []).filter((x) => x !== d)
+                            : DAY_CODES.filter((x) => x === d || rule.byDay?.includes(x));
+                          setRule({ byDay: [...days] });
+                        }}
+                      >
+                        {DAY_SHORT[d]}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="radios" role="radiogroup" aria-label="Ends">
+                <label className="check">
+                  <input
+                    type="radio"
+                    name={f("end")}
+                    checked={!rule.until && !rule.count}
+                    onChange={() => {
+                      setRule({ until: null, count: null });
                     }}
-                  >
-                    {DAY_SHORT[d]}
-                  </button>
-                );
-              })}
-            </div>
+                  />
+                  Never
+                </label>
+                <label className="check ev-pair">
+                  <input
+                    type="radio"
+                    name={f("end")}
+                    checked={!!rule.until}
+                    onChange={() => {
+                      setRule({ until: fields.startDate, count: null });
+                    }}
+                  />
+                  On
+                  <input
+                    type="date"
+                    className="input"
+                    aria-label="Last Day Of The Series"
+                    value={rule.until ?? ""}
+                    disabled={!rule.until}
+                    onChange={(e) => {
+                      if (e.target.value) setRule({ until: e.target.value, count: null });
+                    }}
+                  />
+                </label>
+                <label className="check ev-pair">
+                  <input
+                    type="radio"
+                    name={f("end")}
+                    checked={!!rule.count}
+                    onChange={() => {
+                      setRule({ count: 10, until: null });
+                    }}
+                  />
+                  After
+                  <input
+                    type="number"
+                    className="input ev-num"
+                    aria-label="Number Of Times"
+                    min={1}
+                    max={999}
+                    value={rule.count ?? ""}
+                    disabled={!rule.count}
+                    onChange={(e) => {
+                      const n = Math.trunc(Number(e.target.value));
+                      if (Number.isFinite(n) && n > 0) setRule({ count: n, until: null });
+                    }}
+                  />
+                  Times
+                </label>
+              </div>
+              <p className="help" aria-live="polite">
+                {customText(rule, fields.startDate)}
+              </p>
+            </fieldset>
           )}
-          <div className="radios" role="radiogroup" aria-label="Ends">
-            <label className="check">
-              <input
-                type="radio"
-                name={f("end")}
-                checked={!rule.until && !rule.count}
-                onChange={() => {
-                  setRule({ until: null, count: null });
-                }}
-              />
-              Never
-            </label>
-            <label className="check ev-pair">
-              <input
-                type="radio"
-                name={f("end")}
-                checked={!!rule.until}
-                onChange={() => {
-                  setRule({ until: fields.startDate, count: null });
-                }}
-              />
-              On
-              <input
-                type="date"
-                className="input"
-                aria-label="Last Day Of The Series"
-                value={rule.until ?? ""}
-                disabled={!rule.until}
-                onChange={(e) => {
-                  if (e.target.value) setRule({ until: e.target.value, count: null });
-                }}
-              />
-            </label>
-            <label className="check ev-pair">
-              <input
-                type="radio"
-                name={f("end")}
-                checked={!!rule.count}
-                onChange={() => {
-                  setRule({ count: 10, until: null });
-                }}
-              />
-              After
-              <input
-                type="number"
-                className="input ev-num"
-                aria-label="Number Of Times"
-                min={1}
-                max={999}
-                value={rule.count ?? ""}
-                disabled={!rule.count}
-                onChange={(e) => {
-                  const n = Math.trunc(Number(e.target.value));
-                  if (Number.isFinite(n) && n > 0) setRule({ count: n, until: null });
-                }}
-              />
-              Times
-            </label>
+          <div className="field">
+            <label htmlFor={f("loc")}>Location</label>
+            <input
+              id={f("loc")}
+              className="input"
+              value={fields.location}
+              maxLength={1000}
+              disabled={isLocked("location")}
+              aria-describedby={described("location")}
+              onChange={(e) => {
+                set({ location: withoutControls(e.target.value, false) });
+              }}
+            />
+            {problem("location")}
+            {lockedHelp("location")}
           </div>
-          <p className="help" aria-live="polite">
-            {customText(rule, fields.startDate)}
-          </p>
-        </fieldset>
-      )}
-      <div className="field">
-        <label htmlFor={f("loc")}>Location</label>
-        <input
-          id={f("loc")}
-          className="input"
-          value={fields.location}
-          maxLength={1000}
-          disabled={isLocked("location")}
-          aria-describedby={described("location")}
-          onChange={(e) => {
-            set({ location: withoutControls(e.target.value, false) });
-          }}
-        />
-        {problem("location")}
-        {lockedHelp("location")}
-      </div>
-      <div className="field">
-        {/* Locked, there is no text box: the label points at nothing (the list is named). */}
-        <label htmlFor={isLocked("attendees") ? undefined : f("people")}>Attendees</label>
-        <AttendeeBox
-          inputId={f("people")}
-          value={attendees}
-          own={calendar?.email ?? ""}
-          disabled={isLocked("attendees")}
-          invalid={attendeeProblem !== undefined}
-          describedBy={
-            [attendeeProblem ? f("people-e") : "", sendHelp ? f("people-h") : ""]
-              .filter(Boolean)
-              .join(" ") || undefined
-          }
-          onChange={(list) => {
-            set({ attendees: list });
-          }}
-        />
-        {attendeeProblem && (
-          <p className="error" id={f("people-e")}>
-            {attendeeProblem}
-          </p>
-        )}
-        {sendHelp && (
-          <p className="help" id={f("people-h")}>
-            {sendHelp}
-          </p>
-        )}
-        {isLocked("attendees") && (
+          <div className="field">
+            {/* Locked, there is no text box: the label points at nothing (the list is named). */}
+            <label htmlFor={isLocked("attendees") ? undefined : f("people")}>Attendees</label>
+            <AttendeeBox
+              inputId={f("people")}
+              value={attendees}
+              own={calendar?.email ?? ""}
+              disabled={isLocked("attendees")}
+              invalid={attendeeProblem !== undefined}
+              describedBy={
+                [attendeeProblem ? f("people-e") : "", sendHelp ? f("people-h") : ""]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              onChange={(list) => {
+                set({ attendees: list });
+              }}
+            />
+            {attendeeProblem && (
+              <p className="error" id={f("people-e")}>
+                {attendeeProblem}
+              </p>
+            )}
+            {sendHelp && (
+              <p className="help" id={f("people-h")}>
+                {sendHelp}
+              </p>
+            )}
+            {isLocked("attendees") && (
+              <p className="help">
+                WeMailIt cannot change who is invited to this event here
+                {scope === "occurrence"
+                  ? ": change the whole series to invite people."
+                  : attendees.length >= MAX_ATTENDEES
+                    ? `: it invites more than ${String(MAX_ATTENDEES)} people. Change them in SOGo.`
+                    : ": someone is invited by something other than an email address. Change them in SOGo."}
+              </p>
+            )}
+          </div>
+          <div className="ev-row">
+            <div className="field">
+              <label htmlFor={f("rem")}>Reminder</label>{" "}
+              <select
+                id={f("rem")}
+                className="select"
+                value={fields.reminder === null ? "none" : String(fields.reminder)}
+                disabled={isLocked("reminder")}
+                aria-describedby={described("reminder")}
+                onChange={(e) => {
+                  set({ reminder: e.target.value === "none" ? null : Number(e.target.value) });
+                }}
+              >
+                {reminderChoices(fields.allDay, fields.reminder).map((c) => (
+                  <option key={String(c.value)} value={c.value === null ? "none" : String(c.value)}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              {problem("reminder")}
+              {lockedHelp("reminder")}
+            </div>
+            <div className="field">
+              <label htmlFor={f("show")}>Show As</label>
+              <select
+                id={f("show")}
+                className="select"
+                value={fields.free ? "free" : "busy"}
+                onChange={(e) => {
+                  set({ free: e.target.value === "free" });
+                }}
+              >
+                <option value="busy">Busy</option>
+                <option value="free">Free</option>
+              </select>
+            </div>
+          </div>
+          <div className="field">
+            <label htmlFor={f("desc")}>Description</label>
+            <textarea
+              id={f("desc")}
+              className="input ev-desc"
+              value={fields.description}
+              maxLength={16000}
+              rows={4}
+              disabled={isLocked("description")}
+              aria-describedby={described("description")}
+              onChange={(e) => {
+                set({ description: withoutControls(e.target.value, true) });
+              }}
+            />
+            {problem("description")}
+            {lockedHelp("description")}
+          </div>
           <p className="help">
-            WeMailIt cannot change who is invited to this event here
-            {scope === "occurrence"
-              ? ": change the whole series to invite people."
-              : attendees.length >= MAX_ATTENDEES
-                ? `: it invites more than ${String(MAX_ATTENDEES)} people. Change them in SOGo.`
-                : ": someone is invited by something other than an email address. Change them in SOGo."}
+            Reminders are saved with the event, so other calendar programs show them too.
           </p>
-        )}
-      </div>
-      <div className="ev-row">
-        <div className="field">
-          <label htmlFor={f("rem")}>Reminder</label>{" "}
-          <select
-            id={f("rem")}
-            className="select"
-            value={fields.reminder === null ? "none" : String(fields.reminder)}
-            disabled={isLocked("reminder")}
-            aria-describedby={described("reminder")}
-            onChange={(e) => {
-              set({ reminder: e.target.value === "none" ? null : Number(e.target.value) });
-            }}
-          >
-            {reminderChoices(fields.allDay, fields.reminder).map((c) => (
-              <option key={String(c.value)} value={c.value === null ? "none" : String(c.value)}>
-                {c.label}
-              </option>
-            ))}
-          </select>
-          {problem("reminder")}
-          {lockedHelp("reminder")}
-        </div>
-        <div className="field">
-          <label htmlFor={f("show")}>Show As</label>
-          <select
-            id={f("show")}
-            className="select"
-            value={fields.free ? "free" : "busy"}
-            onChange={(e) => {
-              set({ free: e.target.value === "free" });
-            }}
-          >
-            <option value="busy">Busy</option>
-            <option value="free">Free</option>
-          </select>
-        </div>
-      </div>
-      <div className="field">
-        <label htmlFor={f("desc")}>Description</label>
-        <textarea
-          id={f("desc")}
-          className="input ev-desc"
-          value={fields.description}
-          maxLength={16000}
-          rows={4}
-          disabled={isLocked("description")}
-          aria-describedby={described("description")}
-          onChange={(e) => {
-            set({ description: withoutControls(e.target.value, true) });
-          }}
-        />
-        {problem("description")}
-        {lockedHelp("description")}
-      </div>
-      <p className="help">
-        Reminders are saved with the event, so other calendar programs show them too.
-      </p>
+        </>
+      )}
       {gone && (
         <div className="callout bad" role="alert">
           <Icon name="alert" />

@@ -76,6 +76,7 @@
     "allow-mail-calendar-reminders",
     "allow-mail-calendar-reminder-state",
     "allow-mail-calendar-event-answer",
+    "allow-mail-calendar-free-busy",
     "allow-mail-message-invitation",
     "allow-mail-message-invitation-answer",
     "allow-mail-message-invitation-update",

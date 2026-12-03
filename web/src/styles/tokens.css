@@ -457,6 +457,10 @@
   --event-zone-w: 220px;
   --reminder-w: 340px;
   --z-reminders: 25; /* above the page toast, below dialogs */
+  /* The Scheduling Assistant (calendar-next.html, view 4) */
+  --sched-name-w: 190px;
+  --sched-row-h: 30px;
+  --sched-stripe: 6px; /* the width of a tentative stripe */
 
   color-scheme: light;
 }

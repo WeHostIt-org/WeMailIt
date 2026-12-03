@@ -2771,6 +2771,51 @@ export interface EventAnswerWire {
   eventId?: string | null;
 }
 
+/**
+ * The body of `CalendarMethods.freeBusy` (the Scheduling Assistant): the people of the
+ * meeting (at most 100; your own address is left out) and the time asked about (Unix
+ * seconds, at most two weeks).
+ */
+export interface FreeBusyRequestWire {
+  people: string[];
+  from: number;
+  to: number;
+}
+
+/**
+ * How the calendar service answered: `not_offered` ("Busy Times Are Not Available"),
+ * `sign_in_refused` (its saved password), `unavailable` (not reached or not in time).
+ */
+export type FreeBusyOutcome = "answered" | "not_offered" | "sign_in_refused" | "unavailable";
+
+/** One busy time: when and how busy, never what. */
+export interface BusyPeriodWire {
+  start: number;
+  end: number;
+  kind: "busy" | "tentative" | "away";
+}
+
+/**
+ * One person's row: `known` (the busy times are listed; none: free), `outside` (not on
+ * your mail server: never asked), `not_known` (asked, not answered).
+ */
+export interface PersonBusyWire {
+  address: string;
+  you: boolean;
+  state: "known" | "outside" | "not_known";
+  busy: BusyPeriodWire[];
+  /** More than 1,000 busy times: the rest are left out. */
+  truncated: boolean;
+}
+
+/** Wire: `FreeBusyView`. Your row first, then the people in the order asked. */
+export interface FreeBusyWire {
+  outcome: FreeBusyOutcome;
+  from: number;
+  to: number;
+  people: PersonBusyWire[];
+}
+
 /** The range of `CalendarMethods.events`. */
 export interface EventRangeRequest {
   from: number;
@@ -2836,6 +2881,15 @@ export interface CalendarMethods {
   // Round three: meetings.
   /** Answers an invitation in the calendar (Accept, Tentative, Decline). */
   answerEvent?(eventId: string, request: EventAnswerRequestWire): Promise<EventAnswerWire>;
+  /**
+   * The Scheduling Assistant: the busy times of you and the people of a meeting, asked of
+   * the mail server of `calendarId`'s account (busy, tentative and away only, never what).
+   */
+  freeBusy?(
+    calendarId: string,
+    request: FreeBusyRequestWire,
+    options?: ReadOptions,
+  ): Promise<FreeBusyWire>;
 }
 
 /**

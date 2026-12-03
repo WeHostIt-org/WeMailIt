@@ -14,10 +14,13 @@ type TransferMethods = "transferEvent" | "splitSeries" | "openTransfers" | "reso
 /** Searching events (calendar-next.html, view 3): read-only, kept beside the writer. */
 type SearchMethods = "searchEvents";
 
+/** The Scheduling Assistant (calendar-next.html, view 4): absent, the editor has no switch. */
+type FreeBusyMethods = "freeBusy";
+
 export type CalendarWriter = Required<
-  Omit<CalendarMethods, ReadMethods | TransferMethods | SearchMethods>
+  Omit<CalendarMethods, ReadMethods | TransferMethods | SearchMethods | FreeBusyMethods>
 > &
-  Pick<CalendarMethods, TransferMethods>;
+  Pick<CalendarMethods, TransferMethods | FreeBusyMethods>;
 
 /** What the Calendar window needs of the client. */
 export type CalendarClient = Required<Pick<CalendarMethods, ReadMethods>> &
@@ -60,6 +63,7 @@ export function calendarWriter(client: MailClient | null | undefined): CalendarW
     ...(client.splitSeries ? { splitSeries: client.splitSeries.bind(client) } : {}),
     ...(client.openTransfers ? { openTransfers: client.openTransfers.bind(client) } : {}),
     ...(client.resolveTransfer ? { resolveTransfer: client.resolveTransfer.bind(client) } : {}),
+    ...(client.freeBusy ? { freeBusy: client.freeBusy.bind(client) } : {}),
   };
 }
 

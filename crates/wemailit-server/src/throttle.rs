@@ -204,6 +204,12 @@ pub struct Policies {
     /// Settings → Calendar, reminders dismissed or snoozed) per signed-in
     /// user.
     pub mail_calendar_write: WindowLimit,
+    /// Busy-time questions of the Scheduling Assistant (`POST
+    /// /mail/calendars/{calendarId}/free-busy`) per signed-in user. Each one
+    /// asks the person's mail server, so it is lower than the calendar reads;
+    /// the assistant asks once when opened and again when the day or the
+    /// people change.
+    pub mail_calendar_free_busy: WindowLimit,
     /// Two-step verification codes and recovery codes (at sign-in, when turning
     /// it on, and in "Confirm It Is You"): lock per account, never per address,
     /// shared by every kind of code.
@@ -377,6 +383,7 @@ impl Default for Policies {
                 window: 5 * 60,
             },
             mail_calendar_write: WindowLimit::per_minute(60),
+            mail_calendar_free_busy: WindowLimit::per_minute(30),
             two_step_codes: BackoffPolicy {
                 free_failures: 5,
                 base: 30,
@@ -498,6 +505,8 @@ pub enum Scope {
     MailCalendarSync,
     /// Calendar changes per signed-in user.
     MailCalendarWrite,
+    /// Busy-time questions (Scheduling Assistant) per signed-in user.
+    MailCalendarFreeBusy,
     /// Wrong two-step codes and recovery codes per account.
     TwoStepCodes,
     /// Pending sign-in requests per address.

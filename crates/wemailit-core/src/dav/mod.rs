@@ -77,6 +77,7 @@
 
 pub(crate) mod client;
 pub(crate) mod discover;
+pub(crate) mod freebusy;
 pub(crate) mod sync;
 pub(crate) mod xml;
 

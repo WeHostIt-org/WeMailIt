@@ -795,6 +795,17 @@ async fn an_invitation_is_read_and_answered_through_the_commands() {
         )
         .await;
     assert_eq!(e, CommandError::not_found());
+    // Busy times through a calendar that is not Ada's, before the request is
+    // read (nothing is asked of any server).
+    for calendar in [json!(987_654_321), json!(0), json!("7")] {
+        let e = f
+            .fail(
+                "mail_calendar_free_busy",
+                json!({ "calendarId": calendar, "request": { "x": 1 } }),
+            )
+            .await;
+        assert_eq!(e, CommandError::not_found(), "{calendar}");
+    }
 
     // A calendar that is not Ada's is not found, as a number or a string.
     for calendar in [json!(987_654_321), json!("987654321"), json!("x")] {

@@ -306,6 +306,11 @@ const MAIL: &[(&str, &str)] = &[
     // own stored copy of the calendars they show; a POST so the words are
     // never in an address or a log line. Nothing is fetched or changed.
     ("POST", "/mail/calendars/search"),
+    // The Scheduling Assistant's busy times: asked of the calendar account's
+    // own mail server, about the account and the people on that server only;
+    // busy, tentative and away times only, never what anyone's events are. A
+    // POST so the addresses are never in an address. Nothing is stored.
+    ("POST", "/mail/calendars/{calendarId}/free-busy"),
     // Drafts saved on the server, round one. Saving stores the new copy
     // first; the only permanent removals in WeMailIt are here and after a
     // send: the replaced copy, only when it is verified to be WeMailIt's own

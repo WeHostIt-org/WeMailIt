@@ -139,6 +139,7 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_calendar_reminders",
     "mail_calendar_reminder_state",
     "mail_calendar_event_answer",
+    "mail_calendar_free_busy",
     "mail_message_invitation",
     "mail_message_invitation_answer",
     "mail_message_invitation_update",
@@ -235,6 +236,7 @@ struct State {
     calendar: Window,
     calendar_sync: Window,
     calendar_write: Window,
+    calendar_free_busy: Window,
     drafts: Window,
     drafts_read: Window,
     sending: bool,
@@ -626,6 +628,12 @@ impl MailHost {
         self.hit(|s| &mut s.calendar_write, |p| p.calendar_write)
     }
 
+    /// Counts one busy-time question of the Scheduling Assistant, before
+    /// anything is looked at.
+    pub(super) fn hit_calendar_free_busy(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.calendar_free_busy, |p| p.calendar_free_busy)
+    }
+
     /// Counts one draft save or Drafts folder change, before anything is
     /// looked at.
     pub(super) fn hit_drafts(&self) -> Result<(), CommandError> {
@@ -905,6 +913,7 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         name if super::calendar_meeting::CALENDAR_MEETING_COMMANDS.contains(&name) => {
             super::calendar_meeting::dispatch(host, name, args).await
         }
+        "mail_calendar_free_busy" => super::calendar_freebusy::free_busy(host, args).await,
         name if super::drafts::DRAFTS_COMMANDS.contains(&name) => {
             super::drafts::dispatch(host, name, args).await
         }

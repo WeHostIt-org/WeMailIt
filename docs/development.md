@@ -7520,6 +7520,89 @@ Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
 - **Not found:** people invited after the first `MAX_ATTENDEES` (100) of a meeting are
   not kept in the index's details, so they are not searched.
 
+### Calendar: Scheduling Assistant
+
+Decisions 10 and 11 of `design/mockups/calendar-next.html` (view 4). User docs:
+[Calendar](calendar.md#scheduling-assistant).
+
+- **Engine** (`calendar/freebusy.rs`, `dav/freebusy.rs`, `engine/calendar_freebusy.rs`,
+  owner operation `calendar_free_busy(FreeBusyQuery { calendar, people, from, to })` →
+  `FreeBusy { outcome, from, to, people }`). No table, no migration: nothing is stored.
+  RFC 6638 free/busy: `PROPFIND` of `current-user-principal` (well-known path, then
+  `/SOGo/dav/`), `PROPFIND` of the principal's `C:schedule-outbox-URL` (resolved on the
+  mail host only), then a `POST` of a `VFREEBUSY` `METHOD:REQUEST` (`ORGANIZER` the
+  account, one `ATTENDEE` per address asked, `DTSTART`/`DTEND` UTC) with
+  `Content-Type: text/calendar`. The `C:schedule-response` is read per
+  `C:response`: the recipient, a `request-status` starting `2.` and the
+  `calendar-data`, of which **only `FREEBUSY` lines inside `VFREEBUSY`** are read
+  (`FBTYPE` `BUSY`, `BUSY-TENTATIVE`, `BUSY-UNAVAILABLE`; `FREE` dropped; periods as
+  start/end or start/duration in UTC; clipped to the range, at most `MAX_BUSY_PERIODS`
+  (1,000) per person then `truncated`, `MAX_ANSWER_PERIODS` (20,000) in all). No other
+  property reaches `BusyPeriod { start, end, kind }`, so a server that sends titles or
+  places cannot leak them (tested with a hostile answer). Recipients not asked are
+  ignored.
+- **Who is asked.** Only through the calendar's own account (`Scope::writable_cal`: a
+  foreign or missing calendar is `NotFound` before anything is read or asked), only of
+  its mail host (the DAV session's connect policy), and only about the account itself
+  and the people whose address has the account's domain (`on_own_server`). Everyone
+  else is `outside` and never named to any server. The own address is left out of
+  `people` and always comes first. `check_query`: at most `MAX_FREE_BUSY_PEOPLE` (100),
+  every entry an address (`attendee_address_ok`), `to` after `from`, both within
+  1970..9999 and at most `MAX_FREE_BUSY_SECONDS` (14 days) apart; duplicates (case
+  aside) dropped.
+- **Outcomes.** `answered`; `not_offered` (no `schedule-outbox-URL`, the `POST`
+  answered 403, 404, 405, 415 or 501, redirected, or not a schedule response);
+  `sign_in_refused` (401); `unavailable` (not reached, a 5xx, or over `FREE_BUSY_TIME`,
+  20 s). Nothing is written, so the DAV claim of a running sync is not taken; it runs
+  under the account's shared access and stops when the caller goes away. Only the
+  account id and the outcome are logged (debug).
+- **Server**: `POST /mail/calendars/{calendarId}/free-busy` (`api/calendar_freebusy.rs`,
+  CSRF, `Routes::mail`) with `{people, from, to}` → `FreeBusyView` (`outcome`, `from`,
+  `to`, `people: [{address, you, state, busy: [{start, end, kind}], truncated}]`).
+  Counted first (`mail_calendar_free_busy`, 30 a minute), then the calendar id (`404`),
+  then the body: `400` unknown fields, `415` not JSON, `422` `people`
+  (`required`, `too_many`, `invalid_address`), `from` (`required`), `to` (`required`,
+  `invalid`, `too_long`). Entries in `tests/mail.rs` and `tests/mail_security.rs`;
+  `tests/calendar_freebusy.rs` checks that hostile titles, places and notes never reach
+  the JSON, that outside people are never posted, the codes, another person's calendar
+  and the rate window.
+- **Desktop**: `mail_calendar_free_busy` (`commands/calendar_freebusy.rs`) with
+  `{calendarId, request: {people, from, to}}`, the same order and checks, its own
+  `calendar_free_busy` window (30 a minute); answers the engine's `FreeBusy`, which
+  serializes as the server's view. In `COMMANDS`, `build.rs`,
+  `capabilities/default.json` and `contract_tests.rs`.
+- **Web**: `CalendarMethods.freeBusy(calendarId, request, { signal })` (optional; the
+  writer passes it on). `http.ts` rebuilds the answer from the contract's fields only.
+  `SchedulingAssistant.tsx` (with `schedulingModel.ts` and `schedulingAssistant.css`)
+  is the editor's second view (`CalendarWrite.tsx` shows the **Details / Scheduling
+  Assistant** switch for a timed event when the client has `freeBusy`). It asks for the
+  meeting's whole day in the viewer's zone, again when the day or the people change
+  (the older question aborted), and moves the meeting with `moveStart` in the event's
+  own zone. The fake (`fakeFreeBusy.ts`, `fake.calendar.freeBusy`) answers like the
+  server (`setBusy`, `outcome`, `fail`, `asked`). Tests: `schedulingModel.test.ts`,
+  `SchedulingAssistant.test.tsx`, the web contract and Tauri tests.
+
+#### Scheduling Assistant: Real SOGo Checks
+
+Built to the standard (RFC 6638) and tested only against the fake DAV server. To confirm
+on a real Mailcow before relying on it:
+
+1. The principal (`/SOGo/dav/<user>/`) answers `C:schedule-outbox-URL` to `PROPFIND`,
+   and where it points.
+2. A `POST` of `VFREEBUSY` `METHOD:REQUEST` to the outbox is answered with a
+   `C:schedule-response` for other users of the same server (or whether SOGo only
+   answers its own URL, `/SOGo/dav/<user>/freebusy.ifb`, which WeMailIt does not ask:
+   then everything shows `not_offered`).
+3. The `request-status` for an address SOGo does not know (`3.7` expected), and for
+   people who hide their busy times.
+4. The `FBTYPE` values sent (tentative and out-of-office events), and that periods are
+   in UTC.
+5. Whether the `calendar-data` carries anything beyond `FREEBUSY` (it is dropped either
+   way).
+6. What a `403` means (no right to see someone's busy times: shown as `not_offered`).
+7. Several domains on one Mailcow: people of another domain show `outside` though the
+   same server could answer for them.
+
 ## API Contract
 
 The OpenAPI document is generated from the server code with `utoipa` and committed as
