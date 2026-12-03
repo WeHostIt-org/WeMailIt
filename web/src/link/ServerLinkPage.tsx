@@ -26,19 +26,70 @@ type Step =
 export interface ServerLinkPageProps {
   /** Used when there is no gate (tests); the gate's client otherwise. */
   client?: DesktopLinkClient | undefined;
-  now?: () => number;
+  now?: (() => number) | undefined;
 }
 
-export function ServerLinkPage({ client: clientProp, now = Date.now }: ServerLinkPageProps) {
+export function ServerLinkPage({ client, now }: ServerLinkPageProps) {
+  return (
+    <>
+      <p className="crumbs">Settings</p>
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">WeMailIt Server</h1>
+          <p className="lede">
+            Link this app to your organisation&apos;s WeMailIt server, or keep using it on its own.
+          </p>
+        </div>
+      </div>
+      <ServerLinkFlow client={client} now={now} />
+    </>
+  );
+}
+
+export interface ServerLinkFlowProps extends ServerLinkPageProps {
+  /**
+   * First Time Setup step 3 (people-and-devices.html: "First Time Setup step 3 shows the same
+   * form"). The person already chose to link with the step's choice, so a standalone app shows
+   * the Server Address field at once, with Check Server beside it as first-time-setup.html
+   * draws it, instead of the Not Linked card. The step is inside the setup's own form, so the
+   * field is not a form of its own and Enter in it checks the address.
+   */
+  inSetup?: boolean;
+  /**
+   * Told true while Link And Sign In waits for the app (its native confirmation window may be
+   * open, and the request cannot be cancelled cleanly yet), and false when that answer came.
+   */
+  onStarting?: ((starting: boolean) => void) | undefined;
+}
+
+/**
+ * The link itself, shared by Settings → WeMailIt Server and First Time Setup: Not Linked (or
+ * the address field), the warning with its tick, the code, and the read-only Linked view.
+ *
+ * A request waiting for the browser (`state.pending`) is always shown as its code, also when
+ * the flow was left and opened again, so a second link cannot be started meanwhile.
+ */
+export function ServerLinkFlow({
+  client: clientProp,
+  now = Date.now,
+  inSetup = false,
+  onStarting,
+}: ServerLinkFlowProps) {
   const gate = useLinkState();
   const client = gate?.client ?? clientProp;
   const [own, setOwn] = useState<LinkState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const state = gate?.state ?? own;
-  const [step, setStep] = useState<Step>(() =>
-    state?.pending ? { kind: "code", pending: state.pending } : { kind: "view" },
-  );
+  const [chosen, setStep] = useState<Step>({ kind: "view" });
   const [message, setMessage] = useState<string | null>(null);
+  /** The link was just made here: the Linked heading takes the focus. */
+  const [justLinked, setJustLinked] = useState(false);
+  const pending = state?.pending ?? null;
+  // A waiting request wins over the address and the Not Linked card.
+  const step: Step =
+    pending && (chosen.kind === "view" || chosen.kind === "form")
+      ? { kind: "code", pending }
+      : chosen;
 
   // The gate's update, read when an answer arrives (the page asks once when it opens;
   // the gate keeps the state current afterwards).
@@ -63,7 +114,6 @@ export function ServerLinkPage({ client: clientProp, now = Date.now }: ServerLin
         if (cancelled) return;
         setOwn(next);
         tellGate.current?.(next);
-        if (next.pending) setStep({ kind: "code", pending: next.pending });
       },
       (err: unknown) => {
         if (!cancelled)
@@ -79,34 +129,47 @@ export function ServerLinkPage({ client: clientProp, now = Date.now }: ServerLin
   if (!client) {
     body = <p className="help">This app cannot be linked to a WeMailIt server.</p>;
   } else if (step.kind === "code") {
+    const shown = step.pending;
     body = (
       <LinkCodePanel
         client={client}
-        pending={step.pending}
+        pending={shown}
         onLinked={(next) => {
-          setState(next);
+          // Never a request still waiting after it ended (it would show the code again).
+          setState({ ...next, pending: null });
           setStep({ kind: "view" });
+          setJustLinked(true);
           setMessage(
-            step.pending.kind === "sign_in"
+            shown.kind === "sign_in"
               ? "You signed in again. This app is unlocked."
-              : `This app is now linked to ${serverName(step.pending.server)}.`,
+              : `This app is now linked to ${serverName(shown.server)}.`,
           );
         }}
         onEnded={(text, next) => {
-          if (next) setState(next);
-          setStep({ kind: "view" });
+          const after = next ?? state;
+          if (after) setState({ ...after, pending: null });
+          // In setup the address field shows again, with the focus (as Back in Settings).
+          setStep({ kind: inSetup ? "form" : "view" });
           setMessage(text);
         }}
       />
     );
-  } else if (step.kind === "form") {
+  } else if (
+    (!inSetup && step.kind === "form") ||
+    (inSetup && (step.kind === "view" || step.kind === "form") && state?.state === "standalone")
+  ) {
     body = (
       <AddressForm
         client={client}
+        inSetup={inSetup}
+        // In setup the field appears with the choice first (focus stays on the choice); coming
+        // back from the warning or the code, it takes the focus.
+        focus={!inSetup || step.kind === "form"}
         onCancel={() => {
           setStep({ kind: "view" });
         }}
         onChecked={(address, typed) => {
+          setMessage(null);
           setStep({ kind: "warn", address, typed });
         }}
       />
@@ -117,12 +180,17 @@ export function ServerLinkPage({ client: clientProp, now = Date.now }: ServerLin
         client={client}
         address={step.address}
         typed={step.typed}
+        inSetup={inSetup}
+        onStarting={onStarting}
         onBack={() => {
           setStep({ kind: "form" });
         }}
-        onStarted={(pending) => {
+        onStarted={(started) => {
           setMessage(null);
-          setStep({ kind: "code", pending });
+          setStep({ kind: "code", pending: started });
+          // The gate keeps the request, so leaving and coming back shows this code again.
+          const base = state ?? gate?.state ?? null;
+          if (base) setState({ ...base, pending: started });
         }}
       />
     );
@@ -152,27 +220,24 @@ export function ServerLinkPage({ client: clientProp, now = Date.now }: ServerLin
       />
     );
   } else {
-    body = <Linked state={state} client={client} now={now} onState={setState} />;
+    body = (
+      <Linked
+        state={state}
+        client={client}
+        now={now}
+        onState={setState}
+        focusHeading={justLinked}
+      />
+    );
   }
 
   return (
-    <>
-      <p className="crumbs">Settings</p>
-      <div className="page-head">
-        <div>
-          <h1 className="page-title">WeMailIt Server</h1>
-          <p className="lede">
-            Link this app to your organisation&apos;s WeMailIt server, or keep using it on its own.
-          </p>
-        </div>
-      </div>
-      <div className="page-sections link-page">
-        <p className="link-page__message" role="status">
-          {message}
-        </p>
-        {body}
-      </div>
-    </>
+    <div className={inSetup ? "link-page link-page--setup" : "page-sections link-page"}>
+      <p className="link-page__message" role="status">
+        {message}
+      </p>
+      {body}
+    </div>
   );
 }
 
@@ -223,10 +288,15 @@ function Standalone({ state, onLink }: { state: LinkState; onLink: () => void })
 
 function AddressForm({
   client,
+  inSetup,
+  focus,
   onCancel,
   onChecked,
 }: {
   client: DesktopLinkClient;
+  inSetup: boolean;
+  /** Take the focus when shown. */
+  focus: boolean;
   onCancel: () => void;
   onChecked: (address: string, typed: string) => void;
 }) {
@@ -236,12 +306,14 @@ function AddressForm({
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Only when it is shown: a later change of `focus` does not move the focus.
+  const focusFirst = useRef(focus);
   useLayoutEffect(() => {
-    inputRef.current?.focus();
+    if (focusFirst.current) inputRef.current?.focus();
   }, []);
 
-  const submit = async (e: SubmitEvent) => {
-    e.preventDefault();
+  const check = async () => {
+    if (busy) return;
     setBusy(true);
     setProblem(null);
     try {
@@ -258,6 +330,63 @@ function AddressForm({
     }
   };
 
+  const help = problem ? (
+    <FieldError id={`${id}-err`} message={problem} />
+  ) : (
+    <p className="help" id={`${id}-help`}>
+      For example webmail.example.com. Only https is used.
+    </p>
+  );
+
+  if (inSetup)
+    return (
+      <div className="setup-card" aria-busy={busy}>
+        <div className="field">
+          <label htmlFor={`${id}-addr`}>Server Address</label>
+          <div className="input-row input-row--wide">
+            <input
+              ref={inputRef}
+              id={`${id}-addr`}
+              className="input mono"
+              type="text"
+              inputMode="url"
+              autoComplete="url"
+              spellCheck={false}
+              value={typed}
+              readOnly={busy}
+              aria-invalid={problem ? true : undefined}
+              aria-describedby={describedBy(problem ? `${id}-err` : `${id}-help`)}
+              onChange={(e) => {
+                setTyped(e.target.value);
+              }}
+              onKeyDown={(e) => {
+                // Enter checks the address instead of continuing to the next step.
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                void check();
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busy}
+              onClick={() => {
+                void check();
+              }}
+            >
+              {busy ? (
+                <Icon name="loader" size="sm" className="spin" />
+              ) : (
+                <Icon name="plug" size="sm" />
+              )}
+              Check Server
+            </button>
+          </div>
+          {help}
+        </div>
+      </div>
+    );
+
   return (
     <section className="set-card" aria-labelledby={`${id}-h`}>
       <header className="set-head">
@@ -273,8 +402,9 @@ function AddressForm({
       </header>
       <form
         noValidate
-        onSubmit={(e) => {
-          void submit(e);
+        onSubmit={(e: SubmitEvent) => {
+          e.preventDefault();
+          void check();
         }}
         aria-busy={busy}
       >
@@ -297,13 +427,7 @@ function AddressForm({
                 setTyped(e.target.value);
               }}
             />
-            {problem ? (
-              <FieldError id={`${id}-err`} message={problem} />
-            ) : (
-              <p className="help" id={`${id}-help`}>
-                For example webmail.example.com. Only https is used.
-              </p>
-            )}
+            {help}
           </div>
         </div>
         <footer className="set-foot">
@@ -323,10 +447,14 @@ function LinkWarning({
   client,
   address,
   typed,
+  inSetup,
+  onStarting,
   onBack,
   onStarted,
 }: {
   client: DesktopLinkClient;
+  inSetup: boolean;
+  onStarting: ((starting: boolean) => void) | undefined;
   address: string;
   typed: string;
   onBack: () => void;
@@ -345,11 +473,14 @@ function LinkWarning({
   const start = async () => {
     setBusy(true);
     setProblem(null);
+    onStarting?.(true);
     try {
       onStarted(await client.start(typed));
     } catch (err) {
       setProblem(err instanceof Error ? err.message : "The desktop app did not answer.");
       setBusy(false);
+    } finally {
+      onStarting?.(false);
     }
   };
 
@@ -430,7 +561,8 @@ function LinkWarning({
           Link And Sign In
         </button>
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={onBack}>
-          Back
+          {/* In setup the footer has Back already; the mockup's word here is Cancel. */}
+          {inSetup ? "Cancel" : "Back"}
         </button>
       </footer>
     </section>
@@ -442,12 +574,20 @@ function Linked({
   client,
   now,
   onState,
+  focusHeading,
 }: {
   state: LinkState;
   client: DesktopLinkClient;
   now: () => number;
   onState: (next: LinkState) => void;
+  /** Just linked here: the code panel that had the focus is gone, so the heading takes it. */
+  focusHeading: boolean;
 }) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const focusFirst = useRef(focusHeading);
+  useLayoutEffect(() => {
+    if (focusFirst.current) headingRef.current?.focus();
+  }, []);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   // Settings is shown only while unlocked (the gate shows the lock screen otherwise).
@@ -473,7 +613,7 @@ function Linked({
           <Icon name="link" />
         </span>
         <div>
-          <h2 className="set-title" id="link-ln-h">
+          <h2 className="set-title" id="link-ln-h" ref={headingRef} tabIndex={-1}>
             Linked
           </h2>
           <p className="set-desc">Only your administrator can unlink this app.</p>

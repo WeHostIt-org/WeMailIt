@@ -326,6 +326,15 @@ code,
   color: var(--color-accent-text);
 }
 
+.choice input:disabled + label {
+  cursor: default;
+  background: var(--color-surface-sunken);
+}
+
+.choice input:disabled + label .c-title {
+  color: var(--color-text-faint);
+}
+
 .choice input:focus-visible + label,
 .pill input:focus-visible + label {
   outline: var(--focus-width) solid var(--color-focus);

@@ -21,8 +21,11 @@ export type DesktopStepId = (typeof DESKTOP_STEPS)[number]["id"];
 export interface DesktopState {
   language: string;
   server: {
+    /**
+     * Step 3's choice. "server" shows the link itself (the same as Settings → WeMailIt
+     * Server); the address and the link live in the desktop app, not here.
+     */
     mode: "alone" | "server";
-    address: string;
     /** Continue or Skip has been used on the step. */
     decided: boolean;
     skipped: boolean;
@@ -32,7 +35,7 @@ export interface DesktopState {
 export function initialDesktopState(): DesktopState {
   return {
     language: "en-US",
-    server: { mode: "alone", address: "", decided: false, skipped: false },
+    server: { mode: "alone", decided: false, skipped: false },
   };
 }
 
@@ -40,18 +43,23 @@ export function initialDesktopState(): DesktopState {
 export const DESKTOP_ACCOUNT_PREFIX = "d";
 
 export const DESKTOP_FIELD = {
-  server: "d-server",
+  /** The "Link To A WeMailIt Server" choice of step 3. */
+  link: "d-mode-server",
 } as const;
 
+/**
+ * `linked`: the desktop app is linked to a WeMailIt server now. Choosing to link and then
+ * pressing Continue before the link is done would leave the app standalone without saying
+ * so; the step asks to finish the link or choose the other way instead.
+ */
 export function validateDesktopStep(
   step: DesktopStepId,
   state: DesktopState,
+  linked = false,
 ): Record<string, string> {
   const errors: Record<string, string> = {};
-  if (step === "server" && state.server.mode === "server") {
-    if (!/^https:\/\/[^\s/]+\S*$/i.test(state.server.address.trim()))
-      errors[DESKTOP_FIELD.server] =
-        "Enter the server address, starting with https://, such as https://webmail.example.com.";
-  }
+  if (step === "server" && state.server.mode === "server" && !linked)
+    errors[DESKTOP_FIELD.link] =
+      "This app is not linked yet. Finish linking it, or choose Use On This Computer Only.";
   return errors;
 }

@@ -2854,14 +2854,29 @@ server unlinks (no unlink command exists).
   makes inert every other child of `document.body` (portaled sheets, dialogs, notes)
   while locked, the app's toast renders inside the gate, and `Reminders` neither polls,
   sounds nor notifies while locked; `LinkStatusItem`: the offline
-  countdown in the status bar; `ServerLinkPage`: Settings → WeMailIt Server;
+  countdown in the status bar; `ServerLinkPage`: Settings → WeMailIt Server, its body
+  `ServerLinkFlow` also used `inSetup` by First Time Setup step 3
+  (`setup/desktop/DesktopSetup.tsx`: the address field with Check Server instead of the
+  Not Linked card, no form of its own inside the setup's form, Cancel instead of Back on
+  the warning; the step reads the gate's state through `useLinkState`);
   `fakeLink.ts` for tests, with the app's one-result-for-every-waiter rule).
   `web/src/api/desktopLinkWire.json` holds example views: the Rust test
   `the_link_views_match_what_the_web_client_reads` builds them with the real `LinkHost`
   (fields that depend on the moment are patched to the fixture's values) and compares,
   and `web/src/link/link.test.tsx` parses each with the real client.
+- **A waiting request in the web code.** `ServerLinkFlow` tells the gate about a request it
+  started (`pending`), and a `pending` in the state always shows its code instead of the
+  address or the Not Linked card, so leaving the page or setup step and coming back shows
+  the code again and a second link cannot be started. In setup, Use On This Computer Only
+  and Skip This Step cancel a waiting request with `link_cancel` first (as Cancel under the
+  code does), and are disabled while Link And Sign In waits for the app (`onStarting`: its
+  native confirmation window may be open) or while the cancel runs.
+- **Not in the desktop app:** Mail Accounts and Sign-In Methods (`web/src/settings/`). The
+  device token is accepted only on the `/device/` routes, and those pages need a WeMailIt
+  session, so showing them in the app would need new server authority; a linked person
+  uses them on the server's own pages in a browser.
 - **Run the tests:** `cargo test -p wemailit-desktop server_link` and, in `web/`,
-  `npx vitest run src/link`.
+  `npx vitest run src/link src/setup/desktop`.
 
 ## Checks
 

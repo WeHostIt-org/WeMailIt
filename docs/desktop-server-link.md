@@ -32,6 +32,10 @@ Linking cannot be undone from your computer. Read this first:
 
 ## Link The App
 
+You can link in step 3 of the app's First Time Setup (choose **Link To A WeMailIt
+Server**, type the address and press **Check Server**, then go on from step 4 below), or
+at any time later:
+
 1. Open **Settings** (at the bottom of the left rail) and choose **WeMailIt Server**.
 2. Press **Link To A WeMailIt Server**.
 3. Type the **Server Address** your administrator gave you, for example
@@ -106,6 +110,13 @@ At its next check-in the app goes back to standalone use: it forgets the server 
 sign-in, and **Settings → WeMailIt Server** says "Your Administrator Unlinked This App
 on …. Your mail and mail accounts stay on this computer and keep working." You can link
 it again later.
+
+## Your WeMailIt Account Settings
+
+The app's link only lets it check in with the server; it is not a WeMailIt sign-in for
+your account settings. **Mail Accounts** (Link Mailbox) and **Sign-In Methods** are on the
+WeMailIt server's own pages: open the server's address in your browser, sign in, and choose
+them under your account. The desktop app has no screens for them.
 
 ## What Your Administrator Cannot Do
 
