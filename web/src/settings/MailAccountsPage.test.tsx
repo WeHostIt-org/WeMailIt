@@ -20,6 +20,13 @@ async function openMailAccounts(options: FakeOptions = {}) {
   return fake;
 }
 
+/** As openMailAccounts, with a fresh Confirm It Is You already given. */
+async function openConfirmed(options: FakeOptions = {}) {
+  const fake = await openMailAccounts(options);
+  await fake.account.confirm({ password: FAKE_ADMIN.password });
+  return fake;
+}
+
 const linkCard = () => screen.getByRole("region", { name: "Link Your Mailbox" });
 
 function typePassword(value: string) {
@@ -51,8 +58,16 @@ describe("settings: mail accounts", () => {
     expect(await within(linkCard()).findByText("Enter the mailbox password.")).toBeVisible();
     expect(fake.linksState.audit).toHaveLength(0);
 
-    // A wrong password: the mail server refuses it; nothing is saved and the field empties.
+    // Linking needs a fresh Confirm It Is You first; the mailbox password is kept for the
+    // retry. Then a wrong password: the mail server refuses it, nothing is saved and the
+    // field empties.
     typePassword("not-the-password");
+    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    expect(fake.linksState.audit).toHaveLength(0);
+    fireEvent.change(within(confirm).getByLabelText("Password"), {
+      target: { value: FAKE_ADMIN.password },
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Continue" }));
     expect(
       await within(linkCard()).findByText(/The mail server did not accept this password/),
     ).toBeVisible();
@@ -72,7 +87,7 @@ describe("settings: mail accounts", () => {
   });
 
   it("unlinks without touching the mail server and shows the mailbox again on a new link", async () => {
-    const fake = await openMailAccounts();
+    const fake = await openConfirmed();
     typePassword(FAKE_LINK_PASSWORD);
     const linked = await screen.findByRole("region", { name: /^admin@example\.test/ });
     fireEvent.click(within(linked).getByRole("button", { name: "Unlink" }));
@@ -97,7 +112,7 @@ describe("settings: mail accounts", () => {
   });
 
   it("replaces the password only when the mail server accepts the new one", async () => {
-    const fake = await openMailAccounts();
+    const fake = await openConfirmed();
     typePassword(FAKE_LINK_PASSWORD);
     const linked = await screen.findByRole("region", { name: /^admin@example\.test/ });
     fireEvent.click(within(linked).getByRole("button", { name: "Replace Password" }));
@@ -118,7 +133,7 @@ describe("settings: mail accounts", () => {
   });
 
   it("says so when the mail server cannot be reached and saves nothing", async () => {
-    const fake = await openMailAccounts();
+    const fake = await openConfirmed();
     fake.linksState.mailServerDown = true;
     typePassword(FAKE_LINK_PASSWORD);
     const alert = await within(linkCard()).findByRole("alert");
@@ -145,29 +160,31 @@ describe("settings: mail accounts", () => {
     expect(screen.queryByLabelText("Mailbox Password")).toBeNull();
   });
 
-  it("refuses another person's address, even with the right password", () => {
+  it("refuses another person's address, even with the right password", async () => {
+    // Signed in as a person who is not an administrator: they may type an address.
     const fake = new FakeServer({ start: "signedIn" });
-    // As the server: the person is not an administrator, so they may type an address.
-    const answer = fake.linksState.route(
-      "POST",
-      "/account/mailbox",
-      { email: FAKE_ADMIN.email, password: FAKE_LINK_PASSWORD },
-      {
-        email: FAKE_USER.email,
-        administrator: false,
-        method: "local_accounts",
-        recovery: false,
-        proofFresh: false,
-        hasPassword: true,
-        passwordSignInOn: true,
-        mailboxLoginOn: true,
-        allowedDomains: ["example.test"],
-        ssoProviders: [],
-        administratorsMayUseSso: false,
-        otherAddresses: [FAKE_ADMIN.email],
-      },
+    await fake.auth.getSession();
+    await fake.auth.logout();
+    await fake.auth.login("local", FAKE_USER.email, FAKE_USER.password);
+    render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
+    fireEvent.click(await screen.findByRole("button", { name: `Account: ${FAKE_USER.name}` }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Account" })).getByRole("menuitem", {
+        name: "Account Security",
+      }),
     );
-    expect(answer.status).toBe(409);
+    const nav = await screen.findByRole("navigation", { name: "Your Settings" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Mail Accounts" }));
+    await screen.findByRole("heading", { level: 1, name: "Mail Accounts" });
+    await fake.account.confirm({ password: FAKE_USER.password });
+
+    const email = within(linkCard()).getByLabelText("Email Address");
+    expect(email).not.toHaveAttribute("readonly");
+    fireEvent.change(email, { target: { value: FAKE_ADMIN.email } });
+    typePassword(FAKE_LINK_PASSWORD);
+    expect(
+      await within(linkCard()).findByText(/This mailbox belongs to another WeMailIt account/),
+    ).toBeVisible();
     expect(fake.linksState.mailboxes).toHaveLength(0);
   });
 });

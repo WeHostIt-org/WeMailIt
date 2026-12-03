@@ -208,6 +208,8 @@ import type {
   PeoplePage,
   PeopleResult,
   PersonPanel,
+  SsoLinkProof,
+  SsoLinkResult,
 } from "./peopleTypes.ts";
 
 export const API_BASE = "/api/v1";
@@ -1554,9 +1556,33 @@ function mailboxLinkResult(reply: Reply, what: string): MailboxLinkResult {
   if (reply.status === 502 || reply.status === 504)
     return { kind: "unreachable", message: errorMessage(reply.body) };
   if (reply.status === 404) return { kind: "notFound" };
+  if (reply.status === 403 && code === "confirm_required") return { kind: "confirmRequired" };
   if ([403, 409, 422, 429].includes(reply.status))
     return { kind: "refused", message: errorMessage(reply.body) };
   throw accountFailure(reply, what);
+}
+
+/** The answer of POST /account/sso/{id}/link. */
+function ssoLinkResult(reply: Reply): SsoLinkResult {
+  if (reply.status === 200 && isObject(reply.body) && typeof reply.body.url === "string")
+    return { kind: "ok", url: reply.body.url };
+  if (reply.status === 422) {
+    if (isObject(reply.body) && Array.isArray(reply.body.fields)) {
+      const f: unknown = reply.body.fields[0];
+      if (isObject(f) && (f.field === "password" || f.field === "code"))
+        return {
+          kind: "invalid",
+          field: f.field,
+          message: typeof f.message === "string" ? f.message : errorMessage(reply.body),
+        };
+    }
+    // `invalid_code` or `code_already_used`.
+    return { kind: "invalid", field: "code", message: errorMessage(reply.body) };
+  }
+  if (reply.status === 404) return { kind: "notFound" };
+  if ([403, 409, 429].includes(reply.status))
+    return { kind: "refused", message: errorMessage(reply.body) };
+  throw accountFailure(reply, "Linking single sign-on");
 }
 
 class HttpPeopleClient implements PeopleClient {
@@ -1608,15 +1634,14 @@ class HttpPeopleClient implements PeopleClient {
     return reply.body as unknown as OwnSignInMethods;
   }
 
-  async linkSso(providerId: string): Promise<PeopleResult<{ url: string }>> {
+  async linkSso(providerId: string, proof: SsoLinkProof): Promise<SsoLinkResult> {
     const reply = await this.http.request(
       "POST",
       `/account/sso/${encodeURIComponent(providerId)}/link`,
       "session",
+      proof.code ? { password: proof.password, code: proof.code } : { password: proof.password },
     );
-    if (reply.status === 200 && isObject(reply.body) && typeof reply.body.url === "string")
-      return { kind: "ok", url: reply.body.url };
-    return ownLinkFailure(reply, "Linking single sign-on");
+    return ssoLinkResult(reply);
   }
 
   async unlinkSso(providerId: string): Promise<PeopleResult<object>> {

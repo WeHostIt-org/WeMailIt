@@ -15,8 +15,16 @@ export const OWN_PAGE_TITLES: Record<OwnSettingsPage, string> = {
 /** How the provider's sign-in ended, read from the address the server sent back to. */
 export interface SsoReturn {
   outcome: "linked" | "link_failed";
-  why: "mismatch" | "taken" | "administrator" | "failed";
+  why: "mismatch" | "taken" | "administrator" | "removed" | "not_added" | "failed";
 }
+
+const KNOWN_WHY: readonly SsoReturn["why"][] = [
+  "mismatch",
+  "taken",
+  "administrator",
+  "removed",
+  "not_added",
+];
 
 export const SIGN_IN_METHODS_PATH = "/settings/sign-in-methods";
 
@@ -26,9 +34,6 @@ export function ssoReturnOf(search: string): SsoReturn | null {
   const sso = q.get("sso");
   if (sso === "linked") return { outcome: "linked", why: "failed" };
   if (sso !== "link_failed") return null;
-  const why = q.get("why");
-  return {
-    outcome: "link_failed",
-    why: why === "mismatch" || why === "taken" || why === "administrator" ? why : "failed",
-  };
+  const why = KNOWN_WHY.find((w) => w === q.get("why"));
+  return { outcome: "link_failed", why: why ?? "failed" };
 }

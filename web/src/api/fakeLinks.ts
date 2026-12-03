@@ -28,11 +28,19 @@ export interface LinksCaller {
   hasPassword: boolean;
   passwordSignInOn: boolean;
   mailboxLoginOn: boolean;
+  /** Mailbox Login's allowed domains: Link Mailbox follows them even while it is off. */
   allowedDomains: string[];
+  /** Single sign-on is on (the setting). */
+  ssoOn: boolean;
   ssoProviders: { id: string; name: string }[];
   administratorsMayUseSso: boolean;
   /** Every other person's WeMailIt address. */
   otherAddresses: string[];
+  /**
+   * Confirm It Is You for linking single sign-on, as the server checks it: the WeMailIt
+   * password, and the code when two-step verification is on. `null` when it is right.
+   */
+  checkLinkProof: (password: unknown, code: unknown) => LinksAnswer | null;
 }
 
 interface FakeMailbox extends LinkedMailbox {
@@ -70,6 +78,8 @@ export class FakeLinks {
   readonly mailboxes: FakeMailbox[] = [];
   /** Provider ids linked, by address. */
   readonly ssoLinks = new Map<string, Set<string>>();
+  /** When each link was made, by `address\nprovider`. */
+  private readonly ssoLinkedAt = new Map<string, number>();
   /** Audit actions, newest last. */
   readonly audit: { actor: string; action: string }[] = [];
   private nextAccount = 100;
@@ -89,7 +99,7 @@ export class FakeLinks {
     if (method === "GET" && path === "/account/sign-in-methods") return ok(this.methods(caller));
     if (parts[0] === "sso" && parts.length === 3 && method === "POST") {
       const id = decodeURIComponent(parts[1] ?? "");
-      if (parts[2] === "link") return this.linkSso(caller, id);
+      if (parts[2] === "link") return this.linkSso(caller, id, input);
       if (parts[2] === "unlink") return this.unlinkSso(caller, id);
     }
     return err(404, "not_found", "No such API endpoint");
@@ -148,9 +158,14 @@ export class FakeLinks {
     return null;
   }
 
+  private confirmRequired(): LinksAnswer {
+    return err(403, "confirm_required", "Confirm it is you first.");
+  }
+
   private link(caller: LinksCaller, input: Record<string, unknown>): LinksAnswer {
     const refused = this.passwordSession(caller, "Link your mailbox");
     if (refused) return refused;
+    if (!caller.proofFresh) return this.confirmRequired();
     if (!this.mailServer)
       return err(
         409,
@@ -174,6 +189,9 @@ export class FakeLinks {
         "not_own_address",
         "Administrators can link only the mailbox with their own WeMailIt address.",
       );
+    // As the server: an empty password is asked for before "already linked".
+    if (typeof input.password !== "string" || input.password === "")
+      return field("password", "required", "Enter the mailbox password.");
     if (this.shown(caller).length > 0)
       return err(
         409,
@@ -228,6 +246,7 @@ export class FakeLinks {
     if (caller.recovery) return err(403, "forbidden", "This sign-in cannot change your own links.");
     const mailbox = this.own(caller, id);
     if (!mailbox) return err(404, "not_found", "Not found.");
+    if (!caller.proofFresh) return this.confirmRequired();
     Object.assign(mailbox, { hidden: true, passwordSaved: false });
     this.audit.push({ actor: caller.email, action: "mail.mailbox_unlinked" });
     return { status: 204 };
@@ -244,7 +263,6 @@ export class FakeLinks {
 
   private methods(caller: LinksCaller): unknown {
     const linked = this.linked(caller.email);
-    const ssoOn = caller.ssoProviders.length > 0;
     return {
       address: caller.email,
       administrator: caller.administrator,
@@ -252,16 +270,21 @@ export class FakeLinks {
       passwordSignInOn: caller.passwordSignInOn,
       mailboxLoginOn: caller.mailboxLoginOn,
       linkedMailbox: this.mailServer ? (this.shown(caller)[0]?.email ?? null) : null,
-      ssoOn,
+      ssoOn: caller.ssoOn,
       administratorsMayUseSso: caller.administratorsMayUseSso,
       canLink: caller.method === "local_accounts" && !caller.recovery,
-      providers: caller.ssoProviders.map((p) => ({
-        id: p.id,
-        name: p.name,
-        linked: linked.has(p.id),
-        linkedAt: linked.has(p.id) ? this.clock() : null,
-        lastUsedAt: null,
-      })),
+      // As the server: a linked provider is listed even while single sign-on is off.
+      providers: caller.ssoProviders
+        .filter((p) => caller.ssoOn || linked.has(p.id))
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          linked: linked.has(p.id),
+          linkedAt: linked.has(p.id)
+            ? (this.ssoLinkedAt.get(`${caller.email}\n${p.id}`) ?? this.clock())
+            : null,
+          lastUsedAt: null,
+        })),
     };
   }
 
@@ -269,10 +292,11 @@ export class FakeLinks {
    * As the server, then the provider: the fake has no provider, so a start that the
    * server would let through links at once and answers with the page it comes back to.
    */
-  private linkSso(caller: LinksCaller, id: string): LinksAnswer {
+  private linkSso(caller: LinksCaller, id: string, input: Record<string, unknown>): LinksAnswer {
     const refused = this.passwordSession(caller, "Link single sign-on");
     if (refused) return refused;
-    if (!caller.ssoProviders.some((p) => p.id === id)) return err(404, "not_found", "Not found.");
+    if (!caller.ssoOn || !caller.ssoProviders.some((p) => p.id === id))
+      return err(404, "not_found", "Not found.");
     if (caller.administrator && !caller.administratorsMayUseSso)
       return err(
         403,
@@ -282,8 +306,11 @@ export class FakeLinks {
     const linked = this.linked(caller.email);
     if (linked.has(id))
       return err(409, "conflict", "Your account is already linked to this provider.");
-    if (!caller.proofFresh) return err(403, "confirm_required", "Confirm it is you first.");
+    // Confirm It Is You in the request: the password, and the code when two-step is on.
+    const proof = caller.checkLinkProof(input.password, input.code);
+    if (proof) return proof;
     linked.add(id);
+    this.ssoLinkedAt.set(`${caller.email}\n${id}`, this.clock());
     this.audit.push({ actor: caller.email, action: "sso.self_linked" });
     return ok({ url: "/settings/sign-in-methods?sso=linked" });
   }
@@ -292,14 +319,26 @@ export class FakeLinks {
     if (caller.recovery) return err(403, "forbidden", "This sign-in cannot change your own links.");
     const linked = this.linked(caller.email);
     if (!linked.has(id)) return err(404, "not_found", "Not found.");
+    // As the server: only ways in that work now count.
     const password = caller.passwordSignInOn && caller.hasPassword;
-    if (!password && linked.size < 2)
+    const otherLink =
+      caller.ssoOn &&
+      (!caller.administrator || caller.administratorsMayUseSso) &&
+      [...linked].some((p) => p !== id && caller.ssoProviders.some((x) => x.id === p));
+    const mailboxLogin =
+      caller.mailboxLoginOn &&
+      !caller.administrator &&
+      this.mailServer !== null &&
+      this.shown(caller).some((m) => m.main);
+    if (!password && !otherLink && !mailboxLogin)
       return err(
         409,
         "conflict",
         "This is your only way to sign in. Set a WeMailIt password first, or ask your administrator.",
       );
+    if (!caller.proofFresh) return this.confirmRequired();
     linked.delete(id);
+    this.ssoLinkedAt.delete(`${caller.email}\n${id}`);
     this.audit.push({ actor: caller.email, action: "sso.self_unlinked" });
     return { status: 204 };
   }

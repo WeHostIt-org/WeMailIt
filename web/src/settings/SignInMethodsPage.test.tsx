@@ -47,6 +47,8 @@ describe("settings: sign-in methods", () => {
       outcome: "link_failed",
       why: "failed",
     });
+    expect(ssoReturnOf("?sso=link_failed&why=removed")?.why).toBe("removed");
+    expect(ssoReturnOf("?sso=link_failed&why=not_added")?.why).toBe("not_added");
     expect(ssoReturnOf("?other=1")).toBeNull();
   });
 
@@ -69,7 +71,7 @@ describe("settings: sign-in methods", () => {
     expect(provider()).toHaveTextContent(`Its address must be ${FAKE_ADMIN.email}`);
   });
 
-  it("links after Confirm It Is You and sends the browser to the provider", async () => {
+  it("links with the WeMailIt password and sends the browser to the provider", async () => {
     const { fake, navigate } = await renderPage();
     fireEvent.click(
       await within(await screen.findByRole("region", { name: /^Single Sign-On/ })).findByRole(
@@ -77,16 +79,42 @@ describe("settings: sign-in methods", () => {
         { name: "Link Example SSO" },
       ),
     );
-    const dialog = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    const dialog = await screen.findByRole("dialog", { name: "Link Example SSO" });
+    expect(navigate).not.toHaveBeenCalled();
+    // Two-step verification is off: the password only, and it must be right.
+    expect(within(dialog).queryByLabelText("6-Digit Code")).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "not-the-password" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue To Example SSO" }));
+    expect(await within(dialog).findByText("The password is incorrect.")).toBeVisible();
     expect(navigate).not.toHaveBeenCalled();
     fireEvent.change(within(dialog).getByLabelText("Password"), {
       target: { value: FAKE_ADMIN.password },
     });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Continue" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Continue To Example SSO" }));
     await waitFor(() => {
       expect(navigate).toHaveBeenCalledWith("/settings/sign-in-methods?sso=linked");
     });
     expect(fake.linksState.audit.map((a) => a.action)).toEqual(["sso.self_linked"]);
+  });
+
+  it("says the provider's answer once, also when the page opens again", async () => {
+    window.history.replaceState(null, "", "/settings/sign-in-methods?sso=link_failed&why=mismatch");
+    const fake = new FakeServer({ start: "signedIn", ...ALLOW_ADMINS });
+    render(<App clients={fake} runtime="web" loadEngineInfo={engineOk} initialSidebarOpen />);
+    await screen.findByRole("heading", { level: 1, name: "Sign-In Methods" });
+    expect(await screen.findByText(/Address Differs\./)).toBeVisible();
+    await waitFor(() => {
+      expect(window.location.pathname).toBe("/");
+    });
+    const nav = screen.getByRole("navigation", { name: "Your Settings" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Mail Accounts" }));
+    await screen.findByRole("heading", { level: 1, name: "Mail Accounts" });
+    fireEvent.click(within(nav).getByRole("button", { name: "Sign-In Methods" }));
+    await screen.findByRole("heading", { level: 1, name: "Sign-In Methods" });
+    await screen.findByRole("region", { name: /^Single Sign-On/ });
+    expect(screen.queryByText(/Address Differs\./)).toBeNull();
   });
 
   it("says once that the link worked when the provider sends the browser back", async () => {
@@ -138,11 +166,18 @@ describe("settings: sign-in methods", () => {
     expect(fake.linksState.ssoLinks.get(FAKE_ADMIN.email)?.has("example-sso")).toBe(true);
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
-    // With password sign-in on again, the same unlink goes through.
+    // With password sign-in on again, the same unlink goes through after Confirm It Is
+    // You (a fresh proof).
     fake.signIn.local = true;
     fireEvent.click(within(provider()).getByRole("button", { name: "Unlink" }));
     dialog = await screen.findByRole("dialog", { name: "Unlink Example SSO?" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Unlink Example SSO" }));
+    const confirm = await screen.findByRole("dialog", { name: "Confirm It Is You" });
+    expect(fake.linksState.ssoLinks.get(FAKE_ADMIN.email)?.has("example-sso")).toBe(true);
+    fireEvent.change(within(confirm).getByLabelText("Password"), {
+      target: { value: FAKE_ADMIN.password },
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Continue" }));
     await waitFor(() => {
       expect(toast).toHaveBeenCalledWith("Example SSO Unlinked.");
     });

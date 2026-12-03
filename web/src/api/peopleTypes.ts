@@ -254,6 +254,24 @@ export type MailboxLinkResult =
   | { kind: "unreachable"; message: string }
   /** 422 `validation_failed`: the field and its message. */
   | { kind: "invalid"; field: "email" | "password"; message: string }
+  /** 403 `confirm_required`: Confirm It Is You first (Link Mailbox). */
+  | { kind: "confirmRequired" }
+  /** 403, 409 or 429: the server's reason. */
+  | { kind: "refused"; message: string }
+  | { kind: "notFound" };
+
+/** Confirm It Is You for adding a way in: the WeMailIt password, and the code when
+ * two-step verification is on (a recovery code works too). */
+export interface SsoLinkProof {
+  password: string;
+  code?: string;
+}
+
+/** The answers of POST /account/sso/{id}/link. */
+export type SsoLinkResult =
+  | { kind: "ok"; url: string }
+  /** 422: a missing or wrong password or code, with its message. */
+  | { kind: "invalid"; field: "password" | "code"; message: string }
   /** 403, 409 or 429: the server's reason. */
   | { kind: "refused"; message: string }
   | { kind: "notFound" };
@@ -292,8 +310,8 @@ export interface PeopleClient {
   unlinkMailbox(accountId: string): Promise<PeopleResult<object>>;
   /** GET /account/sign-in-methods. */
   signInMethods(): Promise<OwnSignInMethods>;
-  /** POST /account/sso/{id}/link: where the browser goes next. */
-  linkSso(providerId: string): Promise<PeopleResult<{ url: string }>>;
+  /** POST /account/sso/{id}/link, with Confirm It Is You: where the browser goes next. */
+  linkSso(providerId: string, proof: SsoLinkProof): Promise<SsoLinkResult>;
   /** POST /account/sso/{id}/unlink. */
   unlinkSso(providerId: string): Promise<PeopleResult<object>>;
   /** GET /admin/people. */

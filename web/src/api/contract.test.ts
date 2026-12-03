@@ -2073,6 +2073,13 @@ describe("contract with api/openapi.json", () => {
     await fake.auth.getSession();
     const before = await people.mailbox();
     expect(before).toMatchObject({ address: FAKE_ADMIN.email, canLink: true, mailboxes: [] });
+    // Linking and unlinking need a fresh Confirm It Is You.
+    expect(await people.linkMailbox(FAKE_ADMIN.email, FAKE_LINK_PASSWORD)).toEqual({
+      kind: "confirmRequired",
+    });
+    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({
+      kind: "ok",
+    });
     // Administrators link only their own address.
     expect(await people.linkMailbox("other@example.test", FAKE_LINK_PASSWORD)).toMatchObject({
       kind: "invalid",
@@ -2115,13 +2122,19 @@ describe("contract with api/openapi.json", () => {
     const methods = await people.signInMethods();
     expect(methods).toMatchObject({ canLink: true, linkedMailbox: FAKE_ADMIN.email });
     const pid = methods.providers[0]?.id ?? "";
-    expect(await people.linkSso(pid)).toEqual({ kind: "confirmRequired" });
-    expect(await account.confirm({ password: FAKE_ADMIN.password })).toMatchObject({
-      kind: "ok",
+    // Linking a provider asks for the WeMailIt password in the request itself.
+    expect(await people.linkSso(pid, { password: "" })).toMatchObject({
+      kind: "invalid",
+      field: "password",
     });
-    expect(await people.linkSso("no-such-provider")).toEqual({ kind: "notFound" });
-    expect(await people.linkSso(pid)).toMatchObject({ kind: "ok" });
-    expect(await people.linkSso(pid)).toMatchObject({ kind: "refused" });
+    expect(await people.linkSso(pid, { password: "wrong" })).toMatchObject({
+      kind: "invalid",
+      field: "password",
+    });
+    const proof = { password: FAKE_ADMIN.password };
+    expect(await people.linkSso("no-such-provider", proof)).toEqual({ kind: "notFound" });
+    expect(await people.linkSso(pid, proof)).toMatchObject({ kind: "ok" });
+    expect(await people.linkSso(pid, proof)).toMatchObject({ kind: "refused" });
     expect(await people.unlinkSso(pid)).toEqual({ kind: "ok" });
     expect(await people.unlinkSso(pid)).toEqual({ kind: "notFound" });
 

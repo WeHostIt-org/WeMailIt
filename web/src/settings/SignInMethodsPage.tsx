@@ -1,19 +1,22 @@
 /**
  * Settings → Sign-In Methods (design/mockups/people-and-devices.html, view 2; decisions
  * 20 to 23): the WeMailIt password, the mail account, and one card per single sign-on
- * provider with Link and Unlink. Linking needs Confirm It Is You first and a session
- * signed in with the WeMailIt password; the provider must confirm the person's own
- * WeMailIt address. The server sends the browser back to this page with
- * `?sso=linked` or `?sso=link_failed&why=…` (never an address), passed in as `returned`.
+ * provider with Link and Unlink. Linking needs a session signed in with the WeMailIt
+ * password and Confirm It Is You for adding a way in (the password, and the code when
+ * two-step verification is on), asked in the Link dialog; Unlink needs a fresh Confirm It
+ * Is You. The provider must confirm the person's own WeMailIt address. The server sends
+ * the browser back to this page with `?sso=linked` or `?sso=link_failed&why=…` (never an
+ * address), passed in as `returned`; `onReturnShown` is called once it was said, so it is
+ * not said again when the page opens again.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 
 import { useClients } from "../api/clientsContext.ts";
-import type { OwnSignInMethods, OwnSsoProvider, PeopleResult } from "../api/peopleTypes.ts";
-import type { ConfirmKind } from "../api/types.ts";
+import type { OwnSignInMethods, OwnSsoProvider } from "../api/peopleTypes.ts";
+import { ApiError, type ConfirmKind } from "../api/types.ts";
 import { failureMessage } from "../admin/ssoText.ts";
-import { ErrorLine } from "../twostep/parts.tsx";
+import { ErrorLine, OneTimeCodeField } from "../twostep/parts.tsx";
 import { ConfirmDialog } from "../twostep/proof.tsx";
 import { formatDay } from "../twostep/text.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -24,6 +27,10 @@ interface SignInMethodsPageProps {
   toast: (message: string) => void;
   /** The provider's answer when the browser came back from it. */
   returned?: SsoReturn | null;
+  /** Called once the provider's answer was said (it is not said again). */
+  onReturnShown?: () => void;
+  /** This session ended (for example its own provider was unlinked). */
+  onSignedOut?: () => void;
   /** Sends the browser to the provider. Injected in tests. */
   navigate?: (url: string) => void;
 }
@@ -45,6 +52,16 @@ function failureText(why: SsoReturn["why"], address: string): { title: string; t
         title: "Administrators Do Not Use Single Sign-On On This Server",
         text: "Nothing was changed. Sign in with your WeMailIt password.",
       };
+    case "removed":
+      return {
+        title: "Your Administrator Removed This Link",
+        text: "Nothing was changed. Ask your administrator to allow you to link it again.",
+      };
+    case "not_added":
+      return {
+        title: "Only For People Your Administrator Added",
+        text: "This provider cannot be linked by yourself. Nothing was changed. Ask your administrator.",
+      };
     case "failed":
       return {
         title: "Not Linked",
@@ -56,6 +73,8 @@ function failureText(why: SsoReturn["why"], address: string): { title: string; t
 export function SignInMethodsPage({
   toast,
   returned = null,
+  onReturnShown,
+  onSignedOut,
   navigate = (url) => {
     window.location.assign(url);
   },
@@ -63,14 +82,21 @@ export function SignInMethodsPage({
   const { people, account } = useClients();
   const [state, setState] = useState<OwnSignInMethods | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  // A failed link stays said on the page; a link that worked is said once, as a toast.
+  // A failed link stays said on the page while it is open; a link that worked is said
+  // once, as a toast. Either way the app forgets the answer once it was shown.
   const [failedReturn] = useState(returned?.outcome === "link_failed" ? returned : null);
   const announce = useRef(returned?.outcome === "linked");
+  const shownOnce = useRef(false);
+  useEffect(() => {
+    if (returned && !shownOnce.current) {
+      shownOnce.current = true;
+      onReturnShown?.();
+    }
+  }, [returned, onReturnShown]);
   const [unlinking, setUnlinking] = useState<OwnSsoProvider | null>(null);
-  const [confirming, setConfirming] = useState<{
-    provider: OwnSsoProvider;
-    kind: ConfirmKind;
-  } | null>(null);
+  const [linking, setLinking] = useState<{ provider: OwnSsoProvider; withCode: boolean } | null>(
+    null,
+  );
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<{ id: string; message: string } | null>(null);
 
@@ -91,40 +117,27 @@ export function SignInMethodsPage({
         );
       },
       (err: unknown) => {
+        // This session ended (its own provider was unlinked): signed out, not an error.
+        if (err instanceof ApiError && err.status === 401 && onSignedOut) {
+          onSignedOut();
+          return;
+        }
         setLoadError(failureMessage(err));
       },
     );
-  }, [people, toast]);
+  }, [people, toast, onSignedOut]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const startLink = async (provider: OwnSsoProvider, afterProof = false) => {
+  /** Opens the Link dialog: the password, and the code when two-step verification is on. */
+  const startLink = async (provider: OwnSsoProvider) => {
     setBusy(provider.id);
     setError(null);
     try {
-      const result: PeopleResult<{ url: string }> = await people.linkSso(provider.id);
-      switch (result.kind) {
-        case "ok":
-          navigate(result.url);
-          return;
-        case "confirmRequired": {
-          if (afterProof) {
-            setError({ id: provider.id, message: "Confirm it is you, then try again." });
-            return;
-          }
-          const security = await account.security();
-          setConfirming({ provider, kind: security.confirm.kind });
-          return;
-        }
-        case "refused":
-          setError({ id: provider.id, message: result.message });
-          return;
-        case "notFound":
-          setError({ id: provider.id, message: "This provider cannot be used now." });
-          return;
-      }
+      const security = await account.security();
+      setLinking({ provider, withCode: security.twoStep.enabled });
     } catch (err: unknown) {
       setError({ id: provider.id, message: failureMessage(err) });
     } finally {
@@ -223,18 +236,19 @@ export function SignInMethodsPage({
           }}
         />
       ))}
-      {confirming && (
-        <ConfirmDialog
-          account={account}
-          kind={confirming.kind}
-          action={`link ${confirming.provider.name}`}
+      {linking && (
+        <LinkSsoDialog
+          provider={linking.provider}
+          withCode={linking.withCode}
           onCancel={() => {
-            setConfirming(null);
+            setLinking(null);
           }}
-          onConfirmed={() => {
-            const provider = confirming.provider;
-            setConfirming(null);
-            void startLink(provider, true);
+          onGo={navigate}
+          onRefused={(message) => {
+            const provider = linking.provider;
+            setLinking(null);
+            setError({ id: provider.id, message });
+            load();
           }}
         />
       )}
@@ -289,7 +303,7 @@ function ProviderCard({
   } else if (!state.canLink) {
     desc = `Link ${provider.name} while signed in with your WeMailIt password.`;
   } else {
-    desc = `Its address must be ${state.address}. You will be asked to confirm it is you first.`;
+    desc = `Its address must be ${state.address}. You will be asked for your WeMailIt password first.`;
     action = (
       <button
         type="button"
@@ -326,6 +340,145 @@ function ProviderCard({
   );
 }
 
+/**
+ * Link single sign-on: Confirm It Is You for adding a way in (the approved mockup): the
+ * WeMailIt password, and a code from the authenticator app when two-step verification is
+ * on. Sent with the request; nothing is kept once the dialog closes.
+ */
+function LinkSsoDialog({
+  provider,
+  withCode,
+  onCancel,
+  onGo,
+  onRefused,
+}: {
+  provider: OwnSsoProvider;
+  withCode: boolean;
+  onCancel: () => void;
+  /** The provider's sign-in page. */
+  onGo: (url: string) => void;
+  /** Refused for a reason that is not a field's (the page shows it and reloads). */
+  onRefused: (message: string) => void;
+}) {
+  const { people } = useClients();
+  const id = useId();
+  const titleId = `${id}-title`;
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problems, setProblems] = useState<{ password?: string; code?: string }>({});
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const codeRef = useRef<HTMLInputElement>(null);
+
+  const submit = async (e: SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busy) return;
+    if (!password) {
+      setProblems({ password: "Enter your WeMailIt password." });
+      passwordRef.current?.focus();
+      return;
+    }
+    if (withCode && !code) {
+      setProblems({ code: "Enter a code from your authenticator app." });
+      codeRef.current?.focus();
+      return;
+    }
+    setBusy(true);
+    setProblems({});
+    try {
+      const result = await people.linkSso(
+        provider.id,
+        withCode ? { password, code: code.trim() } : { password },
+      );
+      switch (result.kind) {
+        case "ok":
+          onGo(result.url);
+          return;
+        case "invalid":
+          if (result.field === "password") {
+            setPassword("");
+            setProblems({ password: result.message });
+            passwordRef.current?.focus();
+          } else {
+            setCode("");
+            setProblems({ code: result.message });
+            codeRef.current?.focus();
+          }
+          return;
+        case "refused":
+          onRefused(result.message);
+          return;
+        case "notFound":
+          onRefused("This provider cannot be used now.");
+          return;
+      }
+    } catch (err: unknown) {
+      onRefused(failureMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal titleId={titleId} onClose={busy ? () => undefined : onCancel}>
+      <h2 className="dlg-title" id={titleId} tabIndex={-1}>
+        Link {provider.name}
+      </h2>
+      <p className="dlg-text">
+        {withCode
+          ? "Linking adds a way into your account. Confirm it is you with your WeMailIt password and a code from your authenticator app."
+          : "Linking adds a way into your account. Confirm it is you with your WeMailIt password."}{" "}
+        Then sign in at {provider.name}.
+      </p>
+      <form
+        noValidate
+        aria-label={`Link ${provider.name}`}
+        onSubmit={(e) => {
+          void submit(e);
+        }}
+      >
+        <div className="dlg-body">
+          <div className="field">
+            <label htmlFor={`${id}-pw`}>Password</label>
+            <input
+              ref={passwordRef}
+              className="input"
+              id={`${id}-pw`}
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              aria-invalid={Boolean(problems.password)}
+              aria-describedby={problems.password ? `${id}-pw-err` : undefined}
+              onChange={(e) => {
+                setPassword(e.target.value);
+              }}
+            />
+            <ErrorLine id={`${id}-pw-err`} message={problems.password} />
+          </div>
+          {withCode && (
+            <OneTimeCodeField
+              id={`${id}-otp`}
+              value={code}
+              inputRef={codeRef}
+              onChange={setCode}
+              help="The code shown now for WeMailIt."
+              error={problems.code ?? null}
+            />
+          )}
+        </div>
+        <div className="acts">
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={onCancel}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            {busy ? "Checking…" : `Continue To ${provider.name}`}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function UnlinkSsoDialog({
   provider,
   onCancel,
@@ -335,19 +488,25 @@ function UnlinkSsoDialog({
   onCancel: () => void;
   onDone: () => void;
 }) {
-  const { people } = useClients();
+  const { people, account } = useClients();
   const id = useId();
   const titleId = `${id}-title`;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmKind, setConfirmKind] = useState<ConfirmKind | null>(null);
 
-  const go = async () => {
+  const go = async (afterProof = false) => {
     setBusy(true);
     setError(null);
     try {
       const result = await people.unlinkSso(provider.id);
       if (result.kind === "ok") {
         onDone();
+        return;
+      }
+      if (result.kind === "confirmRequired" && !afterProof) {
+        const security = await account.security();
+        setConfirmKind(security.confirm.kind);
         return;
       }
       setError(
@@ -363,6 +522,20 @@ function UnlinkSsoDialog({
       setBusy(false);
     }
   };
+
+  if (confirmKind)
+    return (
+      <ConfirmDialog
+        account={account}
+        kind={confirmKind}
+        action={`unlink ${provider.name}`}
+        onCancel={onCancel}
+        onConfirmed={() => {
+          setConfirmKind(null);
+          void go(true);
+        }}
+      />
+    );
 
   return (
     <Modal titleId={titleId} onClose={busy ? () => undefined : onCancel} wide>

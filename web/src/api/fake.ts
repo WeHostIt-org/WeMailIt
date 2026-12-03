@@ -2479,11 +2479,52 @@ export class FakeServer implements ApiClients {
       hasPassword: account.password !== "",
       passwordSignInOn: this.signIn.local,
       mailboxLoginOn: this.signIn.mailbox,
-      allowedDomains: this.signIn.mailbox ? this.signIn.mailboxDomains : [],
+      // As the server: Mailbox Login's domains apply even while it is off.
+      allowedDomains: this.signIn.mailboxDomains,
+      // The fake keeps no separate switch: single sign-on is off when no provider is set.
+      ssoOn: this.signIn.sso.length > 0,
       ssoProviders: this.signIn.sso.map((p) => ({ id: p.slug, name: p.buttonName })),
       administratorsMayUseSso: this.ssoAllowAdministrators,
       otherAddresses: this.accounts.filter((a) => a !== account).map((a) => a.email),
+      checkLinkProof: (password, code) => this.linkProofProblem(account, password, code),
     });
+  }
+
+  /**
+   * Confirm It Is You for linking single sign-on, as the server checks it: the WeMailIt
+   * password, and the code (or a recovery code) when two-step verification is on.
+   */
+  private linkProofProblem(account: Account, password: unknown, code: unknown): Answer | null {
+    const invalid = (name: string, reason: string, message: string) =>
+      err(422, "validation_failed", "Some values need attention.", {
+        fields: [{ field: name, code: reason, message }],
+      });
+    if (typeof password !== "string" || password === "")
+      return invalid("password", "required", "Enter your WeMailIt password to confirm it is you.");
+    const secret = account.twoStep.secret;
+    if (secret && (typeof code !== "string" || code === ""))
+      return invalid(
+        "code",
+        "required",
+        "Enter a code from your authenticator app to confirm it is you.",
+      );
+    const wait = this.loginLockout.retryAfter(account.email, this.now);
+    if (wait !== null)
+      return err(429, "rate_limited", "Too many attempts. Wait and try again.", {
+        retryAfterSeconds: wait,
+      });
+    if (password !== account.password) {
+      this.loginLockout.fail(account.email, this.now);
+      return invalid("password", "incorrect", "The password is incorrect.");
+    }
+    this.loginLockout.succeed(account.email);
+    if (secret && typeof code === "string") {
+      const recovery = normaliseRecoveryCode(code);
+      const index = account.twoStep.recoveryCodes.indexOf(recovery);
+      if (recovery.length === 10 && index >= 0) account.twoStep.recoveryCodes.splice(index, 1);
+      else return this.checkCode(account, secret, code);
+    }
+    return null;
   }
 
   private peopleCaller(session: Session): PeopleCaller {

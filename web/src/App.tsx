@@ -178,7 +178,7 @@ export function App({
    * A single sign-on self-link comes back to `/settings/sign-in-methods?sso=…`: that page
    * opens once signed in, with the provider's answer, and the address goes back to `/`.
    */
-  const [ssoReturn] = useState(() =>
+  const [ssoReturn, setSsoReturn] = useState(() =>
     runtime === "web" && (pathProp ?? window.location.pathname) === SIGN_IN_METHODS_PATH
       ? { returned: ssoReturnOf(window.location.search) }
       : null,
@@ -187,6 +187,10 @@ export function App({
     if (ssoReturn && window.location.pathname === SIGN_IN_METHODS_PATH)
       window.history.replaceState(null, "", "/");
   }, [ssoReturn]);
+  /** Said once: opening Sign-In Methods again does not say it again. */
+  const forgetSsoReturn = useCallback(() => {
+    setSsoReturn(null);
+  }, []);
   /** Mail, or a settings page from the account menu (kept in memory, not in the address). */
   const [page, setPage] = useState<"mail" | AccountPage>(ssoReturn ? "security" : "mail");
   /** Which of your own settings pages is open (beside Account Security). */
@@ -472,7 +476,12 @@ export function App({
             ) : ownPage === "mail-accounts" ? (
               <MailAccountsPage toast={showToast} />
             ) : ownPage === "sign-in-methods" ? (
-              <SignInMethodsPage toast={showToast} returned={ssoReturn?.returned ?? null} />
+              <SignInMethodsPage
+                toast={showToast}
+                returned={ssoReturn?.returned ?? null}
+                onReturnShown={forgetSsoReturn}
+                onSignedOut={signedOut}
+              />
             ) : (
               <AccountSecurityPage
                 host={window.location.host}

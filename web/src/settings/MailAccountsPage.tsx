@@ -10,8 +10,10 @@ import { useCallback, useEffect, useId, useRef, useState, type SubmitEvent } fro
 
 import { useClients } from "../api/clientsContext.ts";
 import type { LinkedMailbox, MailboxLink, MailboxLinkResult } from "../api/peopleTypes.ts";
+import type { ConfirmKind } from "../api/types.ts";
 import { failureMessage } from "../admin/ssoText.ts";
 import { ErrorLine } from "../twostep/parts.tsx";
+import { ConfirmDialog } from "../twostep/proof.tsx";
 import { formatDay } from "../twostep/text.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
@@ -39,6 +41,8 @@ function problemsOf(result: MailboxLinkResult): Problems {
       return result.field === "email" ? { email: result.message } : { password: result.message };
     case "refused":
       return { form: { title: "Not Linked", text: result.message } };
+    case "confirmRequired":
+      return { form: { title: "Not Linked", text: "Confirm it is you, then try again." } };
     case "notFound":
       return { form: { title: "Not Found", text: "This mailbox is no longer linked." } };
   }
@@ -88,6 +92,7 @@ export function MailAccountsPage({ toast }: MailAccountsPageProps) {
         <LinkedCard
           mailbox={mailbox}
           canReplace={state.canLink}
+          mailboxLoginNote={!state.canLink}
           onReplace={() => {
             setReplacing(mailbox);
           }}
@@ -106,6 +111,7 @@ export function MailAccountsPage({ toast }: MailAccountsPageProps) {
             );
             load();
           }}
+          onFailed={load}
         />
       )}
       {mailbox && (
@@ -131,6 +137,7 @@ export function MailAccountsPage({ toast }: MailAccountsPageProps) {
       {unlinking && (
         <UnlinkMailboxDialog
           mailbox={unlinking}
+          passwordSession={state.canLink}
           onCancel={() => {
             setUnlinking(null);
           }}
@@ -152,6 +159,7 @@ export function MailAccountsPage({ toast }: MailAccountsPageProps) {
             toast("Password Replaced.");
             load();
           }}
+          onFailed={load}
         />
       )}
     </>
@@ -161,31 +169,34 @@ export function MailAccountsPage({ toast }: MailAccountsPageProps) {
 function LinkForm({
   state,
   onLinked,
+  onFailed,
 }: {
   state: MailboxLink;
   onLinked: (shownAgain: boolean) => void;
+  /** A refusal or an unknown outcome: the page reads its state again. */
+  onFailed: () => void;
 }) {
-  const { people } = useClients();
+  const { people, account } = useClients();
   const id = useId();
   const [email, setEmail] = useState(state.address);
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [problems, setProblems] = useState<Problems>({});
+  const [confirmKind, setConfirmKind] = useState<ConfirmKind | null>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
 
-  const submit = async (e: SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    if (busy) return;
-    if (!password) {
-      setProblems({ password: "Enter the mailbox password." });
-      passwordRef.current?.focus();
-      return;
-    }
+  const link = async (afterProof: boolean) => {
     setBusy(true);
     setProblems({});
     try {
       const result = await people.linkMailbox(email.trim(), password);
+      if (result.kind === "confirmRequired" && !afterProof) {
+        // Confirm It Is You first; the password typed stays for the retry.
+        const security = await account.security();
+        setConfirmKind(security.confirm.kind);
+        return;
+      }
       setPassword("");
       if (result.kind === "ok") {
         onLinked(result.shownAgain);
@@ -195,12 +206,25 @@ function LinkForm({
       setProblems(next);
       if (next.email) emailRef.current?.focus();
       else if (next.password) passwordRef.current?.focus();
+      if (next.form) onFailed();
     } catch (err: unknown) {
       setPassword("");
       setProblems({ form: { title: "Not Linked", text: failureMessage(err) } });
+      onFailed();
     } finally {
       setBusy(false);
     }
+  };
+
+  const submit = async (e: SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (busy) return;
+    if (!password) {
+      setProblems({ password: "Enter the mailbox password." });
+      passwordRef.current?.focus();
+      return;
+    }
+    await link(false);
   };
 
   if (!state.mailServer)
@@ -339,6 +363,21 @@ function LinkForm({
           </div>
         </form>
       )}
+      {confirmKind && (
+        <ConfirmDialog
+          account={account}
+          kind={confirmKind}
+          action="link your mailbox"
+          onCancel={() => {
+            setConfirmKind(null);
+            setPassword("");
+          }}
+          onConfirmed={() => {
+            setConfirmKind(null);
+            void link(true);
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -346,11 +385,14 @@ function LinkForm({
 function LinkedCard({
   mailbox,
   canReplace,
+  mailboxLoginNote,
   onReplace,
   onUnlink,
 }: {
   mailbox: LinkedMailbox;
   canReplace: boolean;
+  /** This session was not signed in with the WeMailIt password. */
+  mailboxLoginNote: boolean;
   onReplace: () => void;
   onUnlink: () => void;
 }) {
@@ -387,6 +429,9 @@ function LinkedCard({
               <span className="tag tag-warn">No Password Saved</span>
             )}{" "}
             Saved encrypted. Never shown again.
+            {!mailbox.passwordSaved && mailboxLoginNote
+              ? " To save it again, replace it while signed in with your WeMailIt password, or sign in with the mailbox password."
+              : ""}
           </p>
         </div>
         {canReplace && (
@@ -401,26 +446,35 @@ function LinkedCard({
 
 function UnlinkMailboxDialog({
   mailbox,
+  passwordSession,
   onCancel,
   onDone,
 }: {
   mailbox: LinkedMailbox;
+  /** This session was signed in with the WeMailIt password. */
+  passwordSession: boolean;
   onCancel: () => void;
   onDone: () => void;
 }) {
-  const { people } = useClients();
+  const { people, account } = useClients();
   const id = useId();
   const titleId = `${id}-title`;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmKind, setConfirmKind] = useState<ConfirmKind | null>(null);
 
-  const go = async () => {
+  const go = async (afterProof = false) => {
     setBusy(true);
     setError(null);
     try {
       const result = await people.unlinkMailbox(mailbox.accountId);
       if (result.kind === "ok") {
         onDone();
+        return;
+      }
+      if (result.kind === "confirmRequired" && !afterProof) {
+        const security = await account.security();
+        setConfirmKind(security.confirm.kind);
         return;
       }
       setError(
@@ -436,6 +490,20 @@ function UnlinkMailboxDialog({
       setBusy(false);
     }
   };
+
+  if (confirmKind)
+    return (
+      <ConfirmDialog
+        account={account}
+        kind={confirmKind}
+        action={`unlink ${mailbox.email}`}
+        onCancel={onCancel}
+        onConfirmed={() => {
+          setConfirmKind(null);
+          void go(true);
+        }}
+      />
+    );
 
   return (
     <Modal titleId={titleId} onClose={busy ? () => undefined : onCancel} wide>
@@ -462,7 +530,11 @@ function UnlinkMailboxDialog({
         </li>
         <li>
           <Icon name="check" size="sm" />
-          <span>You stay signed in to WeMailIt.</span>
+          <span>
+            {passwordSession
+              ? "You stay signed in to WeMailIt."
+              : "You stay signed in, but this sign-in opens no mail until the mailbox is linked again. Signing in with the mailbox password links it again."}
+          </span>
         </li>
       </ul>
       <div className="dlg-body">
@@ -497,10 +569,13 @@ function ReplacePasswordDialog({
   mailbox,
   onCancel,
   onDone,
+  onFailed,
 }: {
   mailbox: LinkedMailbox;
   onCancel: () => void;
   onDone: () => void;
+  /** A refusal or an unknown outcome: the page reads its state again. */
+  onFailed: () => void;
 }) {
   const { people } = useClients();
   const id = useId();
@@ -527,11 +602,14 @@ function ReplacePasswordDialog({
         onDone();
         return;
       }
-      setProblems(problemsOf(result));
+      const next = problemsOf(result);
+      setProblems(next);
       inputRef.current?.focus();
+      if (next.form) onFailed();
     } catch (err: unknown) {
       setPassword("");
       setProblems({ form: { title: "Not Replaced", text: failureMessage(err) } });
+      onFailed();
     } finally {
       setBusy(false);
     }
