@@ -13,7 +13,7 @@
 //!    session is refused (`403`). This is what makes linking safe for an
 //!    administrator (decision 3): Mailbox Login stays refused for
 //!    administrators, so whoever controls the mail server still cannot become
-//!    one.
+//!    one. A fresh Confirm It Is You is needed (`403 confirm_required`).
 //! 2. At most 20 requests in 15 minutes per person (`429`).
 //! 3. A Mail Server must be configured (`409`); the address must be valid and
 //!    in Mailbox Login's allowed domains when the administrator listed some
@@ -21,10 +21,12 @@
 //!    their own WeMailIt address (`422`). One mailbox for now: a person who
 //!    already has a shown mailbox at the Mail Server gets `409`.
 //! 4. The password is checked by an IMAP login at the Mail Server, under the
-//!    same per-client cap, check pool and time limit as Mailbox Login, and a
-//!    per-person back-off (5 wrong passwords, then waits from 30 seconds up to
-//!    15 minutes; a wrong password is counted before the server is asked and
-//!    given back only when it was never checked). Wrong password: `422
+//!    same per-client cap, check pool and time limit as Mailbox Login, a
+//!    back-off per person and mailbox address (5 wrong passwords, then waits
+//!    from 30 seconds up to 15 minutes), the address's verification budget
+//!    and the server-wide ceiling Mailbox Login shares (see `check_password`;
+//!    counted before the server is asked, given back only when it was never
+//!    checked). Wrong password: `422
 //!    mail_authentication_failed`; not reachable: `502`. Nothing is stored
 //!    before the mail server accepted the password.
 //! 5. Only then: if the address is **another person's** WeMailIt address the
@@ -38,8 +40,10 @@
 //! `PUT /account/mailbox/{accountId}/password` (Replace Password) follows the
 //! same rules for a shown mailbox; recorded as `mail.password_replaced`.
 //!
-//! `POST /account/mailbox/{accountId}/unlink` (any standard session of the
-//! person) removes the stored passwords and marks the account unlinked: it is
+//! `POST /account/mailbox/{accountId}/unlink` (a standard session of the
+//! person whose own mail scope reaches the account at the Mail Server, after a
+//! fresh Confirm It Is You; any other account answers `404`) removes the
+//! stored passwords and marks the account unlinked: it is
 //! hidden from every session, every mail route and the background sync, and
 //! its downloaded mail is kept (nothing is deleted on the mail server or in
 //! WeMailIt). Linking the same address again shows it again. Recorded as
@@ -48,8 +52,9 @@
 //! # Single sign-on self-link (decisions 20 to 23)
 //!
 //! `POST /account/sso/{providerId}/link` starts a provider sign-in that links
-//! instead of signing in: only from a WeMailIt-password session, after Confirm
-//! It Is You, with single sign-on on and the provider usable, the person not
+//! instead of signing in: only from a WeMailIt-password session, with the
+//! WeMailIt password and — when two-step verification is on — a code in the
+//! request (Confirm It Is You for adding a way in), with single sign-on on and the provider usable, the person not
 //! linked to it yet, and — for an administrator — only while the administrator
 //! setting allows single sign-on for administrators. At most 10 starts and
 //! unlinks in 15 minutes per person. The browser comes back to the callback
@@ -58,7 +63,8 @@
 //! WeMailIt address; any other outcome changes nothing and sends the browser to
 //! Settings → Sign-In Methods with a reason class (never an address).
 //!
-//! `POST /account/sso/{providerId}/unlink` removes the person's link, ending
+//! `POST /account/sso/{providerId}/unlink` (after a fresh Confirm It Is You)
+//! removes the person's link, ending
 //! the sessions signed in with it; refused while it is the person's only way
 //! in (no WeMailIt password they can use and no other link). Recorded as
 //! `sso.self_unlinked`.
@@ -207,6 +213,23 @@ pub struct SignInMethodsResponse {
     pub can_link: bool,
     /// The providers the person can use or is linked to.
     pub providers: Vec<OwnSsoProviderView>,
+}
+
+/// `POST /account/sso/{providerId}/link`: Confirm It Is You for adding a way
+/// in (the approved mockup): the WeMailIt password, and the code when two-step
+/// verification is on.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SsoLinkRequest {
+    /// The person's WeMailIt password.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, format = Password, write_only)]
+    pub password: Option<SecretString>,
+    /// A code from the authenticator app, or a recovery code (used up);
+    /// required when two-step verification is on.
+    #[serde(default)]
+    #[schema(value_type = Option<String>, write_only)]
+    pub code: Option<SecretString>,
 }
 
 /// `POST /account/sso/{providerId}/link`.
@@ -438,7 +461,22 @@ async fn shown_mailboxes(
     Ok(out)
 }
 
-/// Checks a mailbox password at the Mail Server under the person's back-off.
+/// Checks a mailbox password at the Mail Server. Before the mail server is
+/// asked, the attempt is counted three ways (security review M1):
+///
+/// - against the person **and the target address** (back-off: five free, then
+///   30 seconds doubling up to 15 minutes); a success clears only the count of
+///   the address that succeeded, so linking one's own mailbox again never
+///   resets the guesses made at another;
+/// - against the **target address's** verification budget, the one Mailbox
+///   Login and WeMailIt sign-in from new places take from (a token, given back
+///   on success);
+/// - in the **server-wide ceiling** on password checks Mailbox Login shares.
+///
+/// All of it is given back when the password was never checked (no check slot
+/// free, the server not reachable). A refused password is recorded as
+/// `mail.mailbox_link_refused` (reason `wrong_password`, the address, merged
+/// with repeats; never the password).
 async fn check_password(
     state: &AppState,
     ip: std::net::IpAddr,
@@ -447,32 +485,127 @@ async fn check_password(
     email: &str,
     password: &SecretString,
 ) -> ApiResult<()> {
-    let policy = state.throttle().policies.mailbox_link;
+    let throttle = state.throttle();
+    let p = throttle.policies;
     let now = state.clock().now();
-    let key = user.public_id.as_str();
-    let reserved = state
-        .throttle()
-        .reserve_failure(Scope::MailboxLink, key, policy, now)
+    let target = super::auth::account_key(email);
+    let key = format!("{}\n{target}", user.public_id);
+    let reserved = throttle
+        .reserve_failure(Scope::MailboxLink, &key, p.mailbox_link, now)
         .map_err(|r| AppError::rate_limited(r.0))?;
+    if let Err(r) = throttle.take(
+        Scope::LoginAccountBudget,
+        &target,
+        p.login_account_budget,
+        now,
+    ) {
+        throttle.release_failure(Scope::MailboxLink, &key, reserved, p.mailbox_link, now);
+        return Err(AppError::rate_limited(r.0));
+    }
+    if let Err(r) = throttle.hit(
+        Scope::UnauthenticatedVerifications,
+        "*",
+        p.unauthenticated_verifications,
+        now,
+    ) {
+        throttle.refund(Scope::LoginAccountBudget, &target, now);
+        throttle.release_failure(Scope::MailboxLink, &key, reserved, p.mailbox_link, now);
+        return Err(AppError::rate_limited(r.0));
+    }
+    let not_checked = |reserved| {
+        throttle.refund(Scope::LoginAccountBudget, &target, now);
+        throttle.release_failure(Scope::MailboxLink, &key, reserved, p.mailbox_link, now);
+    };
     match check_mailbox_password_at(state, ip, imap, email, password).await {
         MailboxCheck::Accepted => {
-            state.throttle().success(Scope::MailboxLink, key, now);
+            throttle.success(Scope::MailboxLink, &key, now);
+            throttle.refund(Scope::LoginAccountBudget, &target, now);
             Ok(())
         }
-        MailboxCheck::Rejected => Err(wrong_password()),
-        MailboxCheck::Busy => {
+        MailboxCheck::Rejected => {
+            let (u, ipt, t) = (user.clone(), ip.to_string(), target.clone());
             state
-                .throttle()
-                .release_failure(Scope::MailboxLink, key, reserved, policy, now);
+                .db()
+                .call(move |c| {
+                    store::audit_coalesced(
+                        c,
+                        &NewAudit {
+                            actor_user_id: Some(u.id),
+                            actor: &u.email,
+                            action: "mail.mailbox_link_refused",
+                            client_ip: Some(&ipt),
+                            details: serde_json::json!({
+                                "reason": "wrong_password",
+                                "target": t,
+                            }),
+                        },
+                        &t,
+                        now,
+                    )
+                })
+                .await?;
+            Err(wrong_password())
+        }
+        MailboxCheck::Busy => {
+            not_checked(reserved);
             Err(checks_busy())
         }
         MailboxCheck::Unavailable => {
-            state
-                .throttle()
-                .release_failure(Scope::MailboxLink, key, reserved, policy, now);
+            not_checked(reserved);
             Err(unreachable())
         }
     }
+}
+
+/// Records `account` as linked by `user`, with its audit row, in one
+/// transaction. Returns whether it was unlinked before (shown again now).
+async fn record_linked(
+    state: &AppState,
+    user: &User,
+    owner: &wemailit_core::OwnerId,
+    account: wemailit_core::AccountId,
+    email: &str,
+    ip: &str,
+    now: i64,
+) -> anyhow::Result<bool> {
+    let (u, o, e, ipt) = (
+        user.clone(),
+        owner.as_str().to_owned(),
+        email.to_owned(),
+        ip.to_owned(),
+    );
+    state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let again = store::links::mark_linked(&tx, &o, account.0, &u, &e, now)?;
+            audit_self(
+                &tx,
+                &u,
+                &ipt,
+                "mail.mailbox_linked",
+                serde_json::json!({
+                    "account": account.0,
+                    "shownAgain": again,
+                    "administrator": u.role == Role::Administrator,
+                }),
+                now,
+            )?;
+            tx.commit()?;
+            Ok(again)
+        })
+        .await
+}
+
+/// Removes both stored passwords of `account` (its mail stays).
+async fn remove_passwords(
+    handle: &wemailit_core::OwnerHandle,
+    account: wemailit_core::AccountId,
+) -> Result<(), wemailit_core::MailError> {
+    for kind in [SecretKind::ImapPassword, SecretKind::SmtpPassword] {
+        handle.remove_password(account, kind).await?;
+    }
+    Ok(())
 }
 
 /// An engine error while storing a mailbox whose password was just accepted.
@@ -543,10 +676,11 @@ pub async fn get_mailbox(
     responses(
         (status = 200, description = "Linked; the password is stored encrypted", body = LinkMailboxResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: this session was not signed in with the WeMailIt password; `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden`: this session was not signed in with the WeMailIt password; `confirm_required`; `csrf_rejected`", body = ApiError),
         (status = 409, description = "`conflict`: no Mail Server, a mailbox is already linked, the address is another person's WeMailIt address, or another window is changing the mailbox", body = ApiError),
         (status = 422, description = "`validation_failed` (`email`: `invalid`, `domain_not_allowed`, `not_own_address`; `password`: `required`) or `mail_authentication_failed` (wrong password)", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 500, description = "`internal`: the link could not be recorded; it was undone (or, if undoing failed too, the message says to reload)", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
     )
 )]
@@ -558,9 +692,14 @@ pub async fn link_mailbox(
     ApiJson(body): ApiJson<LinkMailboxRequest>,
 ) -> ApiResult<Json<LinkMailboxResponse>> {
     require_password_session(&current, "Link your mailbox")?;
+    // Security review L2: a borrowed session must not add a mailbox.
+    super::account::require_proof(&current, state.clock().now())?;
     let user = current.session.user.clone();
     throttle_hit(&state, Scope::MailboxLinkRequests, &user)?;
     let owner = mail::owner_of(&user.public_id)?;
+    // The guard first, then what is read (security review L6): another
+    // window's change is either finished or not started.
+    let _guard = OwnerGuard::take(&state, owner.as_str())?;
     let facts = facts(&state, owner.as_str()).await?;
     let Some(server) = facts.server.clone() else {
         return Err(conflict(
@@ -594,7 +733,6 @@ pub async fn link_mailbox(
             "Enter the mailbox password.",
         ));
     }
-    let _guard = OwnerGuard::take(&state, owner.as_str())?;
     let checked = mail::account_config(&server, &email, &user.name);
     if !shown_mailboxes(&state, &user, &owner, &checked.imap, &facts)
         .await?
@@ -642,71 +780,73 @@ pub async fn link_mailbox(
     else {
         return Err(unreachable());
     };
-    let handle = state
-        .engine()
-        .for_owner(owner.clone())
-        .restricted_to_imap(&config.imap.fingerprint());
-    let all = handle
-        .accounts()
-        .await
-        .map_err(|e| super::mail::mail_error(&e))?;
-    let earlier = all.into_iter().find(|a| {
-        same_address(&a.config.email, &config.email)
-            && a.config.imap == config.imap
-            && a.config.smtp == config.smtp
-            && facts.hidden.contains(&a.id.0)
-    });
+    // An account of this address the person unlinked earlier, at the same
+    // IMAP host (whatever the Mail Server's ports or security are now), is
+    // brought up to date and shown again with its kept mail (code review M2).
+    let earlier = super::mailbox_login::hidden_account_for(&state, &owner, &config).await?;
     let secret = Secret::new(body.password.expose().to_owned());
-    let account = match earlier {
+    let (account, restored) = match &earlier {
         Some(a) => {
-            handle
-                .set_password(a.id, secret)
+            match super::mailbox_login::restore_hidden_account(&state, &owner, a, &config, secret)
                 .await
-                .map_err(|e| store_error(&e))?;
-            if a.config.filters != config.filters {
-                handle
-                    .set_filter_server(a.id, config.filters.clone())
-                    .await
-                    .map_err(|e| store_error(&e))?;
+            {
+                Ok(id) => (id, true),
+                Err(super::mailbox_login::RestoreFailure::Engine(e)) => {
+                    return Err(store_error(&e))
+                }
+                Err(super::mailbox_login::RestoreFailure::CheckFailed) => {
+                    return Err(unreachable())
+                }
             }
-            a.id
         }
-        None => {
-            handle
+        None => (
+            state
+                .engine()
+                .for_owner(owner.clone())
+                .restricted_to_imap(&config.imap.fingerprint())
                 .add_account(config.clone(), secret)
                 .await
                 .map_err(|e| store_error(&e))?
-                .id
-        }
+                .id,
+            false,
+        ),
     };
     let now = state.clock().now();
-    let (u, o, e, ipt) = (
-        user.clone(),
-        owner.as_str().to_owned(),
-        email.clone(),
-        ip_text,
-    );
-    let shown_again = state
-        .db()
-        .call(move |c| {
-            let tx = store::write_tx(c)?;
-            let again = store::links::mark_linked(&tx, &o, account.0, &u, &e, now)?;
-            audit_self(
-                &tx,
-                &u,
-                &ipt,
-                "mail.mailbox_linked",
-                serde_json::json!({
-                    "account": account.0,
-                    "shownAgain": again,
-                    "administrator": u.role == Role::Administrator,
-                }),
-                now,
-            )?;
-            tx.commit()?;
-            Ok(again)
-        })
-        .await?;
+    // The record and its audit row, tried twice. If they cannot be written,
+    // the engine step is undone so the answer ("Nothing was saved") is true
+    // and a retry starts from the same state (code review M4).
+    let mut recorded = Err(anyhow::anyhow!("not tried"));
+    for _ in 0..2 {
+        recorded = record_linked(&state, &user, &owner, account, &email, &ip_text, now).await;
+        if recorded.is_ok() {
+            break;
+        }
+    }
+    let shown_again = match recorded {
+        Ok(again) => again,
+        Err(e) => {
+            tracing::error!(error = %e, "could not record the linked mailbox; undoing it");
+            let handle = state.engine().for_owner(owner.clone());
+            let undone = if restored {
+                remove_passwords(&handle, account).await
+            } else {
+                handle.remove_account(account).await
+            };
+            state.stop_background_sync_of(&user.public_id);
+            return Err(match undone {
+                Ok(()) => AppError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    ErrorCode::Internal,
+                    "Your mailbox could not be linked. Nothing was saved. Try again.",
+                ),
+                Err(_) => AppError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    ErrorCode::Internal,
+                    "Your mailbox may be linked, but it could not be recorded. Reload the page to see.",
+                ),
+            });
+        }
+    };
     state.stop_background_sync_of(&user.public_id);
     let passwords = vec![account.0];
     Ok(Json(LinkMailboxResponse {
@@ -715,28 +855,68 @@ pub async fn link_mailbox(
     }))
 }
 
-/// The person's shown account `raw` at the Mail Server, with the server.
+/// Whether this session's own mail scope reaches the Mail Server (IMAP
+/// `fingerprint`), as `api::mail` would open it: a WeMailIt-password session
+/// and a single sign-on session reach it; a Mailbox Login session only when the
+/// Mail Server is the server that checked its password. Nothing else does.
+async fn session_reaches(
+    state: &AppState,
+    current: &CurrentSession,
+    fingerprint: &str,
+) -> ApiResult<bool> {
+    let method = current.session.method.as_str();
+    if method == store::SESSION_METHOD_LOCAL || method.starts_with(&store::session_method_sso(""))
+    {
+        return Ok(true);
+    }
+    if method != store::SESSION_METHOD_MAILBOX {
+        return Ok(false);
+    }
+    let hash = current.token_hash;
+    let origin = state
+        .db()
+        .call(move |c| store::session_origin(c, &hash))
+        .await?;
+    Ok(origin.and_then(|o| o.verified_endpoint).as_deref() == Some(fingerprint))
+}
+
+/// The person's shown account `raw` **at the Mail Server**, found through
+/// this session's own mail scope ([`session_reaches`], hidden accounts left
+/// out): any other account of the person answers `404`, like an unknown one.
+/// The caller holds the person's [`OwnerGuard`].
 async fn own_shown_account(
     state: &AppState,
-    user: &User,
+    current: &CurrentSession,
+    owner: &wemailit_core::OwnerId,
     raw: &str,
-) -> ApiResult<(wemailit_core::OwnerId, wemailit_core::Account, Facts)> {
+) -> ApiResult<(wemailit_core::Account, Facts)> {
     let id = super::mail::parse_id(raw)?;
-    let owner = mail::owner_of(&user.public_id)?;
     let facts = facts(state, owner.as_str()).await?;
-    if facts.hidden.contains(&id) {
+    let Some(server) = facts.server.as_ref() else {
+        return Err(not_found());
+    };
+    let imap = mail::mail_server_endpoints(server).0;
+    let fingerprint = imap.fingerprint();
+    if !session_reaches(state, current, &fingerprint).await? {
         return Err(not_found());
     }
+    let hidden: Vec<wemailit_core::AccountId> = facts
+        .hidden
+        .iter()
+        .map(|h| wemailit_core::AccountId(*h))
+        .collect();
     let account = state
         .engine()
         .for_owner(owner.clone())
+        .restricted_to_imap(&fingerprint)
+        .without_accounts(&hidden)
         .accounts()
         .await
         .map_err(|e| super::mail::mail_error(&e))?
         .into_iter()
-        .find(|a| a.id.0 == id)
+        .find(|a| a.id.0 == id && a.config.imap == imap)
         .ok_or_else(not_found)?;
-    Ok((owner, account, facts))
+    Ok((account, facts))
 }
 
 /// Replace Password: checks the new password with the Mail Server and stores it.
@@ -752,7 +932,7 @@ async fn own_shown_account(
         (status = 401, description = "`unauthenticated`", body = ApiError),
         (status = 403, description = "`forbidden`: this session was not signed in with the WeMailIt password; `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: not a shown mailbox of yours at the Mail Server", body = ApiError),
-        (status = 409, description = "`conflict`: another window is changing the mailbox", body = ApiError),
+        (status = 409, description = "`conflict`: another window is changing the mailbox, or the Mail Server's IMAP or SMTP side changed (unlink and link again)", body = ApiError),
         (status = 422, description = "`validation_failed` (`password`: `required`) or `mail_authentication_failed`", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
         (status = 502, description = "`mail_server_unavailable`", body = ApiError),
@@ -768,14 +948,12 @@ pub async fn replace_password(
     require_password_session(&current, "Replace the mailbox password")?;
     let user = current.session.user.clone();
     throttle_hit(&state, Scope::MailboxLinkRequests, &user)?;
-    let (owner, account, facts) = own_shown_account(&state, &user, &account_id).await?;
-    let Some(server) = facts.server.as_ref() else {
-        return Err(not_found());
-    };
-    let imap = mail::mail_server_endpoints(server).0;
-    if account.config.imap != imap {
-        return Err(not_found());
-    }
+    let owner = mail::owner_of(&user.public_id)?;
+    // The guard first, then what is read: another window's change is either
+    // finished or not started.
+    let _guard = OwnerGuard::take(&state, owner.as_str())?;
+    let (account, _) = own_shown_account(&state, &current, &owner, &account_id).await?;
+    let imap = account.config.imap.clone();
     if body.password.expose().is_empty() {
         return Err(field_error(
             "password",
@@ -783,7 +961,6 @@ pub async fn replace_password(
             "Enter the mailbox password.",
         ));
     }
-    let _guard = OwnerGuard::take(&state, owner.as_str())?;
     check_password(
         &state,
         ip,
@@ -793,13 +970,35 @@ pub async fn replace_password(
         &body.password,
     )
     .await?;
-    state
+    // Security review L5, in Link Mailbox's order: the Mail Server as stored
+    // now (a changed IMAP or SMTP side since the check stores nothing), the
+    // password, then the current filter host (Sieve Host).
+    let Some(config) = super::mailbox_login::current_account_config(
+        &state,
+        &account.config,
+        &account.config.email,
+        &account.config.display_name,
+    )
+    .await
+    else {
+        return Err(conflict(
+            "Your administrator changed the mail server. Nothing was saved. Unlink the mailbox and link it again.",
+        ));
+    };
+    let handle = state
         .engine()
         .for_owner(owner.clone())
-        .restricted_to_imap(&imap.fingerprint())
+        .restricted_to_imap(&imap.fingerprint());
+    handle
         .set_password(account.id, Secret::new(body.password.expose().to_owned()))
         .await
         .map_err(|e| store_error(&e))?;
+    if account.config.filters != config.filters {
+        handle
+            .set_filter_server(account.id, config.filters.clone())
+            .await
+            .map_err(|e| store_error(&e))?;
+    }
     let now = state.clock().now();
     let (u, ipt, id) = (user.clone(), ip.to_string(), account.id.0);
     state
@@ -831,8 +1030,8 @@ pub async fn replace_password(
     responses(
         (status = 204, description = "Unlinked"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session; `csrf_rejected`", body = ApiError),
-        (status = 404, description = "`not_found`: not a shown mailbox of yours", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session; `confirm_required`; `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: not a shown mailbox of yours at the Mail Server that this session reaches", body = ApiError),
         (status = 409, description = "`conflict`: another window is changing the mailbox", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
     )
@@ -846,8 +1045,15 @@ pub async fn unlink_mailbox(
     require_standard_session(&current)?;
     let user = current.session.user.clone();
     throttle_hit(&state, Scope::MailboxLinkRequests, &user)?;
-    let (owner, account, _) = own_shown_account(&state, &user, &account_id).await?;
+    let owner = mail::owner_of(&user.public_id)?;
     let _guard = OwnerGuard::take(&state, owner.as_str())?;
+    // Only an account this session's own mail scope reaches, at the Mail
+    // Server: a Mailbox Login session checked by another server, or any
+    // session, never reaches the person's other accounts.
+    let (account, _) = own_shown_account(&state, &current, &owner, &account_id).await?;
+    // Security review L1: a fresh Confirm It Is You (after the scope check, so
+    // an account outside this session's scope is `404` either way).
+    super::account::require_proof(&current, state.clock().now())?;
     // The background sync of the person stops first: nothing uses the
     // password while it is removed.
     state.stop_background_sync_of(&user.public_id);
@@ -945,7 +1151,11 @@ pub async fn sign_in_methods(
         .into_iter()
         .filter_map(|(p, usable)| {
             let link = links.iter().find(|l| l.provider_id == p.public_id);
-            (link.is_some() || (sso_on && usable)).then(|| OwnSsoProviderView {
+            // A provider only for people an administrator added is never
+            // linked by the person: shown only while linked.
+            let self_linkable =
+                p.new_people != crate::settings::NewPeoplePolicy::AdministratorAddedOnly;
+            (link.is_some() || (sso_on && usable && self_linkable)).then(|| OwnSsoProviderView {
                 id: p.public_id.clone(),
                 name: p.button_name.clone(),
                 linked: link.is_some(),
@@ -976,13 +1186,15 @@ pub async fn sign_in_methods(
     tag = "account",
     security(("session" = [], "csrf" = [])),
     params(("providerId" = String, Path, description = "The provider id")),
+    request_body = SsoLinkRequest,
     responses(
-        (status = 200, description = "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|taken|administrator|failed`", body = SsoLinkStartResponse),
+        (status = 200, description = "Go to `url`; the callback comes back to `/settings/sign-in-methods?sso=linked` or `?sso=link_failed&why=mismatch|taken|administrator|removed|not_added|failed`", body = SsoLinkStartResponse),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`confirm_required`; `forbidden`: not signed in with the WeMailIt password, or an administrator while administrators do not use single sign-on; `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden`: not signed in with the WeMailIt password, an administrator while administrators do not use single sign-on, a provider only for people an administrator added, or a link an administrator removed without a re-link permission; `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: single sign-on is off or the provider cannot be used", body = ApiError),
-        (status = 409, description = "`conflict`: already linked to this provider", body = ApiError),
-        (status = 429, description = "`rate_limited`", body = ApiError),
+        (status = 409, description = "`conflict`: already linked to this provider; `wrong_step`", body = ApiError),
+        (status = 422, description = "`validation_failed` (`password`: `required` or `incorrect`; `code`: `required`), `invalid_code` or `code_already_used`", body = ApiError),
+        (status = 429, description = "`rate_limited`: too many starts, or locked after wrong passwords or codes", body = ApiError),
         (status = 502, description = "`internal`: the provider could not be reached", body = ApiError),
     )
 )]
@@ -991,13 +1203,14 @@ pub async fn sso_link(
     ClientIp(ip): ClientIp,
     current: CurrentSession,
     Path(provider_id): Path<String>,
+    ApiJson(body): ApiJson<SsoLinkRequest>,
 ) -> ApiResult<Response> {
     require_password_session(&current, "Link single sign-on")?;
     let user = current.session.user.clone();
     throttle_hit(&state, Scope::SsoSelfLink, &user)?;
     let now = state.clock().now();
     let (pid, uid) = (provider_id.clone(), user.id);
-    let (settings, provider, linked) = state
+    let (settings, provider, linked, allowed) = state
         .db()
         .call(move |c| {
             let p = store::providers(c)?
@@ -1012,7 +1225,18 @@ pub async fn sso_link(
             let linked = store::links::own_sso_links(c, uid)?
                 .iter()
                 .any(|l| l.provider_id == pid);
-            Ok((store::sign_in(c)?, p, linked))
+            let allowed = match &p {
+                Some(p) => store::links::self_link_allowed_after_removal(
+                    c,
+                    uid,
+                    &p.public_id,
+                    &p.issuer,
+                    &p.client_id,
+                    now,
+                )?,
+                None => true,
+            };
+            Ok((store::sign_in(c)?, p, linked, allowed))
         })
         .await?;
     let Some(provider) = provider.filter(|_| settings.as_ref().is_some_and(|s| s.sso_enabled))
@@ -1027,7 +1251,48 @@ pub async fn sso_link(
     if linked {
         return Err(conflict("Your account is already linked to this provider."));
     }
-    super::account::require_proof(&current, now)?;
+    // Security review M2 (the stricter reading): a provider for "Only People
+    // An Administrator Has Added" is not linked by the person themselves, and
+    // after an administrator removed the person's link only an unexpired
+    // re-link permission lets them link it again.
+    if provider.new_people == crate::settings::NewPeoplePolicy::AdministratorAddedOnly {
+        return Err(forbidden(
+            "This sign-in provider is only for people your administrator added. Ask your administrator.",
+        ));
+    }
+    if !allowed {
+        return Err(forbidden(
+            "Your administrator removed this link. Ask them to allow you to link it again.",
+        ));
+    }
+    // Confirm It Is You for this action: the password, and the code when
+    // two-step verification is on (code review M5).
+    let Some(password) = body.password.filter(|p| !p.expose().is_empty()) else {
+        return Err(field_error(
+            "password",
+            "required",
+            "Enter your WeMailIt password to confirm it is you.",
+        ));
+    };
+    if user.two_step_enabled && body.code.as_ref().is_none_or(|c| c.expose().is_empty()) {
+        return Err(field_error(
+            "code",
+            "required",
+            "Enter a code from your authenticator app to confirm it is you.",
+        ));
+    }
+    if !super::auth::verify_own_password(&state, &user, &password, now).await? {
+        return Err(field_error(
+            "password",
+            "incorrect",
+            "The password is incorrect.",
+        ));
+    }
+    if user.two_step_enabled {
+        if let Some(code) = body.code {
+            super::account::check_own_code(&state, &user, &ip.to_string(), code, now).await?;
+        }
+    }
     let link = crate::oidc::SelfLink {
         user_id: user.id,
         session: current.token_hash,
@@ -1058,7 +1323,7 @@ pub async fn sso_link(
     responses(
         (status = 204, description = "Unlinked; its sessions ended"),
         (status = 401, description = "`unauthenticated`", body = ApiError),
-        (status = 403, description = "`forbidden`: a recovery session; `csrf_rejected`", body = ApiError),
+        (status = 403, description = "`forbidden`: a recovery session; `confirm_required`; `csrf_rejected`", body = ApiError),
         (status = 404, description = "`not_found`: not linked to this provider", body = ApiError),
         (status = 409, description = "`conflict`: it is your only way to sign in", body = ApiError),
         (status = 429, description = "`rate_limited`", body = ApiError),
@@ -1071,9 +1336,26 @@ pub async fn sso_unlink(
     Path(provider_id): Path<String>,
 ) -> ApiResult<StatusCode> {
     require_standard_session(&current)?;
+    let now = state.clock().now();
+    // Security review L1: a fresh Confirm It Is You, asked after "not linked"
+    // and "only way in" (which need no proof to be told).
+    let proof = super::account::require_proof(&current, now);
     let user = current.session.user.clone();
     throttle_hit(&state, Scope::SsoSelfLink, &user)?;
-    let now = state.clock().now();
+    // Mailbox Login signs in the person whose address the mailbox has: only
+    // a shown mailbox at the Mail Server with the person's own address counts.
+    let owner = mail::owner_of(&user.public_id)?;
+    let facts = facts(&state, owner.as_str()).await?;
+    let has_linked_mailbox = match &facts.server {
+        Some(server) => {
+            let imap = mail::mail_server_endpoints(server).0;
+            shown_mailboxes(&state, &user, &owner, &imap, &facts)
+                .await?
+                .iter()
+                .any(|m| m.main)
+        }
+        None => false,
+    };
     let (u, ipt) = (user.clone(), ip.to_string());
     let outcome = state
         .db()
@@ -1083,17 +1365,40 @@ pub async fn sso_unlink(
             if !links.iter().any(|l| l.provider_id == provider_id) {
                 return Ok(Err(not_found()));
             }
+            // Another way in counts only if it works now (code review M3,
+            // security review L3): the password with password sign-in on;
+            // another link to a provider that is usable (its client secret
+            // is stored) and, for an administrator, while administrators may
+            // use single sign-on; Mailbox Login when it is on, for a person
+            // who is not an administrator and has a linked mailbox.
             let settings = store::sign_in(&tx)?;
+            let administrator = u.role == Role::Administrator;
             let password = settings.as_ref().is_some_and(|s| s.local.enabled)
                 && store::password_facts(&tx, u.id)?.0.is_some();
-            let other_link = settings.as_ref().is_some_and(|s| s.sso_enabled)
-                && links.iter().any(|l| l.provider_id != provider_id);
-            if !password && !other_link {
+            let sso_works = settings
+                .as_ref()
+                .is_some_and(|s| s.sso_enabled && (!administrator || s.sso_allow_administrators));
+            let mut other_link = false;
+            if sso_works {
+                for l in links.iter().filter(|l| l.provider_id != provider_id) {
+                    if store::secret_exists(&tx, &store::sso_secret_name(&l.provider_id))? {
+                        other_link = true;
+                        break;
+                    }
+                }
+            }
+            let mailbox_login = settings.as_ref().is_some_and(|s| s.mailbox.enabled)
+                && !administrator
+                && has_linked_mailbox;
+            if !password && !other_link && !mailbox_login {
                 return Ok(Err(conflict(
                     "This is your only way to sign in. Set a WeMailIt password first, or ask your administrator.",
                 )));
             }
-            let ended = store::remove_sso_link(&tx, &provider_id, u.id, now)?.unwrap_or(0);
+            if let Err(e) = proof {
+                return Ok(Err(e));
+            }
+            let ended = store::remove_sso_link(&tx, &provider_id, u.id, true, now)?.unwrap_or(0);
             audit_self(
                 &tx,
                 &u,

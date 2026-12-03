@@ -646,7 +646,14 @@ CREATE INDEX audit_log_panel_target ON audit_log ((details::jsonb ->> 'target'),
 ///   from background sync, with its downloaded mail kept, and shown again when
 ///   the same mailbox is linked again. Never a password: the stored password is
 ///   in `mail_secrets` (removed by Unlink).
+/// - `sso_link_history.unlinked_by_person`: the last removal of the person's
+///   link to the provider was their own Unlink (Settings → Sign-In Methods),
+///   not an administrator's Remove Link or a provider change. After an
+///   administrator's removal the person links it again themselves only with an
+///   unexpired re-link permission.
 pub const LINK_MAILBOX: &str = r"
+ALTER TABLE sso_link_history ADD COLUMN unlinked_by_person BOOLEAN NOT NULL DEFAULT FALSE;
+
 CREATE TABLE mail_account_links (
     owner TEXT NOT NULL,
     account_id BIGINT NOT NULL,

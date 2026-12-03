@@ -228,8 +228,11 @@ pub struct Policies {
     pub device_wrong_codes: WindowLimit,
     /// Link Mailbox and Replace Password (`POST /account/mailbox`, `PUT
     /// /account/mailbox/{accountId}/password`): mail passwords the mail server
-    /// refused, per signed-in person. Each attempt is counted before the mail
-    /// server is asked, given back only when the password was never checked.
+    /// refused, per signed-in person and mailbox address (a success clears only
+    /// that address). Each attempt is counted before the mail server is asked,
+    /// given back only when the password was never checked. The same attempts
+    /// also take from the address's `login_account_budget` and count in
+    /// `unauthenticated_verifications`, the ceiling Mailbox Login shares.
     pub mailbox_link: BackoffPolicy,
     /// Link Mailbox, Replace Password and Unlink: requests per signed-in
     /// person (each may ask the mail server).

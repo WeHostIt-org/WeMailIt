@@ -524,60 +524,7 @@ pub async fn confirm(
         }
         ConfirmKind::Code => {
             let code = body.code.ok_or_else(|| missing_field("code"))?;
-            let attempt = reserve_code_attempt(&state, user.id, now)?;
-            let st = state.clone();
-            let u = user.clone();
-            let ip_for_tx = ip_text.clone();
-            // A recovery code (`XXXXX-XXXXX`) confirms too, and is used up.
-            let recovery = ts::normalize_recovery_code(code.expose()).is_some();
-            let outcome = state
-                .db()
-                .call(move |c| {
-                    let tx = store::write_tx(c)?;
-                    let o = if recovery {
-                        if use_recovery_code_in(&tx, st.keys(), &u, code.expose(), now)? {
-                            let left = store::recovery_codes_left(&tx, u.id)?;
-                            audit_self(
-                                &tx,
-                                &u,
-                                &ip_for_tx,
-                                "two_step.recovery_code_used",
-                                serde_json::json!({ "recoveryCodesLeft": left, "signIn": false }),
-                                now,
-                            )?;
-                            CodeOutcome::Accepted
-                        } else if store::two_step_credential(&tx, u.id)?.is_none() {
-                            CodeOutcome::NotEnabled
-                        } else {
-                            CodeOutcome::Wrong
-                        }
-                    } else {
-                        verify_code_in(&tx, st.keys(), &u, code.expose(), now)?
-                    };
-                    tx.commit()?;
-                    Ok(o)
-                })
-                .await?;
-            match outcome {
-                CodeOutcome::Accepted => code_accepted(&state, &attempt, now),
-                CodeOutcome::NotEnabled => {
-                    code_not_checked(&state, &attempt, now);
-                    return Err(AppError::wrong_step());
-                }
-                CodeOutcome::AlreadyUsed => {
-                    code_refused(&state, attempt, &user, &ip_text, now).await?;
-                    return Err(AppError::code_already_used());
-                }
-                CodeOutcome::Wrong => {
-                    code_refused(&state, attempt, &user, &ip_text, now).await?;
-                    return Err(AppError::invalid_code());
-                }
-            }
-            if recovery {
-                "recovery_code"
-            } else {
-                "code"
-            }
+            check_own_code(&state, &user, &ip_text, code, now).await?
         }
     };
     let until = now + ts::CONFIRM_SECONDS;
@@ -602,6 +549,67 @@ pub async fn confirm(
     Ok(Json(ConfirmResponse {
         confirmed_until: until,
     }))
+}
+
+/// Checks the person's own two-step code, or a recovery code (`XXXXX-XXXXX`,
+/// used up), counted against the person's code lock as Confirm It Is You
+/// counts it. Returns what confirmed: `code` or `recovery_code`.
+pub(super) async fn check_own_code(
+    state: &AppState,
+    user: &User,
+    ip_text: &str,
+    code: SecretString,
+    now: i64,
+) -> ApiResult<&'static str> {
+    let attempt = reserve_code_attempt(state, user.id, now)?;
+    let st = state.clone();
+    let u = user.clone();
+    let ip_for_tx = ip_text.to_owned();
+    let recovery = ts::normalize_recovery_code(code.expose()).is_some();
+    let outcome = state
+        .db()
+        .call(move |c| {
+            let tx = store::write_tx(c)?;
+            let o = if recovery {
+                if use_recovery_code_in(&tx, st.keys(), &u, code.expose(), now)? {
+                    let left = store::recovery_codes_left(&tx, u.id)?;
+                    audit_self(
+                        &tx,
+                        &u,
+                        &ip_for_tx,
+                        "two_step.recovery_code_used",
+                        serde_json::json!({ "recoveryCodesLeft": left, "signIn": false }),
+                        now,
+                    )?;
+                    CodeOutcome::Accepted
+                } else if store::two_step_credential(&tx, u.id)?.is_none() {
+                    CodeOutcome::NotEnabled
+                } else {
+                    CodeOutcome::Wrong
+                }
+            } else {
+                verify_code_in(&tx, st.keys(), &u, code.expose(), now)?
+            };
+            tx.commit()?;
+            Ok(o)
+        })
+        .await?;
+    match outcome {
+        CodeOutcome::Accepted => code_accepted(state, &attempt, now),
+        CodeOutcome::NotEnabled => {
+            code_not_checked(state, &attempt, now);
+            return Err(AppError::wrong_step());
+        }
+        CodeOutcome::AlreadyUsed => {
+            code_refused(state, attempt, user, ip_text, now).await?;
+            return Err(AppError::code_already_used());
+        }
+        CodeOutcome::Wrong => {
+            code_refused(state, attempt, user, ip_text, now).await?;
+            return Err(AppError::invalid_code());
+        }
+    }
+    Ok(if recovery { "recovery_code" } else { "code" })
 }
 
 /// "Confirm It Is You" with the mailbox password: checked by the mail server that

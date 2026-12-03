@@ -2317,6 +2317,7 @@ pub fn delete_sso_identities(conn: &Conn, provider_id: &str, now: i64) -> Result
          ON CONFLICT (user_id, provider_id) DO UPDATE SET
              last_sign_in_at = COALESCE(excluded.last_sign_in_at, sso_link_history.last_sign_in_at),
              unlinked_at = excluded.unlinked_at,
+             unlinked_by_person = FALSE,
              relink_cancelled_at = NULL,
              relink_cancelled_by = NULL",
         params![provider_id, now],
@@ -2526,7 +2527,11 @@ pub fn delete_expired_relink_allowances(conn: &Conn, now: i64) -> Result<usize> 
 
 /// The people of one provider's Single Sign-On page: everyone not disabled who is
 /// linked to it or may re-link to it, and everyone created by single sign-on
-/// whose link to it was removed and who has no link to any provider. By name.
+/// whose link to it an administrator removed and who has no link to any
+/// provider, and everyone with a WeMailIt password whose link to it an
+/// administrator removed (security review M2: they need a permission to link
+/// it again from Settings → Sign-In Methods). By name. A person's own Unlink is not shown
+/// as a removal: their `unlinked_at` is `None`.
 ///
 /// # Errors
 ///
@@ -2536,7 +2541,9 @@ pub fn sso_people(conn: &Conn, provider_id: &str, now: i64) -> Result<Vec<SsoPer
         "SELECT {USER_COLS},
                 EXISTS (SELECT 1 FROM password_credentials p WHERE p.user_id = u.id), u.origin,
                 i.created_at, i.relinked, i.last_used_at,
-                h.last_sign_in_at, h.unlinked_at, h.relink_cancelled_at, h.relink_cancelled_by,
+                h.last_sign_in_at,
+                CASE WHEN h.unlinked_by_person THEN NULL ELSE h.unlinked_at END,
+                h.relink_cancelled_at, h.relink_cancelled_by,
                 a.created_by, a.created_at, a.expires_at
            FROM users u
            LEFT JOIN sso_identities i ON i.user_id = u.id AND i.provider_id = ?1
@@ -2545,8 +2552,11 @@ pub fn sso_people(conn: &Conn, provider_id: &str, now: i64) -> Result<Vec<SsoPer
                   ON a.user_id = u.id AND a.provider_id = ?1 AND a.expires_at > ?2
           WHERE NOT u.disabled AND NOT u.provisional
             AND (i.id IS NOT NULL OR a.id IS NOT NULL
-                 OR (u.origin = ?3 AND h.unlinked_at IS NOT NULL
-                     AND NOT EXISTS (SELECT 1 FROM sso_identities o WHERE o.user_id = u.id)))
+                 OR (h.unlinked_at IS NOT NULL AND NOT h.unlinked_by_person
+                     AND (EXISTS (SELECT 1 FROM password_credentials p WHERE p.user_id = u.id)
+                          OR (u.origin = ?3
+                              AND NOT EXISTS (SELECT 1 FROM sso_identities o
+                                               WHERE o.user_id = u.id)))))
           ORDER BY translate(u.name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') COLLATE \"C\", u.id"
     ))?;
     let n = USER_COL_COUNT;
@@ -2645,6 +2655,55 @@ pub fn relink_refused(
     } else {
         None
     })
+}
+
+/// Why an administrator cannot allow `user` to re-link to `provider_id` now:
+/// [`relink_refused`], except that a person with a WeMailIt password whose
+/// link an administrator removed (see [`links::removed_by_administrator`]) may
+/// be allowed, also without single sign-on origin or with another link:
+/// for them the permission is what lets them link it again themselves
+/// (Settings → Sign-In Methods). A single sign-on sign-in still uses only
+/// permissions [`relink_refused`] allows.
+///
+/// # Errors
+///
+/// Database errors.
+pub fn relink_grant_refused(
+    conn: &Conn,
+    user: &User,
+    provider_id: &str,
+    allow_administrators: bool,
+) -> Result<Option<RelinkRefused>> {
+    let strict = relink_refused(conn, user, provider_id, allow_administrators)?;
+    match strict {
+        // Only someone with a WeMailIt password can link it themselves (from a
+        // password session); for anyone else the permission would do nothing.
+        Some(
+            RelinkRefused::NotSingleSignOn
+            | RelinkRefused::HasPassword
+            | RelinkRefused::LinkedElsewhere,
+        ) if links::removed_by_administrator(conn, user.id, provider_id)? => {
+            let (linked, password): (bool, bool) = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sso_identities WHERE user_id = ?1 AND provider_id = ?2),
+                        EXISTS (SELECT 1 FROM password_credentials WHERE user_id = ?1)",
+                params![user.id, provider_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if !password {
+                return Ok(strict);
+            }
+            Ok(if user.disabled {
+                Some(RelinkRefused::Disabled)
+            } else if linked {
+                Some(RelinkRefused::Linked)
+            } else if user.role == Role::Administrator && !allow_administrators {
+                Some(RelinkRefused::Administrator)
+            } else {
+                None
+            })
+        }
+        other => Ok(other),
+    }
 }
 
 /// Allows `user` to re-link to `provider` once within [`RELINK_SECONDS`], under
@@ -2903,12 +2962,14 @@ pub fn complete_relink(
     Ok(Ok(provider))
 }
 
-/// Removes one person's link to one provider (an administrator's "Remove
-/// Link"). `sso_link_history` keeps their last sign-in and when the link was
-/// removed, so the person shows as not linked and can be allowed to re-link.
-/// Ends their sessions and pending sign-ins through that provider. Returns
-/// `None` when they have no link to it (nothing changed), otherwise how many
-/// sessions ended.
+/// Removes one person's link to one provider: an administrator's "Remove
+/// Link" (`by_person` false) or the person's own Unlink (`by_person` true).
+/// `sso_link_history` keeps their last sign-in, when the link was removed and
+/// by whom, so the person shows as not linked and can be allowed to re-link
+/// (after an administrator's removal, also needed to link it again
+/// themselves). Ends their sessions and pending sign-ins through that
+/// provider. Returns `None` when they have no link to it (nothing changed),
+/// otherwise how many sessions ended.
 ///
 /// # Errors
 ///
@@ -2917,18 +2978,21 @@ pub fn remove_sso_link(
     conn: &Conn,
     provider_id: &str,
     user_id: i64,
+    by_person: bool,
     now: i64,
 ) -> Result<Option<usize>> {
     conn.execute(
-        "INSERT INTO sso_link_history (user_id, provider_id, last_sign_in_at, unlinked_at)
-         SELECT user_id, provider_id, last_used_at, ?3::bigint FROM sso_identities
+        "INSERT INTO sso_link_history (user_id, provider_id, last_sign_in_at, unlinked_at,
+                                       unlinked_by_person)
+         SELECT user_id, provider_id, last_used_at, ?3::bigint, ?4::boolean FROM sso_identities
           WHERE provider_id = ?1 AND user_id = ?2
          ON CONFLICT (user_id, provider_id) DO UPDATE SET
              last_sign_in_at = COALESCE(excluded.last_sign_in_at, sso_link_history.last_sign_in_at),
              unlinked_at = excluded.unlinked_at,
+             unlinked_by_person = excluded.unlinked_by_person,
              relink_cancelled_at = NULL,
              relink_cancelled_by = NULL",
-        params![provider_id, user_id, now],
+        params![provider_id, user_id, now, by_person],
     )?;
     // The identity itself is remembered, so that "Create Automatically" does not
     // turn it into a new person (see `sso_identity_removed`).

@@ -553,11 +553,36 @@ pub(super) async fn add_mailbox(
             tracing::info!("the mail server changed during the sign-in; the mailbox is not added");
             return Ok(());
         };
-        let accounts = handle.accounts().await?;
-        let existing = accounts
-            .into_iter()
-            .find(|a| a.config.email.eq_ignore_ascii_case(&config.email));
-        let stored = match existing {
+        // An account of this address the person unlinked (kept, hidden) is
+        // brought up to the Mail Server's settings and shown again, never
+        // removed: Unlink promised its mail is kept (code review M2).
+        let hidden = match hidden_account_for(&task_state, handle.owner(), &config).await {
+            Ok(h) => h,
+            Err(e) => {
+                tracing::warn!(error = %e, "could not look for an unlinked account; the mailbox is not added");
+                return Ok(());
+            }
+        };
+        let stored = if let Some(a) = hidden {
+            match restore_hidden_account(&task_state, handle.owner(), &a, &config, secret).await {
+                Ok(id) => Ok(id),
+                Err(RestoreFailure::Engine(e)) => Err(e),
+                Err(RestoreFailure::CheckFailed) => {
+                    tracing::info!(
+                        "the unlinked account did not pass the Mail Server's check; it stays unlinked"
+                    );
+                    return Ok(());
+                }
+            }
+        } else {
+            // Only shown accounts from here on (every hidden one at this IMAP
+            // host was found above).
+            let existing = handle
+                .accounts()
+                .await?
+                .into_iter()
+                .find(|a| a.config.email.eq_ignore_ascii_case(&config.email));
+            match existing {
             Some(a) if a.config.imap == config.imap && a.config.smtp == config.smtp => {
                 // The password first, then the filter host: at no moment does
                 // the account point at a newly set filter host (Sieve Host)
@@ -580,12 +605,13 @@ pub(super) async fn add_mailbox(
                 Ok(a.id)
             }
             Some(a) => {
-                // Same IMAP server, other settings (for example the SMTP side
-                // changed): replace the account.
+                // A shown account at the same IMAP server, other settings (for
+                // example the SMTP side changed): replace the account.
                 handle.remove_account(a.id).await?;
                 handle.add_account(config, secret).await.map(|a| a.id)
             }
             None => handle.add_account(config, secret).await.map(|a| a.id),
+            }
         };
         if let Ok(account) = stored {
             // The mailbox's own password was given: it is linked (an account
@@ -625,6 +651,108 @@ pub(super) async fn add_mailbox(
             wait_seconds = wait.as_secs(),
             "adding the mailbox continues in the background"
         ),
+    }
+}
+
+/// The person's unlinked (hidden, kept) account for `config.email` at the same
+/// IMAP host as `config` (ignoring case), at any port or security: after the
+/// administrator changed the Mail Server's ports or security, linking the
+/// same address again must find it, not orphan it (code review M2).
+pub(super) async fn hidden_account_for(
+    state: &AppState,
+    owner: &wemailit_core::OwnerId,
+    config: &wemailit_core::AccountConfig,
+) -> anyhow::Result<Option<wemailit_core::Account>> {
+    let o = owner.as_str().to_owned();
+    let hidden = state
+        .db()
+        .call(move |c| store::links::hidden_accounts(c, &o))
+        .await?;
+    if hidden.is_empty() {
+        return Ok(None);
+    }
+    let accounts = state
+        .engine()
+        .for_owner(owner.clone())
+        .accounts()
+        .await
+        .map_err(|e| anyhow::anyhow!("listing accounts: {}", e.code.as_str()))?;
+    Ok(accounts.into_iter().find(|a| {
+        hidden.contains(&a.id.0)
+            && a.config.email.eq_ignore_ascii_case(&config.email)
+            && a.config.imap.host.eq_ignore_ascii_case(&config.imap.host)
+    }))
+}
+
+/// Why [`restore_hidden_account`] stored nothing usable.
+pub(super) enum RestoreFailure {
+    /// The engine failed (the new password may not be stored).
+    Engine(wemailit_core::MailError),
+    /// The Mail Server's new settings did not pass the engine's check: the
+    /// password just stored was removed again; the account stays hidden and
+    /// unchanged.
+    CheckFailed,
+}
+
+/// Brings the hidden account `a` up to the Mail Server's settings `config`
+/// with the mailbox password `secret`, keeping its id and its kept mail: the
+/// password first, then the IMAP and SMTP servers when they changed (checked
+/// with that password; the same IMAP host keeps the mail), then the filter
+/// server. Never removes the account.
+pub(super) async fn restore_hidden_account(
+    state: &AppState,
+    owner: &wemailit_core::OwnerId,
+    a: &wemailit_core::Account,
+    config: &wemailit_core::AccountConfig,
+    secret: Secret,
+) -> Result<wemailit_core::AccountId, RestoreFailure> {
+    let handle = state.engine().for_owner(owner.clone());
+    handle
+        .set_password(a.id, secret)
+        .await
+        .map_err(RestoreFailure::Engine)?;
+    let mut filters = a.config.filters.clone();
+    if a.config.imap != config.imap || a.config.smtp != config.smtp {
+        match handle
+            .update_servers(
+                a.id,
+                config.imap.clone(),
+                config.smtp.clone(),
+                state.mail_options().verify_timeout,
+            )
+            .await
+        {
+            Ok(wemailit_core::ServerUpdate::Saved { account, .. }) => {
+                filters = account.config.filters;
+            }
+            Ok(wemailit_core::ServerUpdate::CheckFailed(_)) => {
+                forget_password(&handle, a.id).await;
+                return Err(RestoreFailure::CheckFailed);
+            }
+            Err(e) => {
+                forget_password(&handle, a.id).await;
+                return Err(RestoreFailure::Engine(e));
+            }
+        }
+    }
+    if filters != config.filters {
+        handle
+            .set_filter_server(a.id, config.filters.clone())
+            .await
+            .map_err(RestoreFailure::Engine)?;
+    }
+    Ok(a.id)
+}
+
+/// Removes the stored passwords of `account` again (best effort, logged).
+async fn forget_password(handle: &wemailit_core::OwnerHandle, account: wemailit_core::AccountId) {
+    for kind in [
+        wemailit_core::SecretKind::ImapPassword,
+        wemailit_core::SecretKind::SmtpPassword,
+    ] {
+        if let Err(e) = handle.remove_password(account, kind).await {
+            tracing::warn!(code = e.code.as_str(), "could not remove a stored password again");
+        }
     }
 }
 

@@ -45,8 +45,16 @@ fn count(s: &TestServer, sql: &'static str) -> i64 {
         .sql(move |c| c.query_row(sql, [], |r| r.get(0)).unwrap())
 }
 
-/// Ada as a WeMailIt person with a password, signed in with it.
+/// Ada as a WeMailIt person with a password, signed in with it and confirmed
+/// (Confirm It Is You lasts 5 minutes of the test clock).
 async fn ada(s: &TestServer) -> Client<'_> {
+    let mut c = ada_unconfirmed(s).await;
+    c.confirm_password(USER_PASSWORD).await;
+    c
+}
+
+/// Ada signed in with her WeMailIt password, not confirmed.
+async fn ada_unconfirmed(s: &TestServer) -> Client<'_> {
     s.add_user(ADA, USER_PASSWORD).await;
     let mut c = s.client();
     c.ip = SocketAddr::from(([203, 0, 113, 50], 40000));
@@ -143,10 +151,32 @@ async fn a_person_links_their_mailbox_unlinks_it_and_links_it_again() {
     assert_eq!(r.json()["mailbox"]["accountId"], id);
     let r = c.get(&format!("/api/v1/mail/accounts/{id}/folders")).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // The mail downloaded before Unlink was kept: there without a new sync.
+    let inbox = r
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["role"] == "inbox")
+        .and_then(|f| f["id"].as_str())
+        .unwrap()
+        .to_owned();
+    let page = c
+        .get(&format!("/api/v1/mail/folders/{inbox}/conversations"))
+        .await
+        .json();
+    let subjects: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["subject"].as_str())
+        .collect();
+    assert_eq!(subjects, vec!["Quarterly Numbers"]);
 
     assert_eq!(
         actions(&s, "mail.mailbox_"),
         vec![
+            "mail.mailbox_link_refused",
             "mail.mailbox_linked",
             "mail.mailbox_unlinked",
             "mail.mailbox_linked"
@@ -160,6 +190,39 @@ async fn a_person_links_their_mailbox_unlinks_it_and_links_it_again() {
     assert!(!db
         .windows(ADA_PASSWORD.len())
         .any(|w| w == ADA_PASSWORD.as_bytes()));
+}
+
+/// Security review L1 and L2: linking and unlinking need a fresh Confirm It
+/// Is You; nothing is checked or changed without it.
+#[tokio::test]
+async fn linking_and_unlinking_need_a_fresh_confirmation() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = ada_unconfirmed(&s).await;
+    let r = link(&mut c, ADA, ADA_PASSWORD).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required")
+    );
+    assert_eq!(count(&s, "SELECT count(*) FROM mail_secrets"), 0);
+    c.confirm_password(USER_PASSWORD).await;
+    let r = link(&mut c, ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let id = r.json()["mailbox"]["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Five minutes later the confirmation is over.
+    s.clock.advance(301);
+    let r = c.post(&format!("{MAILBOX}/{id}/unlink"), &json!({})).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (StatusCode::FORBIDDEN, "confirm_required")
+    );
+    assert_eq!(mail_accounts(&mut c).await.len(), 1);
+    assert_eq!(count(&s, "SELECT count(*) FROM mail_secrets"), 1);
+    c.confirm_password(USER_PASSWORD).await;
+    let r = c.post(&format!("{MAILBOX}/{id}/unlink"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
 }
 
 #[tokio::test]
@@ -236,10 +299,13 @@ async fn address_rules_and_other_peoples_addresses() {
     assert!(r.body.contains("another WeMailIt account"), "{}", r.body);
     assert_eq!(mail_accounts(&mut c).await, Vec::<Value>::new());
     assert_eq!(count(&s, "SELECT count(*) FROM mail_secrets"), 0);
-    assert_eq!(
-        actions(&s, "mail.mailbox_link_refused"),
-        vec!["mail.mailbox_link_refused"]
-    );
+    // The wrong guess and the refusal, each recorded.
+    let reasons: Vec<Value> = audit_rows(&s)
+        .into_iter()
+        .filter(|(_, a, _)| a == "mail.mailbox_link_refused")
+        .map(|(_, _, d)| d["reason"].clone())
+        .collect();
+    assert_eq!(reasons, vec![json!("wrong_password"), json!("another_person")]);
 }
 
 #[tokio::test]
@@ -252,6 +318,7 @@ async fn an_administrator_links_only_their_own_mailbox() {
         a.login(ADMIN_EMAIL, ADMIN_PASSWORD).await.status,
         StatusCode::OK
     );
+    a.confirm_password(ADMIN_PASSWORD).await;
     assert_eq!(a.get(MAILBOX).await.json()["administrator"], true);
     let r = link(&mut a, ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
@@ -286,6 +353,208 @@ async fn wrong_passwords_are_throttled_per_person() {
     s.clock.advance(31);
     let r = link(&mut c, ADA, ADA_PASSWORD).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+}
+
+/// Security review M1: unlinking one's own mailbox, guessing at another and
+/// linking one's own again does not reset the guesses at the other address.
+/// Refused passwords are recorded with the address, never the password.
+#[tokio::test]
+async fn relinking_ones_own_mailbox_does_not_reset_guesses_at_another() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = ada(&s).await;
+    c.confirm_password(USER_PASSWORD).await;
+    let r = link(&mut c, ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let id = r.json()["mailbox"]["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Unlink, four guesses at Bea's mailbox, link Ada's own again.
+    let r = c.post(&format!("{MAILBOX}/{id}/unlink"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    for n in 0..4 {
+        let r = link(&mut c, BEA, &format!("guess-{n}")).await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    }
+    c.confirm_password(USER_PASSWORD).await;
+    let r = link(&mut c, ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let r = c.post(&format!("{MAILBOX}/{id}/unlink"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    // The fifth guess is still answered; then Bea's address is locked for Ada,
+    // even with the right password, while Ada's own address is not.
+    let r = link(&mut c, BEA, "guess-4").await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    let r = link(&mut c, BEA, BEA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+    c.confirm_password(USER_PASSWORD).await;
+    let r = link(&mut c, ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let refused: Vec<Value> = audit_rows(&s)
+        .into_iter()
+        .filter(|(_, a, _)| a == "mail.mailbox_link_refused")
+        .map(|(actor, _, d)| {
+            assert_eq!(actor, ADA);
+            d
+        })
+        .collect();
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["reason"], "wrong_password");
+    assert_eq!(refused[0]["target"], BEA);
+    assert_eq!(refused[0]["count"], 5);
+    for (_, _, d) in audit_rows(&s) {
+        assert!(!d.to_string().contains("guess-"), "{d}");
+    }
+}
+
+/// Security review M1: the target address's own verification budget (the
+/// one Mailbox Login takes from) runs out for Link Mailbox too, whoever asks.
+#[tokio::test]
+async fn link_mailbox_takes_from_the_addresss_budget() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = ada(&s).await;
+    // Twenty wrong Mailbox Login sign-ins as Bea from new places use up her
+    // address's budget (20 tokens).
+    for n in 0..20u8 {
+        let mut m = s.client();
+        m.ip = SocketAddr::from(([198, 51, 100, n], 40000));
+        let r = m.login_mailbox(BEA, "wrong").await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.body);
+    }
+    // Bea's budget is used up: Ada's guess is refused before the server is asked.
+    let r = link(&mut c, BEA, "a guess").await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.body);
+}
+
+/// A fake IMAP server and two fake SMTP servers (Ada on all three), and a
+/// set-up server trusting all of them whose Mail Server is the IMAP server and
+/// the first SMTP server.
+async fn two_smtp_servers() -> (
+    wemailit_core::testing::FakeImap,
+    wemailit_core::testing::FakeSmtp,
+    wemailit_core::testing::FakeSmtp,
+    TestServer,
+) {
+    use wemailit_core::testing::{FakeImap, FakeSmtp, FakeSmtpOptions};
+    let imap = FakeImap::start().await;
+    imap.add_user(ADA, ADA_PASSWORD);
+    let options = || {
+        let mut o = FakeSmtpOptions::default();
+        o.users.push((ADA.to_owned(), ADA_PASSWORD.to_owned()));
+        o
+    };
+    let first = FakeSmtp::start(options()).await;
+    let second = FakeSmtp::start(options()).await;
+    let roots = [
+        imap.certificate_der().to_vec(),
+        first.certificate_der().to_vec(),
+        second.certificate_der().to_vec(),
+    ];
+    let s = TestServer::builder()
+        .mail(wemailit_server::mail::MailOptions {
+            test_hooks: wemailit_core::TestHooks::trust_roots(&roots)
+                .unwrap()
+                .with_sieve_port(mailfake::closed_port())
+                .with_dav_port(mailfake::closed_port()),
+            ..wemailit_server::mail::MailOptions::default()
+        })
+        .build();
+    s.set_up().await;
+    mailfake::point_mail_servers(&s, imap.port(), first.port()).await;
+    (imap, first, second, s)
+}
+
+/// Code review M2, scenario A: after Unlink, the administrator moves the Mail
+/// Server's SMTP side; linking the same address again shows the kept account
+/// again (same id, its mail kept), with the new SMTP server, instead of adding
+/// a second one.
+#[tokio::test]
+async fn linking_again_after_the_mail_server_changed_shows_the_kept_account() {
+    let (imap, _first, second, s) = two_smtp_servers().await;
+    let mut c = ada(&s).await;
+    let r = link(&mut c, ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let id = r.json()["mailbox"]["accountId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = c.post(&format!("{MAILBOX}/{id}/unlink"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    mailfake::point_mail_servers(&s, imap.port(), second.port()).await;
+
+    let r = link(&mut c, ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["shownAgain"], true);
+    assert_eq!(r.json()["mailbox"]["accountId"], id);
+    let accounts = mail_accounts(&mut c).await;
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["id"], id);
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM mail_account_links WHERE state = 'unlinked'"),
+        0
+    );
+}
+
+/// Code review M2, scenario B: the same change, then a Mailbox Login sign-in.
+/// The kept account is brought up to date and shown again; it is never
+/// removed (its id and the link row stay).
+#[tokio::test]
+async fn a_mailbox_login_never_removes_a_kept_account() {
+    let (imap, _first, second, s) = two_smtp_servers().await;
+    let mut m = s.client();
+    let r = m.login_mailbox(ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let accounts = mail_accounts(&mut m).await;
+    assert_eq!(accounts.len(), 1, "{accounts:?}");
+    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    m.confirm_password(ADA_PASSWORD).await;
+    let r = m.post(&format!("{MAILBOX}/{id}/unlink"), &json!({})).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.body);
+    mailfake::point_mail_servers(&s, imap.port(), second.port()).await;
+
+    let mut n = s.client();
+    let r = n.login_mailbox(ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let accounts = mail_accounts(&mut n).await;
+    assert_eq!(accounts.len(), 1, "{accounts:?}");
+    assert_eq!(accounts[0]["id"], id);
+    assert_eq!(
+        count(&s, "SELECT count(*) FROM mail_account_links WHERE state = 'linked'"),
+        1
+    );
+}
+
+/// Code review M4: when the link record cannot be written after the engine
+/// stored the account, the engine step is undone and the answer says nothing
+/// was saved; a retry links (no `409`).
+#[tokio::test]
+async fn a_failed_record_undoes_the_link() {
+    let (_fake, s) = mailfake::start().await;
+    let mut c = ada(&s).await;
+    s.dir.sql(|c| {
+        c.batch(
+            "CREATE FUNCTION test_refuse_link() RETURNS trigger LANGUAGE plpgsql AS
+               $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$;
+             CREATE TRIGGER test_refuse_link BEFORE INSERT OR UPDATE ON mail_account_links
+               FOR EACH ROW EXECUTE FUNCTION test_refuse_link();",
+        )
+        .unwrap();
+    });
+    let r = link(&mut c, ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.body);
+    assert!(r.body.contains("Nothing was saved."), "{}", r.body);
+    assert_eq!(mail_accounts(&mut c).await, Vec::<Value>::new());
+    assert_eq!(count(&s, "SELECT count(*) FROM mail_secrets"), 0);
+    assert_eq!(actions(&s, "mail.mailbox_linked"), Vec::<String>::new());
+
+    s.dir.sql(|c| {
+        c.batch("DROP TRIGGER test_refuse_link ON mail_account_links")
+            .unwrap();
+    });
+    let r = link(&mut c, ADA, ADA_PASSWORD).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(mail_accounts(&mut c).await.len(), 1);
 }
 
 #[tokio::test]

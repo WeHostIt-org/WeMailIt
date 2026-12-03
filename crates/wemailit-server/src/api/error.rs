@@ -62,8 +62,9 @@ pub enum ErrorCode {
     /// A sync started by this person is still running; wait for it (409).
     SyncInProgress,
     /// The mail server no longer accepts the stored mailbox password (it was
-    /// probably changed). The stored password has been deleted; sign in with the
-    /// Mail Account again to store the new one (422; `401 unauthenticated` instead
+    /// probably changed). The stored password has been deleted; replace it in
+    /// Settings → Mail Accounts from a WeMailIt-password session, or sign in with
+    /// the new mailbox password (422; `401 unauthenticated` instead
     /// when the session itself came from Mailbox Login and was ended). Sending
     /// answers it, before anything is read or contacted, when no mailbox password
     /// is stored for the account (deleted earlier, or because the administrator

@@ -221,6 +221,52 @@ pub fn identity_removed_from_another(
     )?)
 }
 
+/// Whether the last removal of `user_id`'s link to `provider_id` was not the
+/// person's own Unlink: an administrator's Remove Link, or a provider change
+/// that ended every link (security review M2).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn removed_by_administrator(conn: &Conn, user_id: i64, provider_id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sso_link_history
+                         WHERE user_id = ?1 AND provider_id = ?2
+                           AND unlinked_at IS NOT NULL AND NOT unlinked_by_person)",
+        params![user_id, provider_id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether `user_id` may link themselves to the provider (`provider_id` under
+/// its current `issuer` and `client_id`) as far as an administrator's removal
+/// goes: yes unless an administrator removed their link and they hold no
+/// unexpired re-link permission for it. A self-link uses the permission up
+/// (the `sso_identity_linked` trigger clears it when the link is made).
+///
+/// # Errors
+///
+/// Database errors.
+pub fn self_link_allowed_after_removal(
+    conn: &Conn,
+    user_id: i64,
+    provider_id: &str,
+    issuer: &str,
+    client_id: &str,
+    now: i64,
+) -> Result<bool> {
+    if !removed_by_administrator(conn, user_id, provider_id)? {
+        return Ok(true);
+    }
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sso_relink_allowances
+                         WHERE user_id = ?1 AND provider_id = ?2 AND issuer = ?3
+                           AND client_id = ?4 AND expires_at > ?5)",
+        params![user_id, provider_id, issuer, client_id, now],
+        |r| r.get(0),
+    )?)
+}
+
 /// Links the identity `id` to `user_id` (the person's own link, made after the
 /// person proved both sides). The caller has checked that nobody has the
 /// identity and that the person has no link to the provider. The

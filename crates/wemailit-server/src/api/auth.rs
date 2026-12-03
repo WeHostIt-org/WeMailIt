@@ -766,7 +766,7 @@ pub(super) fn throttled(r: Result<(), crate::throttle::RetryAfter>) -> ApiResult
 /// are throttled exactly like real ones. A `+detail` in the local part is
 /// dropped (`ada+x@example.org` counts as `ada@example.org`): most mail servers
 /// deliver such aliases to the same mailbox, so they must share its budget.
-fn account_key(email: &str) -> String {
+pub(super) fn account_key(email: &str) -> String {
     let key = normalize_email(email)
         .unwrap_or_else(|| email.trim().to_lowercase().chars().take(320).collect());
     match key.rsplit_once('@') {

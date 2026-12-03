@@ -913,7 +913,10 @@ fn decide_self_link(
             && s.method == store::SESSION_METHOD_LOCAL
             && !s.user.disabled
     }) else {
-        return Ok(LinkOutcome::Refused("session_changed", "failed", None));
+        // Recorded with the person who started it (security review L7), even
+        // though the session that comes back is not theirs any more.
+        let starter = store::user_by_id(tx, link.user_id)?;
+        return Ok(LinkOutcome::Refused("session_changed", "failed", starter));
     };
     let user = session.user;
     let refused = |reason, why| Ok(LinkOutcome::Refused(reason, why, Some(user.clone())));
@@ -930,6 +933,20 @@ fn decide_self_link(
     };
     if user.role == Role::Administrator && !settings.is_some_and(|s| s.sso_allow_administrators) {
         return refused("administrator", "administrator");
+    }
+    // Security review M2: checked again here, in the transaction that links.
+    if prov.new_people == NewPeoplePolicy::AdministratorAddedOnly {
+        return refused("not_added", "not_added");
+    }
+    if !store::links::self_link_allowed_after_removal(
+        tx,
+        user.id,
+        &prov.public_id,
+        &prov.issuer,
+        &prov.client_id,
+        now,
+    )? {
+        return refused("administrator_removed", "removed");
     }
     let who = person(claims, &prov.email_claim);
     if who.subject.is_empty() {

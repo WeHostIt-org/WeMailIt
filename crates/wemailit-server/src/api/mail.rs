@@ -233,13 +233,28 @@ pub async fn authorize(
         // Server), only those mailboxes at the Mail Server. A provider's
         // identity proves no mailbox by itself: without a stored mail
         // password, no mail (fail closed).
+        // The stored password must be one of a shown account at the Mail
+        // Server (code review M1, security review L8): a password stored for
+        // an account elsewhere, or for an unlinked one, opens nothing.
         Some(o) if o.method.starts_with(&store::session_method_sso("")) => {
-            match (&mail_server, versions.is_empty()) {
-                (Some(server), false) => MailScope::SingleSignOn(
-                    crate::mail::mail_server_endpoints(server).0.fingerprint(),
-                ),
-                _ => return Err(no_mail()),
+            let Some(server) = &mail_server else {
+                return Err(no_mail());
+            };
+            let fingerprint = crate::mail::mail_server_endpoints(server).0.fingerprint();
+            let at_server = state
+                .engine()
+                .for_owner(owner.clone())
+                .restricted_to_imap(&fingerprint)
+                .accounts()
+                .await
+                .map_err(|e| Box::new(mail_error(&e).into_response()))?;
+            let usable = at_server.iter().any(|a| {
+                !hidden.contains(&a.id.0) && versions.iter().any(|(id, _)| *id == a.id.0)
+            });
+            if !usable {
+                return Err(no_mail());
             }
+            MailScope::SingleSignOn(fingerprint)
         }
         // Any other method proves no mailbox: fail closed.
         _ => return Err(no_mail()),
@@ -1838,8 +1853,9 @@ mod access {
                 AppError::new(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     ErrorCode::MailAuthenticationFailed,
-                    "The mail server no longer accepts the stored mailbox password. Sign in \
-                     with your Mail Account to store the new one.",
+                    "The mail server no longer accepts the saved mailbox password. Replace \
+                     it in Settings, Mail Accounts, while signed in with your WeMailIt \
+                     password, or sign in with your new mailbox password.",
                 )
             }
         }
