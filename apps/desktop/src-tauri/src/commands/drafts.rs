@@ -32,7 +32,8 @@ use wemailit_core::{
 use super::error::{mail_error, CommandError, ErrorCode};
 use super::mail::{id, parse, to_json, MailHost};
 use super::send::{
-    kept_refused, link_not_found, prepare_fields, saved_copy_id, DraftFields, Errors,
+    kept_refused, link_not_found, picture_refused, prepare_fields, saved_copy_id, DraftFields,
+    Errors,
 };
 use super::wire::{
     AccountArgs, ChooseDraftCopyArgs, DraftChosenView, DraftKeepView, DraftLinkKind,
@@ -114,6 +115,9 @@ pub fn save_error(err: &MailError, has_link: bool, limits: &EngineLimits) -> Com
         MailCode::Busy => CommandError::mail_busy(
             "This draft is being saved, or was saved moments ago. It is saved again shortly.",
         ),
+        // A picture in the text the engine refused, by its place.
+        _ if err.picture.is_some() => picture_refused(err, "keptPictures")
+            .unwrap_or_else(|| CommandError::validation(Vec::new())),
         _ if matches!(err.field, Some(KEPT_FILES_FIELD | SAVED_COPY_FIELD)) => {
             kept_refused(err, limits, "keptAttachments", "savedCopyId")
         }
@@ -266,6 +270,8 @@ async fn save_draft(host: &MailHost, args: Value) -> Result<DraftSavedView, Comm
         forward_attachments: request.forward_attachments,
         kept_attachments: request.kept_attachments,
         saved_copy,
+        pictures: request.pictures,
+        kept_pictures: request.kept_pictures,
     };
     let (mut draft, _) = prepare_fields(fields, &account, &limits, errors, false)?;
     if let Some((kind, raw)) = link {
@@ -443,6 +449,7 @@ mod tests {
     fn engine(code: MailCode, field: Option<&'static str>) -> MailError {
         MailError {
             retry_after: None,
+            picture: None,
             code,
             message: "engine text".into(),
             field,

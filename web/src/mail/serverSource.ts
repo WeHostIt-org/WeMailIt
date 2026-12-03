@@ -189,9 +189,23 @@ export function outcomeOf(report: ActionReportWire): ActionOutcome {
  */
 export function listed(a: MailAttachmentWire): boolean {
   if (!a.inline) return true;
+  // A picture the text shows (`contentId`) is in the text, not with the files, now that
+  // the server forwards it too (decision 17: `inText`).
+  if (inText(a)) return false;
   // Read defensively until every server sends it.
   const forwardable: unknown = (a as { forwardable?: unknown }).forwardable;
   return forwardable === true;
+}
+
+/**
+ * A picture in the original's text that a forward offers as a file (decision 17): an
+ * inline picture part (`image/…`) with a Content-ID, from a server that forwards it. An
+ * inline PDF or contact card with a Content-ID (Apple Mail sends those) is a file.
+ */
+export function inText(a: MailAttachmentWire): boolean {
+  const contentId: unknown = (a as { contentId?: unknown }).contentId;
+  const picture = a.contentType.split(";")[0]?.trim().toLowerCase().startsWith("image/") === true;
+  return a.inline && picture && typeof contentId === "string" && contentId !== "" && a.forwardable;
 }
 
 /** The id is the server's `index`, the download route's. */
@@ -474,6 +488,7 @@ export class ServerMailSource implements MailSource {
       hasHtml: body.hasHtml,
       html: body.html ? { ...body.html, src: this.client.htmlUrl(messageId) } : null,
       attachments: body.attachments.filter(listed).map(attachment),
+      pictureFiles: body.attachments.filter(inText).map(attachment),
     };
   }
 

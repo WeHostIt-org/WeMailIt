@@ -816,6 +816,7 @@ mod tests {
         assert!(!gate.check(1));
         let engine = MailError {
             retry_after: None,
+            picture: None,
             code: wemailit_core::ErrorCode::TooLarge,
             message: "x".into(),
             field: None,

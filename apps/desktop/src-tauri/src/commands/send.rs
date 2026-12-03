@@ -14,7 +14,10 @@ use wemailit_core::{
 };
 
 use super::error::{mail_error, CommandError, ErrorCode, FieldError};
-use super::wire::{AddressInput, AttachmentInput, DraftLinkKind, SendMessageRequest};
+use super::wire::{
+    AddressInput, AttachmentInput, DraftLinkKind, KeptPictureInput, PictureInput,
+    SendMessageRequest,
+};
 
 /// Longest subject, in characters.
 const MAX_SUBJECT_CHARS: usize = 998;
@@ -144,6 +147,10 @@ pub struct DraftFields {
     pub kept_attachments: Vec<u32>,
     /// The saved copy of the draft, already parsed.
     pub saved_copy: Option<MessageId>,
+    /// New pictures in the text.
+    pub pictures: Vec<PictureInput>,
+    /// Pictures in the text kept from the saved copy.
+    pub kept_pictures: Vec<KeptPictureInput>,
 }
 
 /// Validates `req` for sending from `account`: `422` with every problem found, or
@@ -166,13 +173,14 @@ pub fn prepare(
             "Use 1 to 128 letters, digits, '.', '_', ':' or '-'.",
         );
     }
-    let (saved_copy, saved_draft_id, kept_attachments) = match req.draft {
+    let (saved_copy, saved_draft_id, kept_attachments, kept_pictures) = match req.draft {
         Some(d) => (
             saved_copy_id(&mut errors, "draft.messageId", d.message_id),
             d.draft_id,
             d.kept_attachments,
+            d.kept_pictures,
         ),
-        None => (None, None, Vec::new()),
+        None => (None, None, Vec::new(), Vec::new()),
     };
     let fields = DraftFields {
         from: req.from,
@@ -190,6 +198,8 @@ pub fn prepare(
         forward_attachments: req.forward_attachments,
         kept_attachments,
         saved_copy,
+        pictures: req.pictures,
+        kept_pictures,
     };
     let (mut draft, recipients) = prepare_fields(fields, account, limits, errors, true)?;
     // Checked by the engine against the copy's own record: a mismatch reads
@@ -414,15 +424,33 @@ pub fn prepare_fields(
             ),
         }
     }
+    let kept_pictures: Vec<wemailit_core::KeptPicture> =
+        req.kept_pictures.into_iter().map(Into::into).collect();
+    let pictures = wemailit_core::read_picture_inputs(
+        req.pictures.into_iter().map(Into::into).collect(),
+        &kept_pictures,
+        if sending {
+            "draft.keptPictures"
+        } else {
+            "keptPictures"
+        },
+        req.saved_copy.is_some(),
+    );
+    for f in pictures.invalid {
+        errors.add(f.field, f.code, f.message);
+    }
+    too_large.extend(pictures.too_large.into_iter().map(field_error));
     if !errors.0.is_empty() {
         return Err(CommandError::validation(errors.0));
     }
+    let pictures = pictures.pictures;
     let size = attachments
         .iter()
         .fold(req.subject.len() + req.text.len(), |n, a| {
             n.saturating_add(a.data.len())
         })
-        .saturating_add(req.html.as_ref().map_or(0, String::len));
+        .saturating_add(req.html.as_ref().map_or(0, String::len))
+        .saturating_add(pictures.iter().map(|p| p.data.len()).sum::<usize>());
     if too_large.is_empty() && size > limits.max_draft_size {
         too_large.push(field_error(message_over_limit(limits.max_draft_size)));
     }
@@ -452,9 +480,23 @@ pub fn prepare_fields(
             // Set by the caller from `draft.draftId`.
             saved_draft_id: None,
             kept_attachments: req.kept_attachments,
+            pictures,
+            kept_pictures,
         },
         recipients,
     ))
+}
+
+/// The engine's refusal of a picture in the text (`MailError::picture`):
+/// `413` or `422` with the picture's field, worded like the server's.
+pub fn picture_refused(err: &MailError, kept_prefix: &str) -> Option<CommandError> {
+    let (too_large, f) = wemailit_core::picture_answer(err, kept_prefix)?;
+    let fields = vec![field_error(f)];
+    Some(if too_large {
+        message_too_large(fields)
+    } else {
+        CommandError::validation(fields)
+    })
 }
 
 /// `413 message_too_large` with `fields`.
@@ -544,6 +586,9 @@ pub fn send_error(
              again.",
         ),
         MailCode::ServerRejected if !err.rejected.is_empty() => recipients_refused(err, recipients),
+        // A picture in the text the engine refused, by its place.
+        _ if err.picture.is_some() => picture_refused(err, "draft.keptPictures")
+            .unwrap_or_else(|| CommandError::validation(Vec::new())),
         // Kept files of the saved draft it no longer has, by place.
         _ if matches!(err.field, Some(KEPT_FILES_FIELD | SAVED_COPY_FIELD)) => {
             kept_refused(err, limits, "draft.keptAttachments", "draft.messageId")
@@ -641,6 +686,7 @@ mod tests {
     ) -> MailError {
         MailError {
             retry_after: None,
+            picture: None,
             code,
             message: "x".into(),
             field,

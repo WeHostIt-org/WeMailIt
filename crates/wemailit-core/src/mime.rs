@@ -124,6 +124,80 @@ pub(crate) fn kept_parts(
     take_parts(raw, requested, each_limit, room, |_| true)
 }
 
+/// The pictures in the text of a saved draft ([`crate::Draft::kept_pictures`])
+/// from the complete copy `raw`, from **one** parse, with their own
+/// Content-ID: each named part must have a usable Content-ID and at most
+/// [`MAX_PICTURE_BYTES`](crate::compose::pictures::MAX_PICTURE_BYTES)
+/// (checked before it is decoded), and together they must fit `room`.
+/// Whether each is a picture is checked afterwards, with the new ones
+/// ([`crate::compose::pictures::prepare_pictures`]).
+///
+/// # Errors
+///
+/// [`Error::Mime`] for a copy that cannot be parsed,
+/// [`Error::PictureRefused`] (kept) for an entry the copy does not have as a
+/// part with a Content-ID, named twice or too large, [`Error::InvalidDraft`]
+/// (`draft`) when they do not fit into `room`.
+pub(crate) fn kept_pictures(
+    raw: &[u8],
+    requested: &[crate::compose::pictures::KeptPicture],
+    room: usize,
+) -> Result<Vec<crate::compose::pictures::OutgoingPicture>> {
+    use crate::compose::pictures::{
+        kept_content_id_ok, OutgoingPicture, PictureProblem, MAX_PICTURE_BYTES,
+    };
+    let refused = |place: usize, problem: PictureProblem| Error::PictureRefused {
+        kept: true,
+        place,
+        problem,
+    };
+    let message = MessageParser::new()
+        .parse(raw)
+        .ok_or_else(|| Error::Mime("message has no header block or body".into()))?;
+    let parts: Vec<MessagePart<'_>> = message.attachments().collect();
+    let mut seen = HashSet::new();
+    let mut used = 0usize;
+    let mut out = Vec::with_capacity(requested.len());
+    for (place, kept) in requested.iter().enumerate() {
+        if !seen.insert(kept.index) {
+            return Err(refused(place, PictureProblem::Duplicate));
+        }
+        let Some(part) = usize::try_from(kept.index).ok().and_then(|i| parts.get(i)) else {
+            return Err(refused(place, PictureProblem::NotFound));
+        };
+        let Some(content_id) = part
+            .content_id()
+            .and_then(clean_message_id)
+            .filter(|id| kept_content_id_ok(id))
+        else {
+            return Err(refused(place, PictureProblem::NotFound));
+        };
+        if part.decoded_len() > MAX_PICTURE_BYTES {
+            return Err(refused(place, PictureProblem::TooLarge));
+        }
+        let data = part.decoded().into_owned();
+        if data.len() > MAX_PICTURE_BYTES {
+            return Err(refused(place, PictureProblem::TooLarge));
+        }
+        used = used.saturating_add(data.len());
+        if used > room {
+            return Err(Error::InvalidDraft {
+                field: "draft",
+                reason: "with the pictures of the saved draft the message is over the size \
+                         limit"
+                    .into(),
+            });
+        }
+        out.push(OutgoingPicture {
+            content_id,
+            filename: part.attachment_name().unwrap_or_default().to_owned(),
+            data,
+            keep_details: kept.keep_details,
+        });
+    }
+    Ok(out)
+}
+
 fn take_parts(
     raw: &[u8],
     requested: &[u32],
