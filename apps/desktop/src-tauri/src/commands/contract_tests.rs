@@ -1890,6 +1890,17 @@ fn calendar_results() -> Vec<(&'static str, u16, Value, bool)> {
                             vec![cal::SearchFieldName::Notes]
                         },
                         excerpt: full.then(|| "…the annual review…".into()),
+                        rule: full.then(|| cal::RuleView {
+                            frequency: cal::FrequencyName::Weekly,
+                            interval: 2,
+                            count: Some(10),
+                            until: Some(1_710_000_000),
+                            until_date: Some("2024-03-09".into()),
+                            by_day: vec!["TU".into()],
+                            by_month_day: vec![-1],
+                            by_month: vec![3],
+                            by_set_pos: vec![1],
+                        }),
                     }],
                     truncated: full,
                 }),
