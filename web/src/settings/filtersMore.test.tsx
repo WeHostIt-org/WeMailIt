@@ -431,8 +431,13 @@ describe("Settings → Filters: Apply To Mail Already Here", () => {
     expect(box).not.toBeChecked();
     fireEvent.click(box);
     fireEvent.click(screen.getByRole("button", { name: "Save Rule" }));
-    await screen.findByRole("alertdialog", { name: "Apply “Bravo” To Mail Already In Inbox?" });
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Apply “Bravo” To Mail Already In Inbox?",
+    });
     expect(requests).toHaveLength(1);
+    // The dialog asks for the count from an effect once it is open: wait for its answer
+    // to show, not only for the dialog.
+    await within(dialog).findByText("3 of 10 messages");
     expect(applies).toEqual([{ mode: "count", rule: B }]);
   });
 

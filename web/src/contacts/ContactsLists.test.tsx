@@ -41,7 +41,9 @@ function show(client: ContactsClient, over: Partial<Props> = {}) {
   return { sent };
 }
 
-const rows = () => screen.queryAllByRole("option");
+// The rows by their role attribute: a role query computes every element's accessibility,
+// which over the 500-row list below takes most of a second per call.
+const rows = () => Array.from(document.querySelectorAll('[role="option"]'));
 const nameOf = (r: Element) =>
   r.querySelector(".c-row-name-text")?.textContent ?? r.querySelector(".c-row-name")?.textContent;
 const rowNames = () => rows().map(nameOf);
@@ -325,14 +327,24 @@ describe("Contacts round three: lists", () => {
       },
     };
     const { sent } = show(many);
-    await screen.findByText("Book Club");
+    await screen.findByText("Zed 500");
     fireEvent.click(rowOf("Book Club"));
     fireEvent.keyDown(rowOf("Book Club"), { key: "a", ctrlKey: true });
+    // With over 500 rows in the document, every query here is kept to the chosen card:
+    // role and text queries over the whole list cost seconds on a busy machine.
+    const card = () => {
+      const c = document.querySelector("article.c-card");
+      if (!(c instanceof HTMLElement)) throw new Error("no chosen card");
+      expect(c).toHaveAccessibleName(/Contacts Chosen$/);
+      return c;
+    };
+    const mailAll = () => within(card()).getByRole("button", { name: /^New Message To All/ });
     const text =
       "A new message can be started from at most 500 chosen contacts and lists. Choose fewer, or write to a list instead.";
     // Said on the chosen card before anything is clicked…
+    expect(within(card()).getByText(text)).toBeTruthy();
     expect(screen.getAllByText(text)).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: /^New Message To All/ }));
+    fireEvent.click(mailAll());
     // …and again when it is.
     await waitFor(() => {
       expect(screen.getAllByText(text).length).toBeGreaterThan(1);
@@ -341,9 +353,11 @@ describe("Contacts round three: lists", () => {
     expect(sent).toEqual([]);
     // Without the list (people only, nothing asked of the server): stopped the same way.
     fireEvent.click(rowOf("Book Club"), { ctrlKey: true });
-    fireEvent.click(screen.getByRole("button", { name: /^New Message To All/ }));
+    fireEvent.click(mailAll());
     expect(sent).toEqual([]);
-  });
+    // Over 500 rows are rendered, and every choice renders them again: about 1 s on an
+    // idle machine, several times that on a busy one, so this one test has more time.
+  }, 15_000);
 
   it("has no New Message To List without an account to send from", async () => {
     const { client } = await signedIn();

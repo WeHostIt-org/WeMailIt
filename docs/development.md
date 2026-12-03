@@ -2267,7 +2267,13 @@ Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinG
   Credential Manager at the same moment (any program: a browser, Git's credential
   helper, `cmdkey`) is outside the lock and could, by the same Windows behaviour,
   undo a write or a delete of ours after the read-back passed. The single-instance
-  lock rules out a second WeMailIt; nothing can rule out other programs.
+  lock rules out a second WeMailIt; nothing can rule out other programs. The tests
+  that use the real Credential Manager (`secrets.rs`, `engine_start`,
+  `account_commands`, `mail_commands`) run in several processes, also other checkouts'
+  test runs on the same machine, so each holds a machine-wide test lock for its whole
+  run (`apps/desktop/src-tauri/tests/support/credential_manager_lock.rs`: a listening
+  socket on `127.0.0.1:47613`, freed when the process ends). Without it one test
+  process's calls brought back an entry another had deleted.
 - **Other systems**: macOS and Linux have no store yet; `CredentialManagerStore` is a
   stub there whose every call fails, so start-up reports `credential_manager`.
 
@@ -4392,7 +4398,15 @@ directory and the password file are for the current user only: on Windows `start
 sets their ACL to the current user every time (and fails if `icacls` fails); on
 Linux the default directory is under `$XDG_RUNTIME_DIR` (or `~/.cache`), mode 700,
 and the password file is created new and checked to be the user's own. `start`
-refuses a port another program already uses. `env` and `reset` read the port from
+refuses a port another program already uses. After the machine was restarted (or the
+server ended) without `stop`, `start` on Windows removes a `postmaster.pid` whose PID
+is not a `postgres` process of this data directory, and judges `pg_ctl` by its exit
+code alone: the warning `pg_ctl` then writes to stderr ("another server might be
+running") is shown, never treated as a failure, and the server recovers as usual.
+`pg_ctl`'s output goes through `pg_ctl.out` and `pg_ctl.err` in the data directory,
+not a pipe, which the started server would hold open. `WEMAILIT_PG_DATA` and
+`WEMAILIT_PG_PORT` choose another data directory and port, for a throwaway cluster
+beside the shared one. `env` and `reset` read the port from
 the running server's `postmaster.pid` and refuse when this cluster is not running,
 so they never point at another server. `status` shows whether it runs, `stop` stops
 it, `reset` drops every leftover test schema.
