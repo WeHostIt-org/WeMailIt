@@ -18,6 +18,11 @@ pub(crate) const TRANSFER_OPEN: &str = "A move or split of this event is not fin
                                         it or keep it as it is under Half Done first. Nothing was \
                                         changed";
 
+/// The unique partial index that allows one open (running or half done)
+/// row per item an account moves or splits from (SQLite migration 27,
+/// PostgreSQL 6).
+const ONE_OPEN_INDEX: &str = "calendar_transfers_one_open";
+
 /// How long a row is kept (as Recently Deleted copies).
 const TRANSFER_KEEP_SECS: i64 = 30 * 86_400;
 /// Most rows kept per account (the oldest finished ones go first).
@@ -147,7 +152,11 @@ impl Store {
                   ORDER BY started_at DESC, id DESC LIMIT ?2)",
             params![t.account.0, MAX_TRANSFERS_PER_ACCOUNT - 1],
         )?;
-        let id: i64 = tx.query_row(
+        // The unique index `calendar_transfers_one_open` (migration 27,
+        // PostgreSQL 6) holds the same rule in the database: should another
+        // writer's open row for the item commit between the check above and
+        // this insert, the insert fails on it and is refused the same way.
+        let inserted = tx.query_row(
             "INSERT INTO calendar_transfers (account_id, host, from_calendar, from_href, \
                  from_etag, event_key, summary, to_account_id, to_host, to_calendar, to_href, \
                  sent, way, state, reason, boot, started_at) \
@@ -170,8 +179,18 @@ impl Store {
                 t.boot,
                 at
             ],
-            |r| r.get(0),
-        )?;
+            |r| r.get::<i64>(0),
+        );
+        let id = match inserted {
+            Ok(id) => id,
+            Err(e)
+                if e.is_constraint()
+                    && e.constraint().is_none_or(|name| name == ONE_OPEN_INDEX) =>
+            {
+                return Err(Error::Refused(TRANSFER_OPEN.into()));
+            }
+            Err(e) => return Err(e.into()),
+        };
         tx.commit()?;
         Ok(Some(id))
     }

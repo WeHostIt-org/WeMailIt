@@ -7270,7 +7270,11 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   is recorded (`calendar_transfers`, SQLite migration 25, PostgreSQL step 4:
   `store/calendar_transfer.rs`, kept 30 days; beyond 50 per account the oldest finished
   rows go, never a running or half done one; one open move or split per event: a second
-  is refused with `422 mail_action_refused` until the first is settled) with the
+  is refused with `422 mail_action_refused` until the first is settled. The store checks
+  this inside its write transaction, and the unique partial index
+  `calendar_transfers_one_open` on `(account_id, from_calendar, from_href)` for rows
+  `running` or `half` (SQLite migration 27, PostgreSQL step 6) holds it in the database
+  too: an insert that meets it is refused the same way, never a database error) with the
   Recently Deleted copy's id; that copy is hidden from Recently Deleted while the row is
   `running` (`NOT_MOVING` in `store/calendar_write.rs`) and dropped as soon as the move is
   known to have happened. Put Back of a copy whose move arrived in the target answers

@@ -616,6 +616,8 @@ pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
     ("calendar_events", "event_key"),
     ("calendar_reminders", "owner"),
     ("calendar_settings", "owner"),
+    // A DAV href (`MAX_HREF_BYTES`), in `calendar_transfers_one_open`.
+    ("calendar_transfers", "from_href"),
     ("contact_emails", "address_key"),
     ("contact_index", "file_key"),
     ("contact_index", "name_key"),
