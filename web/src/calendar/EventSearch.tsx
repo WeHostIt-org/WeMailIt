@@ -15,14 +15,24 @@ import {
 import { highlight, parseSearch, type SearchTerms } from "../mail/searchText.ts";
 import { Icon } from "../ui/Icon.tsx";
 import type { CalendarClient } from "./calendarClient.ts";
-import { clean, colorClass, titleOf, type CalIndex } from "./calendarModel.ts";
+import { clean, colorClass, ruleDayOf, ruleText, titleOf, type CalIndex } from "./calendarModel.ts";
 import {
+  CUT_TEXT,
   hiddenText,
   resultWhen,
   SEARCHES,
+  searchStatus,
+  STOPPED_TEXT,
+  syncingText,
   whereText,
   type EventSearchControl,
 } from "./eventSearchModel.ts";
+
+/** A busy answer (429) is asked again by itself at most this many times. */
+const AUTO_RETRIES = 3;
+/** The wait before asking again when the server did not say (seconds), and the longest. */
+const RETRY_SECONDS = 2;
+const MAX_RETRY_SECONDS = 30;
 
 function Marked({ text, terms }: { text: string; terms: SearchTerms }): ReactNode {
   return highlight(text, terms).map((part, i) =>
@@ -53,6 +63,8 @@ export interface EventSearchPanelProps {
   /** Search It Too: the hidden calendars are shown (they sync, then the search runs again). */
   onSearchHidden: () => void;
   hiddenBusy: boolean;
+  /** The calendars Search It Too showed whose sync has not ended yet (their names). */
+  syncing: readonly string[];
   online: boolean;
   /** The desktop app: its own engine searches this computer's copy, also offline. */
   local: boolean;
@@ -82,6 +94,7 @@ export function EventSearchPanel({
   hidden,
   onSearchHidden,
   hiddenBusy,
+  syncing,
   online,
   local,
   syncedClock,
@@ -97,27 +110,58 @@ export function EventSearchPanel({
   // The same words searched again (another zone, after a sync…): the results shown stay.
   const sameSearch = (k: string) => k.split("\u0000")[0];
   const [answer, setAnswer] = useState<Answer>({ key: "", data: null, error: null });
+  // Try Again (the person) and the busy answers asked again by themselves (this search's).
   const [tries, setTries] = useState(0);
-  const wanted = useRef("");
+  const [retry, setRetry] = useState({ key: "", n: 0 });
+  const retries = retry.key === key ? retry.n : 0;
+  // What the person asked for last: a search asked again without them (a sync ended, a
+  // busy answer) does not count as their activity on the server.
+  const asked = useRef("");
   useEffect(() => {
     if (query === "" || !reachable) return;
-    const k = `${key}\u0000${String(tries)}`;
-    wanted.current = k;
-    search({ q: query, timeZone: zone, ...(showDeclined ? { showDeclined: true } : {}) }).then(
+    const person = `${query}\u0000${showDeclined ? "1" : "0"}\u0000${String(tries)}`;
+    const byItself = asked.current === person;
+    asked.current = person;
+    // A newer search replaces this one: it is aborted, and its answer is never shown.
+    const stop = new AbortController();
+    search(
+      { q: query, timeZone: zone, ...(showDeclined ? { showDeclined: true } : {}) },
+      { signal: stop.signal, ...(byItself ? { byItself: true } : {}) },
+    ).then(
       (data) => {
-        if (wanted.current === k) setAnswer({ key, data, error: null });
+        if (!stop.signal.aborted) setAnswer({ key, data, error: null });
       },
       (e: unknown) => {
-        if (wanted.current !== k) return;
+        if (stop.signal.aborted) return;
         setAnswer({ key, data: null, error: e instanceof Error ? e : new Error(String(e)) });
       },
     );
-  }, [search, key, query, zone, showDeclined, reachable, tries]);
+    return () => {
+      stop.abort();
+    };
+  }, [search, key, query, zone, showDeclined, reachable, tries, retries]);
   // A search run again (after a sync) keeps the results shown until the new answer is there.
   const current = answer.key === key;
   const data = answer.data && sameSearch(answer.key) === sameSearch(key) ? answer.data : null;
   const error = current ? answer.error : null;
-  const busy = query !== "" && reachable && !current;
+  // Busy (429): asked again by itself after the delay the server states, as the week is.
+  const busyAnswer =
+    error instanceof ApiError && error.status === 429 && retries < AUTO_RETRIES ? error : null;
+  useEffect(() => {
+    if (!busyAnswer) return;
+    const seconds = Math.min(
+      MAX_RETRY_SECONDS,
+      Math.max(1, busyAnswer.retryAfterSeconds ?? RETRY_SECONDS),
+    );
+    const t = window.setTimeout(() => {
+      setAnswer({ key: "", data: null, error: null });
+      setRetry({ key, n: retries + 1 });
+    }, seconds * 1000);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, [busyAnswer, key, retries]);
+  const busy = query !== "" && reachable && (!current || busyAnswer !== null);
 
   const terms = parseSearch(query);
   const results = data?.results ?? [];
@@ -132,13 +176,14 @@ export function EventSearchPanel({
     setActive(n);
     options.current[n]?.focus();
   };
-  // Down in the box: the first result, once there are results (the focus sets `active`).
+  // Down in the box: the first result, when there are results then. Pressed before they
+  // came, it does nothing (the focus never jumps later, while the person types on).
   const focusSeen = useRef(control.focusResults);
   const any = results.length > 0;
   useEffect(() => {
-    if (focusSeen.current === control.focusResults || !any) return;
+    if (focusSeen.current === control.focusResults) return;
     focusSeen.current = control.focusResults;
-    options.current[0]?.focus();
+    if (any) options.current[0]?.focus();
   }, [control.focusResults, any]);
   const [chosen, setChosen] = useState<string | null>(null);
   const choose = (hit: EventSearchHitWire, i: number) => {
@@ -173,9 +218,23 @@ export function EventSearchPanel({
     e.stopPropagation();
     control.onClose();
   };
+  const tryAgain = (
+    <div className="cal-acts-row">
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={() => {
+          setTries((n) => n + 1);
+        }}
+      >
+        Try Again
+      </button>
+    </div>
+  );
 
   const calendarsWord = `${String(shownCount)} ${shownCount === 1 ? "calendar" : "calendars"}`;
   const hiddenWords = hiddenText(hidden);
+  const syncingWords = syncingText(syncing);
   const footer =
     !online && local ? (
       <div className="sr-foot">
@@ -185,6 +244,7 @@ export function EventSearchPanel({
     ) : (
       <div className="sr-foot">
         Searches {SEARCHES} in the calendars you show.
+        {syncingWords && ` ${syncingWords}`}
         {hiddenWords && (
           <>
             {" "}
@@ -217,7 +277,11 @@ export function EventSearchPanel({
     const meta: ReactNode[] = [];
     if (phone && when) meta.push(when);
     if (calName) meta.push(calName);
-    if (o.repeats && !o.changed) meta.push("Repeats");
+    // In words, as the grid's strike-through and grey are not seen here.
+    if (o.status === "cancelled") meta.push(<strong key="c">Cancelled</strong>);
+    if (o.declined === true) meta.push(<strong key="d">Declined</strong>);
+    if (o.repeats && !o.changed)
+      meta.push(hit.rule ? `Repeats ${ruleText(hit.rule, ruleDayOf(o))}` : "Repeats");
     if (place) meta.push(placeHit ? <Marked key="p" text={place} terms={terms} /> : place);
     if (!titleHit && excerpt) {
       const label = hit.matched.includes("notes") ? "notes" : "people";
@@ -235,7 +299,7 @@ export function EventSearchPanel({
         ref={(el) => {
           options.current[i] = el;
         }}
-        className={`sr-row ${colorClass(info?.cal.colorIndex)}`}
+        className={`sr-row ${colorClass(info?.cal.colorIndex)}${o.status === "cancelled" || o.declined === true ? " sr-off" : ""}`}
         role="option"
         id={`${listId}-${String(i)}`}
         aria-selected={selected}
@@ -282,7 +346,10 @@ export function EventSearchPanel({
     );
 
   const skeleton = (
-    <div className="sr-scroll" role="status" aria-label="Searching">
+    <div className="sr-scroll">
+      <p className="visually-hidden" role="status">
+        Searching…
+      </p>
       {[0, 1, 2].map((n) => (
         <div className="sr-skel" key={n} aria-hidden="true">
           <span />
@@ -291,6 +358,7 @@ export function EventSearchPanel({
       ))}
     </div>
   );
+  const stopped = data !== null && results.length === 0 && data.truncated;
   let content: ReactNode;
   if (query === "" && control.text.trim() !== "" && reachable) {
     // Typing: the search runs once it pauses.
@@ -322,7 +390,7 @@ export function EventSearchPanel({
         </div>
       </div>
     );
-  } else if (error) {
+  } else if (error && !busyAnswer) {
     content = (
       <div className="sr-scroll">
         <div className="cal-empty" role="alert">
@@ -331,34 +399,39 @@ export function EventSearchPanel({
           </span>
           <h2>Could Not Search Events</h2>
           <p>{error.message}</p>
-          {!(error instanceof ApiError && error.status === 422) && (
-            <div className="cal-acts-row">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={() => {
-                  setTries((n) => n + 1);
-                }}
-              >
-                Try Again
-              </button>
-            </div>
-          )}
+          {!(error instanceof ApiError && error.status === 422) && tryAgain}
         </div>
       </div>
     );
-  } else if (!data) {
+  } else if (!data || (busyAnswer && results.length === 0)) {
     content = skeleton;
+  } else if (stopped) {
+    // Cut short with nothing found: never "no events match".
+    content = (
+      <div className="sr-scroll" aria-busy={busy || undefined}>
+        <div className="cal-empty">
+          <span className="cal-empty-icon warn">
+            <Icon name="alert" size="lg" />
+          </span>
+          <h2>Search Did Not Finish</h2>
+          <p>{STOPPED_TEXT}</p>
+          {tryAgain}
+        </div>
+      </div>
+    );
   } else if (results.length === 0) {
     content = (
-      <div className="sr-scroll">
-        <div className="cal-empty" role="status">
+      <div className="sr-scroll" aria-busy={busy || undefined}>
+        <div className="cal-empty">
           <span className="cal-empty-icon">
             <Icon name="search" size="lg" />
           </span>
-          <h2>No Events Match “{query}”</h2>
+          <h2>
+            No Events Match “{query}”{syncing.length > 0 ? " Yet" : ""}
+          </h2>
           <p>
             Searched {SEARCHES} in {calendarsWord}, from 2 years back to 2 years ahead.
+            {syncingWords && ` ${syncingWords}`}
           </p>
         </div>
       </div>
@@ -370,14 +443,11 @@ export function EventSearchPanel({
           {group("Upcoming", upcoming, 0)}
           {group("Past", past, upcoming.length)}
         </div>
-        {data.truncated && (
-          <p className="sr-more">Only the first results are shown. Add words to find fewer.</p>
-        )}
+        {data.truncated && <p className="sr-more">{CUT_TEXT}</p>}
       </div>
     );
   }
 
-  const count = data ? results.length : null;
   return (
     <section
       className={phone ? "sr-pane sr-pane--phone" : "sr-pane"}
@@ -405,11 +475,7 @@ export function EventSearchPanel({
       {content}
       {query !== "" && footer}
       <p className="visually-hidden" role="status">
-        {count === null || busy
-          ? ""
-          : count === 0
-            ? "No events found."
-            : `${String(count)} ${count === 1 ? "event" : "events"} found.`}
+        {data === null || busy ? "" : searchStatus(results.length, data.truncated, syncing)}
       </p>
     </section>
   );

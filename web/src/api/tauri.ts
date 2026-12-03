@@ -54,6 +54,7 @@ import {
   type DraftsFolderRequestWire,
   type EventRangeRequest,
   type EventSearchRequest,
+  type ReadOptions,
   type SaveDraftRequestWire,
   type FilterApplyRequestWire,
   type FiltersSaveRequestWire,
@@ -624,14 +625,20 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_calendar_event", () => ({ eventId: id(eventId) }));
   }
 
-  searchEvents(request: EventSearchRequest): Promise<Reply> {
-    return this.call("mail_calendar_search", () => ({
+  async searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<Reply> {
+    const aborted = () => new ApiError("Aborted", 0, "aborted");
+    if (options?.signal?.aborted === true) throw aborted();
+    const reply = await this.call("mail_calendar_search", () => ({
       request: {
         q: request.q,
         timeZone: request.timeZone,
         ...(request.showDeclined === true ? { showDeclined: true } : {}),
       },
     }));
+    // A command cannot be stopped from here: the answer of a search replaced by a newer one
+    // is dropped, as an aborted request is.
+    if (options?.signal?.aborted === true) throw aborted();
+    return reply;
   }
 
   eventEditor(eventId: string, occurrence: number | null): Promise<Reply> {

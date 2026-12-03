@@ -23,12 +23,15 @@ export class ApiError extends Error {
   readonly status: number;
   /** Machine-readable code from the server's error body, when there is one. */
   readonly code: string | undefined;
+  /** A busy answer (429): how long to wait before asking again, when the server said. */
+  readonly retryAfterSeconds: number | undefined;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -2457,6 +2460,8 @@ export interface EventSearchHitWire {
   matched: EventSearchField[];
   /** When the title did not match: a piece of the notes, or the person (text only). */
   excerpt?: string | null;
+  /** How a repeating event repeats (shown in words); absent when it does not. */
+  rule?: EventRuleWire | null;
 }
 
 /** Wire: `EventSearchView`: what a search of events found. */
@@ -2469,7 +2474,10 @@ export interface EventSearchWire {
   timeZone: string;
   /** Upcoming ones first (soonest first), then past ones (newest first). */
   results: EventSearchHitWire[];
-  /** Some were left out: add words. */
+  /**
+   * Not everything could be searched or shown: the results may be incomplete, even when there
+   * are none. Never shown as complete.
+   */
   truncated: boolean;
 }
 
@@ -2621,8 +2629,11 @@ export interface CalendarMethods {
   events?(range: EventRangeRequest, options?: ReadOptions): Promise<EventRangeWire>;
   /** One event's details. */
   event?(eventId: string, options?: ReadOptions): Promise<EventWire>;
-  /** Searches the stored events of the shown calendars (two years either way). */
-  searchEvents?(request: EventSearchRequest): Promise<EventSearchWire>;
+  /**
+   * Searches the stored events of the shown calendars (two years either way). `signal`
+   * drops a search a newer one replaced; `byItself` for one run again without the person.
+   */
+  searchEvents?(request: EventSearchRequest, options?: ReadOptions): Promise<EventSearchWire>;
   // Round two: making and changing events on the mail server.
   /** The editor of an event (or of one occurrence of its series, by its key's number). */
   eventEditor?(eventId: string, occurrence?: number | null): Promise<EventEditorWire>;

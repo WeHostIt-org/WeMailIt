@@ -32,7 +32,11 @@ import {
 } from "../calendar/calendarClient.ts";
 import { hour12Of, viewerZone } from "../calendar/calendarModel.ts";
 import { CalendarView } from "../calendar/CalendarView.tsx";
-import { EVENT_SEARCH_ID, type EventSearchControl } from "../calendar/eventSearchModel.ts";
+import {
+  EVENT_SEARCH_BUTTON_ID,
+  EVENT_SEARCH_ID,
+  type EventSearchControl,
+} from "../calendar/eventSearchModel.ts";
 import { Reminders } from "../calendar/Reminders.tsx";
 import { MailView } from "../mail/MailView.tsx";
 import { useMailSource } from "../mail/mailSourceContext.ts";
@@ -549,8 +553,14 @@ export function AppShell({
         onClose: () => {
           const wasOpen = eventOpen;
           closeEventSearch();
-          // Escape from the results: back to the box (Escape there again leaves it).
-          if (layout.mode !== "phone" && wasOpen) focusSearchBox();
+          // Escape from the results: back to the box (Escape there again leaves it). On a
+          // phone the search screen closes: back to its Search Events button.
+          if (!wasOpen) return;
+          if (layout.mode !== "phone") focusSearchBox();
+          else
+            window.setTimeout(() => {
+              document.getElementById(EVENT_SEARCH_BUTTON_ID)?.focus();
+            }, 0);
         },
         onOpen: () => {
           setEventOpen(true);
@@ -617,7 +627,8 @@ export function AppShell({
       if (e.key.toLowerCase() === "e" && goToEventSearch(e)) return;
       if (e.key.toLowerCase() === "k") {
         e.preventDefault();
-        goToSearch();
+        // In Calendar the search is Search Events, on a phone as on a computer.
+        if (!goToEventSearch(e)) goToSearch();
         return;
       }
       const target = MODULES.find((m) => m.shortcut !== undefined && String(m.shortcut) === e.key);

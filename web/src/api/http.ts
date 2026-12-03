@@ -2191,7 +2191,7 @@ export interface MailExchange {
   setCalendarShown(calendarId: string, request: { shown: boolean }): Promise<Reply>;
   events(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
   event(eventId: string, options?: ReadOptions): Promise<Reply>;
-  searchEvents(request: EventSearchRequest): Promise<Reply>;
+  searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<Reply>;
   eventEditor(eventId: string, occurrence: number | null): Promise<Reply>;
   createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply>;
   updateEvent(eventId: string, request: EventChangeWire): Promise<Reply>;
@@ -2674,13 +2674,20 @@ class HttpMailExchange implements MailExchange {
     );
   }
 
-  searchEvents(request: EventSearchRequest): Promise<Reply> {
-    // A POST only so the words travel in the body, never in the URL.
-    return this.http.request("POST", "/mail/calendars/search", "session", {
-      q: request.q,
-      timeZone: request.timeZone,
-      ...(request.showDeclined === true ? { showDeclined: true } : {}),
-    });
+  searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<Reply> {
+    // A POST only so the words travel in the body, never in the URL; passive when the panel
+    // searches again by itself (after a sync), and aborted when a newer search replaces it.
+    return this.http.request(
+      "POST",
+      "/mail/calendars/search",
+      "session",
+      {
+        q: request.q,
+        timeZone: request.timeZone,
+        ...(request.showDeclined === true ? { showDeclined: true } : {}),
+      },
+      options,
+    );
   }
 
   eventEditor(eventId: string, occurrence: number | null): Promise<Reply> {
@@ -4081,14 +4088,24 @@ export class ReplyMailClient implements MailClient {
   }
 
   /** POST /mail/calendars/search `{ q, timeZone, showDeclined? }` → 200 `EventSearchView`. */
-  async searchEvents(request: EventSearchRequest): Promise<EventSearchWire> {
-    const reply = await this.exchange.searchEvents(request);
+  async searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<EventSearchWire> {
+    const reply = await this.exchange.searchEvents(request, options);
     if (reply.status === 422) {
       // The words were refused (too long, too many): the server's own words.
       const first = isObject(reply.body) ? objects(reply.body.fields)?.[0] : undefined;
       const message =
         typeof first?.message === "string" ? first.message : "This search cannot be run.";
       throw new ApiError(message, 422, errorCode(reply.body));
+    }
+    if (reply.status === 429) {
+      // Too many searches at once: asked again by itself after the delay the server states.
+      const wait = isObject(reply.body) ? reply.body.retryAfterSeconds : undefined;
+      throw new ApiError(
+        "Searching is busy. Wait a moment and try again.",
+        429,
+        errorCode(reply.body),
+        typeof wait === "number" && wait > 0 ? wait : undefined,
+      );
     }
     if (reply.status !== 200) throw calendarFailure(reply, "Searching the events", this.texts);
     const body = reply.body;
@@ -4104,6 +4121,7 @@ export class ReplyMailClient implements MailClient {
             typeof h.upcoming === "boolean" &&
             Array.isArray(h.matched) &&
             (h.excerpt === undefined || h.excerpt === null || typeof h.excerpt === "string") &&
+            (h.rule === undefined || h.rule === null || isObject(h.rule)) &&
             isObject(h.occurrence) &&
             isOccurrence(h.occurrence),
         ) ?? false

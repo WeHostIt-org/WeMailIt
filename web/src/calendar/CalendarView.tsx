@@ -45,7 +45,11 @@ import { isTauri } from "../engine.ts";
 import { PhoneSearchBar } from "../shell/PhoneBars.tsx";
 import type { CalendarStatusInfo } from "../shell/StatusBar.tsx";
 import { EventSearchPanel } from "./EventSearch.tsx";
-import { EVENT_SEARCH_ID, type EventSearchControl } from "./eventSearchModel.ts";
+import {
+  EVENT_SEARCH_BUTTON_ID,
+  EVENT_SEARCH_ID,
+  type EventSearchControl,
+} from "./eventSearchModel.ts";
 import type { DrawerButton } from "../shell/TopBar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import type { CalendarClient } from "./calendarClient.ts";
@@ -1494,13 +1498,27 @@ export function CalendarView({
   }
   const hiddenCals = useMemo(() => calendars.filter((c) => !c.shown), [calendars]);
   const shownCals = calendars.length - hiddenCals.length;
+  // Search It Too: the hidden calendars are shown (each starts a sync of its account). They
+  // keep no events until that sync ends: until then the panel says they are still syncing,
+  // and the search runs again once it ended (not before, when it would look complete).
+  const [searchShown, setSearchShown] = useState<{ ids: readonly string[]; ended: number }>({
+    ids: [],
+    ended: 0,
+  });
+  if (searchShown.ids.length > 0 && searchShown.ended !== syncsEnded)
+    setSearchShown({ ids: [], ended: syncsEnded });
+  const syncingNames = searchShown.ids
+    .map((id) => cals.get(id)?.cal)
+    .filter((c): c is CalendarWire => c !== undefined && c.shown)
+    .map((c) => clean(c.name) || "Calendar");
   const shownKey = calendars
-    .filter((c) => c.shown)
+    .filter((c) => c.shown && !searchShown.ids.includes(c.id))
     .map((c) => c.id)
     .join(",");
-  // Search It Too: the hidden calendars are shown (each starts a sync of its account).
   const searchHidden = () => {
-    for (const c of hiddenCals) if (!shownBusy.has(c.id)) setShown(c, true);
+    const ids = hiddenCals.filter((c) => !shownBusy.has(c.id));
+    for (const c of ids) setShown(c, true);
+    setSearchShown({ ids: ids.map((c) => c.id), ended: syncsEnded });
   };
   const phoneSearchRef = useRef<HTMLInputElement>(null);
   const searchListId = EVENT_SEARCH_ID;
@@ -1530,6 +1548,7 @@ export function CalendarView({
         hidden={hiddenCals}
         onSearchHidden={searchHidden}
         hiddenBusy={shownBusy.size > 0}
+        syncing={syncingNames}
         online={online}
         local={isTauri()}
         syncedClock={syncedClock}
@@ -2535,6 +2554,7 @@ export function CalendarView({
                   <button
                     type="button"
                     className="icon-btn tap"
+                    id={EVENT_SEARCH_BUTTON_ID}
                     aria-label="Search Events"
                     title="Search Events (/)"
                     onClick={searching.onOpen}

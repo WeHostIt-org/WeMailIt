@@ -2706,9 +2706,33 @@ describe("contract with api/openapi.json", () => {
     // A repeating event shows once.
     expect(stand.length).toBe(1);
     expect(stand[0]?.matched).toContain("title");
+    // With how it repeats.
+    expect(stand[0]?.rule?.frequency).toBe("weekly");
     // The words travel in the body, never in the address.
     const last = fake.exchanges.at(-1);
     expect(last?.path).not.toContain("stand");
+    // Asked again by itself: passive; aborted: never answered.
+    await mail.searchEvents?.({ q: "stand", timeZone: "UTC" }, { byItself: true });
+    expect(fake.exchanges.at(-1)?.byItself).toBe(true);
+    const stop = new AbortController();
+    stop.abort();
+    await expect(
+      mail.searchEvents?.({ q: "stand", timeZone: "UTC" }, { signal: stop.signal }),
+    ).rejects.toMatchObject({ status: 0, code: "aborted" });
+    // Cut short with nothing found: `truncated` with no results.
+    fake.calendar.searchCap = 0;
+    expect(await mail.searchEvents?.({ q: "stand", timeZone: "UTC" })).toMatchObject({
+      results: [],
+      truncated: true,
+    });
+    fake.calendar.searchCap = null;
+    // Busy: 429 with the delay to wait.
+    fake.calendar.failSearch = 429;
+    await expect(mail.searchEvents?.({ q: "stand", timeZone: "UTC" })).rejects.toMatchObject({
+      status: 429,
+      retryAfterSeconds: 1,
+    });
+    fake.calendar.failSearch = null;
     await mail.searchEvents?.({ q: "stand", timeZone: "UTC", showDeclined: true });
     expect(
       await mail.searchEvents?.({ q: "nothing-like-this-anywhere", timeZone: "UTC" }),

@@ -2149,6 +2149,17 @@ button.tg-dh:hover {
   white-space: nowrap;
 }
 
+/* Cancelled or declined: struck through as in the grid, and said in words (".m strong"). */
+.sr-row.sr-off .t {
+  color: var(--color-text-muted);
+  text-decoration: line-through;
+}
+
+.sr-row .m strong {
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
+}
+
 /* A found word: its own background and weight, never colour alone. */
 .sr-row mark {
   border-radius: var(--radius-xs);

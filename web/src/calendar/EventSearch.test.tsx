@@ -4,11 +4,19 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FAKE_MAILBOX, FakeServer } from "../api/fake.ts";
 import { mondayOf } from "../api/fakeCalendar.ts";
-import type { CalendarWire, EventSearchHitWire } from "../api/types.ts";
+import type { CalendarWire, EventSearchHitWire, EventSearchWire } from "../api/types.ts";
 import { renderApp } from "../test/renderApp.tsx";
 import { calendarClient, type CalendarClient } from "./calendarClient.ts";
 import { CalendarView } from "./CalendarView.tsx";
-import { hiddenText, resultWhen, whereText, type EventSearchControl } from "./eventSearchModel.ts";
+import {
+  CUT_TEXT,
+  hiddenText,
+  resultWhen,
+  searchStatus,
+  syncingText,
+  whereText,
+  type EventSearchControl,
+} from "./eventSearchModel.ts";
 
 const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
@@ -37,10 +45,13 @@ function Harness({
   props,
   initial,
   spies,
+  next,
 }: {
   props: Props;
   initial: { text: string; query: string; open: boolean };
   spies: Spies;
+  /** Typed by the Type Next button (another search replacing the first). */
+  next?: string;
 }) {
   const [text, setText] = useState(initial.text);
   const [query, setQuery] = useState(initial.query);
@@ -78,6 +89,14 @@ function Harness({
       <button type="button" onClick={control.onDown}>
         Down In The Box
       </button>
+      <button
+        type="button"
+        onClick={() => {
+          control.onChange(next ?? "");
+        }}
+      >
+        Type Next
+      </button>
       <CalendarView {...props} eventSearch={control} />
     </>
   );
@@ -90,6 +109,7 @@ function show(
   over: Partial<Props> = {},
   open = query !== "",
   text = query,
+  next?: string,
 ) {
   const spies = { closed: vi.fn(), toBox: vi.fn(), opened: vi.fn() };
   const props: Props = {
@@ -103,9 +123,39 @@ function show(
     pollMs: 5,
     ...over,
   };
-  render(<Harness props={props} initial={{ text, query, open }} spies={spies} />);
+  render(
+    <Harness
+      props={props}
+      initial={{ text, query, open }}
+      spies={spies}
+      {...(next === undefined ? {} : { next })}
+    />,
+  );
   return spies;
 }
+
+/** A client whose searches answer only when the test says (each call's resolve and signal). */
+function held(client: CalendarClient) {
+  const calls: {
+    q: string;
+    signal: AbortSignal | undefined;
+    resolve: (v: EventSearchWire) => void;
+  }[] = [];
+  const search = client.searchEvents;
+  if (!search) throw new Error("the fake searches");
+  const slow: CalendarClient = {
+    ...client,
+    searchEvents: (request, options) =>
+      new Promise<EventSearchWire>((resolve) => {
+        calls.push({ q: request.q, signal: options?.signal, resolve });
+      }),
+  };
+  return { slow, calls, real: search };
+}
+
+/** The held searches not aborted (a newer one replaced the others). */
+const live = <T extends { signal: AbortSignal | undefined }>(calls: T[]) =>
+  calls.filter((c) => c.signal?.aborted !== true);
 
 /** The calendars are read (the panel moves from the first-load screen to the week). */
 const loaded = () => screen.findByRole("checkbox", { name: "Personal Calendar" });
@@ -152,7 +202,8 @@ describe("Searching events: the panel", () => {
     if (!standUp) throw new Error("a result");
     expect(standUp.querySelector("mark")?.textContent).toBe("Call");
     expect(standUp).toHaveTextContent("Found in the place.");
-    expect(standUp).toHaveTextContent("Repeats");
+    // The repeat in words, as the mockup's "Repeats every Tuesday".
+    expect(standUp).toHaveTextContent("Repeats Every Weekday");
     expect(options()[1]?.querySelector(".t mark")?.textContent).toBe("Call");
     expect(options()[1]).toHaveTextContent("Found in the title.");
     // The footer: what is searched, and the hidden calendar that is not.
@@ -199,6 +250,20 @@ describe("Searching events: the panel", () => {
       true,
     );
     expect(within(panel()).queryByRole("button", { name: "Search It Too" })).toBeNull();
+    // Searched again only once the calendar's sync ended, and as the panel's own doing
+    // (it does not count as the person's activity).
+    const searches = fake.exchanges.filter((e) => e.path.endsWith("calendars/search"));
+    expect(searches[0]?.byItself).toBe(false);
+    expect(searches.at(-1)?.byItself).toBe(true);
+    const shownAt = fake.exchanges.findIndex((e) => e.path.endsWith("/k4/shown"));
+    const syncedAt = fake.exchanges.findIndex(
+      (e, i) => i > shownAt && e.path.includes("calendars/sync") && e.method === "GET",
+    );
+    const againAt = fake.exchanges.findIndex(
+      (e, i) => i > shownAt && e.path.endsWith("calendars/search"),
+    );
+    expect(syncedAt).toBeGreaterThan(shownAt);
+    expect(againAt).toBeGreaterThan(syncedAt);
   });
 
   it("choosing a result opens it on its day; the results stay until closed", async () => {
@@ -247,7 +312,8 @@ describe("Searching events: the panel", () => {
   it("shows the skeleton while typing, before the search runs", async () => {
     const { fake, client, now } = await signedIn();
     show(client, now, "", {}, true, "ca");
-    expect(await screen.findByRole("status", { name: "Searching" })).toBeTruthy();
+    // Said in words (a status with text, not a label screen readers may skip).
+    expect((await screen.findByText("Searching…")).getAttribute("role")).toBe("status");
     expect(document.querySelectorAll(".sr-skel")).toHaveLength(3);
     expect(fake.exchanges.some((e) => e.path.endsWith("calendars/search"))).toBe(false);
   });
@@ -264,6 +330,155 @@ describe("Searching events: the panel", () => {
     await waitFor(() => {
       expect(titles()).toHaveLength(3);
     });
+  });
+
+  it("never shows a search that stopped early as complete", async () => {
+    const { fake, client, now } = await signedIn();
+    // The server's row, byte or time cap reached before anything matched.
+    fake.calendar.searchCap = 0;
+    show(client, now, "call");
+    await loaded();
+    expect(await screen.findByRole("heading", { name: "Search Did Not Finish" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /^No Events Match/ })).toBeNull();
+    expect(panel()).toHaveTextContent("Try again, or use fewer or more specific words.");
+    expect(screen.getByText(/^The search did not finish\./)).toBeTruthy();
+    // Cut short with some found: they show, with the note, and screen readers hear it.
+    fake.calendar.searchCap = 3;
+    fireEvent.click(within(panel()).getByRole("button", { name: "Try Again" }));
+    await waitFor(() => {
+      expect(titles()).toContain("Daily Stand-Up");
+    });
+    expect(within(panel()).getByText(CUT_TEXT)).toBeTruthy();
+    expect(screen.getByText(new RegExp(`found\\. ${CUT_TEXT}`))).toBeTruthy();
+  });
+
+  it("drops a search a newer one replaced, and its late answer", async () => {
+    const { client, now } = await signedIn();
+    const { slow, calls, real } = held(client);
+    show(slow, now, "call", {}, true, "call", "budget");
+    await loaded();
+    await waitFor(() => {
+      expect(live(calls).map((c) => c.q)).toEqual(["call"]);
+    });
+    const first = live(calls)[0];
+    fireEvent.click(screen.getByRole("button", { name: "Type Next" }));
+    await waitFor(() => {
+      expect(live(calls).map((c) => c.q)).toEqual(["budget"]);
+    });
+    // The first was aborted when the second started.
+    expect(first?.signal?.aborted).toBe(true);
+    const second = live(calls)[0];
+    if (!first || !second) throw new Error("both searches");
+    second.resolve(await real({ q: "budget", timeZone: ZONE }));
+    await waitFor(() => {
+      expect(titles()).toContain("Budget Review");
+    });
+    // The first answers late: what is shown stays the second's.
+    first.resolve(await real({ q: "call", timeZone: ZONE }));
+    await act(() => new Promise((r) => setTimeout(r, 20)));
+    expect(titles()).not.toContain("Call With Supplier");
+    expect(screen.getByRole("heading", { name: "Events Matching “budget”" })).toBeTruthy();
+  });
+
+  it("Down before the results came does not move the focus later", async () => {
+    const { client, now } = await signedIn();
+    const { slow, calls, real } = held(client);
+    show(slow, now, "call");
+    await loaded();
+    await waitFor(() => {
+      expect(live(calls)).toHaveLength(1);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Down In The Box" }));
+    const down = screen.getByRole("button", { name: "Down In The Box" });
+    down.focus();
+    live(calls)[0]?.resolve(await real({ q: "call", timeZone: ZONE }));
+    await results(3);
+    expect(down).toHaveFocus();
+  });
+
+  it("asks a busy search again by itself, after the stated delay", async () => {
+    const { fake, client, now } = await signedIn();
+    fake.calendar.failSearch = 429;
+    show(client, now, "call");
+    await loaded();
+    await waitFor(() => {
+      expect(fake.exchanges.some((e) => e.path.endsWith("calendars/search"))).toBe(true);
+    });
+    fake.calendar.failSearch = null;
+    await waitFor(
+      () => {
+        expect(titles()).toHaveLength(3);
+      },
+      { timeout: 4000 },
+    );
+    expect(screen.queryByRole("heading", { name: "Could Not Search Events" })).toBeNull();
+    const searches = fake.exchanges.filter((e) => e.path.endsWith("calendars/search"));
+    expect(searches.at(-1)?.byItself).toBe(true);
+  });
+
+  it("says Cancelled and Declined in words, and the repeat in words", async () => {
+    const { client, now } = await signedIn();
+    const { slow, calls } = held(client);
+    show(slow, now, "review");
+    await loaded();
+    await waitFor(() => {
+      expect(live(calls)).toHaveLength(1);
+    });
+    const at = Math.floor(now.getTime() / 1000) + 86_400;
+    const occurrence = (key: string, summary: string) => ({
+      key,
+      eventId: key,
+      calendarId: "k1",
+      accountId: "a1",
+      summary,
+      location: "",
+      start: at,
+      end: at + 3600,
+      allDay: false,
+      status: "confirmed" as const,
+      free: false,
+      repeats: false,
+      changed: false,
+      ruleUnsupported: false,
+      readOnly: false,
+    });
+    live(calls)[0]?.resolve({
+      from: 0,
+      to: 0,
+      now: at - 86_400,
+      timeZone: ZONE,
+      truncated: false,
+      results: [
+        {
+          upcoming: true,
+          matched: ["title"],
+          occurrence: { ...occurrence("1@1", "Design Review"), status: "cancelled" },
+        },
+        {
+          upcoming: true,
+          matched: ["title"],
+          occurrence: { ...occurrence("2@1", "Review Lunch"), declined: true },
+        },
+        {
+          upcoming: true,
+          matched: ["title"],
+          occurrence: { ...occurrence("3@1", "Weekly Review"), repeats: true },
+          rule: {
+            frequency: "weekly",
+            interval: 1,
+            byDay: ["TU"],
+            byMonthDay: [],
+            byMonth: [],
+            bySetPos: [],
+          },
+        },
+      ],
+    });
+    await results(3);
+    expect(options()[0]).toHaveTextContent("Cancelled");
+    expect(options()[0]).toHaveClass("sr-off");
+    expect(options()[1]).toHaveTextContent("Declined");
+    expect(options()[2]).toHaveTextContent("Repeats Every Week On Tuesday");
   });
 
   it("asks for a connection on the web when offline, and sends nothing", async () => {
@@ -317,6 +532,22 @@ describe("Searching events: the words", () => {
     expect(whereText(["title", "notes", "people"])).toBe("title, notes and people");
   });
 
+  it("says which calendars still sync, and what screen readers hear", () => {
+    expect(syncingText([])).toBe("");
+    expect(syncingText(["Family"])).toBe(
+      "Family is now shown and syncing; the results update when it is done.",
+    );
+    expect(syncingText(["Family", "Team"])).toBe(
+      "Family and Team are now shown and syncing; the results update when they are done.",
+    );
+    expect(searchStatus(0, false, [])).toBe("No events found.");
+    expect(searchStatus(2, false, [])).toBe("2 events found.");
+    expect(searchStatus(0, true, [])).toMatch(/^The search did not finish\. /);
+    expect(searchStatus(1, true, ["Family"])).toBe(
+      `1 event found. ${CUT_TEXT} Family is now shown and syncing; the results update when it is done.`,
+    );
+  });
+
   it("says when a result is: its day and time, the year only when not this one", () => {
     const now = new Date(2026, 11, 1, 9, 0);
     const at = (d: Date, allDay = false): EventSearchHitWire => ({
@@ -364,6 +595,10 @@ describe("Searching events: the shell", () => {
     expect(box).toHaveFocus();
     box.blur();
     fireEvent.keyDown(document.body, { key: "/" });
+    expect(box).toHaveFocus();
+    // Ctrl+K in Calendar goes to Search Events too.
+    box.blur();
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     expect(box).toHaveFocus();
     // Typing opens the results; Escape closes them and empties the box.
     fireEvent.change(box, { target: { value: "call" } });

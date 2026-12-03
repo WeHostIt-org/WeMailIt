@@ -55,14 +55,65 @@ const fields = (field: string, code: string, message: string): Answer =>
 /** How far a search looks either way (`calendar::search`), in days. */
 const SEARCH_DAYS = 731;
 
-/** The server's order of search results: upcoming soonest first, then past newest first. */
+/** Compares two strings as the server compares numbers (by number when both are numbers). */
+function byNumber(a: string, b: string): number {
+  const x = Number(a);
+  const y = Number(b);
+  if (Number.isFinite(x) && Number.isFinite(y) && x !== y) return x - y;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * The server's order of search results: upcoming soonest first, then past newest first;
+ * then by event id (a number on the server) and key.
+ */
 function searchOrder(a: EventSearchHitWire, b: EventSearchHitWire): number {
   if (a.upcoming !== b.upcoming) return a.upcoming ? -1 : 1;
   const byTime = a.upcoming
     ? a.occurrence.start - b.occurrence.start
     : b.occurrence.start - a.occurrence.start;
   if (byTime !== 0) return byTime;
+  const byEvent = byNumber(a.occurrence.eventId, b.occurrence.eventId);
+  if (byEvent !== 0) return byEvent;
   return a.occurrence.key < b.occurrence.key ? -1 : a.occurrence.key > b.occurrence.key ? 1 : 0;
+}
+
+/** The server's choice per event: one that is not cancelled first, then `searchOrder`. */
+function betterHit(a: EventSearchHitWire, b: EventSearchHitWire): boolean {
+  const off = (h: EventSearchHitWire) => (h.occurrence.status === "cancelled" ? 1 : 0);
+  return off(a) - off(b) < 0 || (off(a) === off(b) && searchOrder(a, b) < 0);
+}
+
+/**
+ * The server's excerpt of the notes: up to 5 words before and 12 after the first word a
+ * search word finds, "…" where cut, at most 160 characters.
+ */
+function notesExcerpt(notes: string, hit: (word: string) => boolean): string | null {
+  const words = notes.split(/\s+/).filter((w) => w !== "");
+  const at = words.findIndex(hit);
+  if (at < 0) return null;
+  const start = Math.max(0, at - 5);
+  const end = Math.min(words.length, at + 13);
+  let out = `${start > 0 ? "…" : ""}${words.slice(start, end).join(" ")}${end < words.length ? "…" : ""}`;
+  if ([...out].length > 160) out = `${[...out].slice(0, 159).join("")}…`;
+  return out;
+}
+
+const RULE_DAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+
+/** A fake series' rule as the server shows it. */
+function seriesRule(e: FakeEvent): EventRuleWire | null {
+  if (e.seriesOf !== undefined) return null;
+  if (e.rule) return e.rule;
+  if (!e.weekdays) return null;
+  return {
+    frequency: "weekly",
+    interval: 1,
+    byDay: e.weekdays.map((d) => RULE_DAYS[d] ?? "MO"),
+    byMonthDay: [],
+    byMonth: [],
+    bySetPos: [],
+  };
 }
 
 /** The server's limits (`calendar::MAX_*`). */
@@ -774,6 +825,11 @@ export class FakeCalendar {
   truncate = false;
   /** Tests: searches fail with this status (500: an internal error). */
   failSearch: number | null = null;
+  /**
+   * Tests: searches stop at the server's row, byte or time cap: only the first `n` events
+   * (in stored order) are looked at, and the answer says it was cut (`truncated`).
+   */
+  searchCap: number | null = null;
   private readonly people = new Map<string, CalendarOf>();
   private readonly clock: () => number;
 
@@ -2518,6 +2574,10 @@ export class FakeCalendar {
    * the start of a word); each event once (a series at its next day, else its latest).
    */
   private search(of: CalendarOf, body: unknown): Answer {
+    if (this.failSearch === 429)
+      return err(429, "rate_limited", "Searching is busy. Wait a moment and try again.", {
+        retryAfterSeconds: 1,
+      });
     if (this.failSearch !== null)
       return err(this.failSearch, "internal", "Something went wrong on the server.");
     if (
@@ -2539,10 +2599,12 @@ export class FakeCalendar {
     const to = now + SEARCH_DAYS * 86_400;
     const terms = parseSearch(q);
     const best = new Map<string, EventSearchHitWire>();
+    const cap = this.searchCap;
+    const looked = cap === null ? null : new Set(of.events.slice(0, cap).map((e) => e.id));
     if (terms.phrases.length > 0) {
       for (const o of this.range(of, from, to, b.showDeclined === true)) {
         const e = of.events.find((x) => x.id === o.eventId);
-        if (!e) continue;
+        if (!e || (looked !== null && !looked.has(e.id))) continue;
         const people = [e.organizer, ...(e.attendees ?? [])]
           .filter((p): p is EventPersonWire => p !== undefined)
           .map((p) => [p.name, p.address].filter((x) => typeof x === "string").join(" "));
@@ -2558,17 +2620,19 @@ export class FakeCalendar {
         const excerpt = matched.includes("title")
           ? null
           : matched.includes("notes")
-            ? texts.notes.slice(0, 160)
+            ? notesExcerpt(texts.notes, hit)
             : (person ?? null);
+        const rule = seriesRule(e);
         const found: EventSearchHitWire = {
           occurrence: o,
           upcoming: o.end > now,
           matched,
           excerpt,
+          ...(rule ? { rule } : {}),
         };
         const key = e.seriesOf ?? e.id;
         const kept = best.get(key);
-        if (!kept || searchOrder(found, kept) < 0) best.set(key, found);
+        if (!kept || betterHit(found, kept)) best.set(key, found);
       }
     }
     const all = [...best.values()].sort(searchOrder);
@@ -2580,7 +2644,10 @@ export class FakeCalendar {
       now,
       timeZone: zone,
       results: [...upcoming.slice(0, 100), ...past.slice(0, 100)],
-      truncated: upcoming.length > 100 || past.length > 100,
+      truncated:
+        upcoming.length > 100 ||
+        past.length > 100 ||
+        (looked !== null && of.events.length > looked.size),
     });
   }
 
