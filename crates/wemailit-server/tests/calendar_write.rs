@@ -696,10 +696,10 @@ async fn a_series_is_split_through_the_route() {
     let r = c.post(&split(&standup), &body(&later)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.json()["outcome"], "half_done", "{}", r.body);
-    let t = r.json()["transfer"].clone();
-    assert_eq!(t["why"], "removal_unanswered", "{t}");
-    assert!(t["splitAt"].is_number(), "{t}");
-    assert!(t["deletedId"].is_string(), "{t}");
+    let half = r.json()["transfer"].clone();
+    assert_eq!(half["why"], "removal_unanswered", "{half}");
+    assert!(half["splitAt"].is_number(), "{half}");
+    assert!(half["deletedId"].is_string(), "{half}");
     f.answer_writes();
     let open = c.get(&format!("{CALENDARS}/transfers")).await.json();
     assert_eq!(open["transfers"].as_array().unwrap().len(), 1, "{open}");
@@ -709,7 +709,7 @@ async fn a_series_is_split_through_the_route() {
     assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
     assert_eq!(f.writes().len(), writes);
     // Finish The Split: the original ends before the day.
-    let id = t["id"].as_str().unwrap();
+    let id = half["id"].as_str().unwrap();
     let r = c
         .post(
             &format!("{CALENDARS}/transfers/{id}"),
