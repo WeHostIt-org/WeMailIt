@@ -1,6 +1,7 @@
-// The fake server's contacts (rounds one to four): address books, the contacts sync,
-// searching, completion with Recently Written To, the sender check, changes, and lists
-// (used as recipients; made, changed, undone, copied and deleted), with the server's wire
+// The fake server's contacts (rounds one to five): address books, the contacts sync,
+// searching, completion with Recently Written To, the sender check, changes, lists
+// (used as recipients; made, changed, undone, copied and deleted), and duplicates found,
+// merged and the merge undone, with the server's wire
 // shapes, checks and codes (a subset). Every person's contacts and
 // recents are their own, as on the server; another person's id is a 404.
 //
@@ -16,6 +17,7 @@ import {
   sameEmail,
   samePlace,
 } from "../contacts/contactEdit.ts";
+import { samePhone } from "../contacts/mergeModel.ts";
 import { addressKey, fold, letterOf, nameKey, wordsStart } from "../contacts/names.ts";
 import { safeFileName } from "../mail/saveFile.ts";
 import type {
@@ -29,6 +31,10 @@ import type {
   ContactsOutcome,
   ContactsSyncWire,
   ContactSummaryWire,
+  DuplicateGroupWire,
+  DuplicatesWire,
+  MergeStepWire,
+  MergeUndoPartWire,
   RecentAddressWire,
   RecipientsWire,
   SenderMatchWire,
@@ -108,6 +114,26 @@ interface DeletedCopy {
   id: string;
   card: FakeCard;
   deletedAt: number;
+  /** Part of a merge (Undo Merge). */
+  mergeId?: string;
+  /** The kept contact as it was before the merge (Undo Merge only, never Restore). */
+  mergeKept?: boolean;
+  /** A merged-away contact whose delete has not happened yet: not listed. */
+  mergePending?: boolean;
+}
+
+/** A merge, kept for Undo Merge and Try The Last Step Again. */
+interface FakeMerge {
+  id: string;
+  keptId: string;
+  /** The kept contact as it was. */
+  keptBefore: FakeCard;
+  /** The version the merge wrote on the kept contact (null: it was not changed). */
+  keptMade: number | null;
+  /** Lists pointed to the kept contact: their members before and the version made. */
+  lists: { cardId: string; name: string; before: FakeMember[]; made: number }[];
+  /** The copies of the merged-away contacts. */
+  away: string[];
 }
 
 /** Recently Deleted keeps copies this long (seconds). */
@@ -293,6 +319,44 @@ export function fakeLists(): FakeCard[] {
   ];
 }
 
+/**
+ * The fictional possible duplicates: "Mira Okafor" again in Personal (her work address and
+ * another note; likely, by the address), and "Daniel Berg" in the read-only team book
+ * (possible, by the name; merged only by copying details).
+ */
+export function fakeDuplicates(): FakeCard[] {
+  return [
+    {
+      id: "d1",
+      bookId: "b1",
+      uid: "mira-work",
+      card: card({
+        formattedName: "Mira Okafor",
+        name: named("Mira", "Okafor"),
+        company: "Okafor Design",
+        title: "Creative Director",
+        emails: [
+          { label: label("work"), address: "Mira@Okafor.example.test" },
+          { label: label("work"), address: "studio@okafor.example.test" },
+        ],
+        phones: [{ label: label("work"), text: "+44 20 7946 0018", dial: "+442079460018" }],
+        note: "Prefers calls before noon.",
+      }),
+    },
+    {
+      id: "d2",
+      bookId: "b2",
+      uid: "daniel-team",
+      card: card({
+        formattedName: "Daniel Berg",
+        name: named("Daniel", "Berg"),
+        company: "Team",
+        emails: [{ label: label("work"), address: "daniel.berg@team.example.test" }],
+      }),
+    },
+  ];
+}
+
 /** One person's contacts, as the server keeps them per owner. */
 interface ContactsOf {
   books: AddressBookWire[];
@@ -308,6 +372,10 @@ interface ContactsOf {
   pending: FakeCard[];
   /** Lists as they were before a change, for Undo (two minutes). */
   undos: ListUndo[];
+  /** Not The Same Person: pairs of contact ids (`a|b`, sorted). */
+  notSame: Set<string>;
+  /** Merges that can still be undone. */
+  merges: FakeMerge[];
 }
 
 /** A list kept for Undo: its name and members before the change, and the version it made. */
@@ -377,6 +445,13 @@ export class FakeContacts {
   empty = false;
   /** The first sync also finds the lists of `fakeLists` (the development server's seed). */
   withLists = false;
+  /**
+   * The first sync also finds the cards of `fakeDuplicates`: a second Mira Okafor and a Daniel
+   * Berg in the read-only book (the development server's seed).
+   */
+  withDuplicates = false;
+  /** Tests: the next merge stops at deleting the merged-away contacts (`unavailable`). */
+  mergeStopNext = false;
   /** Tests: requests that were throttled (`429 rate_limited`) next, one per request. */
   throttleNext = 0;
   /**
@@ -426,6 +501,8 @@ export class FakeContacts {
         deleted: [],
         pending: [],
         undos: [],
+        notSame: new Set(),
+        merges: [],
       };
       this.people.set(owner, found);
     }
@@ -477,11 +554,7 @@ export class FakeContacts {
   /** Tests: the person's contacts as last synced at `at` (Unix seconds), without a sync. */
   syncedAt(owner: string, at: number): void {
     const of = this.of(owner);
-    if (of.books.length === 0) {
-      const seed = fakeAddressCards();
-      of.books = seed.books;
-      of.cards = this.withLists ? [...seed.cards, ...fakeLists()] : seed.cards;
-    }
+    if (of.books.length === 0) this.seed(of);
     for (const b of of.books) b.lastSyncedAt = at;
     of.sync = {
       ...idleSync(),
@@ -526,6 +599,17 @@ export class FakeContacts {
     of.recent.length = Math.min(of.recent.length, CONTACTS_LIMITS.recent);
   }
 
+  /** The address books a first sync finds. */
+  private seed(of: ContactsOf): void {
+    const seed = fakeAddressCards();
+    of.books = seed.books;
+    of.cards = [
+      ...seed.cards,
+      ...(this.withLists ? fakeLists() : []),
+      ...(this.withDuplicates ? fakeDuplicates() : []),
+    ];
+  }
+
   private recount(of: ContactsOf): void {
     for (const b of of.books) b.contacts = of.cards.filter((c) => c.bookId === b.id).length;
     of.sync.contacts = of.cards.length;
@@ -546,11 +630,7 @@ export class FakeContacts {
       of.pending = [];
     }
     if (outcome === "synced" && !this.empty) {
-      if (of.books.length === 0) {
-        const seed = fakeAddressCards();
-        of.books = seed.books;
-        of.cards = this.withLists ? [...seed.cards, ...fakeLists()] : seed.cards;
-      }
+      if (of.books.length === 0) this.seed(of);
       for (const b of of.books) b.lastSyncedAt = now;
       done.complete = true;
     } else if (outcome === "synced") {
@@ -582,12 +662,16 @@ export class FakeContacts {
     body: unknown,
     owner: string,
     accountId: string | null,
+    query = "",
   ): Answer | null {
     const isContacts =
       (parts[0] === "address-books" && parts.length === 1) ||
       (parts[0] === "address-books" && parts.length === 3 && parts[2] === "contacts") ||
       (parts[0] === "address-books" && parts.length === 3 && parts[2] === "lists") ||
       (parts[0] === "accounts" && parts[2] === "contacts" && parts[3] === "sync") ||
+      (parts[0] === "accounts" && parts.length === 3 && parts[2] === "contact-duplicates") ||
+      parts[0] === "contact-duplicates" ||
+      parts[0] === "contact-merges" ||
       parts[0] === "contacts" ||
       parts[0] === "lists" ||
       parts[0] === "list-changes";
@@ -640,6 +724,26 @@ export class FakeContacts {
         return ok(this.view(of));
       }
       return null;
+    }
+    if (method === "GET" && parts[0] === "accounts" && parts[2] === "contact-duplicates") {
+      if (parts[1] !== accountId) return notFound;
+      const search = new URLSearchParams(query);
+      const hidden = search.get("hidden");
+      if (hidden !== null && hidden !== "true" && hidden !== "false")
+        return fields("hidden", "invalid", "Use true or false.");
+      const found = this.duplicates(of, hidden === "true");
+      // One contact's groups (the card's line).
+      const one = search.get("contactId");
+      if (one !== null)
+        found.groups = found.groups.filter((g) => g.contacts.some((c) => c.contact.id === one));
+      return ok(found);
+    }
+    if (path === "POST contact-duplicates/hidden") return this.hideDuplicates(of, body);
+    if (path === "POST contact-merges/preview") return this.mergePreview(of, body);
+    if (path === "POST contact-merges") return this.merge(of, body);
+    if (method === "POST" && parts[0] === "contact-merges" && parts.length === 3) {
+      if (parts[2] === "finish") return this.finishMerge(of, parts[1] ?? "");
+      if (parts[2] === "undo") return this.undoMerge(of, parts[1] ?? "");
     }
     if (path === "POST contacts/query") return this.query(of, body);
     if (path === "POST contacts/complete") return this.complete(of, body);
@@ -1187,6 +1291,553 @@ export class FakeContacts {
     return ok({ lists });
   }
 
+  // -------------------------------------------------------------------------
+  // Round five: duplicates and merging (the engine's `contacts::merge`)
+  // -------------------------------------------------------------------------
+
+  /** `DuplicatesView` of the person's account: by address, phone number or name. */
+  private duplicates(of: ContactsOf, withHidden: boolean): DuplicatesWire {
+    const people = of.cards.filter((c) => !isList(c));
+    const rank = { email: 0, phone: 1, name: 2 } as const;
+    type Reason = keyof typeof rank;
+    const byValue = new Map<string, number[]>();
+    const add = (key: string, i: number) => {
+      const list = byValue.get(key) ?? [];
+      if (!list.includes(i)) list.push(i);
+      byValue.set(key, list);
+    };
+    people.forEach((p, i) => {
+      for (const e of p.card.emails) add(`email ${addressKey(e.address)}`, i);
+      for (const t of p.card.phones) {
+        const key = phoneKey(t.text);
+        if (key !== null) add(`phone ${key}`, i);
+      }
+      const name = fold(p.card.formattedName).replace(/\s+/g, "");
+      if (name !== "") add(`name ${name}`, i);
+    });
+    const edges = new Map<string, { reason: Reason; value: string }>();
+    for (const [key, members] of byValue) {
+      if (members.length < 2 || members.length > 50) continue;
+      const reason = key.slice(0, key.indexOf(" ")) as Reason;
+      for (const [x, a] of members.entries())
+        for (const b of members.slice(x + 1)) {
+          // The last nine digits only find numbers worth comparing; the same number joins
+          // (the engine's `phone_match`; numbers only alike are not shown by this fake).
+          if (
+            reason === "phone" &&
+            !(people[a]?.card.phones ?? []).some((p) =>
+              (people[b]?.card.phones ?? []).some((q) => samePhone(p.text, q.text)),
+            )
+          )
+            continue;
+          const pairKey = `${String(Math.min(a, b))},${String(Math.max(a, b))}`;
+          const was = edges.get(pairKey);
+          const first = people[Math.min(a, b)];
+          const value =
+            reason === "email"
+              ? (first?.card.emails.find((e) => `email ${addressKey(e.address)}` === key)
+                  ?.address ?? "")
+              : reason === "phone"
+                ? (first?.card.phones.find((t) => `phone ${phoneKey(t.text) ?? ""}` === key)
+                    ?.text ?? "")
+                : (first?.card.formattedName ?? "");
+          if (!was || rank[reason] < rank[was.reason]) edges.set(pairKey, { reason, value });
+        }
+    }
+    const hiddenPair = (a: number, b: number) =>
+      of.notSame.has(pairOf(people[a]?.id ?? "", people[b]?.id ?? ""));
+    const groupsOf = (keep: (a: number, b: number) => boolean, hidden: boolean) => {
+      const root = people.map((_, i) => i);
+      const find = (i: number): number => {
+        while (root[i] !== i) i = root[i] ?? i;
+        return i;
+      };
+      for (const k of edges.keys()) {
+        const [a = 0, b = 0] = k.split(",").map(Number);
+        if (keep(a, b)) {
+          const [ra, rb] = [find(a), find(b)];
+          if (ra !== rb) root[Math.max(ra, rb)] = Math.min(ra, rb);
+        }
+      }
+      const sets = new Map<number, number[]>();
+      people.forEach((_, i) => sets.set(find(i), [...(sets.get(find(i)) ?? []), i]));
+      const out: (DuplicateGroupWire & { first: number })[] = [];
+      for (const members of sets.values()) {
+        if (members.length < 2) continue;
+        let best: { reason: Reason; value: string } | null = null;
+        for (const [k, e] of edges) {
+          const [a = 0, b = 0] = k.split(",").map(Number);
+          if (keep(a, b) && members.includes(a) && (!best || rank[e.reason] < rank[best.reason]))
+            best = e;
+        }
+        if (!best) continue;
+        out.push({
+          reason: best.reason,
+          likely: best.reason !== "name",
+          value: best.value,
+          contacts: members.slice(0, 20).flatMap((i) => {
+            const p = people[i];
+            if (!p) return [];
+            return [
+              {
+                contact: this.summary(of, p, "first_name"),
+                bookName: of.books.find((b) => b.id === p.bookId)?.name ?? "",
+                phone: p.card.phones[0]?.text ?? null,
+                changed: null,
+              },
+            ];
+          }),
+          more: Math.max(0, members.length - 20),
+          hidden,
+          first: members[0] ?? 0,
+        });
+      }
+      return { out, find };
+    };
+    const shown = groupsOf((a, b) => !hiddenPair(a, b), false);
+    const apart = (a: number, b: number) => hiddenPair(a, b) && shown.find(a) !== shown.find(b);
+    const hidden = groupsOf(apart, true).out;
+    const sorted = (list: (DuplicateGroupWire & { first: number })[]) =>
+      list.sort((x, y) => Number(!x.likely) - Number(!y.likely) || x.first - y.first);
+    const all = [...sorted(shown.out), ...(withHidden ? sorted(hidden) : [])];
+    const times = of.books.map((b) => b.lastSyncedAt ?? 0).filter((t) => t > 0);
+    return {
+      groups: all.map((g) => ({
+        reason: g.reason,
+        likely: g.likely,
+        value: g.value,
+        contacts: g.contacts,
+        more: g.more,
+        hidden: g.hidden,
+      })),
+      hidden: hidden.length,
+      compared: people.length,
+      notCompared: 0,
+      books: of.books.length,
+      syncedAt: times.length > 0 ? Math.max(...times) : null,
+    };
+  }
+
+  /** Contact ids of a body (`min` to `max`, each once); a 404 when one is not the person's. */
+  private contactIdsOf(
+    of: ContactsOf,
+    raw: unknown,
+    field: string,
+    min: number,
+    max: number,
+  ): FakeCard[] | Answer {
+    if (!Array.isArray(raw) || !raw.every((i) => typeof i === "string"))
+      return err(400, "invalid_body", "The request body is not valid.");
+    if (raw.length < min || raw.length > max)
+      return fields(
+        field,
+        raw.length < min ? "required" : "too_many",
+        `Choose ${String(min)} to ${String(max)} contacts.`,
+      );
+    if (new Set(raw).size !== raw.length)
+      return fields(field, "invalid", "Choose each contact once.");
+    const found = raw.map((id) => of.cards.find((c) => c.id === id));
+    if (found.some((c) => c === undefined)) return err(404, "not_found", "Not found.");
+    return found as FakeCard[];
+  }
+
+  private readOnly(of: ContactsOf, c: FakeCard): boolean {
+    return of.books.find((b) => b.id === c.bookId)?.readOnly ?? true;
+  }
+
+  private accountOf(of: ContactsOf, c: FakeCard): string {
+    return of.books.find((b) => b.id === c.bookId)?.accountId ?? "a1";
+  }
+
+  private hideDuplicates(of: ContactsOf, body: unknown): Answer {
+    if (
+      !isObject(body) ||
+      typeof body.hide !== "boolean" ||
+      Object.keys(body).some((k) => k !== "contactIds" && k !== "hide")
+    )
+      return err(400, "invalid_body", "The request body is not valid.");
+    const cards = this.contactIdsOf(of, body.contactIds, "contactIds", 2, 20);
+    if (!Array.isArray(cards)) return cards;
+    let changed = 0;
+    for (const [i, a] of cards.entries())
+      for (const b of cards.slice(i + 1)) {
+        const key = pairOf(a.id, b.id);
+        if (body.hide && !of.notSame.has(key)) {
+          of.notSame.add(key);
+          changed += 1;
+        } else if (!body.hide && of.notSame.delete(key)) changed += 1;
+      }
+    return ok({ changed });
+  }
+
+  /** The lists of `c`'s own address book that name it. */
+  private listsNaming(of: ContactsOf, c: FakeCard): FakeCard[] {
+    return of.cards.filter(
+      (l) =>
+        isList(l) &&
+        l.bookId === c.bookId &&
+        c.uid !== undefined &&
+        (l.members ?? []).some((m) => "uid" in m && m.uid === c.uid),
+    );
+  }
+
+  private mergePreview(of: ContactsOf, body: unknown): Answer {
+    if (!isObject(body) || Object.keys(body).some((k) => k !== "contactIds"))
+      return err(400, "invalid_body", "The request body is not valid.");
+    const cards = this.contactIdsOf(of, body.contactIds, "contactIds", 2, 5);
+    if (!Array.isArray(cards)) return cards;
+    if (cards.some(isList)) return refused();
+    const accounts = new Set(cards.map((c) => this.accountOf(of, c)));
+    const blocked =
+      accounts.size > 1 ? "accounts" : cards.some((c) => this.readOnly(of, c)) ? "read_only" : null;
+    const personal = (c: FakeCard) => of.books.find((b) => b.id === c.bookId)?.personal === true;
+    const keep =
+      [...cards].sort(
+        (a, b) =>
+          Number(this.readOnly(of, a)) - Number(this.readOnly(of, b)) ||
+          Number(!personal(a)) - Number(!personal(b)),
+      )[0] ?? cards[0];
+    return ok({
+      sides: cards.map((c) => ({
+        contact: this.contactView(of, c),
+        lists: this.listsNaming(of, c).map((l) => this.summary(of, l, "first_name")),
+        personal: personal(c),
+        changed: null,
+      })),
+      keepId: keep?.id ?? "",
+      blocked,
+    });
+  }
+
+  /** The kept card with the others' details joined in, the chosen fields taken. */
+  private static mergedCard(
+    kept: FakeCard,
+    others: FakeCard[],
+    choices: Record<string, unknown>,
+  ): ContactCardWire {
+    const all = [kept, ...others];
+    const pick = (key: string) => all.find((c) => c.id === choices[key])?.card ?? null;
+    const out: ContactCardWire = { ...kept.card };
+    const name = pick("nameId");
+    if (name) {
+      out.formattedName = name.formattedName;
+      out.name = name.name;
+    }
+    const nickname = pick("nicknameId");
+    if (nickname) out.nickname = nickname.nickname;
+    const company = pick("companyId");
+    if (company) {
+      out.company = company.company;
+      out.title = company.title;
+    }
+    const birthday = pick("birthdayId");
+    if (birthday) out.birthday = birthday.birthday ?? null;
+    if (choices.bothNotes === true)
+      out.note = all
+        .map((c) => c.card.note)
+        .filter((n) => n !== "")
+        .join("\n\n");
+    else {
+      const note = pick("noteId");
+      if (note) out.note = note.note;
+    }
+    const photo = pick("photoId");
+    if (photo) {
+      out.hasPhoto = photo.hasPhoto;
+      out.photo = photo.photo ?? null;
+    }
+    const emails = [...out.emails];
+    const phones = [...out.phones];
+    const addresses = [...out.addresses];
+    const websites = [...out.websites];
+    let unknown = out.unknownCount;
+    for (const o of others) {
+      for (const e of o.card.emails)
+        if (!emails.some((x) => addressKey(x.address) === addressKey(e.address))) emails.push(e);
+      for (const t of o.card.phones)
+        if (!phones.some((x) => samePhone(x.text, t.text))) phones.push(t);
+      for (const a of o.card.addresses)
+        if (!addresses.some((x) => x.street === a.street && x.locality === a.locality))
+          addresses.push(a);
+      for (const w of o.card.websites) if (!websites.includes(w)) websites.push(w);
+      unknown += o.card.unknownCount;
+    }
+    return {
+      ...out,
+      emails,
+      phones,
+      addresses,
+      websites,
+      unknownCount: unknown,
+      unknown: [...new Set([...out.unknown, ...others.flatMap((o) => o.card.unknown)])],
+    };
+  }
+
+  private merge(of: ContactsOf, body: unknown): Answer {
+    const known = ["keepId", "otherIds", "revisions", "choices", "copyOnly"];
+    if (
+      !isObject(body) ||
+      Object.keys(body).some((k) => !known.includes(k)) ||
+      typeof body.keepId !== "string" ||
+      !Array.isArray(body.revisions) ||
+      (body.choices !== undefined && !isObject(body.choices)) ||
+      (body.copyOnly !== undefined && typeof body.copyOnly !== "boolean")
+    )
+      return err(400, "invalid_body", "The request body is not valid.");
+    const others = this.contactIdsOf(of, body.otherIds, "otherIds", 1, 4);
+    if (!Array.isArray(others)) return others;
+    const kept = of.cards.find((c) => c.id === body.keepId);
+    if (!kept) return err(404, "not_found", "Not found.");
+    if (others.some((o) => o.id === kept.id))
+      return fields("otherIds", "invalid", "Choose each contact once.");
+    const copyOnly = body.copyOnly === true;
+    const all = [kept, ...others];
+    if (all.some(isList) || this.readOnly(of, kept)) return refused();
+    if (
+      !copyOnly &&
+      others.some((o) => this.readOnly(of, o) || this.accountOf(of, o) !== this.accountOf(of, kept))
+    )
+      return refused();
+    const choices: Record<string, unknown> = isObject(body.choices) ? body.choices : {};
+    const chosen = ["nameId", "nicknameId", "companyId", "birthdayId", "noteId", "photoId"]
+      .map((k) => choices[k])
+      .filter((v) => v !== undefined && v !== null);
+    if (chosen.some((v) => !all.some((c) => c.id === v)))
+      return fields("choices", "invalid", "Choose among the contacts being merged.");
+    const revisions = body.revisions as { contactId?: unknown; revision?: unknown }[];
+    for (const c of all) {
+      const given = revisions.find((r) => isObject(r) && r.contactId === c.id);
+      if (!given || typeof given.revision !== "string")
+        return fields("revisions", "required", "Open the contacts again, then merge.");
+    }
+    const down = this.unreachable();
+    if (down) return down;
+    if (this.changeOnServerNext) {
+      this.changeOnServerNext = false;
+      this.changeOnServer(kept);
+    }
+    if (
+      all.some(
+        (c) => revisions.find((r) => r.contactId === c.id)?.revision !== FakeContacts.etag(c),
+      )
+    )
+      return ok({
+        outcome: "changed",
+        mergeId: null,
+        contact: null,
+        steps: [],
+        finished: false,
+        unknownAdded: 0,
+        changed: all.map((c) => this.contactView(of, c)),
+      });
+    const merged = FakeContacts.mergedCard(kept, others, choices);
+    const changed = JSON.stringify(merged) !== JSON.stringify(kept.card);
+    if (copyOnly && !changed)
+      return fields(
+        "contacts",
+        "unchanged",
+        "This contact already has these details. Nothing was changed.",
+      );
+    const now = this.clock();
+    const merge: FakeMerge = {
+      id: `m${String(of.merges.length + 1)}-${String(now)}`,
+      keptId: kept.id,
+      keptBefore: { ...kept, card: { ...kept.card } },
+      keptMade: null,
+      lists: [],
+      away: [],
+    };
+    const steps: MergeStepWire[] = [{ kind: "copies", name: "", state: "done", reason: null }];
+    of.deleted.unshift({
+      id: `d${kept.id}-${String(now)}-m`,
+      card: merge.keptBefore,
+      deletedAt: now,
+      mergeId: merge.id,
+      mergeKept: true,
+    });
+    if (changed) {
+      kept.card = merged;
+      kept.version = (kept.version ?? 1) + 1;
+      merge.keptMade = kept.version;
+    }
+    steps.push({ kind: "save", name: kept.card.formattedName, state: "done", reason: null });
+    if (!copyOnly) {
+      const awayUids = new Set(others.map((o) => o.uid).filter((u) => u !== undefined));
+      for (const l of of.cards.filter(
+        (x) => isList(x) && (x.members ?? []).some((m) => "uid" in m && awayUids.has(m.uid)),
+      )) {
+        if (this.readOnly(of, l)) {
+          // A list shared read only still names the merged-away contact (decision 15).
+          steps.push({
+            kind: "list",
+            name: l.card.formattedName,
+            state: "skipped",
+            reason: "read_only",
+          });
+          continue;
+        }
+        const before = l.members ?? [];
+        const replacement: FakeMember | null =
+          l.bookId === kept.bookId && kept.uid !== undefined
+            ? { uid: kept.uid }
+            : kept.card.emails[0]
+              ? { address: kept.card.emails[0].address }
+              : null;
+        const next = before.filter((m) => !("uid" in m && awayUids.has(m.uid)));
+        if (
+          replacement &&
+          !next.some((m) => FakeContacts.memberKey(m) === FakeContacts.memberKey(replacement))
+        )
+          next.push(replacement);
+        l.members = next;
+        l.version = (l.version ?? 1) + 1;
+        merge.lists.push({
+          cardId: l.id,
+          name: l.card.formattedName,
+          before,
+          made: l.version,
+        });
+        steps.push({ kind: "list", name: l.card.formattedName, state: "done", reason: null });
+      }
+      const stop = this.mergeStopNext;
+      this.mergeStopNext = false;
+      for (const o of others) {
+        const copy: DeletedCopy = {
+          id: `d${o.id}-${String(now)}`,
+          card: o,
+          deletedAt: now,
+          mergeId: merge.id,
+          mergeKept: false,
+          mergePending: stop,
+        };
+        of.deleted.unshift(copy);
+        merge.away.push(copy.id);
+        if (!stop) of.cards = of.cards.filter((x) => x.id !== o.id);
+        steps.push({
+          kind: "delete",
+          name: o.card.formattedName,
+          state: stop ? "unavailable" : "done",
+          reason: null,
+        });
+      }
+    }
+    of.merges.push(merge);
+    this.recount(of);
+    return ok(this.mergeRun(of, merge, steps, merged.unknownCount - kept.card.unknownCount));
+  }
+
+  private mergeRun(
+    of: ContactsOf,
+    merge: FakeMerge,
+    steps: MergeStepWire[],
+    unknownAdded: number,
+  ): unknown {
+    const kept = of.cards.find((c) => c.id === merge.keptId);
+    return {
+      outcome: "merged",
+      mergeId: merge.id,
+      contact: kept ? this.contactView(of, kept) : null,
+      steps,
+      finished: steps.every((s) => s.state === "done" || s.state === "skipped"),
+      // A skipped list does not stop the merge; it is said, never ticked.
+      unknownAdded: Math.max(0, unknownAdded),
+      changed: [],
+    };
+  }
+
+  private finishMerge(of: ContactsOf, id: string): Answer {
+    const merge = of.merges.find((m) => m.id === id);
+    if (!merge) return err(404, "not_found", "Not found.");
+    const down = this.unreachable();
+    if (down) return down;
+    const kept = of.cards.find((c) => c.id === merge.keptId);
+    const steps: MergeStepWire[] = [
+      { kind: "copies", name: "", state: "done", reason: null },
+      { kind: "save", name: kept?.card.formattedName ?? "", state: "done", reason: null },
+      ...merge.lists.map((l) => ({
+        kind: "list" as const,
+        name: l.name,
+        state: "done" as const,
+        reason: null,
+      })),
+    ];
+    for (const copyId of merge.away) {
+      const copy = of.deleted.find((d) => d.id === copyId);
+      if (!copy) continue;
+      if (copy.mergePending) {
+        of.cards = of.cards.filter((c) => c.id !== copy.card.id);
+        copy.mergePending = false;
+      }
+      steps.push({
+        kind: "delete",
+        name: copy.card.card.formattedName,
+        state: "done",
+        reason: null,
+      });
+    }
+    this.recount(of);
+    return ok(this.mergeRun(of, merge, steps, 0));
+  }
+
+  private undoMerge(of: ContactsOf, id: string): Answer {
+    const merge = of.merges.find((m) => m.id === id);
+    if (!merge) return err(404, "not_found", "Not found.");
+    const down = this.unreachable();
+    if (down) return down;
+    const parts: MergeUndoPartWire[] = [];
+    const release = (copy: DeletedCopy | undefined) => {
+      if (!copy) return;
+      delete copy.mergeId;
+      delete copy.mergeKept;
+      delete copy.mergePending;
+    };
+    const drop = (copyId: string | undefined) => {
+      of.deleted = of.deleted.filter((d) => d.id !== copyId);
+    };
+    for (const copyId of merge.away) {
+      const copy = of.deleted.find((d) => d.id === copyId);
+      if (!copy) continue;
+      const name = copy.card.card.formattedName;
+      if (copy.mergePending) {
+        drop(copyId);
+        parts.push({ kind: "delete", name, state: "untouched" });
+      } else if (of.cards.some((c) => c.id === copy.card.id)) {
+        release(copy);
+        parts.push({ kind: "delete", name, state: "exists" });
+      } else {
+        of.cards.push({ ...copy.card, version: (copy.card.version ?? 1) + 1 });
+        drop(copyId);
+        parts.push({ kind: "delete", name, state: "restored" });
+      }
+    }
+    for (const l of merge.lists) {
+      const list = of.cards.find((c) => c.id === l.cardId);
+      if (list && (list.version ?? 1) === l.made) {
+        list.members = l.before;
+        list.version = l.made + 1;
+        parts.push({ kind: "list", name: l.name, state: "restored" });
+      } else parts.push({ kind: "list", name: l.name, state: list ? "changed" : "gone" });
+    }
+    const keptCopy = of.deleted.find((d) => d.mergeId === merge.id && d.mergeKept === true);
+    const kept = of.cards.find((c) => c.id === merge.keptId);
+    const keptName = merge.keptBefore.card.formattedName;
+    if (merge.keptMade === null) {
+      drop(keptCopy?.id);
+      parts.push({ kind: "save", name: keptName, state: "untouched" });
+    } else if (kept && (kept.version ?? 1) === merge.keptMade) {
+      kept.card = merge.keptBefore.card;
+      kept.version = merge.keptMade + 1;
+      drop(keptCopy?.id);
+      parts.push({ kind: "save", name: keptName, state: "restored" });
+    } else {
+      release(keptCopy);
+      parts.push({ kind: "save", name: keptName, state: kept ? "changed" : "gone" });
+    }
+    of.merges = of.merges.filter((m) => m.id !== merge.id);
+    this.recount(of);
+    return ok({ parts });
+  }
+
   private ids(body: unknown, max: number): string[] | Answer {
     if (
       !isObject(body) ||
@@ -1245,27 +1896,42 @@ export class FakeContacts {
   }
 
   private deletedList(of: ContactsOf): Answer {
+    // A merge with a merged-away contact not deleted yet did not finish (review L1).
+    const unfinished = new Set(
+      this.kept(of)
+        .filter((d) => d.mergePending === true && d.mergeId !== undefined)
+        .map((d) => d.mergeId),
+    );
     return ok({
-      items: this.kept(of).map((d) => {
-        const book = of.books.find((b) => b.id === d.card.bookId);
-        return {
-          id: d.id,
-          name: d.card.card.formattedName,
-          email: d.card.card.emails[0]?.address ?? null,
-          bookId: d.card.bookId,
-          bookName: book?.name ?? "",
-          account: book?.accountId ?? "",
-          deletedAt: d.deletedAt,
-          list: isList(d.card),
-        };
-      }),
+      items: this.kept(of)
+        .filter((d) => d.mergePending !== true)
+        .map((d) => {
+          const book = of.books.find((b) => b.id === d.card.bookId);
+          return {
+            id: d.id,
+            name: d.card.card.formattedName,
+            email: d.card.card.emails[0]?.address ?? null,
+            bookId: d.card.bookId,
+            bookName: book?.name ?? "",
+            account: book?.accountId ?? "",
+            deletedAt: d.deletedAt,
+            list: isList(d.card),
+            mergeId: d.mergeId ?? null,
+            mergeKept: d.mergeKept === true,
+            mergeUnfinished: d.mergeId !== undefined && unfinished.has(d.mergeId),
+          };
+        }),
     });
   }
 
   private restore(of: ContactsOf, body: unknown): Answer {
     const ids = this.ids(body, 100);
     if (!Array.isArray(ids)) return ids;
-    const copies = ids.map((id) => this.kept(of).find((d) => d.id === id));
+    // The kept contact's earlier version of a merge, and a merged-away contact not deleted
+    // yet, are put back with Undo Merge only.
+    const copies = ids.map((id) =>
+      this.kept(of).find((d) => d.id === id && d.mergeKept !== true && d.mergePending !== true),
+    );
     if (copies.some((d) => d === undefined)) return err(404, "not_found", "Not found.");
     const down = this.unreachable();
     if (down) return down;
@@ -1580,6 +2246,18 @@ export class FakeContacts {
 
 const refused = (): Answer =>
   err(422, "mail_action_refused", "This address book or card cannot be changed.");
+
+/** A Not The Same Person pair, either way round. */
+const pairOf = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
+/**
+ * The engine's `phone_key`: the ASCII digits, leading zeros dropped, the last nine; null under
+ * six digits. Only a first sieve: numbers sharing it are then compared in full (`samePhone`).
+ */
+export function phoneKey(text: string): string | null {
+  const digits = text.replace(/[^0-9]/g, "").replace(/^0+/, "");
+  return digits.length < 6 ? null : digits.slice(-9);
+}
 
 const LABEL_KINDS = ["work", "home", "mobile", "fax", "other", "custom"];
 

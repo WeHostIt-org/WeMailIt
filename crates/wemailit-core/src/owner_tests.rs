@@ -518,6 +518,48 @@ async fn attempt(
             .await
             .map(drop)],
         Operation::ContactLists => vec![handle.contact_lists(ids.contact).await.map(drop)],
+        Operation::ContactDuplicates => vec![
+            handle
+                .contact_duplicates(ids.account, false, None)
+                .await
+                .map(drop),
+            handle
+                .contact_duplicates(ids.account, true, Some(ids.contact))
+                .await
+                .map(drop),
+        ],
+        Operation::HideDuplicates => {
+            let other = crate::model::DavItemId(ids.contact.0 + 100_000);
+            vec![
+                handle
+                    .hide_duplicates(vec![ids.contact, other], true)
+                    .await
+                    .map(drop),
+                handle
+                    .hide_duplicates(vec![ids.contact, other], false)
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::MergePreview => vec![handle
+            .merge_preview(vec![
+                ids.contact,
+                crate::model::DavItemId(ids.contact.0 + 100_000),
+            ])
+            .await
+            .map(drop)],
+        Operation::MergeContacts => vec![handle
+            .merge_contacts(crate::contacts::merge::MergeRequest {
+                keep: ids.contact,
+                others: vec![crate::model::DavItemId(ids.contact.0 + 100_000)],
+                revisions: Vec::new(),
+                choices: crate::contacts::merge::MergeChoices::default(),
+                copy_only: false,
+            })
+            .await
+            .map(drop)],
+        Operation::FinishMerge => vec![handle.finish_merge(ids.deleted).await.map(drop)],
+        Operation::UndoMerge => vec![handle.undo_merge(ids.deleted).await.map(drop)],
         Operation::SyncCalendars => vec![handle
             .sync_calendars(ids.account, Duration::from_millis(10))
             .await

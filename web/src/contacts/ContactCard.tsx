@@ -59,6 +59,13 @@ export interface CardActions {
   onExport: () => void;
   /** Add To List… (B6); null: not offered (a read-only book). */
   onAddToList?: (() => void) | null;
+  /** Merge With… (round five); null: not offered. */
+  onMergeWith?: (() => void) | null;
+  /**
+   * The small "Possible Duplicate" line (decision 10): who it may be the same person as,
+   * and Merge… (or Copy Details…). Null: none known.
+   */
+  duplicate?: { text: string; action: string; onAct: () => void } | null;
 }
 
 /** The card's Lists section (B6): the lists of its book the contact is in. */
@@ -212,6 +219,16 @@ export function ContactCard({
               },
             ]
           : []),
+        ...(actions.onMergeWith && !notKept
+          ? [
+              {
+                icon: "merge" as const,
+                label: "Merge With…",
+                disabled: actions.blocked,
+                onSelect: actions.onMergeWith,
+              },
+            ]
+          : []),
         // A contact not kept here yet has nothing stored to export.
         ...(notKept
           ? []
@@ -294,6 +311,21 @@ export function ContactCard({
           <p className="c-note" role="note">
             <Icon name="info" size="sm" />
             <span>{notEditableText(contact.notEditable)}</span>
+          </p>
+        )}
+        {actions?.duplicate && (
+          <p className="c-note c-dup-hint" role="note">
+            <Icon name="merge" size="sm" />
+            <span>{actions.duplicate.text}</span>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={!!actions.blocked}
+              title={actions.blocked ?? undefined}
+              onClick={actions.duplicate.onAct}
+            >
+              {actions.duplicate.action}
+            </button>
           </p>
         )}
 

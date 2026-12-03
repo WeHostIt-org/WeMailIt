@@ -257,6 +257,14 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/list-changes/{changeId}/undo"),
     ("POST", "/mail/lists/{listId}/copy"),
     ("GET", "/mail/contacts/{contactId}/lists"),
+    // Duplicate contacts and merging: found from the stored cards; a merge
+    // keeps copies under Recently Deleted first and can be undone.
+    ("GET", "/mail/accounts/{accountId}/contact-duplicates"),
+    ("POST", "/mail/contact-duplicates/hidden"),
+    ("POST", "/mail/contact-merges/preview"),
+    ("POST", "/mail/contact-merges"),
+    ("POST", "/mail/contact-merges/{mergeId}/finish"),
+    ("POST", "/mail/contact-merges/{mergeId}/undo"),
     // Calendars, round one (read-only calendars from the range index): the
     // only write is show/hide, kept by WeMailIt and never sent to the server.
     ("GET", "/mail/calendars"),
@@ -478,6 +486,7 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("POST", "/mail/contacts/senders"),
         ("GET", "/mail/contacts/deleted"),
         ("GET", "/mail/contacts/{contactId}/lists"),
+        ("GET", "/mail/accounts/{accountId}/contact-duplicates"),
         ("GET", "/mail/calendars"),
         ("GET", "/mail/accounts/{accountId}/calendars/sync"),
         ("GET", "/mail/calendars/events"),

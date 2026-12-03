@@ -79,6 +79,9 @@ pub enum Counted {
     Write,
     /// `mail_contacts_recipients` (lists expanded into their members).
     Recipients,
+    /// `mail_contacts_duplicates`: Find Duplicates over a whole account
+    /// ([`super::contacts_merge`]).
+    Duplicates,
 }
 
 // ---------------------------------------------------------------------------

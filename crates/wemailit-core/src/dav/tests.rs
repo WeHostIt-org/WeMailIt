@@ -3211,6 +3211,9 @@ mod contacts_lists;
 #[path = "contacts_lists_write_tests.rs"]
 mod contacts_lists_write;
 
+#[path = "contacts_merge_tests.rs"]
+mod contacts_merge;
+
 #[path = "calendar_write_tests.rs"]
 mod calendar_write;
 

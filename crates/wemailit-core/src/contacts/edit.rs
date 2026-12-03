@@ -2305,6 +2305,75 @@ pub fn with_new_uid(raw: &[u8], uid: &str, now: i64) -> Option<Vec<u8>> {
     Some(doc.render())
 }
 
+/// One content line of a card as written ([`content_lines`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CardLine {
+    /// Its property name, upper case (empty when the line does not parse).
+    pub name: String,
+    /// Its group as written (`item1`), if any.
+    pub group: Option<String>,
+    /// The line unfolded, without its line end.
+    pub text: String,
+}
+
+impl CardLine {
+    /// The line without its group (`item1.URL:…` gives `URL:…`).
+    pub(crate) fn ungrouped(&self) -> &str {
+        match &self.group {
+            Some(g) => self.text.get(g.len() + 1..).unwrap_or(&self.text),
+            None => &self.text,
+        }
+    }
+}
+
+/// The content lines of card `raw` (between `BEGIN:VCARD` and `END:VCARD`),
+/// unfolded, in order; `None` when it is not one card of UTF-8 lines.
+pub(crate) fn content_lines(raw: &[u8]) -> Option<Vec<CardLine>> {
+    let doc = Doc::parse(raw)?;
+    Some(
+        doc.content()
+            .filter(|l| !l.text.trim().is_empty())
+            .map(|l| CardLine {
+                name: l.name.clone(),
+                // As written (the parser gives it upper case): the text
+                // before the first dot, which comes before the name.
+                group: l.group.as_ref().and_then(|_| {
+                    l.text
+                        .find('.')
+                        .and_then(|dot| l.text.get(..dot))
+                        .map(str::to_owned)
+                }),
+                text: l.text.clone(),
+            })
+            .collect(),
+    )
+}
+
+/// The card `raw` with every content line named one of `drop` (upper case)
+/// left out and the (unfolded) lines `add` written before `END:VCARD`,
+/// folded; every other line byte for byte. `REV` is set to `now` when
+/// anything changed. `None` when it is not one card.
+pub(crate) fn with_lines(raw: &[u8], drop: &[&str], add: &[String], now: i64) -> Option<Vec<u8>> {
+    let mut doc = Doc::parse(raw)?;
+    let mut changed = false;
+    for name in drop {
+        for i in doc.named(name) {
+            doc.set(i, Edit::Remove);
+            changed = true;
+        }
+    }
+    let end = doc.end;
+    for line in add {
+        doc.insert_before(end, line.clone());
+        changed = true;
+    }
+    if !changed {
+        return Some(raw.to_vec());
+    }
+    set_rev(&mut doc, now);
+    Some(doc.render())
+}
+
 /// A random `UID` (a version 4 UUID, lower case).
 ///
 /// # Errors

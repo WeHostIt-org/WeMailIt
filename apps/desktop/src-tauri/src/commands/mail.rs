@@ -111,6 +111,12 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_list_copy",
     "mail_list_undo",
     "mail_contact_lists",
+    "mail_contact_duplicates",
+    "mail_hide_duplicates",
+    "mail_merge_preview",
+    "mail_merge_contacts",
+    "mail_merge_finish",
+    "mail_merge_undo",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
@@ -225,6 +231,7 @@ struct State {
     contacts_sync: Window,
     contacts_write: Window,
     contacts_recipients: Window,
+    contacts_duplicates: Window,
     calendar: Window,
     calendar_sync: Window,
     calendar_write: Window,
@@ -595,6 +602,12 @@ impl MailHost {
         self.hit(|s| &mut s.contacts_recipients, |p| p.contacts_recipients)
     }
 
+    /// Counts one Find Duplicates over a whole account, before anything is
+    /// looked at.
+    pub(super) fn hit_contacts_duplicates(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.contacts_duplicates, |p| p.contacts_duplicates)
+    }
+
     /// Counts one calendar read or show/hide (every calendar command but
     /// starting a sync), before anything is looked at.
     pub(super) fn hit_calendar(&self) -> Result<(), CommandError> {
@@ -879,6 +892,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::contacts_lists::LIST_COMMANDS.contains(&name) => {
             super::contacts_lists::dispatch(host, name, args).await
+        }
+        name if super::contacts_merge::MERGE_COMMANDS.contains(&name) => {
+            super::contacts_merge::dispatch(host, name, args).await
         }
         name if super::calendar::CALENDAR_COMMANDS.contains(&name) => {
             super::calendar::dispatch(host, name, args).await

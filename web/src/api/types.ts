@@ -2282,6 +2282,141 @@ export interface DeletedContactWire {
   deletedAt: number;
   /** A list (shown with a list mark); Restore puts it back with the same members. */
   list?: boolean;
+  /** Part of a merge: Undo Merge with `undoMerge(mergeId)` (null: not part of one). */
+  mergeId?: string | null;
+  /**
+   * The kept contact as it was before the merge: offer Undo Merge only (Restore would find the
+   * contact there). False: a contact merged away (Restore, or Undo Merge for the whole merge).
+   */
+  mergeKept?: boolean;
+  /**
+   * A step of the merge is not done (it stopped, or its answer was lost): offer Try Again
+   * (`finishMerge(mergeId)`) beside Undo Merge.
+   */
+  mergeUnfinished?: boolean;
+}
+
+// Round five: duplicate contacts and merging.
+
+/** Wire: `DuplicateContactView`. */
+export interface DuplicateContactWire {
+  contact: ContactSummaryWire;
+  bookName: string;
+  /** The first phone number, as written. */
+  phone: string | null;
+  /** The last change (`YYYY-MM-DD`), when the card says. */
+  changed: string | null;
+}
+
+/** Wire: `DuplicateGroupView`: contacts that may be the same person. */
+export interface DuplicateGroupWire {
+  /** The same email address or phone number (likely) or full name (possible). */
+  reason: "email" | "phone" | "name";
+  likely: boolean;
+  /** The value they share, as written. */
+  value: string;
+  /** At most 20. */
+  contacts: DuplicateContactWire[];
+  /** Contacts past 20. */
+  more: number;
+  /** Marked Not The Same Person. */
+  hidden: boolean;
+}
+
+/** Wire: `DuplicatesView`: the possible duplicates of one account. */
+export interface DuplicatesWire {
+  groups: DuplicateGroupWire[];
+  /** Groups marked Not The Same Person ("Show N Hidden"). */
+  hidden: number;
+  compared: number;
+  /** People past 5,000, not compared. */
+  notCompared: number;
+  books: number;
+  /** Unix seconds of the account's last contacts sync. */
+  syncedAt: number | null;
+}
+
+/** Wire: `MergeSideView`: one contact of a merge. */
+export interface MergeSideWire {
+  contact: ContactWire;
+  /** The lists of its address book that name it. */
+  lists: ContactSummaryWire[];
+  /** In the account's own address book. */
+  personal: boolean;
+  changed: string | null;
+}
+
+/** Wire: `MergePreviewView`: what the merge dialog starts from. */
+export interface MergePreviewWire {
+  sides: MergeSideWire[];
+  /** The one kept unless the person picks another. */
+  keepId: string;
+  /** Why they cannot be merged (Copy Details Into instead). */
+  blocked: "accounts" | "read_only" | null;
+}
+
+/** Which contact each single field comes from (null: the kept contact's own). */
+export interface MergeChoicesWire {
+  nameId?: string | null;
+  nicknameId?: string | null;
+  /** Company and job title together. */
+  companyId?: string | null;
+  birthdayId?: string | null;
+  noteId?: string | null;
+  /** Both notes, one after the other. */
+  bothNotes?: boolean;
+  photoId?: string | null;
+}
+
+/** A merge (or, with `copyOnly`, Copy Details Into). */
+export interface MergeRequestWire {
+  keepId: string;
+  otherIds: string[];
+  /** Every contact's `revision` as shown. */
+  revisions: { contactId: string; revision: string }[];
+  choices?: MergeChoicesWire;
+  copyOnly?: boolean;
+}
+
+export type MergeStepKind = "copies" | "save" | "list" | "delete";
+
+/** Wire: `MergeStepView`. */
+export interface MergeStepWire {
+  kind: MergeStepKind;
+  /** The contact or list (empty for the copies). */
+  name: string;
+  state: "done" | "changed" | "gone" | "unavailable" | "not_tried" | "skipped";
+  /**
+   * Why a list was not changed (`skipped`): it still names the merged-away contact. `null` for
+   * every other step.
+   */
+  reason: MergeStepReason | null;
+}
+
+/** Why a merge left a list as it is. */
+export type MergeStepReason =
+  "read_only" | "no_version" | "too_large" | "not_editable" | "no_address";
+
+/** Wire: `MergeResultView`. */
+export type MergeResultWire =
+  | {
+      outcome: "merged";
+      mergeId: string;
+      /** The kept contact as stored now (null when it could not be read). */
+      contact: ContactWire | null;
+      steps: MergeStepWire[];
+      finished: boolean;
+      /** Fields WeMailIt cannot show that the kept contact gained. */
+      unknownAdded: number;
+    }
+  /** A contact changed on the server since it was shown: nothing merged. */
+  | { outcome: "changed"; changed: ContactWire[] };
+
+/** Wire: `UndoPartView`. */
+export interface MergeUndoPartWire {
+  kind: MergeStepKind;
+  name: string;
+  state: "restored" | "untouched" | "changed" | "gone" | "exists" | "unavailable";
 }
 
 /** What Export ended with: a file for the browser to download, or saved by the desktop app. */
@@ -3233,6 +3368,28 @@ export interface ContactsMethods {
   copyList?(listId: string, bookId: string): Promise<ListSaveWire>;
   /** The lists of a contact's address book, each with the contact's member key. */
   contactLists?(contactId: string, options?: ReadOptions): Promise<ContactListEntryWire[]>;
+  // Round five: duplicate contacts and merging.
+  /**
+   * The possible duplicates of one account (`hidden`: Not The Same Person groups too). With
+   * `contactId`, only that contact's groups: a cheap read for the card's Possible Duplicate line
+   * (the whole account has a small rate limit of its own).
+   */
+  contactDuplicates?(
+    accountId: string,
+    hidden: boolean,
+    options?: ReadOptions,
+    contactId?: string,
+  ): Promise<DuplicatesWire>;
+  /** Marks contacts Not The Same Person (`hide`), or shows them again; pairs changed. */
+  hideDuplicates?(contactIds: string[], hide: boolean): Promise<number>;
+  /** What merging 2 to 5 contacts starts from. */
+  mergePreview?(contactIds: string[]): Promise<MergePreviewWire>;
+  /** Merges contacts into the kept one (or, with `copyOnly`, copies details into it). */
+  mergeContacts?(request: MergeRequestWire): Promise<MergeResultWire>;
+  /** Tries the steps of a merge that did not finish again. */
+  finishMerge?(mergeId: string): Promise<MergeResultWire>;
+  /** Undoes a merge; each part and how it ended. */
+  undoMerge?(mergeId: string): Promise<MergeUndoPartWire[]>;
 }
 
 export interface ApiClients {

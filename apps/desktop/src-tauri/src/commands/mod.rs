@@ -16,7 +16,10 @@
 //!   (`mail_contact_create`, `_update`, `_copy`, `mail_contacts_delete`,
 //!   `_deleted`, `_restore`, `_export`) in [`contacts_write`], the list
 //!   commands (`mail_list_create`, `_update`, `_copy`, `_undo`,
-//!   `mail_contact_lists`) in [`contacts_lists`]; the Calendar
+//!   `mail_contact_lists`) in [`contacts_lists`], finding and merging
+//!   duplicates (`mail_contact_duplicates`, `mail_hide_duplicates`,
+//!   `mail_merge_preview`, `_contacts`, `_finish`, `_undo`) in
+//!   [`contacts_merge`]; the Calendar
 //!   commands (`mail_calendars`, `mail_calendar_*`) in [`calendar`], their
 //!   changes, Settings â†’ Calendar and reminders (`mail_calendar_event_editor`,
 //!   `_create`, `_update`, `_delete`, `_transfer`, `mail_calendar_deleted`,
@@ -57,6 +60,7 @@ pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_lists;
+pub mod contacts_merge;
 pub mod contacts_write;
 pub mod drafts;
 pub mod error;
@@ -129,6 +133,12 @@ pub const COMMANDS: &[&str] = &[
     "mail_list_copy",
     "mail_list_undo",
     "mail_contact_lists",
+    "mail_contact_duplicates",
+    "mail_hide_duplicates",
+    "mail_merge_preview",
+    "mail_merge_contacts",
+    "mail_merge_finish",
+    "mail_merge_undo",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
@@ -296,6 +306,12 @@ mail_commands!(
     mail_list_copy,
     mail_list_undo,
     mail_contact_lists,
+    mail_contact_duplicates,
+    mail_hide_duplicates,
+    mail_merge_preview,
+    mail_merge_contacts,
+    mail_merge_finish,
+    mail_merge_undo,
     mail_calendars,
     mail_calendar_sync,
     mail_calendar_sync_status,

@@ -125,6 +125,13 @@ import {
   type ContactsExportWire,
   type ContactsSyncWire,
   type DeletedContactWire,
+  type DuplicateGroupWire,
+  type DuplicatesWire,
+  type MergePreviewWire,
+  type MergeRequestWire,
+  type MergeResultWire,
+  type MergeStepWire,
+  type MergeUndoPartWire,
   type DraftNoteWire,
   type DraftRemovalWire,
   type DraftSavedWire,
@@ -2195,6 +2202,17 @@ export interface MailExchange {
   undoListChange(undoId: string): Promise<Reply>;
   copyList(listId: string, request: { bookId: string }): Promise<Reply>;
   contactLists(contactId: string, options?: ReadOptions): Promise<Reply>;
+  contactDuplicates(
+    accountId: string,
+    hidden: boolean,
+    options?: ReadOptions,
+    contactId?: string,
+  ): Promise<Reply>;
+  hideDuplicates(request: { contactIds: string[]; hide: boolean }): Promise<Reply>;
+  mergePreview(request: { contactIds: string[] }): Promise<Reply>;
+  mergeContacts(request: MergeRequestWire): Promise<Reply>;
+  finishMerge(mergeId: string): Promise<Reply>;
+  undoMerge(mergeId: string): Promise<Reply>;
   calendars(options?: ReadOptions): Promise<Reply>;
   syncCalendars(accountId: string): Promise<Reply>;
   calendarSyncStatus(accountId: string, options?: ReadOptions): Promise<Reply>;
@@ -2624,6 +2642,53 @@ class HttpMailExchange implements MailExchange {
       "none",
       undefined,
       options,
+    );
+  }
+
+  contactDuplicates(
+    accountId: string,
+    hidden: boolean,
+    options?: ReadOptions,
+    contactId?: string,
+  ): Promise<Reply> {
+    const query = new URLSearchParams();
+    if (hidden) query.set("hidden", "true");
+    if (contactId !== undefined) query.set("contactId", contactId);
+    const q = query.toString();
+    return this.http.request(
+      "GET",
+      `/mail/accounts/${encodeURIComponent(accountId)}/contact-duplicates${q ? `?${q}` : ""}`,
+      "none",
+      undefined,
+      options,
+    );
+  }
+
+  hideDuplicates(request: { contactIds: string[]; hide: boolean }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contact-duplicates/hidden", "session", request);
+  }
+
+  mergePreview(request: { contactIds: string[] }): Promise<Reply> {
+    return this.http.request("POST", "/mail/contact-merges/preview", "session", request);
+  }
+
+  mergeContacts(request: MergeRequestWire): Promise<Reply> {
+    return this.http.request("POST", "/mail/contact-merges", "session", request);
+  }
+
+  finishMerge(mergeId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/contact-merges/${encodeURIComponent(mergeId)}/finish`,
+      "session",
+    );
+  }
+
+  undoMerge(mergeId: string): Promise<Reply> {
+    return this.http.request(
+      "POST",
+      `/mail/contact-merges/${encodeURIComponent(mergeId)}/undo`,
+      "session",
     );
   }
 
@@ -3909,6 +3974,9 @@ export class ReplyMailClient implements MailClient {
       account: typeof d.account === "string" ? d.account : "",
       deletedAt: d.deletedAt as number,
       list: d.list === true,
+      mergeId: typeof d.mergeId === "string" ? d.mergeId : null,
+      mergeKept: typeof d.mergeId === "string" && d.mergeKept === true,
+      mergeUnfinished: typeof d.mergeId === "string" && d.mergeUnfinished === true,
     }));
   }
 
@@ -4024,6 +4092,67 @@ export class ReplyMailClient implements MailClient {
       list: summaryOf(l.list as ContactSummaryWire),
       memberKey: typeof l.memberKey === "string" ? l.memberKey : null,
     }));
+  }
+
+  /** GET /mail/accounts/{id}/contact-duplicates[?hidden=true][&contactId=] → 200 `DuplicatesView`. */
+  async contactDuplicates(
+    accountId: string,
+    hidden: boolean,
+    options?: ReadOptions,
+    contactId?: string,
+  ): Promise<DuplicatesWire> {
+    const reply = await this.exchange.contactDuplicates(accountId, hidden, options, contactId);
+    if (reply.status !== 200) throw contactsFailure(reply, "Finding duplicates", this.texts);
+    return duplicatesOf(reply.body);
+  }
+
+  /** POST /mail/contact-duplicates/hidden `{ contactIds, hide }` → 200 `{ changed }`. */
+  async hideDuplicates(contactIds: string[], hide: boolean): Promise<number> {
+    const reply = await this.exchange.hideDuplicates({ contactIds, hide });
+    if (reply.status !== 200)
+      throw mergeFailure(reply, hide ? "Hiding the group" : "Showing the group", this.texts);
+    const body = reply.body;
+    if (!isObject(body) || typeof body.changed !== "number")
+      throw new ApiError("Unexpected answer from the server", 200);
+    return body.changed;
+  }
+
+  /** POST /mail/contact-merges/preview `{ contactIds }` → 200 `MergePreviewView`. */
+  async mergePreview(contactIds: string[]): Promise<MergePreviewWire> {
+    const reply = await this.exchange.mergePreview({ contactIds });
+    if (reply.status !== 200) throw mergeFailure(reply, "Opening the merge", this.texts);
+    return mergePreviewOf(reply.body);
+  }
+
+  /** POST /mail/contact-merges `MergeContactsRequest` → 200 `MergeResultView`. */
+  async mergeContacts(request: MergeRequestWire): Promise<MergeResultWire> {
+    const reply = await this.exchange.mergeContacts(request);
+    if (reply.status !== 200) throw mergeFailure(reply, "Merging the contacts", this.texts);
+    return mergeResultOf(reply.body);
+  }
+
+  /** POST /mail/contact-merges/{id}/finish → 200 `MergeResultView`. */
+  async finishMerge(mergeId: string): Promise<MergeResultWire> {
+    const reply = await this.exchange.finishMerge(mergeId);
+    if (reply.status !== 200) throw mergeFailure(reply, "Finishing the merge", this.texts);
+    return mergeResultOf(reply.body);
+  }
+
+  /** POST /mail/contact-merges/{id}/undo → 200 `{ parts }`. */
+  async undoMerge(mergeId: string): Promise<MergeUndoPartWire[]> {
+    const reply = await this.exchange.undoMerge(mergeId);
+    if (reply.status !== 200) throw mergeFailure(reply, "Undoing the merge", this.texts);
+    const parts = objects(isObject(reply.body) ? reply.body.parts : null);
+    if (
+      !parts?.every(
+        (p) =>
+          STEP_KINDS.includes(p.kind as string) &&
+          typeof p.name === "string" &&
+          UNDO_STATES.includes(p.state as string),
+      )
+    )
+      throw new ApiError("Unexpected answer from the server", 200);
+    return parts as unknown as MergeUndoPartWire[];
   }
 
   /** GET /mail/calendars → 200 `CalendarsView`. */
@@ -5296,6 +5425,142 @@ function listWriteFailure(
     );
   if (reply.status === 413)
     return new ApiError("This list is larger than WeMailIt saves.", 413, code);
+  return contactWriteFailure(reply, action, texts, "contact");
+}
+
+const STEP_KINDS = ["copies", "save", "list", "delete"];
+const STEP_STATES = ["done", "changed", "gone", "unavailable", "not_tried", "skipped"];
+const UNDO_STATES = ["restored", "untouched", "changed", "gone", "exists", "unavailable"];
+const MATCH_REASONS = ["email", "phone", "name"];
+
+const isTextOrNull = (v: unknown): boolean =>
+  v === undefined || v === null || typeof v === "string";
+
+/** A `DuplicatesView`, checked on its shape; throws on anything else. */
+function duplicatesOf(body: unknown): DuplicatesWire {
+  const groups = objects(isObject(body) ? body.groups : null);
+  if (
+    !isObject(body) ||
+    !groups?.every(
+      (g) =>
+        MATCH_REASONS.includes(g.reason as string) &&
+        typeof g.likely === "boolean" &&
+        typeof g.value === "string" &&
+        typeof g.more === "number" &&
+        typeof g.hidden === "boolean" &&
+        objects(g.contacts)?.every(
+          (c) =>
+            isObject(c.contact) &&
+            isContactSummary(c.contact) &&
+            typeof c.bookName === "string" &&
+            isTextOrNull(c.phone) &&
+            isTextOrNull(c.changed),
+        ) === true,
+    ) ||
+    typeof body.hidden !== "number" ||
+    typeof body.compared !== "number" ||
+    typeof body.notCompared !== "number" ||
+    typeof body.books !== "number" ||
+    !isTime(body.syncedAt)
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return {
+    groups: groups.map((g) => ({
+      reason: g.reason as DuplicateGroupWire["reason"],
+      likely: g.likely as boolean,
+      value: g.value as string,
+      more: g.more as number,
+      hidden: g.hidden as boolean,
+      contacts: (objects(g.contacts) ?? []).map((c) => ({
+        contact: summaryOf(c.contact as ContactSummaryWire),
+        bookName: c.bookName as string,
+        phone: typeof c.phone === "string" ? c.phone : null,
+        changed: typeof c.changed === "string" ? c.changed : null,
+      })),
+    })),
+    hidden: body.hidden,
+    compared: body.compared,
+    notCompared: body.notCompared,
+    books: body.books,
+    syncedAt: typeof body.syncedAt === "number" ? body.syncedAt : null,
+  };
+}
+
+/** A `MergePreviewView`, checked on its shape; throws on anything else. */
+function mergePreviewOf(body: unknown): MergePreviewWire {
+  const sides = objects(isObject(body) ? body.sides : null);
+  if (
+    !isObject(body) ||
+    !sides ||
+    typeof body.keepId !== "string" ||
+    !(body.blocked === null || body.blocked === "accounts" || body.blocked === "read_only") ||
+    !sides.every(
+      (s) =>
+        typeof s.personal === "boolean" &&
+        isTextOrNull(s.changed) &&
+        objects(s.lists)?.every((l) => isContactSummary(l)) === true,
+    )
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return {
+    sides: sides.map((s) => ({
+      contact: contactOf(s.contact),
+      lists: (objects(s.lists) ?? []).map((l) => summaryOf(l as unknown as ContactSummaryWire)),
+      personal: s.personal as boolean,
+      changed: typeof s.changed === "string" ? s.changed : null,
+    })),
+    keepId: body.keepId,
+    blocked: body.blocked,
+  };
+}
+
+/** A `MergeResultView`, checked on its shape; throws on anything else. */
+function mergeResultOf(body: unknown): MergeResultWire {
+  if (!isObject(body)) throw new ApiError("Unexpected answer from the server", 200);
+  if (body.outcome === "changed") {
+    const changed = objects(body.changed);
+    if (!changed) throw new ApiError("Unexpected answer from the server", 200);
+    return { outcome: "changed", changed: changed.map((c) => contactOf(c)) };
+  }
+  const steps = objects(body.steps);
+  if (
+    body.outcome !== "merged" ||
+    typeof body.mergeId !== "string" ||
+    typeof body.finished !== "boolean" ||
+    !steps?.every(
+      (s) =>
+        STEP_KINDS.includes(s.kind as string) &&
+        typeof s.name === "string" &&
+        STEP_STATES.includes(s.state as string),
+    )
+  )
+    throw new ApiError("Unexpected answer from the server", 200);
+  return {
+    outcome: "merged",
+    mergeId: body.mergeId,
+    contact: body.contact === null || body.contact === undefined ? null : contactOf(body.contact),
+    steps: steps as unknown as MergeStepWire[],
+    finished: body.finished,
+    unknownAdded: typeof body.unknownAdded === "number" ? body.unknownAdded : 0,
+  };
+}
+
+/** A failed merge request as an `ApiError` whose message can be shown as it is. */
+function mergeFailure(reply: Reply, action: string, texts: MailTexts): ApiError {
+  const code = errorCode(reply.body);
+  if (reply.status === 422 && code === "mail_action_refused")
+    return new ApiError(
+      errorMessage(reply.body) ||
+        "WeMailIt cannot merge these contacts safely. Nothing was changed.",
+      422,
+      code,
+    );
+  if (reply.status === 404)
+    return new ApiError(
+      "A contact, or this merge, is no longer available. Sync contacts to bring the list up to date.",
+      404,
+      code,
+    );
   return contactWriteFailure(reply, action, texts, "contact");
 }
 

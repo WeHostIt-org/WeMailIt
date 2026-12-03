@@ -458,6 +458,8 @@ const PATHS = {
       <path d="M3.5 12h17M12 3.5c2.5 2.5 3.5 5.5 3.5 8.5s-1 6-3.5 8.5c-2.5-2.5-3.5-5.5-3.5-8.5s1-6 3.5-8.5z" />
     </>
   ),
+  /** Two contacts made one (Merge, Find Duplicates). */
+  merge: <path d="M6.5 4.5 12 10l5.5-5.5M12 10v9.5" />,
   // Administration · Mailcow (design/mockups/mailcow-control.html)
   at: (
     <>
