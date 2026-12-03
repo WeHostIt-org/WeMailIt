@@ -885,8 +885,7 @@ impl Scope {
             .iter()
             .find(|r| r.role == MergeRole::Kept)
             .and_then(|r| r.skipped.as_deref())
-            .map(skipped_steps)
-            .unwrap_or_default();
+            .map_or_else(Vec::new, skipped_steps);
         let rank = |r: &MergeRow| match r.role {
             MergeRole::Kept => 0,
             MergeRole::List => 1,
