@@ -60,6 +60,7 @@ mod actions;
 use actions::{check, timed_out};
 mod calendar;
 mod calendar_meeting;
+mod calendar_search;
 mod calendar_transfer;
 mod calendar_write;
 mod contacts;
@@ -1347,6 +1348,9 @@ struct Backoff {
 /// Most read-only connections per engine.
 const MAX_READERS: usize = 4;
 
+// Searches never hold every reader connection (code review H-2).
+const _: () = assert!(crate::calendar::search::SEARCHES_ENGINE_WIDE < MAX_READERS);
+
 /// A PostgreSQL connection unused for this long is checked with `SELECT 1`
 /// before the next call uses it, so the first call after a database restart
 /// gets a new connection instead of an error.
@@ -1622,6 +1626,25 @@ impl Db {
         T: Send + 'static,
         F: FnOnce(&Store) -> Result<T> + Send + 'static,
     {
+        self.read_waiting(None, f).await
+    }
+
+    /// [`Db::read`], waiting at most `wait` for a reader connection, then
+    /// failing as busy (`Error::Busy`): for a read that can be asked again
+    /// (a search), so it never queues behind the others for long.
+    pub(crate) async fn read_within<T, F>(&self, wait: Duration, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Store) -> Result<T> + Send + 'static,
+    {
+        self.read_waiting(Some(wait), f).await
+    }
+
+    async fn read_waiting<T, F>(&self, wait: Option<Duration>, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Store) -> Result<T> + Send + 'static,
+    {
         let Some(readers) = self.readers.clone() else {
             return self.call(move |s| s.read(f)).await;
         };
@@ -1630,7 +1653,17 @@ impl Db {
         if self.id.get().is_none() {
             self.call(|_| Ok(())).await?;
         }
-        let permit = if self.gate.is_some() {
+        let permit = if let Some(wait) = wait {
+            match tokio::time::timeout(wait, readers.slots.clone().acquire_owned()).await {
+                Ok(Ok(permit)) => permit,
+                Ok(Err(_)) => return Err(Error::Internal("reader pool closed".into())),
+                Err(_) => {
+                    return Err(Error::Busy(
+                        "the mail store is busy; try again in a moment".into(),
+                    ))
+                }
+            }
+        } else if self.gate.is_some() {
             store_turn(readers.slots.clone()).await?
         } else {
             readers
@@ -1968,6 +2001,10 @@ struct Inner {
     /// ([`crate::calendar::RANGES_ENGINE_WIDE`]).
     range_turns: Mutex<HashMap<OwnerId, Arc<Semaphore>>>,
     range_slots: Arc<Semaphore>,
+    /// Event searches running in all
+    /// ([`crate::calendar::search::SEARCHES_ENGINE_WIDE`], fewer than the
+    /// reader connections, so searches never take every reader).
+    search_slots: Arc<Semaphore>,
     /// Accounts whose filters are being saved (one save per account at once).
     filter_saves: Mutex<HashSet<AccountId>>,
     /// Owners with an Apply To Mail Already Here (count or apply) running:
@@ -2662,6 +2699,9 @@ impl Engine {
                 calendar_runs: Mutex::new(HashMap::new()),
                 range_turns: Mutex::new(HashMap::new()),
                 range_slots: Arc::new(Semaphore::new(crate::calendar::RANGES_ENGINE_WIDE)),
+                search_slots: Arc::new(Semaphore::new(
+                    crate::calendar::search::SEARCHES_ENGINE_WIDE,
+                )),
                 connector,
                 smtp,
                 sieve,
@@ -6184,6 +6224,16 @@ impl OwnerHandle {
         self.scope.owner()
     }
 
+    /// [`OwnerHandle::search_calendar_events`] within other caps (tests).
+    #[cfg(test)]
+    pub(crate) async fn search_calendar_events_within(
+        &self,
+        search: crate::calendar::search::EventSearch,
+        caps: crate::calendar::search::SearchCaps,
+    ) -> Result<crate::calendar::search::SearchResults> {
+        self.scope.search_events_within(search, caps).await
+    }
+
     /// This handle restricted to the owner's accounts whose IMAP endpoint has the
     /// [`ServerEndpoint::fingerprint`](crate::config::ServerEndpoint::fingerprint)
     /// `imap`: every other account, and its folders, conversations, messages and
@@ -7204,6 +7254,21 @@ owner_operations! {
     /// [`ErrorCode::NotFound`] for another owner's or a missing event,
     /// [`ErrorCode::Internal`] if the store fails.
     CalendarEvent => fn calendar_event(event: CalendarEventId) -> crate::calendar::EventDetails;
+
+    /// Searches the stored events of the shown calendars, from two years
+    /// back to two years ahead ([`crate::calendar::search`]): nothing is
+    /// asked of the mail server. Each event shows once (a series at its
+    /// next occurrence, else its latest one); upcoming ones first. The
+    /// words are never logged.
+    ///
+    /// # Errors
+    ///
+    /// [`ErrorCode::InvalidInput`] for text over
+    /// [`crate::calendar::search::MAX_SEARCH_CHARS`] characters or
+    /// [`crate::calendar::search::MAX_SEARCH_WORDS`] words, or an unknown
+    /// zone; [`ErrorCode::Busy`] when the owner's or the engine's events
+    /// queries are all taken; [`ErrorCode::Internal`] if the store fails.
+    SearchCalendarEvents => fn search_calendar_events(search: crate::calendar::search::EventSearch) -> crate::calendar::search::SearchResults;
 
     /// Checks that `calendar` is one of the owner's shown event calendars
     /// in the accounts this handle sees (before a request's body is read),

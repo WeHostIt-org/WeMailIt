@@ -74,6 +74,8 @@ import {
   type CalendarsWire,
   type EventRangeRequest,
   type EventRangeWire,
+  type EventSearchRequest,
+  type EventSearchWire,
   type EventWire,
   type CalendarSettingsWire,
   type DeletedEventWire,
@@ -234,6 +236,11 @@ export interface Reply {
 }
 
 type Json = Record<string, unknown>;
+
+/** Whether the request was aborted (a call, so the check is never narrowed away). */
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
 
 function isObject(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -497,6 +504,8 @@ class Transport {
       const token = this.tokens[csrf];
       if (token) headers[CSRF_HEADER] = token;
     }
+    // A request aborted before it starts is never sent (fetch would refuse it too).
+    if (isAborted(options?.signal)) throw new ApiError("Aborted", 0, "aborted");
     let res: Response;
     try {
       res = await this.fetchImpl(`${API_BASE}${path}`, {
@@ -508,7 +517,7 @@ class Transport {
         ...(options?.signal ? { signal: options.signal } : {}),
       });
     } catch {
-      if (options?.signal?.aborted === true) throw new ApiError("Aborted", 0, "aborted");
+      if (isAborted(options?.signal)) throw new ApiError("Aborted", 0, "aborted");
       throw new ApiError("Cannot reach the server", 0);
     }
     let parsed: unknown = null;
@@ -2192,6 +2201,7 @@ export interface MailExchange {
   setCalendarShown(calendarId: string, request: { shown: boolean }): Promise<Reply>;
   events(range: EventRangeRequest, options?: ReadOptions): Promise<Reply>;
   event(eventId: string, options?: ReadOptions): Promise<Reply>;
+  searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<Reply>;
   eventEditor(eventId: string, occurrence: number | null): Promise<Reply>;
   createEvent(calendarId: string, request: { fields: EventFieldsWire }): Promise<Reply>;
   updateEvent(eventId: string, request: EventChangeWire): Promise<Reply>;
@@ -2671,6 +2681,22 @@ class HttpMailExchange implements MailExchange {
       `/mail/calendars/events/${encodeURIComponent(eventId)}`,
       "none",
       undefined,
+      options,
+    );
+  }
+
+  searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<Reply> {
+    // A POST only so the words travel in the body, never in the URL; passive when the panel
+    // searches again by itself (after a sync), and aborted when a newer search replaces it.
+    return this.http.request(
+      "POST",
+      "/mail/calendars/search",
+      "session",
+      {
+        q: request.q,
+        timeZone: request.timeZone,
+        ...(request.showDeclined === true ? { showDeclined: true } : {}),
+      },
       options,
     );
   }
@@ -4079,6 +4105,50 @@ export class ReplyMailClient implements MailClient {
     )
       throw new ApiError("Unexpected events from the server", 200);
     return body as unknown as EventRangeWire;
+  }
+
+  /** POST /mail/calendars/search `{ q, timeZone, showDeclined? }` → 200 `EventSearchView`. */
+  async searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<EventSearchWire> {
+    const reply = await this.exchange.searchEvents(request, options);
+    if (reply.status === 422) {
+      // The words were refused (too long, too many): the server's own words.
+      const first = isObject(reply.body) ? objects(reply.body.fields)?.[0] : undefined;
+      const message =
+        typeof first?.message === "string" ? first.message : "This search cannot be run.";
+      throw new ApiError(message, 422, errorCode(reply.body));
+    }
+    if (reply.status === 429) {
+      // Too many searches at once: asked again by itself after the delay the server states.
+      const wait = isObject(reply.body) ? reply.body.retryAfterSeconds : undefined;
+      throw new ApiError(
+        "Searching is busy. Wait a moment and try again.",
+        429,
+        errorCode(reply.body),
+        typeof wait === "number" && wait > 0 ? wait : undefined,
+      );
+    }
+    if (reply.status !== 200) throw calendarFailure(reply, "Searching the events", this.texts);
+    const body = reply.body;
+    if (
+      !isObject(body) ||
+      typeof body.truncated !== "boolean" ||
+      typeof body.from !== "number" ||
+      typeof body.to !== "number" ||
+      typeof body.now !== "number" ||
+      !(
+        objects(body.results)?.every(
+          (h) =>
+            typeof h.upcoming === "boolean" &&
+            Array.isArray(h.matched) &&
+            (h.excerpt === undefined || h.excerpt === null || typeof h.excerpt === "string") &&
+            (h.rule === undefined || h.rule === null || isObject(h.rule)) &&
+            isObject(h.occurrence) &&
+            isOccurrence(h.occurrence),
+        ) ?? false
+      )
+    )
+      throw new ApiError("Unexpected search results from the server", 200);
+    return body as unknown as EventSearchWire;
   }
 
   /** GET /mail/calendars/events/{id} → 200 `EventView`. */

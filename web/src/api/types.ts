@@ -23,12 +23,15 @@ export class ApiError extends Error {
   readonly status: number;
   /** Machine-readable code from the server's error body, when there is one. */
   readonly code: string | undefined;
+  /** A busy answer (429): how long to wait before asking again, when the server said. */
+  readonly retryAfterSeconds: number | undefined;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -2471,6 +2474,51 @@ export interface EventRangeWire {
   truncated: boolean;
 }
 
+/** Wire: where a search result matched. */
+export type EventSearchField = "title" | "place" | "notes" | "people";
+
+/** Wire: `EventSearchHitView`: one event found by a search. */
+export interface EventSearchHitWire {
+  /**
+   * The occurrence shown: a repeating event's next one (with none ahead, its latest one); a
+   * day changed on its own, its own. Opened as an occurrence of a range.
+   */
+  occurrence: OccurrenceWire;
+  /** Not ended yet at `now`. */
+  upcoming: boolean;
+  /** Where the words were found, in the order title, place, notes, people. */
+  matched: EventSearchField[];
+  /** When the title did not match: a piece of the notes, or the person (text only). */
+  excerpt?: string | null;
+  /** How a repeating event repeats (shown in words); absent when it does not. */
+  rule?: EventRuleWire | null;
+}
+
+/** Wire: `EventSearchView`: what a search of events found. */
+export interface EventSearchWire {
+  /** The window searched: two years back to two years ahead (Unix seconds). */
+  from: number;
+  to: number;
+  /** When upcoming and past were told apart. */
+  now: number;
+  timeZone: string;
+  /** Upcoming ones first (soonest first), then past ones (newest first). */
+  results: EventSearchHitWire[];
+  /**
+   * Not everything could be searched or shown: the results may be incomplete, even when there
+   * are none. Never shown as complete.
+   */
+  truncated: boolean;
+}
+
+/** The body of `CalendarMethods.searchEvents` (POST, so the words are not in the URL). */
+export interface EventSearchRequest {
+  q: string;
+  timeZone: string;
+  /** Also the meetings you declined; sent only when true. */
+  showDeclined?: boolean;
+}
+
 /** Wire: an attendee's answer. */
 export type ParticipationStatus =
   "accepted" | "declined" | "tentative" | "needs_action" | "delegated";
@@ -2611,6 +2659,11 @@ export interface CalendarMethods {
   events?(range: EventRangeRequest, options?: ReadOptions): Promise<EventRangeWire>;
   /** One event's details. */
   event?(eventId: string, options?: ReadOptions): Promise<EventWire>;
+  /**
+   * Searches the stored events of the shown calendars (two years either way). `signal`
+   * drops a search a newer one replaced; `byItself` for one run again without the person.
+   */
+  searchEvents?(request: EventSearchRequest, options?: ReadOptions): Promise<EventSearchWire>;
   // Round two: making and changing events on the mail server.
   /** The editor of an event (or of one occurrence of its series, by its key's number). */
   eventEditor?(eventId: string, occurrence?: number | null): Promise<EventEditorWire>;

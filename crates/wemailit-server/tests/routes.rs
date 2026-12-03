@@ -294,6 +294,10 @@ const MAIL: &[(&str, &str)] = &[
     ("POST", "/mail/messages/{messageId}/invitation/answer"),
     ("POST", "/mail/messages/{messageId}/invitation/update"),
     ("POST", "/mail/messages/{messageId}/invitation/remove"),
+    // Searching events (calendar-next.html, view 3): only reads the person's
+    // own stored copy of the calendars they show; a POST so the words are
+    // never in an address or a log line. Nothing is fetched or changed.
+    ("POST", "/mail/calendars/search"),
     // Drafts saved on the server, round one. Saving stores the new copy
     // first; the only permanent removals in WeMailIt are here and after a
     // send: the replaced copy, only when it is verified to be WeMailIt's own
@@ -454,7 +458,8 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
     // sync runs (Recently Deleted's count and a person's lists included; none of
     // the routes that change contacts or lists), the sender check of a list loaded again, and the
     // Calendar window's reads while a calendar sync runs or after one by
-    // itself, and its round-two reads that change nothing (the editor's
+    // itself (an event search run again by the panel included), and its
+    // round-two reads that change nothing (the editor's
     // starting values, Recently Deleted, Settings → Calendar; none of the
     // routes that change events, settings or a reminder).
     let when_asked: Vec<(String, String, Access)> = table
@@ -477,6 +482,7 @@ async fn passive_routes_are_exactly_the_reviewed_list() {
         ("GET", "/mail/accounts/{accountId}/calendars/sync"),
         ("GET", "/mail/calendars/events"),
         ("GET", "/mail/calendars/events/{eventId}"),
+        ("POST", "/mail/calendars/search"),
         ("GET", "/mail/calendars/events/{eventId}/editor"),
         ("GET", "/mail/calendars/transfers"),
         ("GET", "/mail/calendars/deleted"),

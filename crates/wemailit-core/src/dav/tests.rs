@@ -3213,3 +3213,6 @@ mod contacts_lists_write;
 
 #[path = "calendar_write_tests.rs"]
 mod calendar_write;
+
+#[path = "calendar_search_tests.rs"]
+mod calendar_search;

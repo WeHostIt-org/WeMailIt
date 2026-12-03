@@ -154,6 +154,7 @@ async fn attempt(
         | Operation::AddressBooks
         | Operation::Calendars
         | Operation::CalendarEvents
+        | Operation::SearchCalendarEvents
         | Operation::CompleteAddresses
         | Operation::CheckSenders
         | Operation::DeletedContacts
@@ -1459,6 +1460,14 @@ async fn cross_owner_access_is_refused_for_every_operation() {
             .len(),
         0
     );
+    // Searching finds none of Alice's events either.
+    let search = crate::calendar::search::EventSearch {
+        text: "secret board".to_owned(),
+        time_zone: "UTC".to_owned(),
+        show_declined: true,
+    };
+    let bob_found = bob.handle.search_calendar_events(search).await.unwrap();
+    assert_eq!(bob_found.hits.len(), 0, "{:?}", bob_found.hits);
     let alice_range = alice.handle.calendar_events(range("UTC")).await.unwrap();
     assert_eq!(alice_range.occurrences.len(), 1);
     assert_eq!(alice_range.occurrences[0].summary, "Secret Board Meeting");

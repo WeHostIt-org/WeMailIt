@@ -1,7 +1,8 @@
 //! Calendars, round one: `mail_calendars`, `mail_calendar_sync`,
 //! `mail_calendar_sync_status`, `mail_calendar_set_shown`,
-//! `mail_calendar_events` and `mail_calendar_event`, the local owner's
-//! read-only calendars found and synced through the DAV base
+//! `mail_calendar_events`, `mail_calendar_event` and `mail_calendar_search`
+//! (the stored events, searched on this computer: works offline), the local
+//! owner's read-only calendars found and synced through the DAV base
 //! ([`wemailit_core::calendar`]). The server's `/mail/calendars`,
 //! `/mail/accounts/{accountId}/calendars/sync` and `/mail/calendars/...`
 //! routes (`crates/wemailit-server/src/api/calendar.rs`), with the same wire
@@ -21,6 +22,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use wemailit_core::calendar::search::{
+    EventSearch, SearchField, SearchResults, MAX_SEARCH_CHARS, MAX_SEARCH_WORDS,
+};
 use wemailit_core::calendar::{
     AccountCalendars, Calendar, CalendarList, CalendarOutcome, CalendarSync, CalendarSyncState,
     EventDetails, EventQuery, EventRange, EventStatus, Frequency, MeetingRole, Occurrence,
@@ -45,6 +49,7 @@ pub const CALENDAR_COMMANDS: &[&str] = &[
     "mail_calendar_set_shown",
     "mail_calendar_events",
     "mail_calendar_event",
+    "mail_calendar_search",
 ];
 
 // ---------------------------------------------------------------------------
@@ -444,6 +449,86 @@ fn range_view(range: EventRange, from: i64, to: i64, time_zone: String) -> Event
     }
 }
 
+/// Where a search result matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchFieldName {
+    /// The title.
+    Title,
+    /// The place.
+    Place,
+    /// The notes.
+    Notes,
+    /// The organizer or an attendee (name or address).
+    People,
+}
+
+/// One event found by a search.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventSearchHitView {
+    /// The occurrence shown (a repeating event's next one, else its latest).
+    pub occurrence: OccurrenceView,
+    /// Not ended yet at `now`.
+    pub upcoming: bool,
+    /// Where the words were found.
+    pub matched: Vec<SearchFieldName>,
+    /// When the title did not match: a piece of the notes, or the person.
+    pub excerpt: Option<String>,
+    /// How a repeating event repeats (absent for one that does not, and for
+    /// a day changed on its own).
+    pub rule: Option<RuleView>,
+}
+
+/// What a search of events found.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EventSearchView {
+    /// Start of the window searched (Unix seconds).
+    pub from: i64,
+    /// End of the window searched (Unix seconds).
+    pub to: i64,
+    /// When upcoming and past were told apart (Unix seconds).
+    pub now: i64,
+    /// The zone asked for.
+    pub time_zone: String,
+    /// Upcoming ones first (soonest first), then past ones (newest first).
+    pub results: Vec<EventSearchHitView>,
+    /// Not everything could be searched or shown: the results may be
+    /// incomplete, even when there are none.
+    pub truncated: bool,
+}
+
+fn search_view(found: SearchResults, time_zone: String) -> EventSearchView {
+    EventSearchView {
+        from: found.from,
+        to: found.to,
+        now: found.now,
+        time_zone,
+        results: found
+            .hits
+            .into_iter()
+            .map(|h| EventSearchHitView {
+                occurrence: occurrence_view(h.occurrence),
+                upcoming: h.upcoming,
+                matched: h
+                    .matched
+                    .into_iter()
+                    .map(|f| match f {
+                        SearchField::Title => SearchFieldName::Title,
+                        SearchField::Place => SearchFieldName::Place,
+                        SearchField::Notes => SearchFieldName::Notes,
+                        SearchField::People => SearchFieldName::People,
+                    })
+                    .collect(),
+                excerpt: h.excerpt,
+                rule: h.rule.map(rule_view),
+            })
+            .collect(),
+        truncated: found.truncated,
+    }
+}
+
 /// An attendee's answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -757,6 +842,30 @@ pub struct EventsArgs {
     pub show_declined: bool,
 }
 
+/// The server's `POST /mail/calendars/search` body.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchRequest {
+    /// What to look for (plain words).
+    pub q: Option<String>,
+    /// The viewer's IANA time zone.
+    pub time_zone: Option<String>,
+    /// Also the meetings you declined.
+    #[serde(default)]
+    #[cfg_attr(test, serde(skip_serializing_if = "std::ops::Not::not"))]
+    pub show_declined: bool,
+}
+
+/// `{ request }` of `mail_calendar_search`.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchArgs {
+    /// The server's body.
+    pub request: SearchRequest,
+}
+
 /// `{ eventId }` of `mail_calendar_event`.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
@@ -806,6 +915,42 @@ pub(super) fn check_range(args: EventsArgs) -> Result<EventQuery, CommandError> 
     }
 }
 
+/// The message of a search text over the limits (the server's).
+fn search_too_long() -> String {
+    format!("Use at most {MAX_SEARCH_CHARS} characters and {MAX_SEARCH_WORDS} words.")
+}
+
+/// The server's `check_search`: `q` given, not blank and at most 200
+/// characters; `timeZone` a known IANA zone.
+pub(super) fn check_search(request: SearchRequest) -> Result<EventSearch, CommandError> {
+    let mut errors = Vec::new();
+    match request.q.as_deref() {
+        Some(t) if !t.trim().is_empty() => {
+            if t.chars().count() > MAX_SEARCH_CHARS {
+                errors.push(problem("q", "too_long", &search_too_long()));
+            }
+        }
+        _ => errors.push(problem("q", "required", "Enter something to search for.")),
+    }
+    match request.time_zone.as_deref() {
+        None => errors.push(problem("timeZone", "required", "Give an IANA time zone.")),
+        Some(z) if !wemailit_core::calendar::known_zone(z) => errors.push(problem(
+            "timeZone",
+            "invalid",
+            "Use an IANA time zone such as Europe/Berlin.",
+        )),
+        Some(_) => {}
+    }
+    match (request.q, request.time_zone) {
+        (Some(text), Some(time_zone)) if errors.is_empty() => Ok(EventSearch {
+            text,
+            time_zone,
+            show_declined: request.show_declined,
+        }),
+        _ => Err(CommandError::validation(errors)),
+    }
+}
+
 fn to_json<T: Serialize>(result: Result<T, CommandError>) -> Result<Value, CommandError> {
     serde_json::to_value(result?).map_err(|_| CommandError::internal())
 }
@@ -827,6 +972,7 @@ pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value,
         "mail_calendar_set_shown" => to_json(set_shown(host, args).await),
         "mail_calendar_events" => to_json(events(host, args).await),
         "mail_calendar_event" => to_json(event(host, args).await),
+        "mail_calendar_search" => to_json(search(host, args).await),
         _ => Err(CommandError::not_found()),
     }
 }
@@ -907,6 +1053,28 @@ async fn events(host: &MailHost, args: Value) -> Result<EventRangeView, CommandE
         .await
         .map_err(|e| mail_error(&e))?;
     Ok(range_view(range, from, to, zone))
+}
+
+/// Searches this computer's stored events (works offline). The words are
+/// never logged.
+async fn search(host: &MailHost, args: Value) -> Result<EventSearchView, CommandError> {
+    host.hit_calendar()?;
+    let args: SearchArgs = parse(args)?;
+    let query = check_search(args.request)?;
+    let zone = query.time_zone.clone();
+    let found = match host.mail()?.search_calendar_events(query).await {
+        Ok(found) => found,
+        // The zone was checked: only the words can be over the limits.
+        Err(e) if e.code == wemailit_core::ErrorCode::InvalidInput => {
+            return Err(CommandError::validation(vec![problem(
+                "q",
+                "too_long",
+                &search_too_long(),
+            )]));
+        }
+        Err(e) => return Err(mail_error(&e)),
+    };
+    Ok(search_view(found, zone))
 }
 
 async fn event(host: &MailHost, args: Value) -> Result<EventView, CommandError> {

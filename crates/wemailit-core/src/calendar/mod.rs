@@ -38,6 +38,8 @@
 //!   panic while reading one makes only that item unreadable.
 //! - **Hidden calendars** are listed but never downloaded; hiding one drops
 //!   what was stored of it.
+//! - **Search** ([`search`]) reads the same index, matched in Rust, for the
+//!   shown calendars from two years back to two years ahead.
 
 pub mod edit;
 pub(crate) mod event;
@@ -45,6 +47,7 @@ pub(crate) mod ical;
 pub mod itip;
 pub mod meeting;
 pub(crate) mod rrule;
+pub mod search;
 pub(crate) mod sender;
 pub(crate) mod time;
 pub mod transfer;

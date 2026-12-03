@@ -85,6 +85,7 @@ const COMMANDS: &[&str] = &[
     "mail_calendar_set_shown",
     "mail_calendar_events",
     "mail_calendar_event",
+    "mail_calendar_search",
     "mail_calendar_event_editor",
     "mail_calendar_event_create",
     "mail_calendar_event_update",

@@ -115,7 +115,7 @@ pub struct Policy {
     pub contacts_write: WindowLimit,
     /// Calendar reads and show/hide (`mail_calendars`,
     /// `mail_calendar_sync_status`, `mail_calendar_set_shown`,
-    /// `mail_calendar_events`, `mail_calendar_event`,
+    /// `mail_calendar_events`, `mail_calendar_event`, `mail_calendar_search`,
     /// `mail_message_invitation`), counted before anything is looked at. Server: 300 per minute (`mail_calendar`).
     pub calendar: WindowLimit,
     /// Calendar syncs started (`mail_calendar_sync`). Server: 20 in 5

@@ -54,6 +54,7 @@
     "allow-mail-calendar-set-shown",
     "allow-mail-calendar-events",
     "allow-mail-calendar-event",
+    "allow-mail-calendar-search",
     "allow-mail-calendar-event-editor",
     "allow-mail-calendar-event-create",
     "allow-mail-calendar-event-update",
