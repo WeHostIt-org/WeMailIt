@@ -30,6 +30,10 @@ fn test_dir(name: &str) -> PathBuf {
 }
 
 #[cfg(windows)]
+#[path = "support/credential_manager_lock.rs"]
+mod credential_manager_lock;
+
+#[cfg(windows)]
 fn test_store() -> CredentialManagerStore {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -40,6 +44,8 @@ fn test_store() -> CredentialManagerStore {
 #[cfg(windows)]
 #[tokio::test]
 async fn the_engine_opens_on_a_data_directory_with_credential_manager_and_closes_cleanly() {
+    // Its reads too: a read overlapping another process's write can lose it.
+    let _machine = credential_manager_lock::credential_manager_lock();
     let dir = test_dir("engine-start");
     let data = paths::prepare(dir.clone()).unwrap();
     let store = test_store();

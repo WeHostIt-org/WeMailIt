@@ -760,6 +760,12 @@ mod backend {
     }
 }
 
+/// One test at a time on this machine uses the real Credential Manager, shared
+/// with the integration tests.
+#[cfg(all(test, windows))]
+#[path = "../tests/support/credential_manager_lock.rs"]
+mod credential_manager_lock;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -865,9 +871,12 @@ mod tests {
     /// The real Credential Manager. Every test uses its own unique prefix and a
     /// [`Cleanup`] guard that deletes every entry it may have created, also when
     /// the test fails, and fails the test if anything under the prefix remains.
+    /// Every test holds the machine-wide [`credential_manager_lock`] first (taken
+    /// before the `Cleanup`, so it is released after it).
     #[cfg(windows)]
     mod credential_manager {
         use super::*;
+        use crate::secrets::credential_manager_lock::credential_manager_lock;
         use wemailit_core::SecretKind;
 
         /// The root of every test prefix; never the app's [`PRODUCT_PREFIX`].
@@ -987,6 +996,7 @@ mod tests {
 
         #[test]
         fn round_trip_for_each_kind_in_one_entry() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[1]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -1027,6 +1037,7 @@ mod tests {
 
         #[test]
         fn overwrite_replaces_the_value() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[2]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -1040,6 +1051,7 @@ mod tests {
 
         #[test]
         fn missing_entries_are_none_and_deleting_them_is_fine() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[3]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -1056,6 +1068,7 @@ mod tests {
 
         #[test]
         fn accounts_are_isolated_and_delete_account_removes_only_that_account() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[1, 10, 11]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -1110,6 +1123,7 @@ mod tests {
 
         #[test]
         fn the_size_boundary_is_enforced_and_errors_hide_the_value() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[4]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -1149,6 +1163,7 @@ mod tests {
 
         #[test]
         fn an_unreadable_entry_is_an_error_on_read_and_replaced_on_write() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[5]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -1174,6 +1189,7 @@ mod tests {
         /// exists and cannot be decoded is ever replaced).
         #[test]
         fn a_read_error_is_returned_and_nothing_is_written() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[6]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -1200,6 +1216,7 @@ mod tests {
         /// kind of password stored in the same entry: `set` reads once more.
         #[test]
         fn a_false_not_found_inside_set_keeps_the_other_password() {
+            let _machine = credential_manager_lock();
             let (store, accounts) = setup(&[8]);
             let _cleanup = Cleanup {
                 store: &store,
@@ -1220,6 +1237,7 @@ mod tests {
         /// leaves the other's.
         #[test]
         fn two_databases_never_see_each_others_entries() {
+            let _machine = credential_manager_lock();
             let prefix = test_prefix();
             let first = bound_store(&prefix);
             let second = bound_store(&prefix);
@@ -1264,6 +1282,7 @@ mod tests {
             const OWN_ACCOUNTS: i64 = 6;
             const SHARED: i64 = 100;
             const NEVER_WRITTEN: i64 = 101;
+            let _machine = credential_manager_lock();
             let prefix = test_prefix();
             // Several instances for the same database: the same prefix and id.
             let id = store_id();

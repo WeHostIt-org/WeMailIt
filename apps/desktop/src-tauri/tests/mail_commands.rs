@@ -24,6 +24,10 @@ use wemailit_desktop_lib::commands::MailHost;
 use wemailit_desktop_lib::engine_host::{self, EngineHost, HostSecrets};
 use wemailit_desktop_lib::{mail_frame, paths};
 
+#[cfg(windows)]
+#[path = "support/credential_manager_lock.rs"]
+mod credential_manager_lock;
+
 const ADA: &str = "ada@example.com";
 const ADA_PASSWORD: &str = "Ada-Mailbox-Secret-1";
 const BEA: &str = "bea@example.net";
@@ -1180,6 +1184,9 @@ async fn two_data_directories_keep_their_passwords_apart() {
     use wemailit_core::AccountId;
     use wemailit_desktop_lib::secrets::CredentialManagerStore;
 
+    // Held to the end: no other test process on this machine uses Credential
+    // Manager meanwhile (see the module).
+    let _machine = credential_manager_lock::credential_manager_lock();
     let (imap, smtp, hooks) = fakes(FakeSmtpOptions::default()).await;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
