@@ -23,6 +23,7 @@ import {
   type EventRestoreWire,
   type EventSaveWire,
   type MyAnswer,
+  type OpenTransferWire,
 } from "../api/types.ts";
 import { DiscardDialog } from "../contacts/ContactDialogs.tsx";
 import { trapTab } from "../ui/focusTrap.ts";
@@ -100,6 +101,14 @@ export interface EventEditorProps {
   onDraft: (name: string | null) => void;
   onClose: () => void;
   onSaved: (result: EventSaveWire, fields: EventFieldsWire) => void;
+  /**
+   * This One And All After It: `editor` is the series, `initial` the series from this day
+   * (`occurrence`); Save splits the series there (the new series first, then the original
+   * ends before the day).
+   */
+  split?: { occurrence: number };
+  /** A split that is not finished: its Half Done (the editor closes). */
+  onSplitHalf?: (transfer: OpenTransferWire) => void;
 }
 
 type Problems = Record<string, string>;
@@ -126,6 +135,8 @@ export function EventEditor({
   onDraft,
   onClose,
   onSaved,
+  split,
+  onSplitHalf,
 }: EventEditorProps) {
   const id = useId();
   const f = (s: string) => `${id}-${s}`;
@@ -161,7 +172,8 @@ export function EventEditor({
     };
   }, []);
 
-  const base = stored?.fields ?? start ?? null;
+  // This One And All After It: what was opened is the series from this day.
+  const base = split ? (start ?? null) : (stored?.fields ?? start ?? null);
   const dirty = fields !== null && base !== null && !sameFields(fields, base);
   const isNew = opened === null;
   const name = fields ? clean(fields.summary) : "";
@@ -232,7 +244,10 @@ export function EventEditor({
   const save = async (over: EventEditorWire | null = null) => {
     // Only what changed is checked, as the server does (an event made elsewhere with no
     // length can still get a new title or reminder).
-    const list = editProblems(fields, isNew ? null : ((over ?? stored)?.fields ?? null));
+    const list = editProblems(
+      fields,
+      isNew ? null : split ? base : ((over ?? stored)?.fields ?? null),
+    );
     if (!isNew && !calendarId)
       list.push({ field: "calendar", code: "required", message: "Choose a calendar." });
     if (isNew && !calendars.some((c) => c.id === calendarId))
@@ -245,6 +260,27 @@ export function EventEditor({
     setBusy(true);
     setError(null);
     try {
+      if (split && on?.fields && writer.splitSeries) {
+        const done = await writer.splitSeries(on.eventId, {
+          occurrence: split.occurrence,
+          revision: on.revision ?? "",
+          base: on.fields,
+          fields,
+        });
+        if (done.outcome === "split") {
+          onDraft(null);
+          onSaved({ outcome: "saved", eventId: done.eventId ?? null, kept: true }, fields);
+        } else if (done.outcome === "half_done" && done.transfer) {
+          onDraft(null);
+          onSplitHalf?.(done.transfer);
+        } else if (done.outcome === "changed") setConflict({ current: done.current ?? null });
+        else if (done.outcome === "copy_not_kept")
+          setError(
+            "WeMailIt could not keep a copy of the series under Recently Deleted (it is full), so it was not split. Nothing was changed.",
+          );
+        else setGone(true);
+        return;
+      }
       const result =
         isNew || !on
           ? await writer.createEvent(calendarId, fields)
@@ -337,9 +373,11 @@ export function EventEditor({
 
   const title = isNew
     ? "New Event"
-    : scope === "occurrence"
-      ? "Edit This Event Only"
-      : "Edit Event";
+    : split
+      ? "Edit This One And All After It"
+      : scope === "occurrence"
+        ? "Edit This Event Only"
+        : "Edit Event";
   const calendar = calendars.find((c) => c.id === calendarId);
 
   const form = (
@@ -350,7 +388,16 @@ export function EventEditor({
           <span>Only this day of the series changes. The other days stay as they are.</span>
         </p>
       )}
-      {scope === "series" && (stored?.changedDays.length ?? 0) > 0 && (
+      {split && (
+        <p className="callout" role="note">
+          <Icon name="repeat" />
+          <span>
+            This day and the days after it change; earlier days stay as they are. The series is
+            split in two: a new series starts on this day.
+          </span>
+        </p>
+      )}
+      {!split && scope === "series" && (stored?.changedDays.length ?? 0) > 0 && (
         <p className="callout" role="note">
           <Icon name="repeat" />
           <span>
@@ -914,7 +961,8 @@ export function EventEditor({
           name={name}
           current={conflict.current}
           mine={fields}
-          mismatch={otherScope(stored, conflict.current)}
+          // A split: the series there now is not this day's fields; never side by side.
+          mismatch={!!split || otherScope(stored, conflict.current)}
           busy={busy}
           onKeep={() => {
             setConflict(null);
@@ -923,7 +971,7 @@ export function EventEditor({
             const current = conflict.current;
             setConflict(null);
             // Never a different editor in this one: "This Event Only" stays one day.
-            if (!current?.fields || !current.editable || otherScope(stored, current)) {
+            if (split || !current?.fields || !current.editable || otherScope(stored, current)) {
               onDraft(null);
               onClose();
               return;
@@ -934,7 +982,7 @@ export function EventEditor({
           onMine={() => {
             const current = conflict.current;
             setConflict(null);
-            if (!current?.fields || otherScope(stored, current)) return;
+            if (split || !current?.fields || otherScope(stored, current)) return;
             setStored(current);
             void save(current);
           }}
@@ -1047,11 +1095,17 @@ export function RepeatQuestion({
   calendarName = "",
   changedDay,
   attendees = 0,
+  after = false,
+  afterReason = null,
   busy,
   onCancel,
   onChoose,
 }: {
   action: "change" | "delete";
+  /** Change: This One And All After It is offered (a later day of a series without people). */
+  after?: boolean;
+  /** Change: why This One And All After It is not offered (a meeting), or null. */
+  afterReason?: string | null;
   name: string;
   /** The calendar the event is in (delete says which). */
   calendarName?: string;
@@ -1061,13 +1115,18 @@ export function RepeatQuestion({
   attendees?: number;
   busy: boolean;
   onCancel: () => void;
-  /** `tell`: the attendees are told (always for one day of your meeting). */
-  onChoose: (series: boolean, tell: boolean) => void;
+  /**
+   * `tell`: the attendees are told (always for one day of your meeting); `fromHere`: This
+   * One And All After It.
+   */
+  onChoose: (series: boolean, tell: boolean, fromHere: boolean) => void;
 }) {
   const id = useId();
   const [series, setSeries] = useState(false);
+  const [fromHere, setFromHere] = useState(false);
   const [tell, setTell] = useState(true);
   const del = action === "delete";
+  const offerAfter = !del && after;
   return (
     <Modal titleId={`${id}-t`} onClose={onCancel} role="alertdialog">
       <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
@@ -1087,15 +1146,22 @@ export function RepeatQuestion({
           ? "It is deleted on the mail server, so it is gone from your other devices too. What do you want to delete?"
           : "What do you want to change?"}
       </p>
+      {!del && !after && afterReason && (
+        <div className="callout" role="note">
+          <Icon name="info" size="sm" />
+          <p>{afterReason}</p>
+        </div>
+      )}
       <div className="radios ev-choices" role="radiogroup" aria-label={del ? "Delete" : "Change"}>
         <label className="check">
           <input
             type="radio"
             name={`${id}-s`}
-            checked={!series}
+            checked={!series && !fromHere}
             data-autofocus
             onChange={() => {
               setSeries(false);
+              setFromHere(false);
             }}
           />
           <span>
@@ -1111,6 +1177,25 @@ export function RepeatQuestion({
             </span>
           </span>
         </label>
+        {offerAfter && (
+          <label className="check">
+            <input
+              type="radio"
+              name={`${id}-s`}
+              checked={fromHere}
+              onChange={() => {
+                setSeries(false);
+                setFromHere(true);
+              }}
+            />
+            <span>
+              This One And All After It
+              <span className="help">
+                This day and the days after it. Earlier days stay as they are.
+              </span>
+            </span>
+          </label>
+        )}
         <label className="check">
           <input
             type="radio"
@@ -1118,6 +1203,7 @@ export function RepeatQuestion({
             checked={series}
             onChange={() => {
               setSeries(true);
+              setFromHere(false);
             }}
           />
           <span>
@@ -1155,7 +1241,7 @@ export function RepeatQuestion({
           className={del ? "btn btn-danger" : "btn btn-primary"}
           disabled={busy}
           onClick={() => {
-            onChoose(series, series ? tell : true);
+            onChoose(series, series ? tell : true, offerAfter && fromHere);
           }}
         >
           {busy ? (del ? "Deleting…" : "Opening…") : del ? "Delete" : "Continue"}

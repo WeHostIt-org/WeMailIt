@@ -59,12 +59,22 @@ pub(crate) struct Canned {
     pub no_length: bool,
     /// Announce this `Content-Length` instead of the real one (then close).
     pub declared_length: Option<u64>,
+    /// Close the connection without any answer (after `delay`).
+    pub hang_up: bool,
 }
 
 impl Canned {
     pub fn status(status: u16) -> Self {
         Self {
             status,
+            ..Self::default()
+        }
+    }
+
+    /// No answer at all: the connection closes (nothing done).
+    pub fn hang_up() -> Self {
+        Self {
+            hang_up: true,
             ..Self::default()
         }
     }
@@ -184,6 +194,9 @@ pub(crate) struct DavState {
     /// A `PUT` whose `Content-Type` starts with the text is answered with
     /// the status (a server that does not take that format).
     pub refuse_type: Option<(String, u16)>,
+    /// (method, path) whose next request is applied as usual, but answered
+    /// `503` instead (an answer lost after the server made the change).
+    pub lose_answer: Vec<(String, String)>,
 }
 
 impl Default for DavState {
@@ -208,6 +221,7 @@ impl Default for DavState {
             refuse_move: None,
             after_put: None,
             refuse_type: None,
+            lose_answer: Vec::new(),
         }
     }
 }
@@ -407,6 +421,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         if let Some(delay) = answer.delay {
             tokio::time::sleep(delay).await;
         }
+        if answer.hang_up {
+            return;
+        }
         let reason = match answer.status {
             200 => "OK",
             207 => "Multi-Status",
@@ -456,6 +473,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+#[allow(clippy::too_many_lines)] // one branch per method the fake answers
 fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned {
     if request.method == "BAD" {
         return Canned {
@@ -551,8 +569,19 @@ fn answer(state: &Arc<Mutex<DavState>>, request: &Request, port: u16) -> Canned 
                 None => Canned::status(404),
             }
         }
-        ("PUT", _) => put(&mut s, request),
-        ("DELETE", _) => delete(&mut s, request),
+        ("PUT" | "DELETE", _) => {
+            let applied = if request.method == "PUT" {
+                put(&mut s, request)
+            } else {
+                delete(&mut s, request)
+            };
+            let key = (request.method.clone(), request.path.clone());
+            if let Some(at) = s.lose_answer.iter().position(|k| *k == key) {
+                s.lose_answer.remove(at);
+                return Canned::status(503);
+            }
+            applied
+        }
         ("MOVE", _) => move_item(&mut s, request),
         _ => Canned::status(405),
     }

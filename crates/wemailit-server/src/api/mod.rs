@@ -49,6 +49,7 @@ pub mod calendar_meeting;
 pub mod calendar_write;
 pub mod contacts;
 pub mod contacts_lists;
+pub mod contacts_merge;
 pub mod contacts_write;
 pub mod devices;
 pub mod download;
@@ -1141,6 +1142,37 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             "/mail/contacts/{contactId}/lists",
             contacts_lists::contact_lists,
         )
+        // Duplicate contacts and merging (see `contacts_merge`): found from
+        // the stored cards, merged on the mail server with copies kept.
+        .mail_read(
+            "/mail/accounts/{accountId}/contact-duplicates",
+            contacts_merge::contact_duplicates,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-duplicates/hidden",
+            contacts_merge::hide_duplicates,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges/preview",
+            contacts_merge::merge_preview,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges",
+            contacts_merge::merge_contacts,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges/{mergeId}/finish",
+            contacts_merge::finish_merge,
+        )
+        .mail(
+            Method::POST,
+            "/mail/contact-merges/{mergeId}/undo",
+            contacts_merge::undo_merge,
+        )
         // Calendars, round one (see `calendar`): read-only calendars found
         // and synced through the DAV base, answered from the range index.
         .mail_read("/mail/calendars", calendar::calendars)
@@ -1160,6 +1192,9 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
         )
         .mail_read("/mail/calendars/events", calendar::events)
         .mail_read("/mail/calendars/events/{eventId}", calendar::event)
+        // Searching events: a POST only so its words travel in the body;
+        // passive when the panel searches again by itself (after a sync).
+        .mail_lookup("/mail/calendars/search", calendar::search)
         // Calendars, round two (see `calendar_write`): events written to the
         // calendars on the mail server, only the writable ones.
         .mail_read(
@@ -1185,6 +1220,11 @@ pub fn routes(state: &AppState) -> (Router, Vec<RouteInfo>) {
             Method::POST,
             "/mail/calendars/events/{eventId}/transfer",
             calendar_write::transfer_event,
+        )
+        .mail(
+            Method::POST,
+            "/mail/calendars/events/{eventId}/split",
+            calendar_write::split_series,
         )
         .mail_read("/mail/calendars/transfers", calendar_write::open_transfers)
         .mail(
@@ -1751,17 +1791,25 @@ write-only: responses only say whether one is set. Times are Unix seconds."
         contacts_lists::copy_list,
         contacts_lists::undo_list_change,
         contacts_lists::contact_lists,
+        contacts_merge::contact_duplicates,
+        contacts_merge::hide_duplicates,
+        contacts_merge::merge_preview,
+        contacts_merge::merge_contacts,
+        contacts_merge::finish_merge,
+        contacts_merge::undo_merge,
         calendar::calendars,
         calendar::start_sync,
         calendar::sync_status,
         calendar::set_shown,
         calendar::events,
         calendar::event,
+        calendar::search,
         calendar_write::event_editor,
         calendar_write::create_event,
         calendar_write::update_event,
         calendar_write::delete_event,
         calendar_write::transfer_event,
+        calendar_write::split_series,
         calendar_write::open_transfers,
         calendar_write::resolve_transfer,
         calendar_write::deleted_events,

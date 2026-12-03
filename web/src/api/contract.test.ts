@@ -259,6 +259,7 @@ describe("contract with api/openapi.json", () => {
       "/mail/calendars/events/{eventId}/editor",
       "/mail/calendars/events/{eventId}/delete",
       "/mail/calendars/events/{eventId}/answer",
+      "/mail/calendars/search",
       "/mail/messages/{messageId}/invitation",
       "/mail/messages/{messageId}/invitation/answer",
       "/mail/messages/{messageId}/invitation/update",
@@ -328,6 +329,17 @@ describe("contract with api/openapi.json", () => {
       expect(spec.paths[path], path).toBeDefined();
   });
 
+  it("a desktop link request says how long it lasts, not only until when (clocks differ)", () => {
+    const schemas = (spec as unknown as { components: { schemas: Record<string, unknown> } })
+      .components.schemas;
+    const created = schemas.LinkRequestCreated as {
+      required?: string[];
+      properties?: Record<string, unknown>;
+    };
+    expect(created.required).toContain("expiresInSeconds");
+    expect(created.required).toContain("expiresAt");
+  });
+
   it("the only mail routes that change anything are sync, send, flags, move, the sync choice, the filters and contacts", () => {
     const mail = Object.entries(spec.paths)
       .filter(([path]) => path.startsWith("/mail/"))
@@ -352,7 +364,8 @@ describe("contract with api/openapi.json", () => {
     // calendar and from a message), brings an updated one into the calendar and removes a
     // cancelled one; each only on a button press, never when a message is opened. Moving an
     // event to another calendar keeps a copy under Recently Deleted first; copying makes a new
-    // event without people.
+    // event without people. Searching events is a POST only so its words travel in the body;
+    // it changes nothing.
     // Drafts (round one): saving writes only the person's own draft into their Drafts
     // folder (replacing the copy it saved before); the Drafts-folder choice creates or
     // remembers one folder, only when the person asks. The vacation reply is written into
@@ -361,6 +374,10 @@ describe("contract with api/openapi.json", () => {
     // Save To Sent removes the draft only once its copy is in Sent.
     // Pictures in mail: Always Load From This Sender adds the sender to the person's own
     // trusted senders, and Settings removes one; neither touches any mail.
+    // Contact merging: Not The Same Person is kept by WeMailIt only; a merge keeps a copy
+    // of every contact (and changed list) before it writes, finish and undo first read
+    // what is really on the server when an answer was lost (a copy is removed only once
+    // the same contact is verified on the server), and the preview reads only.
     expect(mail.sort()).toEqual([
       "DELETE /mail/trusted-senders/{senderId}",
       "POST /mail/accounts/{accountId}/calendars/sync",
@@ -375,11 +392,18 @@ describe("contract with api/openapi.json", () => {
       "POST /mail/calendars/deleted/restore",
       "POST /mail/calendars/events/{eventId}/answer",
       "POST /mail/calendars/events/{eventId}/delete",
+      "POST /mail/calendars/events/{eventId}/split",
       "POST /mail/calendars/events/{eventId}/transfer",
       "POST /mail/calendars/reminders/state",
+      "POST /mail/calendars/search",
       "POST /mail/calendars/transfers/{transferId}",
       "POST /mail/calendars/{calendarId}/events",
       "POST /mail/calendars/{calendarId}/shown",
+      "POST /mail/contact-duplicates/hidden",
+      "POST /mail/contact-merges",
+      "POST /mail/contact-merges/preview",
+      "POST /mail/contact-merges/{mergeId}/finish",
+      "POST /mail/contact-merges/{mergeId}/undo",
       "POST /mail/contacts/complete",
       "POST /mail/contacts/delete",
       "POST /mail/contacts/deleted/restore",
@@ -2754,6 +2778,81 @@ describe("contract with api/openapi.json", () => {
     expectContract(fake);
   });
 
+  it("contacts round five: duplicates found, hidden, merged, finished and undone match", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    fake.contacts.withLists = true;
+    fake.contacts.withDuplicates = true;
+    await mail.syncContacts?.("a1");
+    // The same address (likely) before the same name (possible).
+    const found = await mail.contactDuplicates?.("a1", false);
+    expect(
+      found?.groups.map((g) => [g.reason, g.likely, g.contacts.map((c) => c.contact.id)]),
+    ).toEqual([
+      ["email", true, ["c1", "d1"]],
+      ["name", false, ["c2", "d2"]],
+    ]);
+    // Not The Same Person, then shown again with the hidden ones.
+    expect(await mail.hideDuplicates?.(["c2", "d2"], true)).toBe(1);
+    expect((await mail.contactDuplicates?.("a1", false))?.hidden).toBe(1);
+    const withHidden = await mail.contactDuplicates?.("a1", true);
+    expect(withHidden?.groups.at(-1)).toMatchObject({ hidden: true });
+    expect(await mail.hideDuplicates?.(["c2", "d2"], false)).toBe(1);
+    await expect(mail.hideDuplicates?.(["c2", "not-mine"], true)).rejects.toMatchObject({
+      status: 404,
+    });
+    // A read-only book: Copy Details Into instead.
+    const blocked = await mail.mergePreview?.(["c2", "d2"]);
+    expect(blocked).toMatchObject({ blocked: "read_only" });
+    await expect(mail.mergePreview?.(["l1", "c1"])).rejects.toMatchObject({ status: 422 });
+    // The merge: Mira's note from the other card, then a stale revision changes nothing.
+    const preview = await mail.mergePreview?.(["c1", "d1"]);
+    expect(preview).toMatchObject({ blocked: null, keepId: "c1" });
+    const revisions = (preview?.sides ?? []).map((s) => ({
+      contactId: s.contact.summary.id,
+      revision: s.contact.revision ?? "",
+    }));
+    const stale = await mail.mergeContacts?.({
+      keepId: "c1",
+      otherIds: ["d1"],
+      revisions: revisions.map((r) => ({ ...r, revision: "old" })),
+    });
+    expect(stale?.outcome).toBe("changed");
+    fake.contacts.mergeStopNext = true;
+    const half = await mail.mergeContacts?.({
+      keepId: "c1",
+      otherIds: ["d1"],
+      revisions,
+      choices: { noteId: "d1", companyId: null },
+    });
+    if (half?.outcome !== "merged") throw new Error("not merged");
+    expect(half.finished).toBe(false);
+    expect(half.steps.at(-1)).toMatchObject({ kind: "delete", state: "unavailable" });
+    // Until it finishes, the kept contact's copy is listed as an unfinished merge (L1).
+    const before = await mail.deletedContacts?.({ byItself: true });
+    expect(before?.find((d) => d.mergeId === half.mergeId)).toMatchObject({
+      mergeKept: true,
+      mergeUnfinished: true,
+    });
+    const done = await mail.finishMerge?.(half.mergeId);
+    expect(done).toMatchObject({ outcome: "merged", finished: true });
+    const deleted = await mail.deletedContacts?.({ byItself: true });
+    expect(deleted?.find((d) => d.mergeId === half.mergeId && d.mergeKept === false)).toBeTruthy();
+    expect(deleted?.find((d) => d.mergeId === half.mergeId && d.mergeKept)).toMatchObject({
+      mergeUnfinished: false,
+    });
+    // Undo puts both back as they were.
+    const parts = await mail.undoMerge?.(half.mergeId);
+    expect(parts?.map((p) => [p.kind, p.state])).toEqual([
+      ["delete", "restored"],
+      ["save", "restored"],
+    ]);
+    await expect(mail.undoMerge?.(half.mergeId)).rejects.toMatchObject({ status: 404 });
+    await expect(mail.finishMerge?.("not-mine")).rejects.toMatchObject({ status: 404 });
+    expectContract(fake);
+  });
+
   it("contacts round three: the fake bounds lists as the engine does", async () => {
     const fake = new FakeServer({ start: "signedOut" });
     const { auth, mail } = fake;
@@ -2900,6 +2999,61 @@ describe("contract with api/openapi.json", () => {
     await expect(mail.syncCalendars?.("a1")).rejects.toMatchObject({ status: 429 });
     fake.calendar.forbidden = true;
     await expect(mail.calendars?.()).rejects.toMatchObject({ status: 403 });
+    expectContract(fake);
+  });
+
+  it("calendar search: every request and answer matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    const found = await mail.searchEvents?.({ q: "stand", timeZone: "Europe/Berlin" });
+    expect(found?.timeZone).toBe("Europe/Berlin");
+    expect(found?.to).toBe((found?.now ?? 0) + 731 * 86_400);
+    const stand = found?.results.filter((r) => r.occurrence.summary === "Daily Stand-Up") ?? [];
+    // A repeating event shows once.
+    expect(stand.length).toBe(1);
+    expect(stand[0]?.matched).toContain("title");
+    // With how it repeats.
+    expect(stand[0]?.rule?.frequency).toBe("weekly");
+    // The words travel in the body, never in the address.
+    const last = fake.exchanges.at(-1);
+    expect(last?.path).not.toContain("stand");
+    // Asked again by itself: passive; aborted: never answered.
+    await mail.searchEvents?.({ q: "stand", timeZone: "UTC" }, { byItself: true });
+    expect(fake.exchanges.at(-1)?.byItself).toBe(true);
+    const stop = new AbortController();
+    stop.abort();
+    await expect(
+      mail.searchEvents?.({ q: "stand", timeZone: "UTC" }, { signal: stop.signal }),
+    ).rejects.toMatchObject({ status: 0, code: "aborted" });
+    // Cut short with nothing found: `truncated` with no results.
+    fake.calendar.searchCap = 0;
+    expect(await mail.searchEvents?.({ q: "stand", timeZone: "UTC" })).toMatchObject({
+      results: [],
+      truncated: true,
+    });
+    fake.calendar.searchCap = null;
+    // Busy: 429 with the delay to wait.
+    fake.calendar.failSearch = 429;
+    await expect(mail.searchEvents?.({ q: "stand", timeZone: "UTC" })).rejects.toMatchObject({
+      status: 429,
+      retryAfterSeconds: 1,
+    });
+    fake.calendar.failSearch = null;
+    await mail.searchEvents?.({ q: "stand", timeZone: "UTC", showDeclined: true });
+    expect(
+      await mail.searchEvents?.({ q: "nothing-like-this-anywhere", timeZone: "UTC" }),
+    ).toMatchObject({ results: [], truncated: false });
+    await expect(mail.searchEvents?.({ q: "  ", timeZone: "UTC" })).rejects.toMatchObject({
+      status: 422,
+    });
+    await expect(
+      mail.searchEvents?.({ q: "x".repeat(201), timeZone: "UTC" }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(
+      mail.searchEvents?.({ q: "stand", timeZone: "Not A Zone!" }),
+    ).rejects.toMatchObject({ status: 422 });
     expectContract(fake);
   });
 
@@ -3143,6 +3297,106 @@ describe("contract with api/openapi.json", () => {
       mail.transferEvent?.("e5", { calendarId: "k5", mode: "copy" }),
     ).rejects.toMatchObject({ status: 502 });
     fake.calendar.failWrites = null;
+    expectContract(fake);
+  });
+
+  it("calendar: This One And All After It (a series split) matches", async () => {
+    const fake = new FakeServer({ start: "signedOut" });
+    const { auth, mail } = fake;
+    await auth.login("mailbox", FAKE_MAILBOX.email, FAKE_MAILBOX.password);
+    await mail.syncCalendars?.("a1");
+    const swim = await mail.eventEditor?.("e11");
+    const base = swim?.fields;
+    if (!swim || !base) throw new Error("the editor");
+    // Four weeks after its first Friday, at 17:30 (frame seconds: the wall-clock time
+    // written as if it were UTC, as the server words an occurrence).
+    const [y, m, d] = base.startDate.split("-").map(Number);
+    const occ = (days: number, minute = 30) =>
+      Math.floor(Date.UTC(y ?? 1970, (m ?? 1) - 1, (d ?? 1) + days, 17, minute) / 1000);
+    const day = await mail.eventEditor?.("e11", occ(28));
+    const later = { ...base, ...(day?.fields ?? {}), repeat: base.repeat, startTime: "18:00" };
+    later.endTime = "19:00";
+    // Stale, not one of its days, nobody's: nothing changed.
+    expect(
+      await mail.splitSeries?.("e11", {
+        occurrence: occ(28),
+        revision: '"old"',
+        base,
+        fields: later,
+      }),
+    ).toMatchObject({ outcome: "changed", current: { eventId: "e11" } });
+    await expect(
+      mail.splitSeries?.("e11", {
+        occurrence: occ(28, 31),
+        revision: swim.revision ?? "",
+        base,
+        fields: later,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
+    await expect(
+      mail.splitSeries?.("not-mine", {
+        occurrence: occ(28),
+        revision: swim.revision ?? "",
+        base,
+        fields: later,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    // Split: a new series from that day; the original ends before it.
+    const split = await mail.splitSeries?.("e11", {
+      occurrence: occ(28),
+      revision: swim.revision ?? "",
+      base,
+      fields: later,
+    });
+    expect(split).toMatchObject({ outcome: "split" });
+    expect(split?.eventId).not.toBe("e11");
+    const ended = await mail.eventEditor?.("e11");
+    expect(ended?.fields?.repeat).toMatchObject({
+      kind: "rule",
+      until: expect.any(String) as string,
+    });
+    expect(await mail.eventEditor?.(split?.eventId ?? "")).toMatchObject({
+      fields: { startTime: "18:00", repeat: { kind: "rule", frequency: "weekly" } },
+    });
+    // Half way: listed with the day it was split at; Finish The Split ends the original.
+    // (As the engine: the original's end got no answer, read again unchanged.)
+    fake.calendar.halfDone = "removal_unanswered";
+    const now = await mail.eventEditor?.(split?.eventId ?? "");
+    const nb = now?.fields;
+    if (!now || !nb) throw new Error("the new series");
+    const [y2, m2, d2] = nb.startDate.split("-").map(Number);
+    const at = Math.floor(Date.UTC(y2 ?? 1970, (m2 ?? 1) - 1, (d2 ?? 1) + 7, 18, 0) / 1000);
+    const half = await mail.splitSeries?.(now.eventId, {
+      occurrence: at,
+      revision: now.revision ?? "",
+      base: nb,
+      fields: { ...nb, summary: "Swimming Club" },
+    });
+    expect(half).toMatchObject({
+      outcome: "half_done",
+      transfer: { place: "both", splitAt: at, canRemove: true },
+    });
+    fake.calendar.halfDone = null;
+    expect(await mail.resolveTransfer?.(half?.transfer?.id ?? "", "remove_original")).toMatchObject(
+      { outcome: "moved" },
+    );
+    // A series with people invited is never split.
+    const meeting = await mail.createEvent?.("k1", {
+      ...base,
+      summary: "Weekly Sync",
+      attendees: ["lee.chen@example.test"],
+    });
+    const mf = (await mail.eventEditor?.(meeting?.eventId ?? ""))?.fields;
+    const mr = (await mail.eventEditor?.(meeting?.eventId ?? ""))?.revision ?? "";
+    if (!mf) throw new Error("the meeting");
+    await expect(
+      mail.splitSeries?.(meeting?.eventId ?? "", {
+        occurrence: occ(28),
+        revision: mr,
+        base: mf,
+        fields: mf,
+      }),
+    ).rejects.toMatchObject({ status: 422, code: "mail_action_refused" });
     expectContract(fake);
   });
 

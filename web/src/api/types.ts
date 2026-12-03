@@ -23,12 +23,15 @@ export class ApiError extends Error {
   readonly status: number;
   /** Machine-readable code from the server's error body, when there is one. */
   readonly code: string | undefined;
+  /** A busy answer (429): how long to wait before asking again, when the server said. */
+  readonly retryAfterSeconds: number | undefined;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, retryAfterSeconds?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -2279,6 +2282,141 @@ export interface DeletedContactWire {
   deletedAt: number;
   /** A list (shown with a list mark); Restore puts it back with the same members. */
   list?: boolean;
+  /** Part of a merge: Undo Merge with `undoMerge(mergeId)` (null: not part of one). */
+  mergeId?: string | null;
+  /**
+   * The kept contact as it was before the merge: offer Undo Merge only (Restore would find the
+   * contact there). False: a contact merged away (Restore, or Undo Merge for the whole merge).
+   */
+  mergeKept?: boolean;
+  /**
+   * A step of the merge is not done (it stopped, or its answer was lost): offer Try Again
+   * (`finishMerge(mergeId)`) beside Undo Merge.
+   */
+  mergeUnfinished?: boolean;
+}
+
+// Round five: duplicate contacts and merging.
+
+/** Wire: `DuplicateContactView`. */
+export interface DuplicateContactWire {
+  contact: ContactSummaryWire;
+  bookName: string;
+  /** The first phone number, as written. */
+  phone: string | null;
+  /** The last change (`YYYY-MM-DD`), when the card says. */
+  changed: string | null;
+}
+
+/** Wire: `DuplicateGroupView`: contacts that may be the same person. */
+export interface DuplicateGroupWire {
+  /** The same email address or phone number (likely) or full name (possible). */
+  reason: "email" | "phone" | "name";
+  likely: boolean;
+  /** The value they share, as written. */
+  value: string;
+  /** At most 20. */
+  contacts: DuplicateContactWire[];
+  /** Contacts past 20. */
+  more: number;
+  /** Marked Not The Same Person. */
+  hidden: boolean;
+}
+
+/** Wire: `DuplicatesView`: the possible duplicates of one account. */
+export interface DuplicatesWire {
+  groups: DuplicateGroupWire[];
+  /** Groups marked Not The Same Person ("Show N Hidden"). */
+  hidden: number;
+  compared: number;
+  /** People past 5,000, not compared. */
+  notCompared: number;
+  books: number;
+  /** Unix seconds of the account's last contacts sync. */
+  syncedAt: number | null;
+}
+
+/** Wire: `MergeSideView`: one contact of a merge. */
+export interface MergeSideWire {
+  contact: ContactWire;
+  /** The lists of its address book that name it. */
+  lists: ContactSummaryWire[];
+  /** In the account's own address book. */
+  personal: boolean;
+  changed: string | null;
+}
+
+/** Wire: `MergePreviewView`: what the merge dialog starts from. */
+export interface MergePreviewWire {
+  sides: MergeSideWire[];
+  /** The one kept unless the person picks another. */
+  keepId: string;
+  /** Why they cannot be merged (Copy Details Into instead). */
+  blocked: "accounts" | "read_only" | null;
+}
+
+/** Which contact each single field comes from (null: the kept contact's own). */
+export interface MergeChoicesWire {
+  nameId?: string | null;
+  nicknameId?: string | null;
+  /** Company and job title together. */
+  companyId?: string | null;
+  birthdayId?: string | null;
+  noteId?: string | null;
+  /** Both notes, one after the other. */
+  bothNotes?: boolean;
+  photoId?: string | null;
+}
+
+/** A merge (or, with `copyOnly`, Copy Details Into). */
+export interface MergeRequestWire {
+  keepId: string;
+  otherIds: string[];
+  /** Every contact's `revision` as shown. */
+  revisions: { contactId: string; revision: string }[];
+  choices?: MergeChoicesWire;
+  copyOnly?: boolean;
+}
+
+export type MergeStepKind = "copies" | "save" | "list" | "delete";
+
+/** Wire: `MergeStepView`. */
+export interface MergeStepWire {
+  kind: MergeStepKind;
+  /** The contact or list (empty for the copies). */
+  name: string;
+  state: "done" | "changed" | "gone" | "unavailable" | "not_tried" | "skipped";
+  /**
+   * Why a list was not changed (`skipped`): it still names the merged-away contact. `null` for
+   * every other step.
+   */
+  reason: MergeStepReason | null;
+}
+
+/** Why a merge left a list as it is. */
+export type MergeStepReason =
+  "read_only" | "no_version" | "too_large" | "not_editable" | "no_address";
+
+/** Wire: `MergeResultView`. */
+export type MergeResultWire =
+  | {
+      outcome: "merged";
+      mergeId: string;
+      /** The kept contact as stored now (null when it could not be read). */
+      contact: ContactWire | null;
+      steps: MergeStepWire[];
+      finished: boolean;
+      /** Fields WeMailIt cannot show that the kept contact gained. */
+      unknownAdded: number;
+    }
+  /** A contact changed on the server since it was shown: nothing merged. */
+  | { outcome: "changed"; changed: ContactWire[] };
+
+/** Wire: `UndoPartView`. */
+export interface MergeUndoPartWire {
+  kind: MergeStepKind;
+  name: string;
+  state: "restored" | "untouched" | "changed" | "gone" | "exists" | "unavailable";
 }
 
 /** What Export ended with: a file for the browser to download, or saved by the desktop app. */
@@ -2471,6 +2609,51 @@ export interface EventRangeWire {
   truncated: boolean;
 }
 
+/** Wire: where a search result matched. */
+export type EventSearchField = "title" | "place" | "notes" | "people";
+
+/** Wire: `EventSearchHitView`: one event found by a search. */
+export interface EventSearchHitWire {
+  /**
+   * The occurrence shown: a repeating event's next one (with none ahead, its latest one); a
+   * day changed on its own, its own. Opened as an occurrence of a range.
+   */
+  occurrence: OccurrenceWire;
+  /** Not ended yet at `now`. */
+  upcoming: boolean;
+  /** Where the words were found, in the order title, place, notes, people. */
+  matched: EventSearchField[];
+  /** When the title did not match: a piece of the notes, or the person (text only). */
+  excerpt?: string | null;
+  /** How a repeating event repeats (shown in words); absent when it does not. */
+  rule?: EventRuleWire | null;
+}
+
+/** Wire: `EventSearchView`: what a search of events found. */
+export interface EventSearchWire {
+  /** The window searched: two years back to two years ahead (Unix seconds). */
+  from: number;
+  to: number;
+  /** When upcoming and past were told apart. */
+  now: number;
+  timeZone: string;
+  /** Upcoming ones first (soonest first), then past ones (newest first). */
+  results: EventSearchHitWire[];
+  /**
+   * Not everything could be searched or shown: the results may be incomplete, even when there
+   * are none. Never shown as complete.
+   */
+  truncated: boolean;
+}
+
+/** The body of `CalendarMethods.searchEvents` (POST, so the words are not in the URL). */
+export interface EventSearchRequest {
+  q: string;
+  timeZone: string;
+  /** Also the meetings you declined; sent only when true. */
+  showDeclined?: boolean;
+}
+
 /** Wire: an attendee's answer. */
 export type ParticipationStatus =
   "accepted" | "declined" | "tentative" | "needs_action" | "delegated";
@@ -2611,6 +2794,11 @@ export interface CalendarMethods {
   events?(range: EventRangeRequest, options?: ReadOptions): Promise<EventRangeWire>;
   /** One event's details. */
   event?(eventId: string, options?: ReadOptions): Promise<EventWire>;
+  /**
+   * Searches the stored events of the shown calendars (two years either way). `signal`
+   * drops a search a newer one replaced; `byItself` for one run again without the person.
+   */
+  searchEvents?(request: EventSearchRequest, options?: ReadOptions): Promise<EventSearchWire>;
   // Round two: making and changing events on the mail server.
   /** The editor of an event (or of one occurrence of its series, by its key's number). */
   eventEditor?(eventId: string, occurrence?: number | null): Promise<EventEditorWire>;
@@ -2622,6 +2810,8 @@ export interface CalendarMethods {
   deleteEvent?(eventId: string, request: EventDeleteRequestWire): Promise<EventDeleteWire>;
   /** Moves or copies a whole event to another calendar. */
   transferEvent?(eventId: string, request: EventTransferRequestWire): Promise<EventTransferWire>;
+  /** "This One And All After It": splits a series at one occurrence (the new series first). */
+  splitSeries?(eventId: string, request: SeriesSplitRequestWire): Promise<SeriesSplitWire>;
   /** Moves that ended half done, unknown, or stopped between their steps (both calendars read). */
   openTransfers?(): Promise<OpenTransferWire[]>;
   /** The person's choice for an open move. */
@@ -2986,7 +3176,8 @@ export type EventHalfDone =
   | "copy_differs"
   | "copy_unanswered"
   | "move_unanswered"
-  | "interrupted";
+  | "interrupted"
+  | "original_gone";
 
 /** Where a half done move's event is, as read just now. */
 export type TransferPlace = "both" | "target_only" | "source_only" | "neither" | "unknown";
@@ -3008,6 +3199,39 @@ export interface OpenTransferWire {
   /** The original's copy kept under Recently Deleted, if any. */
   deletedId?: string | null;
   startedAt: number;
+  /**
+   * A series split by "This One And All After It": the occurrence it was split at (frame
+   * seconds). Then the original is the series as it was ("source": it still has the days from
+   * the split on), the event is the new series ("target"), and `remove_original` ends the
+   * original before that day. `null`: a move.
+   */
+  splitAt?: number | null;
+}
+
+/** The body of `splitSeries`: "This One And All After It". */
+export interface SeriesSplitRequestWire {
+  /** The occurrence (its key's number); the series' first one changes the whole series. */
+  occurrence: number;
+  /** The series' revision as read. */
+  revision: string;
+  /** The series' fields as read (its editor without an occurrence). */
+  base: EventFieldsWire;
+  /** The new series' fields: from the occurrence on, with the change. */
+  fields: EventFieldsWire;
+}
+
+/** Wire: `SeriesSplitView`. */
+export interface SeriesSplitWire {
+  /**
+   * `split`: done (the first occurrence: the whole series changed); `half_done`: not finished,
+   * or not known whether it was (`transfer`); `changed`: changed elsewhere, nothing done;
+   * `copy_not_kept`: no copy could be kept under Recently Deleted, nothing done.
+   */
+  outcome: "split" | "half_done" | "changed" | "gone" | "copy_not_kept";
+  /** `split`: the new series (null until the next sync when not stored here). */
+  eventId?: string | null;
+  transfer?: OpenTransferWire | null;
+  current?: EventEditorWire | null;
 }
 
 /** Wire: `TransferResolvedView`. */
@@ -3144,6 +3368,28 @@ export interface ContactsMethods {
   copyList?(listId: string, bookId: string): Promise<ListSaveWire>;
   /** The lists of a contact's address book, each with the contact's member key. */
   contactLists?(contactId: string, options?: ReadOptions): Promise<ContactListEntryWire[]>;
+  // Round five: duplicate contacts and merging.
+  /**
+   * The possible duplicates of one account (`hidden`: Not The Same Person groups too). With
+   * `contactId`, only that contact's groups: a cheap read for the card's Possible Duplicate line
+   * (the whole account has a small rate limit of its own).
+   */
+  contactDuplicates?(
+    accountId: string,
+    hidden: boolean,
+    options?: ReadOptions,
+    contactId?: string,
+  ): Promise<DuplicatesWire>;
+  /** Marks contacts Not The Same Person (`hide`), or shows them again; pairs changed. */
+  hideDuplicates?(contactIds: string[], hide: boolean): Promise<number>;
+  /** What merging 2 to 5 contacts starts from. */
+  mergePreview?(contactIds: string[]): Promise<MergePreviewWire>;
+  /** Merges contacts into the kept one (or, with `copyOnly`, copies details into it). */
+  mergeContacts?(request: MergeRequestWire): Promise<MergeResultWire>;
+  /** Tries the steps of a merge that did not finish again. */
+  finishMerge?(mergeId: string): Promise<MergeResultWire>;
+  /** Undoes a merge; each part and how it ended. */
+  undoMerge?(mergeId: string): Promise<MergeUndoPartWire[]>;
 }
 
 export interface ApiClients {

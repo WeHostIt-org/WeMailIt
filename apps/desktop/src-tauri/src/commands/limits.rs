@@ -102,6 +102,11 @@ pub struct Policy {
     /// members), counted before anything is looked at. Server: 60 per
     /// minute (`mail_contacts_recipients`).
     pub contacts_recipients: WindowLimit,
+    /// Find Duplicates over a whole account (`mail_contact_duplicates`
+    /// without `contactId`; each compares up to 5,000 people), counted
+    /// before anything is looked at. Server: 20 per 5 minutes
+    /// (`mail_contacts_duplicates`).
+    pub contacts_duplicates: WindowLimit,
     /// Address completions (`mail_contacts_complete`). Server: 300 per
     /// minute (`mail_contacts_complete`).
     pub contacts_complete: WindowLimit,
@@ -115,7 +120,7 @@ pub struct Policy {
     pub contacts_write: WindowLimit,
     /// Calendar reads and show/hide (`mail_calendars`,
     /// `mail_calendar_sync_status`, `mail_calendar_set_shown`,
-    /// `mail_calendar_events`, `mail_calendar_event`,
+    /// `mail_calendar_events`, `mail_calendar_event`, `mail_calendar_search`,
     /// `mail_message_invitation`), counted before anything is looked at. Server: 300 per minute (`mail_calendar`).
     pub calendar: WindowLimit,
     /// Calendar syncs started (`mail_calendar_sync`). Server: 20 in 5
@@ -143,6 +148,7 @@ pub struct Policy {
 impl Policy {
     /// The server's per-person numbers (one sync and one send at a time are not
     /// listed: they are always one).
+    #[allow(clippy::too_many_lines)] // one entry per limit
     pub fn desktop() -> Self {
         Self {
             syncs: WindowLimit {
@@ -209,6 +215,10 @@ impl Policy {
             contacts_recipients: WindowLimit {
                 max: 60,
                 window: Duration::from_secs(60),
+            },
+            contacts_duplicates: WindowLimit {
+                max: 20,
+                window: Duration::from_mins(5),
             },
             contacts_complete: WindowLimit {
                 max: 300,

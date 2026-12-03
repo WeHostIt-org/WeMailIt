@@ -1441,6 +1441,10 @@ mod access {
                     Scope::MailContactsRecipients,
                     policies.mail_contacts_recipients,
                 ),
+                Counted::Duplicates => (
+                    Scope::MailContactsDuplicates,
+                    policies.mail_contacts_duplicates,
+                ),
             };
             state
                 .throttle()

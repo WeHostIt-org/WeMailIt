@@ -23,13 +23,16 @@ import { clean, dayTitle, inAllDayRow, timeText, titleOf } from "./calendarModel
 import {
   DRAG_THRESHOLD_PX,
   dragChange,
+  fromDay,
   HOLD_MS,
+  isFirstDay,
   isNoChange,
   keyChange,
   movedOccurrence,
   NO_CHANGE,
   retimedFields,
   seriesDayProblem,
+  SPLIT_MEETING_TEXT,
   tipText,
   UNDO_MS,
   whereText,
@@ -115,6 +118,13 @@ export type MoveAsk =
       change: TimeChange;
       /** Why All Events In The Series is not offered (a change of day), or null. */
       blocked: string | null;
+      /** This One And All After It is offered (a later day of a series without people). */
+      after: boolean;
+      /** Why This One And All After It is not offered (a meeting), or null. */
+      afterReason: string | null;
+      /** The series and this day as read (for This One And All After It). */
+      series?: EventEditorWire;
+      day?: EventEditorWire;
     }
   | {
       kind: "meeting";
@@ -349,13 +359,33 @@ export function useEventMoves(deps: MoveDeps) {
       }
       if (!lone) {
         // A change of day: the series is offered only when its rule follows the start
-        // (review H2); read first, so the question can say why not.
+        // (review H2); read first, so the question can say why not. This One And All After
+        // It: a later day (not the first, not a day changed on its own) of a series without
+        // people, when the client can split.
         let blocked: string | null = null;
-        if (change.days !== 0 || change.minutes !== 0) {
+        let after = false;
+        let afterReason: string | null = null;
+        let series: EventEditorWire | undefined;
+        let day: EventEditorWire | undefined;
+        const splits = !!writer.splitSeries && !o.changed;
+        if (change.days !== 0 || change.minutes !== 0 || splits) {
           setBusy(true);
           try {
-            const series = await deps.editorFor(o, true);
-            blocked = series.fields ? seriesDayProblem(series.fields, change) : null;
+            series = await deps.editorFor(o, true);
+            const sf = series.fields;
+            blocked =
+              sf && (change.days !== 0 || change.minutes !== 0)
+                ? seriesDayProblem(sf, change)
+                : null;
+            if (splits && sf && series.editable) {
+              if (sf.attendees.length > 0) afterReason = SPLIT_MEETING_TEXT;
+              else {
+                day = await deps.editorFor(o, false);
+                const df = day.fields;
+                after = !!df && day.editable && !isFirstDay(sf, df) && day.occurrence !== null;
+                if (after && df) blocked = seriesDayProblem(fromDay(sf, df), change) ?? blocked;
+              }
+            }
           } catch (e) {
             failed(o, change, e);
             return;
@@ -364,7 +394,16 @@ export function useEventMoves(deps: MoveDeps) {
           }
         }
         show(o, change, false);
-        setAsk({ kind: "series", occ: o, change, blocked });
+        setAsk({
+          kind: "series",
+          occ: o,
+          change,
+          blocked,
+          after,
+          afterReason,
+          ...(series ? { series } : {}),
+          ...(day ? { day } : {}),
+        });
         return;
       }
       await proceed(o, change, false, lone);
@@ -418,6 +457,84 @@ export function useEventMoves(deps: MoveDeps) {
       }
       setBusy(false);
       await save(o, editor, fields, target, change, false, false);
+    } catch (e) {
+      failed(o, change, e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /**
+   * This One And All After It: the series is split at this day (the server writes the new
+   * series first, then ends the original before the day); the change applies from it on.
+   * No Undo: the split is undone in the editor (or from Recently Deleted when half done).
+   */
+  const splitFrom = async (
+    o: OccurrenceWire,
+    change: TimeChange,
+    series: EventEditorWire,
+    day: EventEditorWire,
+  ) => {
+    const w = writer;
+    if (!w?.splitSeries || !series.fields || !day.fields || day.occurrence == null) return;
+    setAsk(null);
+    setBusy(true);
+    show(o, change, true);
+    try {
+      const fields = retimedFields(fromDay(series.fields, day.fields), change);
+      if (!fields) {
+        clear();
+        deps.notice(
+          "This Time Does Not Work",
+          "The new time ends before it starts, or the clocks skip it in the event's time zone. Nothing was changed.",
+        );
+        return;
+      }
+      const target = movedOccurrence(o, change);
+      const result = await w.splitSeries(series.eventId, {
+        occurrence: day.occurrence,
+        revision: series.revision ?? "",
+        base: series.fields,
+        fields,
+      });
+      deps.reload();
+      switch (result.outcome) {
+        case "split": {
+          const at = deps.dataStamp;
+          setPreview((p) => (p ? { ...p, saving: true, savedAt: at } : p));
+          deps.say(
+            `${quote(o)} moved to ${whereText(target, hour12)}, and the days after it with it. Earlier days stay where they were.`,
+          );
+          refocus(o.key);
+          break;
+        }
+        case "half_done":
+          clear();
+          if (result.transfer) setAsk({ kind: "half", transfer: result.transfer });
+          break;
+        case "changed":
+          clear();
+          deps.notice(
+            `${titleOf(o)} Was Changed Elsewhere`,
+            "The series was changed on the mail server after it was read, so nothing was changed. Look at it again, then move it if you still want to.",
+          );
+          break;
+        case "gone":
+          clear();
+          deps.gone(o.eventId);
+          deps.notice(
+            `${titleOf(o)} Is Already Gone`,
+            "It had already been removed on the mail server, so it was not moved.",
+          );
+          break;
+        case "copy_not_kept":
+          clear();
+          deps.notice(
+            "Nothing Was Changed",
+            `WeMailIt could not keep a copy of the series under Recently Deleted (it is full), so ${quote(o)} was not split. Nothing was changed.`,
+          );
+          break;
+      }
     } catch (e) {
       failed(o, change, e);
     } finally {
@@ -1124,20 +1241,33 @@ export function useEventMoves(deps: MoveDeps) {
     try {
       const done = await w.resolveTransfer(t.id, choice);
       deps.reload();
+      const split = typeof t.splitAt === "number";
       if (done.outcome === "moved") {
         setAsk(null);
-        deps.say(`${name} is in ${toName} now; the move is finished.`);
+        deps.say(
+          split
+            ? `${name} is split now: the original series ends before the new one starts.`
+            : `${name} is in ${toName} now; the move is finished.`,
+        );
       } else if (done.outcome === "closed") {
         setAsk(null);
         deps.say(
           choice === "keep_both"
-            ? `${name} is left as it is. Delete the copy you do not want.`
-            : `${name} did not move; it is still in its old calendar.`,
+            ? split
+              ? `${name} is left as it is. Change or delete the days you do not want twice.`
+              : `${name} is left as it is. Delete the copy you do not want.`
+            : split
+              ? `${name} was not split; the series is as it was.`
+              : `${name} did not move; it is still in its old calendar.`,
         );
       } else if (done.transfer) {
         setAsk({ kind: "half", transfer: done.transfer });
         if (choice === "remove_original")
-          deps.say(`The original of ${name} was not removed. The dialog says what is known now.`);
+          deps.say(
+            split
+              ? `The original series of ${name} was not shortened. The dialog says what is known now.`
+              : `The original of ${name} was not removed. The dialog says what is known now.`,
+          );
       }
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) {
@@ -1175,9 +1305,12 @@ export function useEventMoves(deps: MoveDeps) {
       setAsk(null);
       clear();
     },
-    /** Only This One (false) / All Events In The Series (true). */
-    series: (series: boolean) => {
-      if (ask?.kind === "series") void proceed(ask.occ, ask.change, series, null);
+    /** Only This One / This One And All After It / All Events In The Series. */
+    series: (which: "one" | "after" | "series") => {
+      if (ask?.kind !== "series") return;
+      if (which === "after" && ask.after && ask.series && ask.day)
+        void splitFrom(ask.occ, ask.change, ask.series, ask.day);
+      else void proceed(ask.occ, ask.change, which === "series", null);
     },
     /** Edit The Event First: the editor with the new time, nothing saved yet. */
     editFirst: () => {
@@ -1300,6 +1433,10 @@ export function useEventMoves(deps: MoveDeps) {
     pick,
     dropOnCalendar,
     canTransfer: !!writer?.transferEvent,
+    /** A split from the editor that is not finished: its Half Done. */
+    showHalf: (transfer: OpenTransferWire) => {
+      setAsk({ kind: "half", transfer });
+    },
   };
 }
 

@@ -154,6 +154,7 @@ async fn attempt(
         | Operation::AddressBooks
         | Operation::Calendars
         | Operation::CalendarEvents
+        | Operation::SearchCalendarEvents
         | Operation::CompleteAddresses
         | Operation::CheckSenders
         | Operation::DeletedContacts
@@ -517,6 +518,48 @@ async fn attempt(
             .await
             .map(drop)],
         Operation::ContactLists => vec![handle.contact_lists(ids.contact).await.map(drop)],
+        Operation::ContactDuplicates => vec![
+            handle
+                .contact_duplicates(ids.account, false, None)
+                .await
+                .map(drop),
+            handle
+                .contact_duplicates(ids.account, true, Some(ids.contact))
+                .await
+                .map(drop),
+        ],
+        Operation::HideDuplicates => {
+            let other = crate::model::DavItemId(ids.contact.0 + 100_000);
+            vec![
+                handle
+                    .hide_duplicates(vec![ids.contact, other], true)
+                    .await
+                    .map(drop),
+                handle
+                    .hide_duplicates(vec![ids.contact, other], false)
+                    .await
+                    .map(drop),
+            ]
+        }
+        Operation::MergePreview => vec![handle
+            .merge_preview(vec![
+                ids.contact,
+                crate::model::DavItemId(ids.contact.0 + 100_000),
+            ])
+            .await
+            .map(drop)],
+        Operation::MergeContacts => vec![handle
+            .merge_contacts(crate::contacts::merge::MergeRequest {
+                keep: ids.contact,
+                others: vec![crate::model::DavItemId(ids.contact.0 + 100_000)],
+                revisions: Vec::new(),
+                choices: crate::contacts::merge::MergeChoices::default(),
+                copy_only: false,
+            })
+            .await
+            .map(drop)],
+        Operation::FinishMerge => vec![handle.finish_merge(ids.deleted).await.map(drop)],
+        Operation::UndoMerge => vec![handle.undo_merge(ids.deleted).await.map(drop)],
         Operation::SyncCalendars => vec![handle
             .sync_calendars(ids.account, Duration::from_millis(10))
             .await
@@ -595,6 +638,17 @@ async fn attempt(
                 .await
                 .map(drop),
         ],
+        Operation::SplitCalendarSeries => vec![handle
+            .split_calendar_series(
+                ids.event,
+                0,
+                "\"any\"".to_owned(),
+                event_fields(),
+                event_fields(),
+                crate::calendar::meeting::SendGate::unlimited(),
+            )
+            .await
+            .map(drop)],
         Operation::DeleteCalendarEvent => vec![
             handle
                 .delete_calendar_event(
@@ -1448,6 +1502,14 @@ async fn cross_owner_access_is_refused_for_every_operation() {
             .len(),
         0
     );
+    // Searching finds none of Alice's events either.
+    let search = crate::calendar::search::EventSearch {
+        text: "secret board".to_owned(),
+        time_zone: "UTC".to_owned(),
+        show_declined: true,
+    };
+    let bob_found = bob.handle.search_calendar_events(search).await.unwrap();
+    assert_eq!(bob_found.hits.len(), 0, "{:?}", bob_found.hits);
     let alice_range = alice.handle.calendar_events(range("UTC")).await.unwrap();
     assert_eq!(alice_range.occurrences.len(), 1);
     assert_eq!(alice_range.occurrences[0].summary, "Secret Board Meeting");

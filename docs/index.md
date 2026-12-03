@@ -22,6 +22,9 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 - [Install](install.md): run the web client with Docker, or build the desktop app.
 - [First Time Setup](first-time-setup.md): the setup code, the web setup wizard for a new
   server, the desktop app's first run, and its Settings → Accounts.
+- [Linking The Desktop App To A WeMailIt Server](desktop-server-link.md): Settings →
+  WeMailIt Server, what your administrator can and cannot see or do, the lock screens,
+  and going back to standalone use.
 - [Signing In](signing-in.md): the web client's sign-in page, signing out, and the
   administrator recovery page; two-step verification and Account Security.
 - [Sign-In Administration](sign-in.md): sign-in methods, sessions, the administrator
@@ -31,7 +34,8 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 - [Sending mail](sending.md): what happens when you send (SMTP, attachments, Bcc, the
   Sent folder, limits, results), and what is not supported yet.
 - [Contacts](contacts.md): the Contacts window (your address books on the mail
-  server), adding, changing and deleting contacts, Recently Deleted, export, syncing, suggestions in To/Cc/Bcc and Recently Written To, the
+  server), adding, changing and deleting contacts, Recently Deleted, export, lists,
+  finding duplicates and merging them, syncing, suggestions in To/Cc/Bcc and Recently Written To, the
   sender's card, saved names and look-alike senders, and what is not supported yet.
 - [Calendar](calendar.md): the Calendar window (your calendars on the mail server):
   adding, changing and deleting events, reminders, Settings → Calendar, finding them, Day, Work Week, Week, Month and Agenda, show and hide, the
@@ -60,6 +64,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Single Sign-On (OpenID Connect) sign-in (see [Sign-In](sign-in.md#single-sign-on)); mail for single sign-on sessions | Sign-in available; mail planned |
 | Desktop app on Windows (first run, accounts, mail window) | Builds from source |
 | Desktop app on Linux | Not yet tested |
+| Linking the desktop app to a WeMailIt server: the code typed in the browser, check-ins, lock screens, the offline lock, Sign In Again, unlinking (see [Linking The Desktop App](desktop-server-link.md)) | Available; standalone use stays the default |
 | Mail window: folders, threaded list, reading pane, theme, density | Available |
 | Reading your own mail in the web client (Sync, and background sync every few minutes; see [The Mail Window](mail-window.md)) | Available |
 | Formatted (HTML) messages in the web client, sanitised by the server and shown in a sandboxed frame, remote images blocked (see [The Mail Window](mail-window.md#your-mail-in-the-web-client)) | Available; a plain-text switch planned |
@@ -80,7 +85,7 @@ WeMailIt is an email client for Windows, Linux and the web, built for Mailcow se
 | Writing and sending in the desktop app | Available |
 | Filters: rules kept on the mail server over ManageSieve, in Settings → Filters (see [Filters](filters.md)) | Available when the mail server offers ManageSieve on port 4190; rules made elsewhere are shown read only |
 | Vacation replies (out of office), kept on the mail server with the filters, in Settings → Vacation Reply (see [Vacation Reply](vacation-reply.md)) | Available when the mail server offers ManageSieve with Sieve `vacation`; dates need `date` and `relational`; replies made elsewhere are shown read only |
-| Contacts (SOGo CardDAV): the Contacts window, suggestions from contacts and Recently Written To, the sender's card, saved names and the look-alike check (see [Contacts](contacts.md)) | Available: synced when you open Contacts or press Sync; adding, editing, deleting (kept 30 days under Recently Deleted), Add To Contacts, Copy To My Contacts and export; lists and the directory planned |
+| Contacts (SOGo CardDAV): the Contacts window, suggestions from contacts and Recently Written To, the sender's card, saved names and the look-alike check (see [Contacts](contacts.md)) | Available: synced when you open Contacts or press Sync; adding, editing, deleting (kept 30 days under Recently Deleted), Add To Contacts, Copy To My Contacts and export; lists (making and changing them); Find Duplicates and merging (with Undo for 30 days); the directory planned |
 | Calendars (SOGo CalDAV): the Calendar window with Day, Work Week, Week, Month and Agenda, show and hide, event details (see [Calendar](calendar.md)) | Available after Find Calendars: new events, editing and deleting (one day or the whole series, kept 30 days under Recently Deleted), reminders while WeMailIt is open and Settings → Calendar; meetings and answering invitations planned |
 | Mailcow Control for administrators, in Administration → Mailcow: overview, mailboxes, aliases, app passwords, quarantine, domains, mail queue and logs through Mailcow's API; nothing is deleted from WeMailIt (see [Install](install.md#mailcow-control)) | Available in the web client; showing Mailcow mailboxes on People planned |
 | Account setup from an email address (Mailcow autoconfig) | Planned |

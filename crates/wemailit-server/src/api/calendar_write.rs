@@ -58,7 +58,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use wemailit_core::calendar::edit::{EditScope, EventFields, Repeat, RepeatFrequency, RepeatRule};
 use wemailit_core::calendar::transfer::{
-    EventTransfer, MoveWay, OpenTransfer, TransferChoice, TransferMode, TransferResolved,
+    EventTransfer, MoveWay, OpenTransfer, SeriesSplit, TransferChoice, TransferMode,
+    TransferResolved,
 };
 use wemailit_core::calendar::write::{
     AllDayReminder, CalendarSettings, DeletedEvent, EventDelete, EventEditor, EventRestoreOutcome,
@@ -309,6 +310,23 @@ pub struct TransferEventRequest {
     pub revision: Option<String>,
 }
 
+/// "This One And All After It": a series split at one of its occurrences.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SplitSeriesRequest {
+    /// The occurrence (frame seconds: the number after `@` in its key). The
+    /// series' first one changes the whole series.
+    pub occurrence: i64,
+    /// The `revision` of the series as read.
+    pub revision: String,
+    /// The series' fields as read (its editor with no occurrence).
+    pub base: EventFieldsView,
+    /// The new series' fields: its start and end those of the occurrence
+    /// (with the change), the rest as the series' or as edited. A repeat
+    /// left as in `base` keeps what is left of it (a count counts on).
+    pub fields: EventFieldsView,
+}
+
 /// Copies under Recently Deleted, by id.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -464,6 +482,28 @@ pub struct EventTransferView {
     pub current: Option<EventEditorView>,
 }
 
+/// How splitting a series ("This One And All After It") ended.
+#[derive(Debug, Clone, Default, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesSplitView {
+    /// `split` (the new series written and checked, the original ended
+    /// before the day; the first occurrence: the whole series changed);
+    /// `half_done` (not finished, or not known whether it was: `transfer`
+    /// says what is known and what can be done); `changed` (changed on the
+    /// mail server since it was read: nothing was done; `current` the series
+    /// there now); `gone`; `copy_not_kept` (no copy could be kept under
+    /// Recently Deleted, so nothing was done).
+    pub outcome: String,
+    /// `split`: the new series here (`null` until the next sync when it
+    /// could not be stored here).
+    pub event_id: Option<String>,
+    /// `half_done`: the split as recorded (also listed by
+    /// `GET /mail/calendars/transfers` until it is resolved).
+    pub transfer: Option<OpenTransferView>,
+    /// `changed`: the version there now.
+    pub current: Option<EventEditorView>,
+}
+
 /// A move between calendars that ended half done, whose outcome is not
 /// known, or that stopped between its steps.
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -486,7 +526,8 @@ pub struct OpenTransferView {
     /// copy read back is not what was sent), `copy_unanswered` (writing the
     /// copy got no answer), `move_unanswered` (the mail server's move got no
     /// answer that says), `interrupted` (the program stopped between the
-    /// steps).
+    /// steps), `original_gone` (a split's original series is no longer in
+    /// the calendar: deleted or moved elsewhere meanwhile, so not a split).
     pub why: String,
     /// Where the event is, as read just now: `both`, `target_only`,
     /// `source_only`, `neither` or `unknown` (a calendar could not be read).
@@ -502,6 +543,15 @@ pub struct OpenTransferView {
     pub deleted_id: Option<String>,
     /// Unix seconds.
     pub started_at: i64,
+    /// A series split by "This One And All After It": the occurrence it
+    /// was split at (frame seconds, as an occurrence key); `null` for a
+    /// move. Then both calendars are the series' own; the original is the
+    /// series as it was, and `place` says whether it still has the days from
+    /// the split on (`source`) and whether the new series is there
+    /// (`target`): `target_only` is a finished split. `remove_original`
+    /// ends the original before that day (Finish The Split); `keep_both`
+    /// leaves both series as they are.
+    pub split_at: Option<i64>,
 }
 
 /// The open moves.
@@ -525,7 +575,7 @@ pub struct ResolveTransferRequest {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferResolvedView {
-    /// `moved` (the move is finished), `closed` (forgotten as it is), `open`
+    /// `moved` (the move, or the split, is finished), `closed` (forgotten as it is), `open`
     /// (still open: `transfer` as it is now).
     pub outcome: String,
     /// `open`: the move as it is now.
@@ -1315,6 +1365,7 @@ fn open_view(t: OpenTransfer) -> OpenTransferView {
         can_remove: t.can_remove,
         deleted_id: t.copy.map(|c| c.to_string()),
         started_at: t.started_at,
+        split_at: t.split_at,
     }
 }
 
@@ -1396,6 +1447,123 @@ fn transfer_view(answer: EventTransfer) -> (EventTransferView, Option<TransferRe
     }
 }
 
+/// "This One And All After It": splits a repeating event at one of its
+/// occurrences. The new series (from that day on, with the change in
+/// `fields`) is written first, read back and compared with what was sent;
+/// only then is the original ended before that day (only over the version
+/// `revision`). The split is recorded first and a copy of the series kept
+/// under Recently Deleted until it is finished, so one that stops half way
+/// is `half_done` and listed with the open moves. A meeting with people is
+/// never split (`mail_action_refused`, with the reason).
+#[utoipa::path(
+    post,
+    path = "/mail/calendars/events/{eventId}/split",
+    operation_id = "split_calendar_series",
+    tag = "mail",
+    security(("session" = [], "csrf" = [])),
+    params(("eventId" = String, Path, description = "The series' event id")),
+    request_body = SplitSeriesRequest,
+    responses(
+        (status = 200, description = "How it ended", body = SeriesSplitView),
+        (status = 400, description = "`invalid_body` (also for unknown fields)", body = ApiError),
+        (status = 401, description = "`unauthenticated`", body = ApiError),
+        (status = 403, description = "`forbidden` (a recovery or single sign-on session) or `csrf_rejected`", body = ApiError),
+        (status = 404, description = "`not_found`: no such event of yours", body = ApiError),
+        (status = 413, description = "`payload_too_large`: a body over 256 KiB", body = ApiError),
+        (status = 415, description = "`unsupported_media_type`", body = ApiError),
+        (status = 422, description = "`validation_failed`: field problems (as for a change; `revision`); or `mail_action_refused`: a meeting with people, a read-only calendar, a series WeMailIt does not split (extra days, a rule it cannot work out), a day not of the series", body = ApiError),
+        (status = 429, description = "`rate_limited` (60 calendar changes a minute) or `mail_busy`", body = ApiError),
+        (status = 502, description = "`mail_server_unavailable`", body = ApiError),
+        (status = 504, description = "`mail_server_timeout`", body = ApiError),
+    )
+)]
+pub async fn split_series(
+    mail: MailAccess,
+    Path(event): Path<String>,
+    req: Request,
+) -> ApiResult<Response> {
+    mail.count_calendar_write()?;
+    let id = CalendarEventId(parse_id(&event)?);
+    let target = mail
+        .mail()
+        .check_calendar_event(id)
+        .await
+        .map_err(|e| write_error(&e))?;
+    let request: SplitSeriesRequest = match read_json(req, MAX_EVENT_BODY_BYTES).await? {
+        Ok(r) => r,
+        Err(res) => return Ok(res),
+    };
+    revision_ok(&request.revision)?;
+    let base = fields_of(request.base)?;
+    let fields = fields_of(request.fields)?;
+    // A meeting is never split; the first occurrence (the whole series) may
+    // still be one the server tells nobody about: the gate as for a change.
+    let (budget, gate) = super::calendar_meeting::send_gate(&mail);
+    let answer = match mail
+        .mail()
+        .split_calendar_series(id, request.occurrence, request.revision, base, fields, gate)
+        .await
+    {
+        Ok(answer) => answer,
+        Err(e) => {
+            // The mail server may have taken a write before the answer was
+            // lost: recorded as not known.
+            if matches!(
+                e.code,
+                MailCode::ConnectionFailed | MailCode::Timeout | MailCode::OutcomeUnknown
+            ) {
+                let extra = serde_json::json!({ "scope": "split", "outcome": "not_known" });
+                audit(&mail, "mail.calendar_event_changed", target, extra).await;
+            }
+            return Err(budget.error(&e));
+        }
+    };
+    let view = match answer {
+        SeriesSplit::Split { event } => {
+            audit(
+                &mail,
+                "mail.calendar_event_changed",
+                target,
+                serde_json::json!({ "scope": "split", "outcome": "split" }),
+            )
+            .await;
+            SeriesSplitView {
+                outcome: "split".into(),
+                event_id: event.map(|e| e.0.to_string()),
+                ..SeriesSplitView::default()
+            }
+        }
+        SeriesSplit::Half(t) => {
+            let extra = serde_json::json!({
+                "scope": "split",
+                "outcome": t.why.as_str(),
+                "copy": t.copy.is_some(),
+            });
+            audit(&mail, "mail.calendar_event_changed", target, extra).await;
+            SeriesSplitView {
+                outcome: "half_done".into(),
+                transfer: Some(open_view(*t)),
+                ..SeriesSplitView::default()
+            }
+        }
+        SeriesSplit::Changed(current) => SeriesSplitView {
+            outcome: "changed".into(),
+            current: current.map(|e| editor_view(*e)),
+            ..SeriesSplitView::default()
+        },
+        SeriesSplit::Gone => SeriesSplitView {
+            outcome: "gone".into(),
+            ..SeriesSplitView::default()
+        },
+        SeriesSplit::CopyNotKept => SeriesSplitView {
+            outcome: "copy_not_kept".into(),
+            ..SeriesSplitView::default()
+        },
+        SeriesSplit::Invalid(problems) => return Err(invalid(problems)),
+    };
+    Ok(Json(view).into_response())
+}
+
 /// Moves between calendars that ended half done, whose outcome is not
 /// known, or that stopped between their steps, each with where the event
 /// is now (both calendars are read again).
@@ -1474,6 +1642,26 @@ pub async fn resolve_transfer(
         .await
         .map_err(|e| write_error(&e))?;
     let view = match answer {
+        TransferResolved::Split { account, calendar } => {
+            // The original series was ended (or found ended): recorded as
+            // the end of the split.
+            audit(
+                &mail,
+                "mail.calendar_event_changed",
+                EventTarget { account, calendar },
+                serde_json::json!({
+                    "scope": "split",
+                    "transfer": id,
+                    "choice": request.choice,
+                    "outcome": "finished",
+                }),
+            )
+            .await;
+            TransferResolvedView {
+                outcome: "moved".into(),
+                transfer: None,
+            }
+        }
         TransferResolved::Moved { account, calendar } => {
             // The original was removed (or found removed): recorded as the
             // end of the move.

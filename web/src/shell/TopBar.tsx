@@ -46,6 +46,15 @@ export interface SearchBox {
   onSubmit: () => void;
   /** Escape: clear the search and return to the folder. */
   onEscape: () => void;
+  /** Calendar: "Search Events" instead of "Search Mail" (and its screen-reader label). */
+  placeholder?: string;
+  label?: string;
+  /** The shortcut shown in the box ("Ctrl K" when absent). */
+  hint?: string;
+  /** Down: move into the results (Calendar's search). */
+  onDown?: () => void;
+  /** The id of the results the box controls, while they are shown. */
+  controls?: string | undefined;
 }
 
 export interface AccountProps {
@@ -75,8 +84,12 @@ export function TopBar({
       // The browser would clear a search field itself; do it here so the folder returns.
       e.preventDefault();
       search.onEscape();
+    } else if (e.key === "ArrowDown" && search.onDown) {
+      e.preventDefault();
+      search.onDown();
     }
   };
+  const placeholder = search?.placeholder ?? "Search Mail";
   return (
     <header className="topbar">
       {drawer && (
@@ -107,14 +120,15 @@ export function TopBar({
       <div className="search" role="search">
         <Icon name="search" />
         <label className="visually-hidden" htmlFor="search-input">
-          Search All Mail
+          {search?.label ?? "Search All Mail"}
         </label>
         {search ? (
           <input
             ref={searchRef}
             id="search-input"
             type="search"
-            placeholder="Search Mail"
+            placeholder={placeholder}
+            aria-controls={search.controls}
             autoComplete="off"
             spellCheck={false}
             maxLength={MAX_SEARCH_CHARS}
@@ -135,7 +149,7 @@ export function TopBar({
           />
         )}
         <span className="kbd" aria-hidden="true">
-          Ctrl K
+          {search?.hint ?? "Ctrl K"}
         </span>
       </div>
 

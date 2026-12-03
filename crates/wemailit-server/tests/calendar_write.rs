@@ -51,8 +51,12 @@ async fn mailbox_user<'a>(s: &'a TestServer, email: &str, password: &str) -> (Cl
     let mut c = s.client();
     let r = c.login_mailbox(email, password).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let accounts = c.get("/api/v1/mail/accounts").await.json();
-    let id = accounts[0]["id"].as_str().unwrap().to_owned();
+    let r = c.get("/api/v1/mail/accounts").await;
+    let accounts = r.json();
+    let id = accounts[0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no account: {} {}", r.status, r.body))
+        .to_owned();
     (c, id)
 }
 
@@ -618,6 +622,125 @@ async fn writes_not_kept_here_and_unanswered_deletes_are_audited() {
     assert_eq!(entries[2].1["outcome"], "deleted");
     assert_eq!(entries[3].1["kept"], true);
     assert_eq!(entries[4].1["restored"], true);
+}
+
+/// "This One And All After It" through the route (review L8): the checks
+/// in their order, a split, one that stops half way (listed, one open per
+/// series, finished), and what is audited.
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // one scenario, read top to bottom
+async fn a_series_is_split_through_the_route() {
+    let (f, work_path, _) = service(ADA, ADA_PASSWORD).await;
+    let (_fakes, s) = mailfake::start_with_contacts(&f).await;
+    let (mut c, account) = mailbox_user(&s, ADA, ADA_PASSWORD).await;
+    synced(&mut c, &account).await;
+    let split = |e: &str| format!("{CALENDARS}/events/{e}/split");
+    let (standup, first) = event_of(&mut c, "Standup").await;
+    let editor = c
+        .get(&format!("{CALENDARS}/events/{standup}/editor"))
+        .await
+        .json();
+    // From Monday 9 November on, at 10:00.
+    let day = first + 7 * 86_400;
+    let mut later = editor["fields"].clone();
+    later["startDate"] = json!("2026-11-09");
+    later["endDate"] = json!("2026-11-09");
+    later["startTime"] = json!("10:00");
+    later["endTime"] = json!("10:15");
+    let body = |fields: &Value| {
+        json!({ "occurrence": day, "revision": editor["revision"],
+                "base": editor["fields"], "fields": fields })
+    };
+    let writes = f.writes().len();
+
+    // An unknown or foreign event first: 404, before the body is read.
+    let r = c
+        .post(&split("999999999"), &json!({ "nonsense": true }))
+        .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.body);
+    // Unknown fields: 400.
+    let mut extra = body(&later);
+    extra["copy"] = json!(true);
+    let r = c.post(&split(&standup), &extra).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
+    // No revision, and fields that do not hold: 422 naming them.
+    let mut no_revision = body(&later);
+    no_revision["revision"] = json!("");
+    let r = c.post(&split(&standup), &no_revision).await;
+    assert_eq!(r.code(), "validation_failed", "{}", r.body);
+    let mut backwards = later.clone();
+    backwards["endTime"] = json!("09:00");
+    let r = c.post(&split(&standup), &body(&backwards)).await;
+    assert_eq!(r.code(), "validation_failed", "{}", r.body);
+    // A meeting is never split.
+    let (board, board_at) = event_of(&mut c, "Board").await;
+    let board_editor = c
+        .get(&format!("{CALENDARS}/events/{board}/editor"))
+        .await
+        .json();
+    assert_eq!(board_editor["notEditable"], "meeting", "{board_editor}");
+    // Its editor gives no fields, so any well-formed ones are sent.
+    let r = c
+        .post(
+            &split(&board),
+            &json!({ "occurrence": board_at, "revision": board_editor["revision"],
+                     "base": editor["fields"], "fields": later }),
+        )
+        .await;
+    assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
+    assert_eq!(f.writes().len(), writes, "nothing written so far");
+
+    // Stopped half way: the original's end got no answer.
+    let standup_path = format!("{work_path}standup.ics");
+    f.fail_writes_to(&standup_path);
+    let r = c.post(&split(&standup), &body(&later)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["outcome"], "half_done", "{}", r.body);
+    let half = r.json()["transfer"].clone();
+    assert_eq!(half["why"], "removal_unanswered", "{half}");
+    assert!(half["splitAt"].is_number(), "{half}");
+    assert!(half["deletedId"].is_string(), "{half}");
+    f.answer_writes();
+    let open = c.get(&format!("{CALENDARS}/transfers")).await.json();
+    assert_eq!(open["transfers"].as_array().unwrap().len(), 1, "{open}");
+    // One open split per series: a second one is refused, nothing sent.
+    let writes = f.writes().len();
+    let r = c.post(&split(&standup), &body(&later)).await;
+    assert_eq!(r.code(), "mail_action_refused", "{}", r.body);
+    assert_eq!(f.writes().len(), writes);
+    // Finish The Split: the original ends before the day.
+    let id = half["id"].as_str().unwrap();
+    let r = c
+        .post(
+            &format!("{CALENDARS}/transfers/{id}"),
+            &json!({ "choice": "remove_original" }),
+        )
+        .await;
+    assert_eq!(r.json()["outcome"], "moved", "{}", r.body);
+    let stored = String::from_utf8(f.items(&work_path)["standup.ics"].clone()).unwrap();
+    assert!(stored.contains("UNTIL="), "{stored}");
+    assert_eq!(f.items(&work_path).len(), 3);
+
+    let entries = audit(&s).await;
+    let split_entries: Vec<&Value> = entries
+        .iter()
+        .filter(|(a, d)| a == "mail.calendar_event_changed" && d["scope"] == "split")
+        .map(|(_, d)| d)
+        .collect();
+    assert!(
+        split_entries
+            .iter()
+            .any(|d| d["outcome"] == "removal_unanswered" && d["copy"] == true),
+        "{entries:?}"
+    );
+    assert!(
+        split_entries
+            .iter()
+            .any(|d| d["choice"] == "remove_original"),
+        "{entries:?}"
+    );
+    // Never the title.
+    assert!(!format!("{entries:?}").contains("Standup"));
 }
 
 #[tokio::test]

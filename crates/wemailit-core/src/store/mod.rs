@@ -20,6 +20,7 @@ mod calendar;
 mod calendar_transfer;
 mod calendar_write;
 mod contacts;
+mod contacts_merge;
 mod dav;
 mod drafts;
 #[cfg(feature = "postgres")]
@@ -36,12 +37,13 @@ mod sql;
 pub use pg::{DEFAULT_MAIL_SCHEMA, MAIL_IDLE_IN_TRANSACTION_TIMEOUT, MAIL_LOCK_TIMEOUT};
 
 pub(crate) use actions::{ActionTarget, Moved};
-pub(crate) use calendar::{RangeRow, RangeRows};
+pub(crate) use calendar::{EventSearchPage, RangeRow, RangeRows, SearchRow};
 pub(crate) use calendar_transfer::{NewTransfer, TransferRow};
 pub(crate) use calendar_write::{
     DeletedEventFacts, ReminderState, WritableCalendar, WritableEvent,
 };
 pub(crate) use contacts::{DeletedCopy, ExportText, KeptCopy, Visible, WritableContact};
+pub(crate) use contacts_merge::{MergeCopy, MergeKept, MergeRole, MergeRow};
 #[cfg(test)]
 pub(crate) use dav::ItemsStored;
 pub(crate) use dav::{Cap, DavCaps, ItemIndex, NewItem, StoredCollection, SyncEnd, SyncState};

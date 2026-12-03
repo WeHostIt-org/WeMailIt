@@ -779,6 +779,14 @@ async fn an_invitation_is_read_and_answered_through_the_commands() {
         )
         .await;
     assert_eq!(e, CommandError::not_found());
+    // A split of a series that is not Ada's, before its request is read.
+    let e = f
+        .fail(
+            "mail_calendar_event_split",
+            json!({ "eventId": 987_654_321, "request": { "x": 1 } }),
+        )
+        .await;
+    assert_eq!(e, CommandError::not_found());
     // An open move that is not Ada's.
     let e = f
         .fail(

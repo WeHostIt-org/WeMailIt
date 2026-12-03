@@ -34,8 +34,8 @@ use super::edit::{
     escape, fold, head_end, problem, refused_char, Applied, FieldProblem, NotEditable, PRODID,
 };
 use super::vcard::{
-    file_key, is_vlist, member_line_address, member_line_key, parse_line, read_card, uid_key,
-    usable_address, CardKind, CardVersion, ReadCard, MAX_MEMBERS,
+    file_key, is_vlist, member_line_address, member_line_email, member_line_key, parse_line,
+    read_card, uid_key, usable_address, CardKind, CardVersion, ReadCard, MAX_MEMBERS,
 };
 use crate::model::DavItemId;
 
@@ -480,6 +480,30 @@ pub fn card_uid(raw: &[u8]) -> Option<String> {
     })
 }
 
+/// Each member line of the list `raw`: its key, and the email address it
+/// names as written (a SOGo `CARD` line's `EMAIL`, a `mailto:` member);
+/// `None` for a line naming a card only (by `UID`). Empty for a card that is
+/// not a list WeMailIt reads.
+pub fn member_addresses(raw: &[u8]) -> Vec<(String, Option<String>)> {
+    let Some(doc) = ListDoc::parse(raw) else {
+        return Vec::new();
+    };
+    doc.content()
+        .filter_map(|i| {
+            let line = parse_line(&doc.lines.get(i)?.text)?;
+            let key = member_line_key(&line, doc.vlist)?;
+            Some((key, member_line_email(&line, doc.vlist)))
+        })
+        .collect()
+}
+
+/// Whether the list `raw` names members by vCard `UID` (vCard 4 `MEMBER`,
+/// Apple's `X-ADDRESSBOOKSERVER-MEMBER`) rather than SOGo's `CARD` lines,
+/// which carry the address used.
+pub fn names_by_uid(raw: &[u8]) -> bool {
+    !is_vlist(raw)
+}
+
 /// The file name of the item at `href` (its last part, percent-decoded), if
 /// a SOGo list can name it.
 pub fn file_name(href: &str) -> Option<String> {
@@ -559,7 +583,7 @@ pub fn apply_change(raw: &[u8], change: &ListChange, now: i64) -> Result<Applied
     let mut added: Vec<String> = Vec::new();
     let mut added_keys: HashSet<String> = HashSet::new();
     for m in &change.add {
-        let Some(key) = m.key(style) else {
+        let Some(mut key) = m.key(style) else {
             return Err(ListRefused::Invalid(vec![problem(
                 "add",
                 "not_member",
@@ -569,10 +593,37 @@ pub fn apply_change(raw: &[u8], change: &ListChange, now: i64) -> Result<Applied
         if removing.remove(key.as_str()) {
             continue;
         }
+        let mut m = m.clone();
         if existing.contains(key.as_str()) || added_keys.contains(&key) {
-            continue;
+            // A SOGo list naming this card already, at another address
+            // (a merge pointing a second line to the kept contact): that
+            // address is kept as a plain member line, never dropped
+            // (recheck L-d). One it names already is not written twice. A
+            // change that removes nothing (Add To List) skips it as before.
+            if change.remove.is_empty() {
+                continue;
+            }
+            let (
+                MemberLine::Card {
+                    email: Some(email),
+                    name,
+                    ..
+                },
+                Style::Sogo,
+            ) = (&m, style)
+            else {
+                continue;
+            };
+            m = MemberLine::Address {
+                address: email.clone(),
+                name: name.clone(),
+            };
+            match m.key(style) {
+                Some(k) if !existing.contains(k.as_str()) && !added_keys.contains(&k) => key = k,
+                _ => continue,
+            }
         }
-        let address = match m {
+        let address = match &m {
             MemberLine::Card { email, .. } => email.as_deref(),
             MemberLine::Address { address, .. } => Some(address.as_str()),
         }

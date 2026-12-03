@@ -437,6 +437,7 @@
   --agenda-day-w: 140px;
   --agenda-time-w: 104px;
   --phone-time-w: 64px;
+  --search-pane-w: 420px; /* event search results (calendar-next.html, view 3) */
   --color-cal-now: var(--color-brand);
   /* The six calendar colours: the tag pairs, and a violet of their own. */
   --cal-1-bg: var(--tag-cyan-bg);

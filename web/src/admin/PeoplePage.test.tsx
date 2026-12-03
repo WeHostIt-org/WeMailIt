@@ -532,14 +532,25 @@ describe("administration: people, risky paths", () => {
   });
 
   it("keeps the WeMailIt half of Partly Done after a failed Try Again", async () => {
-    await openPeople((f) => {
+    const { fake } = await openPeople((f) => {
       f.peopleState.mailcowFails = "refused";
     });
     await openPerson(FAKE_USER.name);
     click("Block Person", await blockDialog());
     expect(await screen.findByText("Partly Done.")).toBeVisible();
+    // Recent Activity already says "Blocking sign-in in Mailcow did not work (asked by …)"
+    // from Block Person: wait for the Try Again's own answer, its alert, by its whole text.
     click("Try Again: Block In Mailcow", panel());
-    expect(await screen.findByText(/Blocking sign-in in Mailcow did not work/)).toBeVisible();
+    const failed = await screen.findByText(
+      "Blocking sign-in in Mailcow did not work. Mailcow refused the change.",
+    );
+    expect(failed).toHaveAttribute("role", "alert");
+    expect(failed).toBeVisible();
+    expect(fake.peopleState.mailcowCalls).toEqual([
+      [FAKE_USER.email, true],
+      [FAKE_USER.email, true],
+    ]);
+    expect(within(panel()).getByText("Partly Done.")).toBeVisible();
     expect(within(panel()).getByText(/Blocked In WeMailIt:/)).toBeVisible();
   });
 

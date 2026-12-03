@@ -137,10 +137,10 @@ const MAX_MEMBERSHIP_ROWS: i64 = 200_000;
 /// far under SQLite's 32,766 and PostgreSQL's 65,535): lookups of many keys
 /// go a few statements at a time rather than one per key, since on
 /// PostgreSQL every statement is a round trip.
-const KEYS_PER_STATEMENT: usize = 500;
+pub(super) const KEYS_PER_STATEMENT: usize = 500;
 
 /// `?, ?, …` (`n` placeholders) for an `IN` list.
-fn placeholders(n: usize) -> String {
+pub(super) fn placeholders(n: usize) -> String {
     let mut out = String::with_capacity(n * 3);
     for i in 0..n {
         out.push_str(if i == 0 { "?" } else { ", ?" });
@@ -438,6 +438,9 @@ struct IndexExtra {
     letter_last: String,
     email_count: i64,
     file_key: Option<String>,
+    dup_name: Option<String>,
+    dup_phones: Option<String>,
+    dup_changed: Option<String>,
 }
 
 /// Writes (adds or replaces) the `contact_index` rows of `cards` (each card
@@ -450,6 +453,9 @@ fn write_index_rows(tx: &Conn, cards: &[&CardIndex<'_>]) -> Result<()> {
             letter_last: letter_of(&c.row.sort_last),
             email_count: i64::try_from(c.row.email_count).unwrap_or(i64::MAX),
             file_key: file_key(c.href_key),
+            dup_name: c.row.dup.as_ref().map(|d| d.name.clone()),
+            dup_phones: c.row.dup.as_ref().map(|d| d.phones.clone()),
+            dup_changed: c.row.dup.as_ref().and_then(|d| d.changed.clone()),
         })
         .collect();
     let pairs: Vec<(&CardIndex<'_>, &IndexExtra)> = cards.iter().copied().zip(&extras).collect();
@@ -458,11 +464,11 @@ fn write_index_rows(tx: &Conn, cards: &[&CardIndex<'_>]) -> Result<()> {
             "INSERT INTO contact_index (item_id, collection_id, account_id, is_group, name, \
                  name_last_first, first_email, company, sort_first, sort_last, letter_first, \
                  letter_last, name_key, name_text, search_text, email_count, uid_key, \
-                 member_count, file_key, readable) \
+                 member_count, file_key, readable, dup_name, dup_phones, dup_changed) \
              VALUES {} {INDEX_UPSERT}",
-            value_groups(chunk.len(), 20)
+            value_groups(chunk.len(), 23)
         );
-        let mut values: Vec<&dyn wemailit_sql::Param> = Vec::with_capacity(chunk.len() * 20);
+        let mut values: Vec<&dyn wemailit_sql::Param> = Vec::with_capacity(chunk.len() * 23);
         for (c, x) in chunk {
             let r = c.row;
             values.extend([
@@ -486,6 +492,9 @@ fn write_index_rows(tx: &Conn, cards: &[&CardIndex<'_>]) -> Result<()> {
                 &r.member_count,
                 &x.file_key,
                 &r.readable,
+                &x.dup_name,
+                &x.dup_phones,
+                &x.dup_changed,
             ]);
         }
         let mut stmt = if chunk.len() == INDEX_ROWS {
@@ -571,7 +580,8 @@ const INDEX_UPSERT: &str = "ON CONFLICT (item_id) DO UPDATE SET \
              name_text = excluded.name_text, search_text = excluded.search_text, \
              email_count = excluded.email_count, uid_key = excluded.uid_key, \
              member_count = excluded.member_count, file_key = excluded.file_key, \
-             readable = excluded.readable";
+             readable = excluded.readable, dup_name = excluded.dup_name, \
+             dup_phones = excluded.dup_phones, dup_changed = excluded.dup_changed";
 
 /// Drops copies of account `account` older than 30 days before `now`, then
 /// the oldest beyond [`crate::contacts::MAX_DELETED_PER_ACCOUNT`] and
@@ -579,7 +589,7 @@ const INDEX_UPSERT: &str = "ON CONFLICT (item_id) DO UPDATE SET \
 /// transaction). Copies with an id from `protect` on (those of the request
 /// running) are counted first, so they are never the ones dropped (the
 /// caller keeps them within the caps).
-fn purge_deleted(tx: &Conn, account: AccountId, now: i64, protect: i64) -> Result<()> {
+pub(super) fn purge_deleted(tx: &Conn, account: AccountId, now: i64, protect: i64) -> Result<()> {
     use crate::contacts::{
         DELETED_KEEP_SECS, MAX_DELETED_BYTES_PER_ACCOUNT, MAX_DELETED_PER_ACCOUNT,
     };
@@ -998,6 +1008,43 @@ impl Store {
             stored.list = Some(list);
         }
         Ok(Some(stored))
+    }
+
+    /// The summaries and address book names of contacts `ids` of `owner` in
+    /// the `visible` accounts, without their cards (Find Duplicates, review
+    /// M6); an id not found is not in the map.
+    pub(crate) fn contact_summaries(
+        &self,
+        owner: &OwnerId,
+        visible: &[Visible],
+        ids: &[DavItemId],
+    ) -> Result<HashMap<DavItemId, (ContactSummary, String)>> {
+        let mut out = HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(KEYS_PER_STATEMENT) {
+            let mut values: Vec<Value> = chunk.iter().map(|i| Value::Integer(i.0)).collect();
+            values.push(Value::Text(owner.as_str().to_owned()));
+            let clause = visible_clause("c", visible, &mut values);
+            let sql = format!(
+                "SELECT {SUMMARY}, c.display_name, c.href FROM contact_index i \
+                 JOIN dav_collections c ON c.id = i.collection_id \
+                 JOIN accounts a ON a.id = i.account_id \
+                 WHERE i.item_id IN ({}) AND a.owner = ? AND c.kind = 'contacts' \
+                     AND c.shown = 1 AND {clause}",
+                placeholders(chunk.len())
+            );
+            let mut stmt = self.conn.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+                let summary = summary_row(r, ContactSort::FirstName)?;
+                let name: Option<String> = r.get(AFTER_SUMMARY)?;
+                let href: String = r.get(AFTER_SUMMARY + 1)?;
+                Ok((summary, book_name(name.as_deref(), &href)))
+            })?;
+            for row in rows {
+                let (summary, book) = row?;
+                out.insert(summary.id, (summary, book));
+            }
+        }
+        Ok(out)
     }
 
     /// For each of `keys`, the one card of book `book` whose `column`
@@ -1557,14 +1604,26 @@ impl Store {
         )?;
         let mut values: Vec<Value> = vec![Value::Text(owner.as_str().to_owned())];
         let clause = visible_clause("d", visible, &mut values);
+        // A merge's copies: a merged-away contact once deleted; the kept
+        // one always (as Undo Merge, and Try Again while a step of the
+        // merge is not done, review L1); its lists' copies never.
         let sql = format!(
             "SELECT d.id, d.name, d.email, d.collection_id, d.book_name, d.account_id, \
-                 d.deleted_at, d.is_list FROM contact_deleted d \
+                 d.deleted_at, d.is_list, d.merge_of, d.merge_role, \
+                 CASE WHEN EXISTS (SELECT 1 FROM contact_deleted x \
+                         WHERE x.merge_of = d.merge_of AND x.merge_done = 0) \
+                     THEN 1 ELSE 0 END \
+             FROM contact_deleted d \
              JOIN accounts a ON a.id = d.account_id \
-             WHERE a.owner = ? AND {clause} ORDER BY d.deleted_at DESC, d.id DESC"
+             WHERE a.owner = ? AND {clause} \
+                 AND (d.merge_role IN (0, 2) OR (d.merge_role = 1 AND d.merge_done = 1)) \
+             ORDER BY d.deleted_at DESC, d.id DESC"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values.iter()), |r| {
+            let merge_of: Option<i64> = r.get(8)?;
+            let role: i64 = r.get(9)?;
+            let unfinished = r.get::<i64>(10)? != 0;
             Ok(crate::contacts::DeletedContact {
                 id: r.get(0)?,
                 name: r.get(1)?,
@@ -1574,6 +1633,13 @@ impl Store {
                 account: AccountId(r.get(5)?),
                 deleted_at: r.get(6)?,
                 list: r.get(7)?,
+                merge: merge_of
+                    .filter(|_| role != 0)
+                    .map(|merge| crate::contacts::MergeMark {
+                        merge,
+                        kept: role == 2,
+                        unfinished,
+                    }),
             })
         })?;
         Ok(rows.collect::<SqlResult<_>>()?)
@@ -1597,7 +1663,8 @@ impl Store {
         let sql = format!(
             "SELECT d.id, d.account_id, d.host, d.collection_id, d.href, d.raw \
              FROM contact_deleted d JOIN accounts a ON a.id = d.account_id \
-             WHERE d.id = ? AND a.owner = ? AND d.deleted_at >= ? AND {clause}"
+             WHERE d.id = ? AND a.owner = ? AND d.deleted_at >= ? AND {clause} \
+                 AND (d.merge_role = 0 OR (d.merge_role = 1 AND d.merge_done = 1))"
         );
         Ok(self
             .conn

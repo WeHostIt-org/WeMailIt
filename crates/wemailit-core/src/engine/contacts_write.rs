@@ -96,7 +96,11 @@ pub(super) enum Put {
 
 /// Fetches the card at `href` of book `book_href` (only an answer for that
 /// very card: another item a faulty server sends is not taken for it).
-async fn fetch_one(session: &mut DavSession, book_href: &str, href: &str) -> Option<Fetched> {
+pub(super) async fn fetch_one(
+    session: &mut DavSession,
+    book_href: &str,
+    href: &str,
+) -> Option<Fetched> {
     let key = path_key(href);
     sync::fetch(session, DavKind::Contacts, book_href, &[href.to_owned()])
         .await
@@ -301,7 +305,7 @@ impl Scope {
 
     /// Stores `item` (fetched from `book`) with its index; returns its id
     /// here, `None` when the storage caps left it out or the book is gone.
-    async fn store_card(
+    pub(super) async fn store_card(
         &self,
         book: &StoredCollection,
         item: Fetched,

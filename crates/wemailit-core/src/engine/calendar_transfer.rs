@@ -293,6 +293,7 @@ impl Scope {
             can_remove,
             copy,
             started_at: m.started_at,
+            split_at: None,
         })))
     }
 
@@ -945,6 +946,9 @@ impl Scope {
 
     /// Recorded move `row` as it is now: both calendars read again.
     async fn inspect(&self, row: &TransferRow, why: HalfDone) -> OpenTransfer {
+        if let Some(at) = transfer::split_of(&row.way) {
+            return self.inspect_split(row, why, at).await;
+        }
         let from = self.writable_cal(row.from_calendar).await.ok();
         let to = self
             .writable_cal(row.to_calendar)
@@ -1005,6 +1009,7 @@ impl Scope {
             can_remove: place == Place::Both && unchanged && same && original.is_some(),
             copy: row.deleted_copy,
             started_at: row.started_at,
+            split_at: None,
         }
     }
 
@@ -1047,6 +1052,9 @@ impl Scope {
         }
         let why = HalfDone::parse(&row.reason);
         let now = self.inspect(&row, why).await;
+        if let Some(at) = transfer::split_of(&row.way) {
+            return self.resolve_split(&row, why, now, at, choice).await;
+        }
         match choice {
             TransferChoice::Check => Ok(match now.place {
                 Place::TargetOnly => {
@@ -1194,9 +1202,19 @@ impl Scope {
         let Some(row) = row else {
             return Ok(Some(false));
         };
-        let Ok(to) = self.writable_cal(row.to_calendar).await else {
+        // A split keeps a copy of the series as it was: putting it back
+        // would make it twice while that series is still in its calendar.
+        let (calendar, href) = if transfer::split_of(&row.way).is_some() {
+            (row.from_calendar, &row.from_href)
+        } else {
+            (row.to_calendar, &row.to_href)
+        };
+        let Ok(cal) = self.writable_cal(calendar).await else {
             return Ok(None);
         };
-        Ok(found(&self.reread_at(&to, &row.to_href).await))
+        Ok(found(&self.reread_at(&cal, href).await))
     }
 }
+
+#[path = "calendar_split.rs"]
+mod split;

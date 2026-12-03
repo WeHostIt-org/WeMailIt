@@ -654,9 +654,9 @@ async fn answering_in_the_calendar_and_its_checks() {
 }
 
 /// A sending budget for tests: `left` more people, every count recorded.
-struct Budget {
+pub(super) struct Budget {
     left: std::sync::Mutex<u32>,
-    counted: std::sync::Mutex<Vec<u32>>,
+    pub(super) counted: std::sync::Mutex<Vec<u32>>,
 }
 
 impl SendBudget for Budget {
@@ -670,7 +670,7 @@ impl SendBudget for Budget {
     }
 }
 
-fn budget(left: u32) -> (std::sync::Arc<Budget>, SendGate) {
+pub(super) fn budget(left: u32) -> (std::sync::Arc<Budget>, SendGate) {
     let b = std::sync::Arc::new(Budget {
         left: std::sync::Mutex::new(left),
         counted: std::sync::Mutex::new(Vec::new()),

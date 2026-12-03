@@ -9,9 +9,14 @@ type ReadMethods =
  * Round two: the editor, delete, Recently Deleted, Settings → Calendar and reminders; moving
  * and copying to another calendar when the client has it (no Move To Calendar without it).
  */
-type TransferMethods = "transferEvent" | "openTransfers" | "resolveTransfer";
+type TransferMethods = "transferEvent" | "splitSeries" | "openTransfers" | "resolveTransfer";
 
-export type CalendarWriter = Required<Omit<CalendarMethods, ReadMethods | TransferMethods>> &
+/** Searching events (calendar-next.html, view 3): read-only, kept beside the writer. */
+type SearchMethods = "searchEvents";
+
+export type CalendarWriter = Required<
+  Omit<CalendarMethods, ReadMethods | TransferMethods | SearchMethods>
+> &
   Pick<CalendarMethods, TransferMethods>;
 
 /** What the Calendar window needs of the client. */
@@ -19,6 +24,8 @@ export type CalendarClient = Required<Pick<CalendarMethods, ReadMethods>> &
   Pick<MailClient, "accounts"> & {
     /** Null: a client that only reads calendars (no editor, no reminders). */
     write: CalendarWriter | null;
+    /** Searching the stored events; absent: no Search Events box. */
+    searchEvents?: Required<CalendarMethods>["searchEvents"];
   };
 
 /** The round-two methods of `client`, when it has them all. */
@@ -50,6 +57,7 @@ export function calendarWriter(client: MailClient | null | undefined): CalendarW
     setReminderState: client.setReminderState.bind(client),
     answerEvent: client.answerEvent.bind(client),
     ...(client.transferEvent ? { transferEvent: client.transferEvent.bind(client) } : {}),
+    ...(client.splitSeries ? { splitSeries: client.splitSeries.bind(client) } : {}),
     ...(client.openTransfers ? { openTransfers: client.openTransfers.bind(client) } : {}),
     ...(client.resolveTransfer ? { resolveTransfer: client.resolveTransfer.bind(client) } : {}),
   };
@@ -75,6 +83,7 @@ export function calendarClient(client: MailClient | null | undefined): CalendarC
     events: client.events.bind(client),
     event: client.event.bind(client),
     write: calendarWriter(client),
+    ...(client.searchEvents ? { searchEvents: client.searchEvents.bind(client) } : {}),
   };
 }
 

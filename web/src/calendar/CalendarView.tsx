@@ -22,6 +22,7 @@ import {
   type EventFieldsWire,
   type EventRangeRequest,
   type EventRangeWire,
+  type EventSearchHitWire,
   type EventWire,
   type OccurrenceWire,
 } from "../api/types.ts";
@@ -37,11 +38,19 @@ import {
 import { writeErrorText } from "./writeHelpers.ts";
 import { MoveDialogs } from "./EventMove.tsx";
 import { useEventMoves, type MoveCalendar } from "./eventMoves.ts";
+import { fromDay, isFirstDay, SPLIT_MEETING_TEXT } from "./eventDrag.ts";
 import { replyStateOf, replyText } from "./meetingWords.ts";
 import { defaultStart, knownZone, newEventFields, occurrenceNumber } from "./eventEdit.ts";
 import { realOf, shownDate, shownOccurrences } from "./shownZone.ts";
 import { isTauri } from "../engine.ts";
+import { PhoneSearchBar } from "../shell/PhoneBars.tsx";
 import type { CalendarStatusInfo } from "../shell/StatusBar.tsx";
+import { EventSearchPanel } from "./EventSearch.tsx";
+import {
+  EVENT_SEARCH_BUTTON_ID,
+  EVENT_SEARCH_ID,
+  type EventSearchControl,
+} from "./eventSearchModel.ts";
 import type { DrawerButton } from "../shell/TopBar.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import type { CalendarClient } from "./calendarClient.ts";
@@ -141,6 +150,8 @@ export interface CalendarViewProps {
   show?: { eventId: string; occurrence: number; start: number; n: number } | null;
   /** Counted up when Settings → Calendar was saved: the settings are read again. */
   settingsRev?: number;
+  /** Searching events (calendar-next.html, view 3): the top bar's box; absent: no search. */
+  eventSearch?: EventSearchControl | undefined;
   /** Tests: the clock, the week's first day (0 = Sunday), 12-hour times, the zone. */
   now?: () => Date;
   weekStart?: number;
@@ -194,13 +205,24 @@ interface Open {
 /** Round two: where making, changing or deleting an event stands. */
 type WriteStep =
   /** "Change (or Delete) A Repeating Event": this day or the series. */
-  | { kind: "ask"; action: "change" | "delete"; occ: OccurrenceWire; attendees?: number }
+  | {
+      kind: "ask";
+      action: "change" | "delete";
+      occ: OccurrenceWire;
+      attendees?: number;
+      /** Change: This One And All After It, from the series and this day as read. */
+      after?: { series: EventEditorWire; day: EventEditorWire };
+      /** Change: why This One And All After It is not offered (a meeting). */
+      afterReason?: string;
+    }
   /** The editor: an event read for editing, or a new one (`editor` null). */
   | {
       kind: "edit";
       editor: EventEditorWire | null;
       initial?: EventFieldsWire;
       calendarId?: string;
+      /** This One And All After It: Save splits the series at this occurrence. */
+      split?: { occurrence: number };
       n: number;
     }
   /** "Delete X?" for an event that does not repeat. */
@@ -352,6 +374,7 @@ export function CalendarView({
   discard = 0,
   show,
   settingsRev = 0,
+  eventSearch,
   now: nowOf = () => new Date(),
   weekStart: weekStartProp,
   hour12: hour12Prop,
@@ -628,6 +651,10 @@ export function CalendarView({
    * window or the browser tab is hidden (it is read again when shown). Gives up after
    * `giveUpMs` and says so.
    */
+  // Each followed sync that ended (or was given up): what is stored may have changed, so an
+  // open search runs again. Counted where the sync ends, not from `running` going false: a
+  // sync that starts and ends before a render would never be seen running.
+  const [syncsEnded, setSyncsEnded] = useState(0);
   const followSync = useCallback(
     async (a: AccountRow, start: boolean) => {
       following.current.add(a.accountId);
@@ -649,6 +676,7 @@ export function CalendarView({
               `The calendar sync of ${a.email || "an account"} is taking a long time, so WeMailIt stopped waiting for it. The events here are as of the last sync; press Sync to ask again.`,
             );
             setSyncs((s) => ({ ...s, [a.accountId]: { ...now, state: "idle", running: false } }));
+            setSyncsEnded((n) => n + 1);
             return;
           }
           await pause(wait);
@@ -664,9 +692,11 @@ export function CalendarView({
             reloadSoon();
           }
         }
+        setSyncsEnded((n) => n + 1);
         reloadAll();
       } catch (e) {
         if (!alive.current) return;
+        setSyncsEnded((n) => n + 1);
         setSyncError(errorOf(e).message);
         setSyncs((s) => {
           const was = s[a.accountId];
@@ -1184,7 +1214,48 @@ export function CalendarView({
         setStepBusy(false);
       }
     }
+    // This One And All After It: a later day (not the first, not one changed on its own) of
+    // a series without people; for a meeting the question says why it is not offered.
+    if (writer?.splitSeries && !occ.changed) {
+      setStepBusy(true);
+      try {
+        const series = await editorFor(occ, true);
+        const sf = series.fields;
+        if (sf && series.editable && sf.attendees.length > 0) {
+          setStep({ kind: "ask", action: "change", occ, afterReason: SPLIT_MEETING_TEXT });
+          return;
+        }
+        if (sf && series.editable) {
+          const day = await editorFor(occ, false);
+          if (
+            day.fields &&
+            day.editable &&
+            day.occurrence !== null &&
+            !isFirstDay(sf, day.fields)
+          ) {
+            setStep({ kind: "ask", action: "change", occ, after: { series, day } });
+            return;
+          }
+        }
+      } catch (e) {
+        failed("The Event Cannot Be Opened", e);
+        return;
+      } finally {
+        setStepBusy(false);
+      }
+    }
     setStep({ kind: "ask", action: "change", occ });
+  };
+  /** This One And All After It: the series' editor, from this day, saved as a split. */
+  const openSplit = (series: EventEditorWire, day: EventEditorWire) => {
+    if (!series.fields || !day.fields || day.occurrence == null) return;
+    setStep({
+      kind: "edit",
+      editor: series,
+      initial: fromDay(series.fields, day.fields),
+      split: { occurrence: day.occurrence },
+      n: Date.now(),
+    });
   };
   const startDelete = async (occ: OccurrenceWire, event: EventWire | null) => {
     const role = roleOf(event);
@@ -1444,9 +1515,12 @@ export function CalendarView({
 
   // A reminder's Open: its day is shown, and the event opened once the days are read.
   const [showSeen, setShowSeen] = useState(0);
-  const [pendingShow, setPendingShow] = useState<{ eventId: string; occurrence: number } | null>(
-    null,
-  );
+  const [pendingShow, setPendingShow] = useState<{
+    eventId: string;
+    occurrence: number;
+    /** A search result: the occurrence's own key. */
+    key?: string;
+  } | null>(null);
   if (show && show.n !== showSeen) {
     setShowSeen(show.n);
     setPendingShow({ eventId: show.eventId, occurrence: show.occurrence });
@@ -1454,7 +1528,7 @@ export function CalendarView({
   }
   // Once the days are read, the event is opened (during render: state of this view only).
   if (pendingShow && events.data) {
-    const key = `${pendingShow.eventId}@${String(pendingShow.occurrence)}`;
+    const key = pendingShow.key ?? `${pendingShow.eventId}@${String(pendingShow.occurrence)}`;
     const occ =
       occs.find((o) => o.key === key) ?? occs.find((o) => o.eventId === pendingShow.eventId);
     if (occ) {
@@ -1465,6 +1539,79 @@ export function CalendarView({
       setOpen({ occ, focusId: id });
     }
   }
+
+  // ---------------------------------------------------------------- searching events
+
+  // A result chosen: the calendar jumps to its day and opens it; the results stay.
+  const chooseHit = (hit: EventSearchHitWire) => {
+    const o = hit.occurrence;
+    setPendingShow({ eventId: o.eventId, occurrence: o.start, key: o.key });
+    const day = o.allDay ? fromDayKey(o.startDate) : null;
+    setAnchor(day ?? shownDate(o.start, shown));
+  };
+  const hiddenCals = useMemo(() => calendars.filter((c) => !c.shown), [calendars]);
+  const shownCals = calendars.length - hiddenCals.length;
+  // Search It Too: the hidden calendars are shown (each starts a sync of its account). They
+  // keep no events until that sync ends: until then the panel says they are still syncing,
+  // and the search runs again once it ended (not before, when it would look complete).
+  const [searchShown, setSearchShown] = useState<{ ids: readonly string[]; ended: number }>({
+    ids: [],
+    ended: 0,
+  });
+  if (searchShown.ids.length > 0 && searchShown.ended !== syncsEnded)
+    setSearchShown({ ids: [], ended: syncsEnded });
+  const syncingNames = searchShown.ids
+    .map((id) => cals.get(id)?.cal)
+    .filter((c): c is CalendarWire => c !== undefined && c.shown)
+    .map((c) => clean(c.name) || "Calendar");
+  const shownKey = calendars
+    .filter((c) => c.shown && !searchShown.ids.includes(c.id))
+    .map((c) => c.id)
+    .join(",");
+  const searchHidden = () => {
+    const ids = hiddenCals.filter((c) => !shownBusy.has(c.id));
+    for (const c of ids) setShown(c, true);
+    setSearchShown({ ids: ids.map((c) => c.id), ended: syncsEnded });
+  };
+  const phoneSearchRef = useRef<HTMLInputElement>(null);
+  const searchListId = EVENT_SEARCH_ID;
+  const searching = eventSearch && client.searchEvents ? eventSearch : null;
+  // (Called while rendering below, once the status words are known.)
+  const searchPanel = (bar?: ReactNode) =>
+    searching && client.searchEvents ? (
+      <EventSearchPanel
+        search={client.searchEvents}
+        control={
+          phone
+            ? {
+                ...searching,
+                onFocusBox: () => {
+                  phoneSearchRef.current?.focus();
+                },
+              }
+            : searching
+        }
+        zone={zone}
+        shownZone={shown}
+        showDeclined={showDeclined}
+        hour12={hour12}
+        now={now}
+        cals={cals}
+        shownCount={shownCals}
+        hidden={hiddenCals}
+        onSearchHidden={searchHidden}
+        hiddenBusy={shownBusy.size > 0}
+        syncing={syncingNames}
+        online={online}
+        local={isTauri()}
+        syncedClock={syncedClock}
+        rerun={`${String(syncsEnded)}:${shownKey}`}
+        onChoose={chooseHit}
+        phone={phone}
+        listId={searchListId}
+        bar={bar}
+      />
+    ) : null;
 
   // ---------------------------------------------------------------- moving events
 
@@ -1826,6 +1973,7 @@ export function CalendarView({
             </div>
           )}
           {whole}
+          {!phone && searching?.open && searchPanel()}
         </section>
         {liveRegion}
       </main>
@@ -2255,12 +2403,16 @@ export function CalendarView({
           calendarName={calName(writeStep.occ.calendarId)}
           changedDay={writeStep.occ.changed}
           attendees={writeStep.action === "delete" ? (writeStep.attendees ?? 0) : 0}
+          after={!!writeStep.after}
+          afterReason={writeStep.afterReason ?? null}
           busy={stepBusy}
           onCancel={() => {
             setStep(null);
           }}
-          onChoose={(series, tell) => {
-            if (writeStep.action === "change") void openEditor(writeStep.occ, series);
+          onChoose={(series, tell, fromHere) => {
+            if (writeStep.action === "change" && fromHere && writeStep.after)
+              openSplit(writeStep.after.series, writeStep.after.day);
+            else if (writeStep.action === "change") void openEditor(writeStep.occ, series);
             else
               void doDelete(
                 writeStep.occ,
@@ -2309,6 +2461,13 @@ export function CalendarView({
           editor={writeStep.editor}
           {...(writeStep.initial ? { initial: writeStep.initial } : {})}
           {...(writeStep.calendarId ? { initialCalendarId: writeStep.calendarId } : {})}
+          {...(writeStep.split ? { split: writeStep.split } : {})}
+          onSplitHalf={(t) => {
+            setStep(null);
+            setDraftState(null);
+            reload();
+            moves.showHalf(t);
+          }}
           zone={settings?.timeZone ?? zone}
           phone={phone}
           online={online}
@@ -2416,12 +2575,36 @@ export function CalendarView({
     // The editor's full-screen sheet is modal: the calendar behind it is inert (no Tab, no
     // screen-reader cursor) until it closes.
     const behindSheet = writeStep?.kind === "edit" ? true : undefined;
+    // Search fills the screen (view 3, phone); an event opened from it comes over it, and
+    // Back from the event returns to the results.
+    const searchScreen = searching?.open === true && open === null;
     return (
       <main className="calendar calendar--phone" id={mainId} hidden={!visible} onKeyDown={onKey}>
+        {searching &&
+          searchScreen &&
+          searchPanel(
+            <PhoneSearchBar
+              id={`${searchListId}-box`}
+              inputRef={phoneSearchRef}
+              chrome={{
+                onCloseSearch: searching.onClose,
+                search: {
+                  value: searching.text,
+                  onChange: searching.onChange,
+                  onSubmit: searching.onSubmit,
+                  onEscape: searching.onClose,
+                  onDown: searching.onDown,
+                  placeholder: "Search Events",
+                  label: "Search Events",
+                  controls: searchListId,
+                },
+              }}
+            />,
+          )}
         <section
           className="cal-main"
           aria-label="Calendar"
-          hidden={open !== null}
+          hidden={open !== null || searchScreen}
           ref={bodyRef}
           inert={behindSheet}
         >
@@ -2431,6 +2614,18 @@ export function CalendarView({
             sub={phoneView === "agenda" ? spanText(range) : statusText}
             right={
               <>
+                {searching && (
+                  <button
+                    type="button"
+                    className="icon-btn tap"
+                    id={EVENT_SEARCH_BUTTON_ID}
+                    aria-label="Search Events"
+                    title="Search Events (/)"
+                    onClick={searching.onOpen}
+                  >
+                    <Icon name="search" size="lg" />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-ghost tap-text"
@@ -2561,6 +2756,7 @@ export function CalendarView({
         {banners.length > 0 && <div className="cal-banner">{banners}</div>}
         {softError && <div className="cal-banner">{softError}</div>}
         <div className="cal-body">{body}</div>
+        {searching?.open && searchPanel()}
       </section>
       {detailsPane}
       {writeDialogs}

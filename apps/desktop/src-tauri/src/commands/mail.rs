@@ -111,17 +111,25 @@ pub const MAIL_COMMANDS: &[&str] = &[
     "mail_list_copy",
     "mail_list_undo",
     "mail_contact_lists",
+    "mail_contact_duplicates",
+    "mail_hide_duplicates",
+    "mail_merge_preview",
+    "mail_merge_contacts",
+    "mail_merge_finish",
+    "mail_merge_undo",
     "mail_calendars",
     "mail_calendar_sync",
     "mail_calendar_sync_status",
     "mail_calendar_set_shown",
     "mail_calendar_events",
     "mail_calendar_event",
+    "mail_calendar_search",
     "mail_calendar_event_editor",
     "mail_calendar_event_create",
     "mail_calendar_event_update",
     "mail_calendar_event_delete",
     "mail_calendar_event_transfer",
+    "mail_calendar_event_split",
     "mail_calendar_transfers",
     "mail_calendar_transfer_resolve",
     "mail_calendar_deleted",
@@ -195,6 +203,13 @@ struct Inner {
     /// in use), so two saves never interleave and the file and the choice in
     /// use always end as the same, the last one.
     saving_choice: tokio::sync::Mutex<()>,
+    /// Set while a linked app is locked (`crate::server_link`): every mail,
+    /// account and attachment command, the mail frame and background sync
+    /// refuse ([`MailHost::check_unlocked`]).
+    locked: std::sync::atomic::AtomicBool,
+    /// How background sync was started, to start it again after a lock
+    /// ([`MailHost::set_locked`]); cleared when it is stopped for good.
+    background_resume: Mutex<Option<(BackgroundSyncConfig, tokio::runtime::Handle)>>,
 }
 
 #[derive(Debug, Default)]
@@ -216,6 +231,7 @@ struct State {
     contacts_sync: Window,
     contacts_write: Window,
     contacts_recipients: Window,
+    contacts_duplicates: Window,
     calendar: Window,
     calendar_sync: Window,
     calendar_write: Window,
@@ -329,8 +345,84 @@ impl MailHost {
                 sync_choice: Mutex::new(SyncChoice::default()),
                 settings_file: OnceLock::new(),
                 saving_choice: tokio::sync::Mutex::new(()),
+                locked: std::sync::atomic::AtomicBool::new(false),
+                background_resume: Mutex::new(None),
             }),
         }
+    }
+
+    /// Locks or unlocks the mail (a linked app the server locked, or one
+    /// offline too long; see `crate::server_link`). While locked, every mail,
+    /// account and attachment command and the mail frame refuse with
+    /// [`CommandError::locked`]. Locking also stops background sync (and the
+    /// Inbox watch it runs, so nothing goes on with a handle taken before);
+    /// unlocking starts it again as it was started. Returns whether the lock
+    /// changed.
+    pub fn set_locked(&self, locked: bool) -> bool {
+        let was = self
+            .inner
+            .locked
+            .swap(locked, std::sync::atomic::Ordering::SeqCst);
+        if was == locked {
+            return false;
+        }
+        let resume = self
+            .inner
+            .background_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some((config, runtime)) = resume {
+            if locked {
+                let running = self
+                    .inner
+                    .background
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(background) = running {
+                    runtime.spawn(async move {
+                        background.stop().await;
+                        tracing::info!("background mail sync stopped while locked");
+                    });
+                }
+            } else {
+                self.start_background_sync(config, &runtime);
+            }
+        }
+        true
+    }
+
+    /// Whether the mail is locked ([`Self::set_locked`]).
+    pub fn is_locked(&self) -> bool {
+        self.inner.locked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// `Err(locked)` while the mail is locked. Called first by every command
+    /// dispatcher, and again by [`Self::engine`], through which every mail
+    /// operation goes.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::locked`] while locked.
+    pub fn check_unlocked(&self) -> Result<(), CommandError> {
+        if self.is_locked() {
+            Err(CommandError::locked())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// How many mail accounts there are, for a linked app's check-in (a count
+    /// only, never which). Read also while locked: it opens no mail.
+    pub async fn account_count(&self) -> Option<usize> {
+        let engine = self.inner.engine.as_ref()?;
+        engine
+            .for_owner(OwnerId::local())
+            .accounts()
+            .await
+            .ok()
+            .map(|a| a.len())
     }
 
     /// Sends, Sent copies and actions that are running: the app does not exit
@@ -340,6 +432,7 @@ impl MailHost {
     }
 
     pub(super) fn engine(&self) -> Result<&Engine, CommandError> {
+        self.check_unlocked()?;
         self.inner
             .engine
             .as_ref()
@@ -507,6 +600,12 @@ impl MailHost {
     /// anything is looked at.
     pub(super) fn hit_contacts_recipients(&self) -> Result<(), CommandError> {
         self.hit(|s| &mut s.contacts_recipients, |p| p.contacts_recipients)
+    }
+
+    /// Counts one Find Duplicates over a whole account, before anything is
+    /// looked at.
+    pub(super) fn hit_contacts_duplicates(&self) -> Result<(), CommandError> {
+        self.hit(|s| &mut s.contacts_duplicates, |p| p.contacts_duplicates)
     }
 
     /// Counts one calendar read or show/hide (every calendar command but
@@ -729,7 +828,11 @@ fn to_record(
 ///
 /// The command's error; `not_found` for a name that is not a mail command.
 pub async fn dispatch(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandError> {
-    let result = run(host, name, args).await;
+    // A locked app answers nothing, before the arguments are read.
+    let result = match host.check_unlocked() {
+        Ok(()) => run(host, name, args).await,
+        Err(err) => Err(err),
+    };
     if let Err(err) = &result {
         // The command and the code only: never arguments or content.
         if err.status >= 500 {
@@ -789,6 +892,9 @@ async fn run(host: &MailHost, name: &str, args: Value) -> Result<Value, CommandE
         }
         name if super::contacts_lists::LIST_COMMANDS.contains(&name) => {
             super::contacts_lists::dispatch(host, name, args).await
+        }
+        name if super::contacts_merge::MERGE_COMMANDS.contains(&name) => {
+            super::contacts_merge::dispatch(host, name, args).await
         }
         name if super::calendar::CALENDAR_COMMANDS.contains(&name) => {
             super::calendar::dispatch(host, name, args).await
@@ -1381,13 +1487,22 @@ impl BackgroundHost for DesktopSync {
 
 impl MailHost {
     /// Starts background sync with `config` on `runtime`, unless it runs
-    /// already or the engine did not start.
+    /// already or the engine did not start. While the mail is locked it is
+    /// only remembered, and starts when the lock is lifted.
     pub fn start_background_sync(
         &self,
         config: BackgroundSyncConfig,
         runtime: &tokio::runtime::Handle,
     ) {
         if self.inner.engine.is_none() {
+            return;
+        }
+        *self
+            .inner
+            .background_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((config.clone(), runtime.clone()));
+        if self.is_locked() {
             return;
         }
         let mut running = self
@@ -1445,6 +1560,12 @@ impl MailHost {
     /// ended (a sync stopped half-way keeps what it synced). Does nothing when
     /// it does not run.
     pub async fn stop_background_sync(&self) {
+        // For good: an unlock does not start it again.
+        self.inner
+            .background_resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let running = self
             .inner
             .background

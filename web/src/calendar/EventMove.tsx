@@ -3,12 +3,12 @@
 // a meeting that cannot go to another account, and a move that stopped half way. The
 // controller is `useEventMoves` (eventMoves.ts).
 
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import type { EventHalfDone, OccurrenceWire, OpenTransferWire } from "../api/types.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Modal } from "../ui/Modal.tsx";
-import { clean, colorClass, titleOf } from "./calendarModel.ts";
+import { clean, colorClass, dayTitle, titleOf } from "./calendarModel.ts";
 import { ConflictDialog } from "./CalendarWrite.tsx";
 import { movedOccurrence, whereText } from "./eventDrag.ts";
 import { whenWords, type EventMoves, type MoveCalendar } from "./eventMoves.ts";
@@ -27,6 +27,8 @@ export function MoveDialogs({ moves }: { moves: EventMoves }) {
           name={titleOf(ask.occ)}
           where={whereText(movedOccurrence(ask.occ, ask.change), hour12)}
           blocked={ask.blocked}
+          after={ask.after}
+          afterReason={ask.afterReason}
           busy={busy}
           onCancel={answers.cancel}
           onChoose={answers.series}
@@ -100,25 +102,38 @@ export function MoveDialogs({ moves }: { moves: EventMoves }) {
   );
 }
 
+/** Which days of a repeating event a change is for. */
+export type SeriesChoice = "one" | "after" | "series";
+
 /** "Move A Repeating Event" (decision 3). */
 export function MoveSeriesQuestion({
   name,
   where,
   blocked = null,
+  after = false,
+  afterReason = null,
   busy,
   onCancel,
   onChoose,
 }: {
   name: string;
   where: string;
-  /** Why All Events In The Series is not offered for this change (review H2), or null. */
+  /**
+   * Why All Events In The Series (and This One And All After It) is not offered for this
+   * change (review H2), or null.
+   */
   blocked?: string | null;
+  /** This One And All After It is offered (a later day of a series without people). */
+  after?: boolean;
+  /** Why This One And All After It is not offered (a meeting), or null. */
+  afterReason?: string | null;
   busy: boolean;
   onCancel: () => void;
-  onChoose: (series: boolean) => void;
+  onChoose: (which: SeriesChoice) => void;
 }) {
   const id = useId();
-  const [series, setSeries] = useState(false);
+  const [which, setWhich] = useState<SeriesChoice>("one");
+  const offered = (w: SeriesChoice) => w === "one" || (!blocked && (w === "series" || after));
   return (
     <Modal titleId={`${id}-t`} onClose={onCancel} role="alertdialog">
       <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
@@ -136,42 +151,21 @@ export function MoveSeriesQuestion({
           <p>{blocked}</p>
         </div>
       )}
-      <div className="radios ev-choices" role="radiogroup" aria-label="Move">
-        <label className="check">
-          <input
-            type="radio"
-            name={`${id}-s`}
-            checked={!series}
-            data-autofocus
-            onChange={() => {
-              setSeries(false);
-            }}
-          />
-          <span>
-            Only This One
-            <span className="help">The other days stay where they are.</span>
-          </span>
-        </label>
-        {!blocked && (
-          <label className="check">
-            <input
-              type="radio"
-              name={`${id}-s`}
-              checked={series}
-              onChange={() => {
-                setSeries(true);
-              }}
-            />
-            <span>
-              All Events In The Series
-              <span className="help">
-                Every day of the series moves the same way. Days changed on their own keep their own
-                times.
-              </span>
-            </span>
-          </label>
-        )}
-      </div>
+      {!blocked && afterReason && (
+        <div className="callout" role="note">
+          <Icon name="info" size="sm" />
+          <p>{afterReason}</p>
+        </div>
+      )}
+      <SeriesChoices
+        group={`${id}-s`}
+        label="Move"
+        which={which}
+        after={offered("after")}
+        series={offered("series")}
+        verb="moves"
+        onChange={setWhich}
+      />
       <div className="acts">
         <button type="button" className="btn btn-secondary" onClick={onCancel} disabled={busy}>
           Cancel
@@ -181,13 +175,80 @@ export function MoveSeriesQuestion({
           className="btn btn-primary"
           disabled={busy}
           onClick={() => {
-            onChoose(series && !blocked);
+            onChoose(offered(which) ? which : "one");
           }}
         >
           {busy ? "Moving…" : "Move"}
         </button>
       </div>
     </Modal>
+  );
+}
+
+/**
+ * The three choices of a repeating event, in the mockup's order: Only This One, This One
+ * And All After It, All Events In The Series (each only where it is offered). Used when
+ * moving; the editor's Save asks with its own choices (`CalendarWrite.tsx`).
+ */
+export function SeriesChoices({
+  group,
+  label,
+  which,
+  after,
+  series,
+  verb,
+  onChange,
+}: {
+  group: string;
+  label: string;
+  which: SeriesChoice;
+  after: boolean;
+  series: boolean;
+  /** "moves" or "changes". */
+  verb: string;
+  onChange: (which: SeriesChoice) => void;
+}) {
+  const choices: { w: SeriesChoice; title: string; help: string }[] = [
+    { w: "one", title: "Only This One", help: "The other days stay where they are." },
+    ...(after
+      ? [
+          {
+            w: "after" as const,
+            title: "This One And All After It",
+            help: `From this day on, the series ${verb} the same way. Earlier ones stay as they are.`,
+          },
+        ]
+      : []),
+    ...(series
+      ? [
+          {
+            w: "series" as const,
+            title: "All Events In The Series",
+            help: `Every day of the series ${verb} the same way. Days changed on their own keep their own times.`,
+          },
+        ]
+      : []),
+  ];
+  return (
+    <div className="radios ev-choices" role="radiogroup" aria-label={label}>
+      {choices.map((c, i) => (
+        <label className="check" key={c.w}>
+          <input
+            type="radio"
+            name={group}
+            checked={which === c.w}
+            {...(i === 0 ? { "data-autofocus": true } : {})}
+            onChange={() => {
+              onChange(c.w);
+            }}
+          />
+          <span>
+            {c.title}
+            <span className="help">{c.help}</span>
+          </span>
+        </label>
+      ))}
+    </div>
   );
 }
 
@@ -438,6 +499,22 @@ const HALF_WHY: Record<EventHalfDone, string> = {
   copy_unanswered: "The mail server did not answer when the new copy was being saved.",
   move_unanswered: "The mail server did not answer when the event was being moved.",
   interrupted: "WeMailIt was closed while the event was being moved.",
+  original_gone:
+    "The original is no longer in the calendar: it was deleted or moved elsewhere meanwhile.",
+};
+
+/** Why a split stopped, where the wording differs from a move's. */
+const SPLIT_WHY: Partial<Record<EventHalfDone, string>> = {
+  original_changed:
+    "The original series was changed elsewhere after it was read, so WeMailIt did not end it.",
+  removal_unanswered: "The mail server did not answer when the original series was being ended.",
+  copy_unanswered: "The mail server did not answer when the new series was being saved.",
+  copy_differs:
+    "The new series read back is not the same as the one sent, so the original was not ended.",
+  not_checked: "The new series could not be read back to check it, so the original was not ended.",
+  original_gone:
+    "The original series is no longer in the calendar: it was deleted or moved elsewhere meanwhile, so this is not a split.",
+  interrupted: "WeMailIt was closed while the series was being split.",
 };
 
 /**
@@ -473,6 +550,19 @@ export function HalfDoneDialog({
   );
   const both = transfer.place === "both";
   const remove = both && transfer.canRemove;
+  if (typeof transfer.splitAt === "number")
+    return (
+      <SplitHalfDone
+        transfer={transfer}
+        name={name}
+        calendar={from}
+        busy={busy}
+        onKeep={onKeep}
+        onCheck={onCheck}
+        onRemove={onRemove}
+        onClose={onClose}
+      />
+    );
   const title = {
     both: (
       <>
@@ -562,6 +652,133 @@ export function HalfDoneDialog({
         {remove && (
           <button type="button" className="btn btn-primary" onClick={onRemove} disabled={busy}>
             {busy ? "Removing…" : "Remove The Original"}
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+/**
+ * A series split (This One And All After It) that is not finished: the new series from the
+ * day is written, and the original may still have those days. Finish The Split ends the
+ * original before the day (offered only when the server says it is safe); nothing is
+ * removed for good.
+ */
+function SplitHalfDone({
+  transfer,
+  name,
+  calendar,
+  busy,
+  onKeep,
+  onCheck,
+  onRemove,
+  onClose,
+}: {
+  transfer: OpenTransferWire;
+  name: ReactNode;
+  calendar: string;
+  busy: boolean;
+  onKeep: () => void;
+  onCheck: () => void;
+  onRemove: () => void;
+  onClose: () => void;
+}) {
+  const id = useId();
+  const both = transfer.place === "both";
+  const finish = both && transfer.canRemove;
+  const gone = transfer.why === "original_gone";
+  // Frame seconds: the series' own wall-clock day written as if it were UTC (review M3).
+  const at = new Date((transfer.splitAt ?? 0) * 1000);
+  const day = dayTitle(
+    new Date(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()),
+    new Date(),
+  );
+  const title = {
+    both: <>The Split Is Not Finished</>,
+    target_only: gone ? <>The Original Series Is Gone</> : <>The Split Happened</>,
+    source_only: <>The Series Was Not Split</>,
+    neither: <>Not Found In The Calendar</>,
+    unknown: <>The Split Is Not Known Yet</>,
+  }[transfer.place];
+  const where = {
+    both: (
+      <>
+        {name} has a new series from {day} on, and the original series still has those days too, so
+        they show twice in <bdi>{calendar}</bdi>.
+      </>
+    ),
+    target_only: gone ? (
+      <>
+        {name} has a new series from {day} on in <bdi>{calendar}</bdi>, but the original series is
+        not there any more.
+      </>
+    ) : (
+      <>
+        {name} has a new series from {day} on, and the original ends before that day as the split
+        ended it: the split happened. Check Again finishes it.
+      </>
+    ),
+    source_only: (
+      <>
+        {name} is as it was in <bdi>{calendar}</bdi>: the new series from {day} is not there.
+      </>
+    ),
+    neither: (
+      <>
+        Neither the original series of {name} nor the new one was found in <bdi>{calendar}</bdi>{" "}
+        just now.
+      </>
+    ),
+    unknown: (
+      <>
+        WeMailIt could not read <bdi>{calendar}</bdi> just now, so whether {name} was split is not
+        known.
+      </>
+    ),
+  }[transfer.place];
+  return (
+    <Modal titleId={`${id}-t`} onClose={onClose} role="alertdialog">
+      <h2 className="dlg-title" id={`${id}-t`} tabIndex={-1}>
+        {title}
+      </h2>
+      <p className="dlg-text">
+        {where} {SPLIT_WHY[transfer.why] ?? HALF_WHY[transfer.why]}
+        {both && !transfer.canRemove
+          ? " Look at both before changing either: the new series was not checked, or the original changed."
+          : ""}
+      </p>
+      {transfer.deletedId && (
+        <p className="dlg-text">
+          {gone
+            ? "A copy of the series as it was is under Recently Deleted. Leave It As It Is keeps it there, to put back."
+            : "A copy of the series as it was is kept under Recently Deleted until this is settled."}
+        </p>
+      )}
+      <div className="acts ev-acts-wrap">
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={onClose}
+          disabled={busy}
+          data-autofocus
+        >
+          Later
+        </button>
+        <button type="button" className="btn btn-secondary" onClick={onCheck} disabled={busy}>
+          {busy ? "Checking…" : "Check Again"}
+        </button>
+        <button
+          type="button"
+          className={finish ? "btn btn-secondary" : "btn btn-primary"}
+          onClick={onKeep}
+          disabled={busy}
+        >
+          {both ? "Keep Both" : "Leave It As It Is"}
+        </button>
+        {finish && (
+          <button type="button" className="btn btn-primary" onClick={onRemove} disabled={busy}>
+            {busy ? "Finishing…" : "Finish The Split"}
           </button>
         )}
       </div>

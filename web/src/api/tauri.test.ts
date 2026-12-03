@@ -150,6 +150,70 @@ describe("TauriMailClient", () => {
     await expect(mail.updateList("x", {})).rejects.toMatchObject({ status: 404 });
   });
 
+  it("contacts round five: merge commands with integer ids, bodies under request", async () => {
+    const run = {
+      outcome: "merged",
+      mergeId: "4",
+      contact: null,
+      steps: [{ kind: "copies", name: "", state: "done", reason: null }],
+      finished: true,
+      unknownAdded: 0,
+      changed: [],
+    };
+    const { invoke, calls } = fakeInvoke({
+      mail_contact_duplicates: {
+        groups: [],
+        hidden: 0,
+        compared: 0,
+        notCompared: 0,
+        books: 1,
+        syncedAt: null,
+      },
+      mail_hide_duplicates: { changed: 1 },
+      mail_merge_contacts: run,
+      mail_merge_finish: run,
+      mail_merge_undo: { parts: [{ kind: "save", name: "Ben", state: "restored" }] },
+    });
+    const mail = new TauriMailClient(invoke);
+    expect(await mail.contactDuplicates("2", true)).toMatchObject({ groups: [], books: 1 });
+    expect(await mail.hideDuplicates(["5", "6"], true)).toBe(1);
+    const merged = await mail.mergeContacts({
+      keepId: "5",
+      otherIds: ["6"],
+      revisions: [
+        { contactId: "5", revision: '"e1"' },
+        { contactId: "6", revision: '"e2"' },
+      ],
+      choices: { noteId: "6", nameId: null, bothNotes: false },
+    });
+    expect(merged).toMatchObject({ outcome: "merged", mergeId: "4", finished: true });
+    await mail.finishMerge("4");
+    expect(await mail.undoMerge("4")).toEqual([{ kind: "save", name: "Ben", state: "restored" }]);
+    expect(calls).toEqual([
+      { command: "mail_contact_duplicates", args: { accountId: 2, hidden: true } },
+      { command: "mail_hide_duplicates", args: { request: { contactIds: [5, 6], hide: true } } },
+      {
+        command: "mail_merge_contacts",
+        args: {
+          request: {
+            keepId: 5,
+            otherIds: [6],
+            revisions: [
+              { contactId: 5, revision: '"e1"' },
+              { contactId: 6, revision: '"e2"' },
+            ],
+            choices: { noteId: 6 },
+            copyOnly: false,
+          },
+        },
+      },
+      { command: "mail_merge_finish", args: { mergeId: 4 } },
+      { command: "mail_merge_undo", args: { mergeId: 4 } },
+    ]);
+    // An id that is not a number never reaches the app.
+    await expect(mail.mergePreview(["5", "x"])).rejects.toMatchObject({ status: 404 });
+  });
+
   it("calendar round three: answers and invitations with integer ids, bodies under request", async () => {
     const invitation = {
       messageId: "20",
@@ -290,6 +354,49 @@ describe("TauriMailClient", () => {
       { status: 404 },
     );
     expect(calls).toHaveLength(2);
+  });
+  it("splits a series with an integer id, the fields as they are", async () => {
+    const { invoke, calls } = fakeInvoke({
+      mail_calendar_event_split: { outcome: "split", eventId: "14" },
+    });
+    const mail = new TauriMailClient(invoke);
+    const fields = {
+      summary: "Stand-up",
+      location: "",
+      description: "",
+      allDay: false,
+      startDate: "2026-12-07",
+      startTime: "10:00",
+      endDate: "2026-12-07",
+      endTime: "10:15",
+      startZone: null,
+      endZone: null,
+      repeat: { kind: "none" as const },
+      reminder: null,
+      free: false,
+      attendees: [],
+    };
+    expect(
+      await mail.splitSeries("12", {
+        occurrence: 1_800_000_000,
+        revision: '"e"',
+        base: fields,
+        fields,
+      }),
+    ).toMatchObject({ outcome: "split", eventId: "14" });
+    expect(calls).toEqual([
+      {
+        command: "mail_calendar_event_split",
+        args: {
+          eventId: 12,
+          request: { occurrence: 1_800_000_000, revision: '"e"', base: fields, fields },
+        },
+      },
+    ]);
+    await expect(
+      mail.splitSeries("x", { occurrence: 1, revision: '"e"', base: fields, fields }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(calls).toHaveLength(1);
   });
   it("lists and resolves open moves with integer ids", async () => {
     const open = {

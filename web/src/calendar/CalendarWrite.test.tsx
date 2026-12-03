@@ -216,6 +216,41 @@ describe("Calendar round two: repeating events and delete", () => {
     expect(put?.request).toMatchObject({ occurrence: expect.any(Number) as number });
   });
 
+  it("This One And All After It: the editor from this day; Save splits the series", async () => {
+    const { fake, client, now } = await signedIn();
+    show(client, now);
+    const pane = await openDetails("Swimming");
+    fireEvent.click(within(pane).getByRole("button", { name: "Edit" }));
+    const ask = await screen.findByRole("alertdialog", { name: "Change A Repeating Event" });
+    const order = within(ask)
+      .getAllByRole("radio")
+      .map(
+        (r) =>
+          /^(This Event Only|This One And All After It|All Events)/.exec(
+            r.closest("label")?.textContent ?? "",
+          )?.[1],
+      );
+    expect(order).toEqual(["This Event Only", "This One And All After It", "All Events"]);
+    fireEvent.click(within(ask).getByRole("radio", { name: /^This One And All After It/ }));
+    fireEvent.click(within(ask).getByRole("button", { name: "Continue" }));
+    const dlg = await editorDialog("Edit This One And All After It");
+    // It starts on this day, not on the series' first.
+    const start = within(dlg).getByLabelText<HTMLInputElement>("Starts").value;
+    expect(start).not.toBe((await fake.mail.eventEditor?.("e11"))?.fields?.startDate);
+    fireEvent.change(within(dlg).getByLabelText("Location"), { target: { value: "Lake" } });
+    fireEvent.click(within(dlg).getByRole("button", { name: "Save" }));
+    await toastSays(/^Saved “Swimming”/);
+    const split = fake.exchanges.find((e) => e.method === "POST" && e.path.endsWith("/split"));
+    expect(split?.request).toMatchObject({
+      occurrence: expect.any(Number) as number,
+      base: { location: "Example Pool" },
+      fields: { location: "Lake", startDate: start },
+    });
+    // The series before this day is as it was, and ends before it.
+    expect(fake.calendar.eventOf(ME, "e11")?.location).toBe("Example Pool");
+    expect(fake.calendar.eventOf(ME, "e11")?.rule?.untilDate).toBeTruthy();
+  });
+
   it("deletes after a clear yes, keeps a copy, and puts it back from Recently Deleted", async () => {
     const { fake, client, now } = await signedIn();
     show(client, now);

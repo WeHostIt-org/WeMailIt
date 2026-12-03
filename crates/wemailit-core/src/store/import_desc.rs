@@ -290,6 +290,9 @@ pub const TABLES: &[Table] = &[
             c("member_count", Int),
             c("file_key", Text),
             c("readable", Flag),
+            c("dup_name", Text),
+            c("dup_phones", Text),
+            c("dup_changed", Text),
         ],
         key: &["item_id"],
         identity: &[],
@@ -380,6 +383,20 @@ pub const TABLES: &[Table] = &[
             c("deleted_at", Int),
             // Migration 24 (PostgreSQL 3).
             c("is_list", Flag),
+            // Migration 26 (PostgreSQL 5): a merge's journal. Carried as
+            // they are: a merge left half done keeps its Try Again and Undo
+            // after the upgrade.
+            c("merge_of", Int),
+            c("merge_role", Int),
+            c("copy_etag", Text),
+            c("merge_etag", Text),
+            c("merge_body", Blob),
+            c("merge_done", Flag),
+            c("merge_tried", Flag),
+            c("merge_busy", Text),
+            c("merge_busy_at", Int),
+            c("merge_undo", Flag),
+            c("merge_skipped", Text),
         ],
         key: &["id"],
         identity: &["id"],
@@ -542,6 +559,21 @@ pub const TABLES: &[Table] = &[
         identity: &["id"],
         autoincrement: true,
     },
+    // Migration 26 (PostgreSQL 5): pairs marked Not The Same Person.
+    Table {
+        name: "contact_not_same",
+        columns: &[
+            c("id", Int),
+            c("account_id", Int),
+            c("host", Text),
+            c("key_a", Text),
+            c("key_b", Text),
+            c("made_at", Int),
+        ],
+        key: &["id"],
+        identity: &["id"],
+        autoincrement: true,
+    },
 ];
 
 /// PostgreSQL's search table: not in [`TABLES`], its rows are written by
@@ -588,6 +620,8 @@ pub const INDEXED_TEXT_COLUMNS: &[(&str, &str)] = &[
     ("contact_index", "file_key"),
     ("contact_index", "name_key"),
     ("contact_index", "uid_key"),
+    ("contact_not_same", "key_a"),
+    ("contact_not_same", "key_b"),
     ("dav_collections", "href_key"),
     ("dav_collections", "kind"),
     ("dav_consent", "kind"),

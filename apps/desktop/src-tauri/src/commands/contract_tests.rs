@@ -31,6 +31,7 @@ use super::calendar_meeting as mtg;
 use super::calendar_write as cwr;
 use super::contacts as ct;
 use super::contacts_lists as cl;
+use super::contacts_merge as cm;
 use super::contacts_write as cw;
 use super::drafts as drf;
 use super::error::{CommandError, FieldError};
@@ -219,6 +220,37 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "/mail/contacts/{contactId}/lists",
         200,
     ),
+    (
+        "mail_contact_duplicates",
+        "get",
+        "/mail/accounts/{accountId}/contact-duplicates",
+        200,
+    ),
+    (
+        "mail_hide_duplicates",
+        "post",
+        "/mail/contact-duplicates/hidden",
+        200,
+    ),
+    (
+        "mail_merge_preview",
+        "post",
+        "/mail/contact-merges/preview",
+        200,
+    ),
+    ("mail_merge_contacts", "post", "/mail/contact-merges", 200),
+    (
+        "mail_merge_finish",
+        "post",
+        "/mail/contact-merges/{mergeId}/finish",
+        200,
+    ),
+    (
+        "mail_merge_undo",
+        "post",
+        "/mail/contact-merges/{mergeId}/undo",
+        200,
+    ),
     ("mail_calendars", "get", "/mail/calendars", 200),
     (
         "mail_calendar_sync",
@@ -243,6 +275,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "mail_calendar_event",
         "get",
         "/mail/calendars/events/{eventId}",
+        200,
+    ),
+    (
+        "mail_calendar_search",
+        "post",
+        "/mail/calendars/search",
         200,
     ),
     (
@@ -273,6 +311,12 @@ const OPERATIONS: &[(&str, &str, &str, u16)] = &[
         "mail_calendar_event_transfer",
         "post",
         "/mail/calendars/events/{eventId}/transfer",
+        200,
+    ),
+    (
+        "mail_calendar_event_split",
+        "post",
+        "/mail/calendars/events/{eventId}/split",
         200,
     ),
     (
@@ -1301,6 +1345,9 @@ fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                         account: "1".into(),
                         deleted_at: 1_700_000_000,
                         list: full,
+                        merge_id: full.then(|| "8".into()),
+                        merge_kept: full,
+                        merge_unfinished: full,
                     }],
                 }),
                 full,
@@ -1362,6 +1409,7 @@ fn contacts_write_results() -> Vec<(&'static str, u16, Value, bool)> {
         all.push(("mail_contacts_restore", 200, to_value(view), false));
     }
     all.extend(list_results());
+    all.extend(merge_results());
     all
 }
 
@@ -1519,7 +1567,146 @@ fn contacts_write_arguments() -> Vec<(&'static str, Value)> {
     ]
     .into_iter()
     .chain(list_arguments())
+    .chain(merge_arguments())
     .collect()
+}
+
+/// Results of the merge commands.
+fn merge_results() -> Vec<(&'static str, u16, Value, bool)> {
+    let mut all = Vec::new();
+    for full in [true, false] {
+        let run = cm::MergeResultView {
+            outcome: "merged",
+            merge_id: full.then(|| "12".into()),
+            contact: full.then(|| contact_view(true)),
+            steps: vec![
+                cm::MergeStepView {
+                    kind: "save",
+                    name: "Ben Castillo".into(),
+                    state: "done",
+                    reason: None,
+                },
+                cm::MergeStepView {
+                    kind: "list",
+                    name: "Family".into(),
+                    state: "skipped",
+                    reason: full.then_some("read_only"),
+                },
+            ],
+            finished: full,
+            unknown_added: 1,
+            changed: if full {
+                vec![contact_view(true)]
+            } else {
+                Vec::new()
+            },
+        };
+        all.extend([
+            (
+                "mail_contact_duplicates",
+                200,
+                to_value(cm::DuplicatesView {
+                    groups: vec![cm::DuplicateGroupView {
+                        reason: "email",
+                        likely: true,
+                        value: "ben@castillo.example".into(),
+                        contacts: vec![cm::DuplicateContactView {
+                            contact: contact_view(true).summary,
+                            book_name: "Personal".into(),
+                            phone: full.then(|| "+1 415 555 0134".into()),
+                            changed: full.then(|| "2026-10-03".into()),
+                        }],
+                        more: 0,
+                        hidden: false,
+                    }],
+                    hidden: 1,
+                    compared: 2,
+                    not_compared: 0,
+                    books: 1,
+                    synced_at: full.then_some(1_790_000_000),
+                }),
+                full,
+            ),
+            (
+                "mail_hide_duplicates",
+                200,
+                to_value(cm::HideDuplicatesView { changed: 1 }),
+                full,
+            ),
+            (
+                "mail_merge_preview",
+                200,
+                to_value(cm::MergePreviewView {
+                    sides: vec![cm::MergeSideView {
+                        contact: contact_view(true),
+                        lists: vec![contact_view(true).summary],
+                        personal: true,
+                        changed: full.then(|| "2026-10-03".into()),
+                    }],
+                    keep_id: "21".into(),
+                    blocked: full.then_some("read_only"),
+                }),
+                full,
+            ),
+            ("mail_merge_contacts", 200, to_value(run.clone()), full),
+            ("mail_merge_finish", 200, to_value(run), full),
+            (
+                "mail_merge_undo",
+                200,
+                to_value(cm::MergeUndoView {
+                    parts: vec![cm::UndoPartView {
+                        kind: "delete",
+                        name: "Benjamin Castillo".into(),
+                        state: "restored",
+                    }],
+                }),
+                full,
+            ),
+        ]);
+    }
+    all
+}
+
+fn merge_arguments() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "mail_contact_duplicates",
+            json!({ "accountId": 1, "hidden": true, "contactId": 21 }),
+        ),
+        (
+            "mail_hide_duplicates",
+            json!({ "request": to_value(cm::HideDuplicatesRequest { contact_ids: vec![21, 22], hide: true }) }),
+        ),
+        (
+            "mail_merge_preview",
+            json!({ "request": to_value(cm::MergePreviewRequest { contact_ids: vec![21, 22] }) }),
+        ),
+        (
+            "mail_merge_contacts",
+            json!({
+                "request": to_value(cm::MergeContactsRequest {
+                    keep_id: 21,
+                    other_ids: vec![22],
+                    revisions: vec![cm::MergeRevisionRequest {
+                        contact_id: 21,
+                        revision: "\"etag-1\"".into(),
+                    }],
+                    choices: cm::MergeChoicesRequest {
+                        name_id: Some(22),
+                        nickname_id: Some(21),
+                        company_id: Some(22),
+                        birthday_id: Some(22),
+                        note_id: Some(21),
+                        both_notes: true,
+                        photo_id: Some(22),
+                    },
+                    copy_only: true,
+                }),
+            }),
+        ),
+        ("mail_merge_finish", json!({ "mergeId": 12 })),
+        ("mail_merge_undo", json!({ "mergeId": 12 })),
+    ]
 }
 
 #[allow(clippy::too_many_lines)] // one result per contacts command
@@ -1843,6 +2030,65 @@ fn calendar_results() -> Vec<(&'static str, u16, Value, bool)> {
                 }),
                 full,
             ),
+            (
+                "mail_calendar_search",
+                200,
+                to_value(cal::EventSearchView {
+                    from: 1_700_000_000,
+                    to: 1_763_000_000,
+                    now: 1_731_000_000,
+                    time_zone: "Europe/Berlin".into(),
+                    results: vec![cal::EventSearchHitView {
+                        occurrence: cal::OccurrenceView {
+                            key: "12@1700003600".into(),
+                            event_id: "12".into(),
+                            calendar_id: "7".into(),
+                            account_id: "1".into(),
+                            summary: "Design Review".into(),
+                            location: "Room 2".into(),
+                            start: 1_700_003_600,
+                            end: 1_700_005_400,
+                            all_day: full,
+                            start_date: full.then(|| "2023-11-14".into()),
+                            end_date: full.then(|| "2023-11-15".into()),
+                            time_zone: full.then(|| "Europe/Berlin".into()),
+                            status: cal::EventStatusName::Confirmed,
+                            free: full,
+                            repeats: full,
+                            changed: full,
+                            rule_unsupported: full,
+                            read_only: full,
+                            my_answer: full.then_some(cal::PartStatName::Accepted),
+                            declined: full,
+                        },
+                        upcoming: full,
+                        matched: if full {
+                            vec![
+                                cal::SearchFieldName::Title,
+                                cal::SearchFieldName::Place,
+                                cal::SearchFieldName::Notes,
+                                cal::SearchFieldName::People,
+                            ]
+                        } else {
+                            vec![cal::SearchFieldName::Notes]
+                        },
+                        excerpt: full.then(|| "…the annual review…".into()),
+                        rule: full.then(|| cal::RuleView {
+                            frequency: cal::FrequencyName::Weekly,
+                            interval: 2,
+                            count: Some(10),
+                            until: Some(1_710_000_000),
+                            until_date: Some("2024-03-09".into()),
+                            by_day: vec!["TU".into()],
+                            by_month_day: vec![-1],
+                            by_month: vec![3],
+                            by_set_pos: vec![1],
+                        }),
+                    }],
+                    truncated: full,
+                }),
+                full,
+            ),
         ]);
     }
     for outcome in [
@@ -1894,6 +2140,16 @@ fn calendar_arguments() -> Vec<(&'static str, Value)> {
         (
             "mail_calendar_event",
             to_value(cal::EventArgs { event_id: 12 }),
+        ),
+        (
+            "mail_calendar_search",
+            to_value(cal::SearchArgs {
+                request: cal::SearchRequest {
+                    q: Some("review".into()),
+                    time_zone: Some("Europe/Berlin".into()),
+                    show_declined: true,
+                },
+            }),
         ),
     ]
 }
@@ -1950,6 +2206,7 @@ fn open_transfer(full: bool) -> cwr::OpenTransferView {
         can_remove: full,
         deleted_id: full.then(|| "3".into()),
         started_at: 1_700_000_000,
+        split_at: full.then_some(1_700_003_600),
     }
 }
 
@@ -2034,6 +2291,17 @@ fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
                     event_id: full.then(|| "13".into()),
                     way: full.then(|| "copy_then_remove".into()),
                     without_people: full,
+                    transfer: full.then(|| open_transfer(full)),
+                    current: full.then(|| event_editor(false)),
+                }),
+                full,
+            ),
+            (
+                "mail_calendar_event_split",
+                200,
+                to_value(cwr::SeriesSplitView {
+                    outcome: if full { "half_done" } else { "split" }.into(),
+                    event_id: full.then(|| "13".into()),
                     transfer: full.then(|| open_transfer(full)),
                     current: full.then(|| event_editor(false)),
                 }),
@@ -2125,6 +2393,7 @@ fn calendar_write_results() -> Vec<(&'static str, u16, Value, bool)> {
     all
 }
 
+#[allow(clippy::too_many_lines)] // one entry per calendar write command
 fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -2175,6 +2444,18 @@ fn calendar_write_arguments() -> Vec<(&'static str, Value)> {
                     calendar_id: 5,
                     mode: "move".into(),
                     revision: Some("\"1\"".into()),
+                },
+            }),
+        ),
+        (
+            "mail_calendar_event_split",
+            to_value(cwr::EventRequestArgs {
+                event_id: 12,
+                request: cwr::SplitSeriesRequest {
+                    occurrence: 1_700_003_600,
+                    revision: "\"1\"".into(),
+                    base: event_fields(true),
+                    fields: event_fields(true),
                 },
             }),
         ),
@@ -3347,6 +3628,8 @@ fn errors() -> Vec<CommandError> {
         CommandError::engine_not_running(),
         super::send::link_not_found(),
         super::mail::images_in_junk(),
+        // Every mail command while a linked app is locked (`crate::server_link`).
+        CommandError::locked(),
     ];
     all.extend(super::accounts::example_errors());
     all.extend(super::pictures::example_errors());
@@ -3621,6 +3904,7 @@ fn parse_minimal(command: &str, args: &Value) -> Result<(), serde_json::Error> {
         "mail_list_update" => {
             serde_json::from_value::<cl::UpdateListRequest>(args["request"].clone()).map(drop)
         }
+        "mail_calendar_search" => serde_json::from_value::<cal::SearchArgs>(args.clone()).map(drop),
         "mail_calendar_event_delete" => {
             serde_json::from_value::<cwr::DeleteEventRequest>(args["request"].clone()).map(drop)
         }
@@ -3720,6 +4004,7 @@ fn the_smallest_arguments_match_too() {
             json!({ "bookId": 4, "request": { "name": "Crew" } }),
         ),
         ("mail_list_update", json!({ "listId": 30, "request": {} })),
+        ("mail_calendar_search", json!({ "request": {} })),
         (
             "mail_calendar_event_delete",
             json!({ "eventId": 12, "request": { "revision": "e" } }),

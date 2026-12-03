@@ -41,6 +41,7 @@ import {
   type EventChangeWire,
   type EventDeleteRequestWire,
   type EventTransferRequestWire,
+  type SeriesSplitRequestWire,
   type TransferChoice,
   type InvitationAnswerRequestWire,
   type InvitationChangeRequestWire,
@@ -50,9 +51,12 @@ import {
   type ContactsExportTarget,
   type ListChangeWire,
   type ListMemberRequestWire,
+  type MergeRequestWire,
   type ChooseDraftCopyRequestWire,
   type DraftsFolderRequestWire,
   type EventRangeRequest,
+  type EventSearchRequest,
+  type ReadOptions,
   type SaveDraftRequestWire,
   type FilterApplyRequestWire,
   type FiltersSaveRequestWire,
@@ -67,6 +71,7 @@ import {
   type SyncChoice,
 } from "./types.ts";
 import { TauriAccountsClient, type DesktopAccountsClient } from "./tauriAccounts.ts";
+import { TauriLinkClient, type DesktopLinkClient } from "./tauriLink.ts";
 
 /** Calls one command; resolves with its result, rejects with its error. */
 export type Invoke = (command: string, args: Record<string, unknown>) => Promise<unknown>;
@@ -593,6 +598,72 @@ export class TauriMailExchange implements MailExchange {
     return this.call("mail_contact_lists", () => ({ contactId: id(contactId) }));
   }
 
+  contactDuplicates(
+    accountId: string,
+    hidden: boolean,
+    _options?: unknown,
+    contactId?: string,
+  ): Promise<Reply> {
+    return this.call("mail_contact_duplicates", () =>
+      contactId === undefined
+        ? { accountId: id(accountId), hidden }
+        : { accountId: id(accountId), hidden, contactId: id(contactId) },
+    );
+  }
+
+  hideDuplicates(request: { contactIds: string[]; hide: boolean }): Promise<Reply> {
+    return this.call("mail_hide_duplicates", () => ({
+      request: { contactIds: request.contactIds.map(id), hide: request.hide },
+    }));
+  }
+
+  mergePreview(request: { contactIds: string[] }): Promise<Reply> {
+    return this.call("mail_merge_preview", () => ({
+      request: { contactIds: request.contactIds.map(id) },
+    }));
+  }
+
+  mergeContacts(request: MergeRequestWire): Promise<Reply> {
+    return this.call("mail_merge_contacts", () => {
+      const c = request.choices ?? {};
+      const choice = (v: string | null | undefined) =>
+        v === undefined || v === null ? undefined : id(v);
+      const choices: Record<string, unknown> = {};
+      for (const [key, value] of [
+        ["nameId", c.nameId],
+        ["nicknameId", c.nicknameId],
+        ["companyId", c.companyId],
+        ["birthdayId", c.birthdayId],
+        ["noteId", c.noteId],
+        ["photoId", c.photoId],
+      ] as const) {
+        const v = choice(value);
+        if (v !== undefined) choices[key] = v;
+      }
+      if (c.bothNotes) choices.bothNotes = true;
+      return {
+        request: {
+          keepId: id(request.keepId),
+          otherIds: request.otherIds.map(id),
+          revisions: request.revisions.map((r) => ({
+            contactId: id(r.contactId),
+            revision: r.revision,
+          })),
+          choices,
+          copyOnly: request.copyOnly === true,
+        },
+      };
+    });
+  }
+
+  finishMerge(mergeId: string): Promise<Reply> {
+    return this.call("mail_merge_finish", () => ({ mergeId: id(mergeId) }));
+  }
+
+  undoMerge(mergeId: string): Promise<Reply> {
+    return this.call("mail_merge_undo", () => ({ mergeId: id(mergeId) }));
+  }
+
   calendars(): Promise<Reply> {
     return this.call("mail_calendars", () => ({}));
   }
@@ -624,6 +695,25 @@ export class TauriMailExchange implements MailExchange {
 
   event(eventId: string): Promise<Reply> {
     return this.call("mail_calendar_event", () => ({ eventId: id(eventId) }));
+  }
+
+  async searchEvents(request: EventSearchRequest, options?: ReadOptions): Promise<Reply> {
+    const signal = options?.signal;
+    const stop = () => {
+      if (signal?.aborted === true) throw new ApiError("Aborted", 0, "aborted");
+    };
+    stop();
+    const reply = await this.call("mail_calendar_search", () => ({
+      request: {
+        q: request.q,
+        timeZone: request.timeZone,
+        ...(request.showDeclined === true ? { showDeclined: true } : {}),
+      },
+    }));
+    // A command cannot be stopped from here: the answer of a search replaced by a newer one
+    // is dropped, as an aborted request is.
+    stop();
+    return reply;
   }
 
   eventEditor(eventId: string, occurrence: number | null): Promise<Reply> {
@@ -673,6 +763,18 @@ export class TauriMailExchange implements MailExchange {
         ...(request.revision === undefined || request.revision === null
           ? {}
           : { revision: request.revision }),
+      },
+    }));
+  }
+
+  splitSeries(eventId: string, request: SeriesSplitRequestWire): Promise<Reply> {
+    return this.call("mail_calendar_event_split", () => ({
+      eventId: id(eventId),
+      request: {
+        occurrence: request.occurrence,
+        revision: request.revision,
+        base: request.base,
+        fields: request.fields,
       },
     }));
   }
@@ -941,6 +1043,11 @@ export interface DesktopHost {
    * (`window_request_attention`). Never throws.
    */
   requestAttention?: (() => Promise<void>) | undefined;
+  /**
+   * The link to a WeMailIt server (`tauriLink.ts`): Settings → WeMailIt Server and the
+   * lock screens. Left out: the app is used standalone only.
+   */
+  link?: DesktopLinkClient | undefined;
 }
 
 const NO_ANSWER: StartupStatusWire = {
@@ -976,6 +1083,7 @@ export function createDesktopHost(invoke: Invoke = tauriInvoke): DesktopHost {
     mail: new TauriMailClient(invoke),
     accounts: new TauriAccountsClient(invoke),
     windowClose: createWindowCloseGuard(invoke),
+    link: new TauriLinkClient(invoke),
     async requestAttention() {
       try {
         await invoke("window_request_attention", {});

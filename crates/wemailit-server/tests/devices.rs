@@ -140,6 +140,8 @@ async fn a_desktop_app_links_after_the_person_approves_the_same_code() {
     assert_eq!(code.len(), 7);
     assert_eq!(&code[3..4], "-");
     assert_eq!(req["expiresAt"], 1_800_000_000 + 600);
+    // Relative too, for an app whose clock differs from the server's.
+    assert_eq!(req["expiresInSeconds"], 600);
     let id = req["requestId"].as_str().unwrap().to_owned();
     assert_eq!(
         req["linkPath"],
@@ -814,6 +816,7 @@ async fn a_blocked_persons_apps_lock_and_open_after_signing_in_again() {
             .map(|p| p.starts_with("/link-device")),
         Some(true)
     );
+    assert_eq!(r.json()["expiresInSeconds"], 600);
 
     // Unblock and unlock: still locked until Sam signs in again in the app.
     a.post(

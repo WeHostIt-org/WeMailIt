@@ -2203,6 +2203,8 @@ Common Controls 6 (tauri-build's default), `asInvoker` and `longPathAware` (MinG
 | `commands/send.rs` | Checking a send's arguments and building the draft (as the server). |
 | `commands/sent_copies.rs` | The in-memory Sent-copy outcomes. |
 | `commands/window.rs` | `CloseGuard`: holding the window's close while a contact has unsaved changes. |
+| `commands/link.rs` | The WeMailIt server link commands (see **Desktop Server Link**). |
+| `server_link/` | The link to a WeMailIt server: check-ins, the lock, the offline count (see **Desktop Server Link**). |
 | `commands/contract_tests.rs` | The commands against `api/openapi.json`. |
 
 ### Desktop Data And Passwords
@@ -2422,17 +2424,25 @@ for one route of the server and returns that route's result shape:
 | `mail_list_copy` | `{listId, request: CopyListRequest}` | `ListSaveView` | `POST /mail/lists/{id}/copy` |
 | `mail_list_undo` | `{changeId}` | `ListSaveView` | `POST /mail/list-changes/{id}/undo` |
 | `mail_contact_lists` | `{contactId}` | `ContactListsView` | `GET /mail/contacts/{id}/lists` |
+| `mail_contact_duplicates` | `{accountId, hidden?, contactId?}` | `DuplicatesView` | `GET /mail/accounts/{id}/contact-duplicates` |
+| `mail_hide_duplicates` | `{request: HideDuplicatesRequest}` | `HideDuplicatesView` | `POST /mail/contact-duplicates/hidden` |
+| `mail_merge_preview` | `{request: MergePreviewRequest}` | `MergePreviewView` | `POST /mail/contact-merges/preview` |
+| `mail_merge_contacts` | `{request: MergeContactsRequest}` | `MergeResultView` | `POST /mail/contact-merges` |
+| `mail_merge_finish` | `{mergeId}` | `MergeResultView` | `POST /mail/contact-merges/{id}/finish` |
+| `mail_merge_undo` | `{mergeId}` | `MergeUndoView` | `POST /mail/contact-merges/{id}/undo` |
 | `mail_calendars` | `{}` | `CalendarsView` | `GET /mail/calendars` |
 | `mail_calendar_sync` | `{accountId}` | `CalendarSyncView` (after at most 2 s) | `POST /mail/accounts/{id}/calendars/sync` |
 | `mail_calendar_sync_status` | `{accountId}` | `CalendarSyncView` | `GET /mail/accounts/{id}/calendars/sync` |
 | `mail_calendar_set_shown` | `{calendarId, request: ShownRequest}` | `CalendarView` | `POST /mail/calendars/{id}/shown` |
 | `mail_calendar_events` | `{from, to, timeZone}` | `EventRangeView` | `GET /mail/calendars/events` |
 | `mail_calendar_event` | `{eventId}` | `EventView` | `GET /mail/calendars/events/{id}` |
+| `mail_calendar_search` | `{request: EventSearchRequest}` | `EventSearchView` | `POST /mail/calendars/search` |
 | `mail_calendar_event_editor` | `{eventId, occurrence?}` | `EventEditorView` | `GET /mail/calendars/events/{id}/editor` |
 | `mail_calendar_event_create` | `{calendarId, request: CreateEventRequest}` | `EventSaveView` | `POST /mail/calendars/{id}/events` |
 | `mail_calendar_event_update` | `{eventId, request: UpdateEventRequest}` | `EventSaveView` | `PUT /mail/calendars/events/{id}` |
 | `mail_calendar_event_delete` | `{eventId, request: DeleteEventRequest}` | `EventDeleteView` | `POST /mail/calendars/events/{id}/delete` |
 | `mail_calendar_event_transfer` | `{eventId, request: TransferEventRequest}` | `EventTransferView` | `POST /mail/calendars/events/{id}/transfer` |
+| `mail_calendar_event_split` | `{eventId, request: SplitSeriesRequest}` | `SeriesSplitView` | `POST /mail/calendars/events/{id}/split` |
 | `mail_calendar_transfers` | `{}` | `OpenTransfersView` | `GET /mail/calendars/transfers` |
 | `mail_calendar_transfer_resolve` | `{transferId, request: ResolveTransferRequest}` | `TransferResolvedView` | `POST /mail/calendars/transfers/{transferId}` |
 | `mail_calendar_deleted` | `{}` | `DeletedEventView[]` | `GET /mail/calendars/deleted` |
@@ -2754,6 +2764,98 @@ seconds, or null) and `state` (`{status, at}` or null).
   sync; an account showing Password Needed after a restart left alone until a Sync
   works. `to_record` has a unit test (Cannot Connect only from a pressed Sync).
 - **Not available yet.** Changing the name an account sends as.
+
+### Desktop Server Link
+
+Linking the app to a WeMailIt server ([the contract](desktop-link.md), [the user
+guide](desktop-server-link.md)). Standalone stays the default; once linked only the
+server unlinks (no unlink command exists).
+
+| Module | What it does |
+|---|---|
+| `crates/wemailit-core/src/link_http.rs` | `parse_server_address` (an origin only: `https://host[:port]`; no credentials, path, query, fragment or other scheme; `http` to `localhost`/`127.0.0.1`/`::1` only when the caller allows it) and `LinkHttp::post_json`: one JSON `POST` with the engine's connect policy (`ConnectPolicy::desktop()`, every resolved address vetted with `check_connect`) and TLS cache (certificate checks always on), no redirects, 64 KB answers, a 10 s connect and 30 s request limit. The bearer header is marked sensitive. No new dependency. |
+| `server_link/mod.rs` | `LinkHost`: open (the file, the seal and the token decided together in `decide`), check in, the state for the page, the offline count, and `MailHost::set_locked`. One writer: `commit` changes the state, sets the mail lock and saves under the `saving` lock (taken before `live`), then tells the window (`LinkEvents`). `run` checks in at start and every `checkInSeconds`, and ticks every minute. |
+| `server_link/flow.rs` | Linking and Sign In Again: the native confirmation (`NativeLinkConfirm`, an rfd dialog naming the host) before any request, pacing (`Pace`, as `open_outside`), one poll task per request counting `expiresInSeconds` on the monotonic clock, the idempotent `link_wait` (a `watch` channel keeps the last result), and `finish`, which claims the request and links only if it is still current. |
+| `server_link/saved.rs` | `server-link.json` in the data folder (server, person, dates, verdict, offline count and checkpoint; never a token): sealed with HMAC-SHA256 (`ring`), bounded when read, written to a unique temporary file and renamed. The `SealState` (epoch, the `Guard`: server, verdict, offline count, limit, lost link; or the server that unlinked) is kept in the secret store with the key; the guard anchors the link and the stricter of file and guard wins. |
+| `server_link/clock.rs` | `Clock`: a monotonic clock and the wall clock; `TestClock` for tests. |
+| `server_link/tests.rs` | The tests below, against a fake server in the test. |
+| `commands/link.rs` | The eight `link_*` commands (one permission each in `capabilities/default.json` and `build.rs`). |
+| `secrets.rs` | `DeviceTokenStore`: the device token in Credential Manager, target `WeMailIt/<store id>/device-link`, blob `{"v":1,"server","token"}`, and the seal `WeMailIt/<store id>/device-link-seal`, blob `{"v":1,"key","guard"}`, under the same process-wide lock as the mail passwords; `MemoryDeviceTokenStore` for tests. |
+
+- **Who decides http.** `LinkConfig::app` allows plain `http` to loopback only when
+  `cfg!(debug_assertions)`; release builds use https only. Opening the server's page
+  goes through `links::open_server_page` with the same rule, and only for a page on the
+  linked server.
+- **The token never leaves Rust and the secret store.** Commands return
+  `LinkStateView` / `PendingView` (server, person, dates, lock reason, the code to
+  show); the poll token stays in memory. Logging names a command and an error code
+  only. `the_whole_link_flow_keeps_the_token_only_in_the_secret_store` scans every file
+  in the data folder and the views for the token.
+- **The lock.** `MailHost` has a `locked` flag. `mail::dispatch`, `accounts::dispatch`,
+  `attachments::dispatch` and `MailHost::engine` (so the HTML frame scheme and
+  background sync too) call `check_unlocked` first and answer `403 forbidden` ("This
+  app is locked…"). `MailHost::account_count` reads the count for the check-in without
+  the gate. The link commands are not gated. Test:
+  `every_mail_contacts_calendar_and_account_command_is_refused_while_locked` calls every
+  name in `MAIL_COMMANDS`, `ACCOUNT_COMMANDS` and the attachment commands and the
+  frame.
+- **The clock.** `offline::tick_seconds(mono, wall) = max(mono, max(wall, 0))` per
+  tick, saved with a wall-clock checkpoint; at start the time since the checkpoint is
+  added only when positive. Tests: `offline_warning_then_lock_until_a_check_in_succeeds`,
+  `setting_the_clock_back_never_unlocks`, `a_computer_that_slept_counts_the_wall_clock`.
+- **Answers.** `200` applies `status` (bounded times: check-in 1 minute to 1 hour,
+  limit 1 hour to 90 days; texts cut); a `401 unauthenticated` body, or a file
+  without its token, locks as `unknown_to_server` and only `link_start` to the same
+  server is allowed, except that a saved `administrator` or `person_blocked` lock is
+  kept (with `linkLost`, no Link Again); `429` is retried after `Retry-After` and
+  counts as not reached; `unlinked` is recorded in the seal entry first, then the file,
+  then the token is deleted (a token left by a crash is deleted at the next start only
+  when the seal entry records the unlink for its server). A token without its file, a
+  file that fails its seal or carries another epoch, or a secret store that cannot be
+  read comes back linked and locked (`check_needed`) until a check-in. An answer for a
+  replaced token (`link_gen`) is ignored.
+- **The seal state.** The seal entry's `guard` is a `SealState` (`saved.rs`):
+  `epoch`, `link` (the `Guard`) and `unlinked` (the server that unlinked the app). The
+  epoch goes up on every link and unlink (and when an old unlink is cleared before a
+  new token is stored); `write` saves the seal first when the epoch changed. The file
+  is believed only when sealed and of the seal's epoch; a guard always names the
+  link's server, whatever the file says, and `merge_into` keeps the stricter of the
+  two (the guard's verdict at equal rank). An unparsable entry is unreadable: every
+  start is `check_needed`, and `repair_seal` writes a new key after an `active`
+  check-in. `proven_server` (believed file, guard, matching or recovered token, a
+  `401`, an active check-in, a finished link) decides whether a lost token may offer
+  Link Again. Tests: `a_token_deleted_and_the_server_edited_stays_locked`,
+  `a_sealed_file_from_an_earlier_unlink_put_back_stays_locked`,
+  `equal_locks_take_the_seal_entrys_verdict`,
+  `a_seal_entry_that_cannot_be_read_is_renewed_by_an_active_check_in`.
+- **Saving and pacing.** `tick` saves the offline count once a minute of it and
+  `commit` when the lock changes, so `link_state` never writes
+  (`asking_for_the_state_does_not_write_the_file_each_time`); `link_check_now` goes
+  through `check_now`, paced like `link_start`. One native confirmation at a time
+  (`409`), 5 s after a Cancel (`429`), hosts up to 253 characters
+  (`one_confirmation_at_a_time_and_a_pause_after_a_decline`); `finish` of a replaced
+  request leaves the new one alone.
+- **Platform.** `platform_name` sends the Windows major version only (`Windows 11`
+  from build 22000, `Windows 10`, `Windows Server`), read with `windows-version`.
+- **Errors.** `403 forbidden` for every gated command while locked (listed in
+  `commands/contract_tests.rs`); `502 server_unreachable` (desktop only, link commands
+  only) when the server cannot be reached or did not answer like a WeMailIt server;
+  `409 conflict` for starting while linked or Sign In Again when not asked.
+- **Web.** `web/src/api/tauriLink.ts` (client and parsing), `web/src/link/`
+  (`DesktopLinkGate`: polls `link_state` every 30 s and at once on the
+  `wemailit-link-changed` DOM event, shows the lock screen while locked and keeps an
+  open mail window mounted behind it, hidden and inert; `useCoverOutside` hides and
+  makes inert every other child of `document.body` (portaled sheets, dialogs, notes)
+  while locked, the app's toast renders inside the gate, and `Reminders` neither polls,
+  sounds nor notifies while locked; `LinkStatusItem`: the offline
+  countdown in the status bar; `ServerLinkPage`: Settings → WeMailIt Server;
+  `fakeLink.ts` for tests, with the app's one-result-for-every-waiter rule).
+  `web/src/api/desktopLinkWire.json` holds example views: the Rust test
+  `the_link_views_match_what_the_web_client_reads` builds them with the real `LinkHost`
+  (fields that depend on the moment are patched to the fixture's values) and compares,
+  and `web/src/link/link.test.tsx` parses each with the real client.
+- **Run the tests:** `cargo test -p wemailit-desktop server_link` and, in `web/`,
+  `npx vitest run src/link`.
 
 ## Checks
 
@@ -6281,7 +6383,8 @@ deleted and restored contacts, Recently Deleted and export. Lists are round thre
 ### Changing Contact Lists (B1–B7)
 
 Decisions B1–B7 of `design/mockups/contact-lists-and-merge.html` (merging, B8–B17, is
-not built). Server and desktop offer the same operations.
+[Merging Contacts](#merging-contacts-b8b17)). Server and desktop offer the same
+operations.
 
 - **The format of a new list is decided in one place**:
   `contacts::lists::new_list_format(book_href)` (`crates/wemailit-core/src/contacts/lists.rs`).
@@ -6379,6 +6482,153 @@ not built). Server and desktop offer the same operations.
   how SOGo answers `If-Match`/`If-None-Match`, keeps unknown lines, groups and
   `X-ABLabel`, and names new cards is assumed from its documentation and other
   clients.
+
+### Merging Contacts (B8–B17)
+
+Decisions B8–B17 of `design/mockups/contact-lists-and-merge.html`. Server and desktop
+offer the same six operations (`crates/wemailit-core/src/engine/contacts_merge.rs`); the
+pure parts (keys, groups, the merged card) are `contacts/merge.rs`.
+
+- **Finding (B8, B9)** reads only the stored index of one account, never a server and
+  never whole cards (review M6): `contact_duplicates(owner, account, hidden, of)`.
+  `contact_index` gains `dup_name` (the full name), `dup_phones` (at most 20 numbers,
+  one per line) and `dup_changed` (`REV`), written with every index row (SQLite
+  migration 26 sets `contacts_reindex`; a PostgreSQL row still NULL is read from its
+  card one at a time until the next reindex). Keys: `address_key` of every email,
+  `name_key` of the full name, and phone buckets by `phone_key` (the last nine digits,
+  a pre-filter only). Two numbers in a bucket are compared with `phone_match`
+  (review M2): `Same` (all digits equal), `Equal` (the same number with and without a
+  1 to 3 digit country code or a trunk 0, the rest identical; a number is international
+  when written with `+` or `00`), `Alike` (only the last digits match) or `Different`.
+  Same and Equal are `phone` (Likely); Alike is `PhoneAlike`, answered as `phone` with
+  `likely: false` ("Similar phone number"), and merging keeps both numbers. Union-find
+  over the shared keys; a group is Likely when any of its pairs is `email` or an equal
+  `phone`, else Possible. A key shared by more than `MAX_SHARED_VALUE` = 50 people
+  groups nobody; lists never take part. At most `MAX_DUPLICATE_CONTACTS` = 5,000 people
+  are compared (`notCompared` says how many were not), `MAX_GROUPS` = 500 groups, 20
+  contacts shown per group (`more`). With `of` (the card's hint, `?contactId=`), only
+  the people sharing an address, a name or a number with that contact are loaded
+  (`duplicate_people_near`), so the groups hold its direct matches only. The
+  whole-account GET has its own limit, `mail_contacts_duplicates` (20 per 5 minutes,
+  desktop the same); the `contactId` GET counts as a contacts read.
+- **Not The Same Person (B11)**: `contact_not_same (account_id, host, key_a, key_b,
+  made_at)`, a pair of the two cards' stable keys (so it survives a sync), at most
+  `MAX_HIDDEN_PAIRS` = 5,000 per account (the oldest go). Pairs of an account whose
+  server host changed are dropped. A hidden pair is left out of the shown groups; the
+  hidden groups are made of hidden pairs whose two contacts are not in one shown group.
+  `hide_duplicates(ids, hide)` takes 2 to 20 contacts and answers how many pairs
+  changed. Nothing is ever written to a card.
+- **Preview (B12)**: `merge_preview(ids)`, 2 to 5 people (`MIN_MERGE`, `MAX_MERGE`), each
+  with the lists of its own book that name it; `blocked` is `accounts` (more than one
+  mail account) or `read_only` (a book shared read only), and `keepId` is a writable
+  one, then the one in the account's own book, then the one changed last (`REV`). A
+  list among the ids is `422 mail_action_refused`.
+- **The merged card (B13, B14)**: the kept card is changed line by line
+  (`edit::apply`): emails, phones, postal addresses and websites of all (each once,
+  by `address_key`, `phone_match` Same or Equal, and the case-folded address), and name, nickname,
+  company with title, birthday, note (or both notes, joined by a blank line) and photo
+  from the contact chosen for each (`MergeChoices`; `null` keeps the kept card's own).
+  Lines WeMailIt does not show stay byte for byte; the others' unknown lines the kept
+  card lacks (by property name and text, groups renamed so they do not clash) are added
+  as written (`unknownAdded`). The photo is a choice whenever more than one contact has
+  one (review M3); a chosen photo of another vCard version is rewritten
+  (`photo_for`: `data:` URI for 4.0, `ENCODING=b;TYPE=` or `VALUE=uri` for 3.0, M7).
+- **Writing order (B15, B16)**, each write checked: (1) copies of every contact and of
+  every list that will change go to `contact_deleted` in one transaction, all or none
+  ("no copy, no merge"); (2) the kept card `PUT` with `If-Match` of the revision shown;
+  (3) every list of a merged-away card's book that names it (by card, not by a plain
+  address, which the joined addresses still match) is changed to name the kept one
+  (`lists::apply_change`, `If-Match`) with the same email address the list used for
+  that member (review M5; the kept card has it, since addresses are joined, and a SOGo
+  line whose address is not on the card keeps the list's own address text); a list in
+  another book than the kept card's gets that address as a plain member, and a member
+  with no address to point to stays as it was (M4). A list WeMailIt cannot change is
+  `skipped` with a `reason` and never shown as done; (4) each merged-away card `DELETE`
+  with `If-Match`. A stale
+  `revision` or a `412` before anything was written is `changed` with the newer cards;
+  later, a step that fails stops the run and the steps after it are `not_tried`
+  (`finished: false`). `finish_merge(mergeId)` tries the steps not done again, in order.
+  `copyOnly` (Copy Details Into) writes only step 2: the others may be read-only or in
+  another account, and are never changed.
+- **The journal** is the copies themselves: `contact_deleted` gains `merge_of` (the
+  kept contact's copy id), `merge_role` (1 merged away, 2 the kept contact as it was, 3
+  a list as it was; 0 an ordinary copy), `copy_etag` (the version copied),
+  `merge_etag` (the version the merge wrote), `merge_body` (what it wrote),
+  `merge_done`, `merge_tried` (a write was sent but its answer was lost, review H1),
+  `merge_busy`/`merge_busy_at` (one operation per merge at a time, claimed in the store
+  on both back ends; another one gets "already in progress", M1; renewed before every
+  write, and a renewal that fails stops the operation with `busy`), `merge_undo` (once
+  set, Try Again is refused, also when it is set after Try Again claimed the merge) and
+  `merge_skipped` on the kept copy (the lists skipped on the first run, one
+  `reason<TAB>name` per line, so Try Again still answers them). A SOGo list that already
+  names the kept card keeps the merged-away card's address as a plain line rather than
+  losing it (recheck L-d).
+  Before Try Again or Undo acts on a tried step, the server's card is read: a PUT
+  already applied (the card equals `merge_body`) is taken as done, a DELETE already
+  applied as done, and Undo removes a copy only after it verified the same contact is
+  on the server with the same content; otherwise the copy stays. SQLite migration 26 (after the calendar moves' 25), PostgreSQL
+  step 5 (after their step 4; flags `SMALLINT` 0/1, bodies `BYTEA`). The copies expire with
+  Recently Deleted (30 days); a copy of a step not yet done is not listed there, and
+  the kept contact's copy is listed with Undo Merge only (Restore would find the
+  contact there), with `mergeUnfinished` and Try Again while any step is not done
+  (review L1).
+- **Undo (B17)**: `undo_merge(mergeId)`, in order: the merged-away contacts are written
+  back with `If-None-Match: *` (`exists` when one is there again), then the lists and
+  the kept contact with `If-Match` of `merge_etag`, so nothing changed since is written
+  over (`changed`). Parts put back lose their copies; a part that could not be put back
+  is released as an ordinary copy (role 0) that Restore can still use. The releases and
+  removals are settled in one transaction at the end (`settle_merge_undo`), so a store
+  error cannot leave a released copy and a removed one half done. Every part and
+  how it ended is answered (`restored`, `untouched`, `changed`, `gone`, `exists`,
+  `unavailable`). If the audit write fails after the merge or Undo wrote to the server,
+  the result is still answered and the failure logged (`contacts_merge_audit_failed`).
+- **Known limits.** Recently Deleted's caps (`MAX_DELETED_PER_ACCOUNT`,
+  `MAX_DELETED_BYTES_PER_ACCOUNT`) drop the oldest copies, merge copies included; a merge
+  whose kept copy went cannot be tried again or undone (the server's cards are
+  untouched). A server that rewrites card bodies on save (and answers no ETag the merge
+  can match) leaves the merge's own save looking `changed`: Try Again stops there and
+  Undo releases that copy rather than writing over the server's version.
+- **Routes** (`api/contacts_merge.rs`): the duplicates GET is counted in
+  `mail_contacts_duplicates` (with `contactId`, in `mail_contacts_read`), the other GETs
+  in `mail_contacts_read`, the POSTs in `mail_contacts_write`; the ids are checked before the work (another
+  person's id or merge is `404`); bodies at most 16 KiB. Audit `mail.contacts_merged`
+  (`count`, `lists`, `finished`, `copyOnly` or `retried`) and `mail.merge_undone`
+  (`restored`, `left`): account and book, counts only, never a name or an address.
+
+  | Route | Body / result |
+  |---|---|
+  | `GET /mail/accounts/{accountId}/contact-duplicates?hidden=true&contactId=` | `DuplicatesView` |
+  | `POST /mail/contact-duplicates/hidden` | `{contactIds, hide}` → `{changed}` |
+  | `POST /mail/contact-merges/preview` | `{contactIds}` → `MergePreviewView` |
+  | `POST /mail/contact-merges` | `{keepId, otherIds, revisions, choices?, copyOnly?}` → `MergeResultView` |
+  | `POST /mail/contact-merges/{mergeId}/finish` | → `MergeResultView` |
+  | `POST /mail/contact-merges/{mergeId}/undo` | → `{parts}` |
+
+  The choice fields are `nameId`, `nicknameId`, `companyId`, `birthdayId`, `noteId`,
+  `photoId` and `bothNotes` (named `…Id` so the desktop contract test turns them into
+  numbers). `DeletedContactView` gains `mergeId` and `mergeKept`.
+- **Desktop commands** (`commands/contacts_merge.rs`): `mail_contact_duplicates`,
+  `mail_hide_duplicates`, `mail_merge_preview`, `mail_merge_contacts`,
+  `mail_merge_finish`, `mail_merge_undo`, with numeric ids, in the server's order of
+  checks.
+- **Web**: `contacts/MergeFlow.tsx` (Find Duplicates as `DUPLICATES_BOOK` in the books
+  pane and the list's "…" menu, the merge dialog with a table on a computer and one
+  block per field on a phone, the steps dialog with Undo The Merge and Try The Last Step
+  Again, "These Contacts Cannot Be Merged" with Copy Details Into), `mergeModel.ts`
+  (fields, starting choices, the Result row, step and undo texts), the card's
+  Possible Duplicate line and Merge With… (`ContactCard.tsx`), Merge… on the choose bar,
+  the 10 s Undo note and Undo Merge in Recently Deleted (`ContactsView.tsx`). The fake
+  server (`fakeContacts.ts`, `withDuplicates`, `mergeStopNext`) merges like the engine.
+- **Tests.** Engine: `contacts/merge_tests.rs` (keys, groups, hidden groups, the merged
+  card) and the fake-DAV tests in `dav/contacts_merge_tests.rs` (the writing order and
+  headers, Recently Deleted marks, undo with `If-None-Match: *` first, a contact
+  changed on the server, a half-done merge finished and undone after a change,
+  read-only refused, copy only). Server: `tests/contacts_merge.rs` (the flow and its
+  audit, another person's ids, CSRF). Desktop: the contract tests. Web:
+  `ContactsMerge.test.tsx`, `mergeModel.test.ts`, and the contract tests.
+- **Not tried against a real SOGo server.** How SOGo answers `If-Match` on a merged
+  card, keeps the unknown lines copied in, and treats a SOGo list (`.vlf`) whose
+  `CARD` line was repointed is assumed, as for contact writes.
 
 ### Contacts (Round Three)
 
@@ -7002,7 +7252,8 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   `transfer` as read now). `OpenTransferView`: `id`, `account`, `fromCalendarId`,
   `toCalendarId`, `summary`, `why` (`not_removed`, `original_changed`,
   `removal_unanswered`, `not_checked`, `copy_differs`, `copy_unanswered`,
-  `move_unanswered`, `interrupted`), `place` (`both`, `target_only`, `source_only`,
+  `move_unanswered`, `interrupted`, and for a split `original_gone`: the original series
+  is no longer in the calendar, so it is not a split), `place` (`both`, `target_only`, `source_only`,
   `neither`, `unknown`), `originalEventId`, `eventId`, `canRemove`, `deletedId`,
   `startedAt`. Another person's or a missing id is `404`; a move still running in this
   run of the program is `429 busy`; a bad choice `422`. `remove_original` works only when
@@ -7017,7 +7268,9 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   meeting is never copied and removed, and an organizer-only event moved to another
   account loses its `ORGANIZER` (`without_organizer`). Before anything is sent the move
   is recorded (`calendar_transfers`, SQLite migration 25, PostgreSQL step 4:
-  `store/calendar_transfer.rs`, at most 50 per account, kept 30 days) with the
+  `store/calendar_transfer.rs`, kept 30 days; beyond 50 per account the oldest finished
+  rows go, never a running or half done one; one open move or split per event: a second
+  is refused with `422 mail_action_refused` until the first is settled) with the
   Recently Deleted copy's id; that copy is hidden from Recently Deleted while the row is
   `running` (`NOT_MOVING` in `store/calendar_write.rs`) and dropped as soon as the move is
   known to have happened. Put Back of a copy whose move arrived in the target answers
@@ -7079,6 +7332,194 @@ copy, Copy To My Calendar) from `design/mockups/calendar-next.html`, view 7. Use
   account (WeMailIt falls back to copy, check, remove when it does not), which answer
   SOGo gives when `MOVE` is not supported, and which compared properties SOGo rewrites
   (a copy it rewrites is `copy_differs`, and the original stays).
+
+### Series Split (This One And All After It)
+
+- **Engine, pure** (`calendar/split.rs`, a child of `calendar/edit.rs` so it uses the
+  editor's helpers): `split_series(raw, key, occurrence, uid, now, own)` gives the
+  original shortened and the new series. The original ends before the occurrence: a
+  `COUNT` series gets `COUNT` = the days before it; otherwise `UNTIL` is the day before
+  as a `DATE` (all-day), the local time a second before (floating), or the UTC instant a
+  second before with `Z` (UTC and zoned: the zone's own offset on that day, so a change
+  of the clocks is followed). The new series has a new UID, `DTSTART` = the occurrence
+  (its parameters kept), `DTEND` the same length (whole days for all-day), the `COUNT`
+  that was left, a new `DTSTAMP`, `SEQUENCE` 0 and new `CREATED`/`LAST-MODIFIED` when
+  present. Days changed or left out before the occurrence stay with the original; from
+  it on they go to the new series (a `DATE` in a timed series compared by day). The
+  change is then made with `edit::apply` on the new series (series scope, so its changed
+  and left-out days move with a new start). Refused: an override key, no rule, the first
+  day (the engine changes the whole series instead), a time that is not one of its days
+  or was left out (`not_an_occurrence`); `RDATE`, `EXRULE`, several `RRULE`s, a rule that
+  cannot be read or expanded (`rule_unsupported`); someone else's meeting, a cancelled
+  event. `split_fields` keeps the new series' own repeat when the repeat was not changed,
+  and its `COUNT`/`UNTIL` when only other parts of the repeat were. Tests:
+  `calendar/split_tests.rs` (a zoned series across a change of the clocks, `COUNT`,
+  floating, all-day, UTC, the refusals, changed days moving with the new start).
+- **Engine** (`engine/calendar_split.rs`, a child of `engine/calendar_transfer.rs`):
+  `split_calendar_series(event, occurrence, revision, base, fields, gate)`. The checks
+  first (read-only, no version, a stale revision → `Changed`, too large), then a series
+  with people invited is refused (`SPLIT_MEETING`: a new series would send them new
+  invitations). The first day goes to `update_calendar_event` (the whole series). Then
+  `base` must be what the series reads as (else `Changed`), the new series' fields are
+  checked, and one database call records the split in `calendar_transfers` (from = to =
+  the calendar, `to_href` the new item, `sent` its body, `way` = `split:<occurrence>`, no
+  migration) together with a Recently Deleted copy of the series as it was (hidden while
+  the split runs; none → `CopyNotKept`, nothing written). The new series is written first
+  (`If-None-Match: *`; a name taken is refused; no answer → re-read) and read back and
+  compared; only then is the original shortened (`If-Match` the version read; `412` →
+  `original_changed`; `404` or missing → `original_gone`; no answer → re-read). It counts
+  as done only when the original read back is the shortened body this split sent
+  (`Orig::Ours`: `still_holds` false and `transfer::same_copy`; Half Done remakes that
+  body from the kept copy, `deleted_event_raw`); an original ended or changed by another
+  app reads as still holding (`Both`, the days may show twice), a missing one is
+  `original_gone` with no original, which Check Again never calls done and Keep Both
+  leaves with its copy under Recently Deleted. The people the new series invites go
+  through the `SendGate` as for an update (`people_told(new, fields, 0)`: checked before
+  the record, counted once written). `start_transfer` refuses a second running or half
+  done move or split of the same item (`TRANSFER_OPEN`). Only a split that ends half done
+  stays recorded, with its copy. In the record, "source" means the original still has
+  the days from the split on and "target" the new series is there; **Finish The Split**
+  (`remove_original`) writes the shortened original over `from_etag`, and a finished
+  split answers `TransferResolved::Split` (`moved` on the wire). The new series leaves out
+  other programs' state lines and its reminders' `UID`/`X-WR-ALARMUID`
+  (`transfer::drop_client_state`); a day changed on its own is not split at, nor a series
+  with a `RANGE` override. Tests: `dav/calendar_split_tests.rs` (the fake DAV server's
+  `Canned::hang_up` is a real lost answer), `tests/calendar_write.rs`
+  (`a_series_is_split_through_the_route`).
+- **Server**: `POST /mail/calendars/events/{eventId}/split` (`split_calendar_series`,
+  `SplitSeriesRequest` → `SeriesSplitView`: `split`, `half_done` with `transfer`,
+  `changed` with `current`, `gone`, `copy_not_kept`); audited as
+  `mail.calendar_event_changed` with `scope: split`. `OpenTransferView.splitAt` is the
+  occurrence for a split, null for a move.
+- **Desktop**: `mail_calendar_event_split` (`commands/calendar_write.rs`).
+- **Web**: `splitSeries` (optional in `CalendarMethods`). `eventDrag.ts` has `fromDay`
+  (the series' fields from one of its days), `isFirstDay` and `SPLIT_MEETING_TEXT`.
+  Moving (`eventMoves.ts`) reads the series and the day and offers **This One And All
+  After It** only for a later day, not changed on its own, of a series without people
+  (with people: hidden, and the question says why); the series rules for a change of
+  day apply to it too. The editor (`CalendarView.tsx`, `RepeatQuestion`) offers it the
+  same way and opens the series' editor from that day (`split` on `EventEditor`), whose
+  Save splits. Half Done of a split (`SplitHalfDone` in `EventMove.tsx`) says what is
+  known and offers **Finish The Split** only when the server says it is safe. The fake
+  mirrors the route (`halfDone`, `noDeletedCopy`, `changedElsewhere`, `failWrites`).
+  Tests: `EventMove.test.tsx`, `CalendarWrite.test.tsx`, the contract and Tauri tests.
+- **Needs a real SOGo test**: that SOGo keeps a series' days changed on their own when
+  the original's `UNTIL` is shortened, how it shows a split series to other devices, and
+  whether its answers to the new series' `PUT` carry an `ETag`.
+
+### Calendar: Searching Events
+
+Decisions 8 and 9 of `design/mockups/calendar-next.html` (view 3). User docs:
+[Calendar](calendar.md#searching-events).
+
+- **Engine** (`calendar/search.rs`, `engine/calendar_search.rs`, owner operation
+  `search_calendar_events(EventSearch { text, time_zone, show_declined })` →
+  `SearchResults { hits, from, to, now, truncated }`). No new table and no migration:
+  `Store::calendar_search_batch` (`store/calendar.rs`) reads one batch of the
+  `calendar_events` index rows of the owner's shown calendars (`c.shown = 1`, the
+  `visible_clause` of the events query) whose span meets the window: `SEARCH_BATCH`
+  (500) rows with `e.id` above the cursor and at most the highest id stored when the
+  search began (a keyset cursor, `ORDER BY e.id`), and the words are matched in Rust,
+  not in SQL, so SQLite and PostgreSQL find the same rows in the same order. **Each
+  batch is its own short `Db::read_within`**: the reader connection is given back
+  before the batch is parsed and matched on `spawn_blocking` (code review H-2), so a
+  search never holds a reader while it matches. A row changed between two batches may
+  be missed or read in either version, never twice (rows stored again under a new id
+  after the search began are above the bound). The window is now minus and plus 731 days
+  (`SEARCH_BACK_SECONDS`, `SEARCH_AHEAD_SECONDS`), taken from the engine's clock.
+  Matching is mail search's rule (`crate::search::search_terms(text, 200, 10)`,
+  `tokens`: lower case, Latin accents removed, split at punctuation): every word must be
+  held as consecutive tokens within one field or one person (title, place, notes, the
+  organizer, each attendee's name and address), the last token of the last word also as
+  a prefix. `SearchField` says where (`title`, `place`, `notes`, `people`); when the
+  title did not match, `excerpt` is up to 5 words before and 12 after the match in the
+  notes ("…" where cut, at most `MAX_EXCERPT_CHARS` 160), or the person as
+  `Name <address>`. Declined meetings are left out unless `show_declined`.
+- **Where a result shows.** Each matched row is expanded with the events query's
+  `occurrences_within` (EXDATE, RDATE and changed days respected): the first occurrence
+  not ended at `now` (upcoming), else the latest one since `from`, looked for in 31-day
+  steps back for a series (one step for a single event). Rows are grouped by stored item
+  (`calendar_events.item_id`: a series and its changed occurrences), keeping one that is
+  not cancelled over a cancelled one (a day the organizer called off is never the
+  series' "next time" while another is still on), then the soonest upcoming, else the
+  latest past; so a series shows once at its next time, and a day changed on its own
+  with its own words shows as that day. Order: upcoming soonest first, then past newest
+  first, then by event id and key. A series' result carries its `rule` (the
+  `RuleSummary` of the details), shown in words ("Repeats Every Week On Tuesday").
+- **Bounds.** At most `MAX_SEARCH_ROWS` (20,000) rows or `MAX_SEARCH_BYTES` (64 MiB)
+  read (a row that would pass the byte cap is left out, so the cap is never passed;
+  the parsed matches kept are at most `MAX_SEARCH_MATCHES` (2,000) and each is smaller
+  than the row it came from), `SEARCH_TIME` (5 s) from the moment the first reader is
+  held to the last result placed (reading, matching and placing all check it), one
+  `Budget::new(RANGE_WORK)` of expansion (off the runtime, `spawn_blocking`), and
+  `MAX_SEARCH_RESULTS` (100) upcoming plus 100 past. Anything cut sets `truncated`,
+  also with no results: the clients then say the search did not finish, never "no
+  events match". The caps are a `SearchCaps` (smaller in the tests). Text over 200
+  characters or 10 words is `InvalidInput`.
+- **Turns.** A search takes one of the owner's range turns (`RangeTurn`, as an events
+  query) and one of the engine's `SEARCHES_ENGINE_WIDE` (2) search turns, fewer than
+  its `MAX_READERS` (4) reader connections (a compile-time check), so searches can never
+  take every reader. Waiting more than `SEARCH_WAIT` (2 s) for a turn, or
+  `SEARCH_READER_WAIT` (2 s) for the first batch's reader, answers `Busy` (try again),
+  never an empty result. When the caller goes away (the HTTP request was dropped, or
+  the web client aborted it), the future is dropped and the search stops at the next
+  batch, giving its turns back.
+- **Server**: `POST /mail/calendars/search` (`api/calendar.rs`, `search`, CSRF, the
+  calendar rate window) with `{q, timeZone, showDeclined?}` → `EventSearchView`
+  (`from`, `to`, `now`, `timeZone`, `results: [{occurrence, upcoming, matched,
+  excerpt, rule}]`, `truncated`). A `POST` so the words are never in an address or an
+  access log line; nothing of them is logged. Registered with `Routes::mail_lookup`: a
+  search the panel runs again by itself sends `X-Passive-Request` and does not refresh
+  the session's idle time. `422` for `q` missing or blank (`required`), too long
+  (`too_long`) and a bad `timeZone`; `400` for unknown fields; `429` "Searching is busy"
+  with `retryAfterSeconds` 2 when the engine answers `Busy`.
+- **Desktop**: `mail_calendar_search` with `{request: {q, timeZone, showDeclined?}}`,
+  the same checks and view (in `COMMANDS`, `build.rs`, `capabilities/default.json`,
+  `contract_tests.rs`). It searches this computer's copy, also offline. A command
+  cannot be stopped from the web view: `tauri.ts` drops the answer of a search whose
+  signal was aborted.
+- **Web**: `CalendarMethods.searchEvents(request, { signal, byItself })` (optional;
+  `calendarClient` passes it on). The panel aborts a search when a newer one replaces
+  it (an `AbortController` per search), sends `byItself` when it searches again without
+  the person (a sync ended, a busy answer), and asks a `429` again by itself after the
+  stated `retryAfterSeconds` (`ApiError.retryAfterSeconds`; at most 3 times, as the
+  week asks a busy range again).
+  In Calendar the top bar's box is **Search Events** (`SearchBox` gained `placeholder`,
+  `label`, `hint`, `onDown`, `controls`); AppShell holds its text, the query (after
+  `SEARCH_DEBOUNCE_MS`, or Enter), whether it is open and Down's counter
+  (`EventSearchControl`, `eventSearchModel.ts`), and takes **Ctrl+E** and **/** (not
+  while typing) in Calendar. `EventSearch.tsx` is the panel over the week (the whole
+  screen on a phone, with `PhoneSearchBar` and its own id): a listbox with Upcoming and
+  Past groups, roving focus (arrows, Home, End, Enter, Up from the first back to the box,
+  Escape closes the search, not the event opened from it), `<mark>` from mail's
+  `highlight`, a visually hidden "Found in the …" per result, the footer naming hidden
+  calendars with **Search It Too** (it shows them through the existing set-shown call,
+  which starts a sync; until that sync ends the footer says "Family is now shown and
+  syncing; the results update when it is done", and the search runs again only once it
+  ended, `CalendarView`'s `searchShown`), the skeleton (a status with the text
+  "Searching…"), None Found with the range and the number of calendars, **Search Did
+  Not Finish** with Try Again when `truncated` came with no results, the "Not everything
+  could be searched" note (and the same words in the status line) when it came with
+  some, the failure with Try Again, "Search Needs A Connection" on the web offline, and
+  on the desktop offline "Offline: searched the events stored on this computer (synced
+  HH:MM)". Result rows say **Cancelled** and **Declined** in words (struck through as in
+  the grid) and the repeat in words (`ruleText`). Down pressed before the results came
+  does nothing later. Ctrl+K in Calendar goes to Search Events on a phone too; closing
+  the phone's search screen gives the focus back to its Search Events button. The same
+  words searched again keep the results shown until the new answer. Choosing a result
+  sets the calendar's day and opens the occurrence by its key (the reminder's
+  `pendingShow` path). The fake answers like the server (`failSearch`, `searchCap` for
+  tests; the same order, excerpt and rule). Tests: `dav/calendar_search_tests.rs` (each
+  cap and `truncated`, other reads going on while a search waits between batches, a
+  dropped search giving its turns back, a cancelled day, all-day events in three
+  zones) and the unit tests in `calendar/search.rs` (engine; on PostgreSQL with
+  `WEMAILIT_TEST_ENGINE_PG=1` and `--features postgres`), `tests/calendar.rs`
+  (`events_are_searched_in_the_shown_calendars_only_for_their_owner`), the desktop
+  contract tests, `EventSearch.test.tsx` (a stale answer, the cut states, busy retries,
+  Cancelled and Declined) and the web contract test.
+- **Not found:** people invited after the first `MAX_ATTENDEES` (100) of a meeting are
+  not kept in the index's details, so they are not searched.
+
 ## API Contract
 
 The OpenAPI document is generated from the server code with `utoipa` and committed as

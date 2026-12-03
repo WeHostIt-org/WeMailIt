@@ -78,7 +78,6 @@ export interface AddAccountRequest {
 /** A command's error, with the fields it names. */
 export class AccountError extends ApiError {
   readonly fields: readonly FieldProblem[];
-  readonly retryAfterSeconds: number | undefined;
 
   constructor(
     message: string,
@@ -87,10 +86,9 @@ export class AccountError extends ApiError {
     fields: readonly FieldProblem[] = [],
     retryAfterSeconds?: number,
   ) {
-    super(message, status, code);
+    super(message, status, code, retryAfterSeconds);
     this.name = "AccountError";
     this.fields = fields;
-    this.retryAfterSeconds = retryAfterSeconds;
   }
 
   /** The problem with `field`, if the command named one. */
@@ -147,8 +145,8 @@ function fieldProblems(value: unknown): FieldProblem[] {
   );
 }
 
-/** A rejection as an `AccountError`. */
-function toError(err: unknown): AccountError {
+/** A rejection as an `AccountError` (also used by the link commands, `tauriLink.ts`). */
+export function toError(err: unknown): AccountError {
   if (
     isObject(err) &&
     typeof err.status === "number" &&
